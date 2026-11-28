@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <title>Cover 3:4</title>
+    <link rel="icon" href="data:," />
+    <link rel="stylesheet" href="../src/style.css" />
+    <style>
+      html, body, #c { width: 1080px; height: 1440px; overflow: hidden; background: #0d0d0f; }
+      #c { position: relative; }
+      .log { position: absolute; left: -40px; font-family: var(--mono); font-size: 26px; color: #ff99a4; opacity: 0.06; white-space: pre; }
+      .h { position: absolute; left: 88px; font-family: var(--zh); font-weight: 900; line-height: 1; letter-spacing: -0.02em; }
+      .ring { position: absolute; border-radius: 50%; border: 2px solid #3b82f6; }
+      .tag { position: absolute; left: 92px; top: 492px; font-family: var(--mono); font-size: 34px; color: #8e8e98; letter-spacing: 0.04em; }
+    </style>
+    <script>window.__ready = false;</script>
+  </head>
+  <body>
+    <div id="c"></div>
+    <script type="module">
+      import { el } from '../src/lib/core.js';
+      import { createOrb } from '../src/lib/orb.js';
+      const c = document.getElementById('c');
+      for (let i = 0; i < 26; i++) {
+        const n = (i % 12) + 1;
+        const hh = String(21 + Math.floor(i / 6)).padStart(2, '0').replace('24', '00').replace('25', '01');
+        el('div', { cls: 'log', text: `[${hh}:${String((i * 7) % 60).padStart(2, '0')}:${String((i * 13) % 60).padStart(2, '0')}] sync · request timeout after 500ms (${n}/12)   [02:58:41] sync · request timeout after 500ms`, style: { top: 40 + i * 52 } }, c);
+      }
+      const O = { x: 540, y: 1010 };
+      el('div', { cls: 'ring', style: { left: O.x - 420, top: O.y - 420, width: 840, height: 840, opacity: 0.55 } }, c);
+      el('div', { cls: 'ring', style: { left: O.x - 540, top: O.y - 540, width: 1080, height: 1080, opacity: 0.22 } }, c);
+      const orb = createOrb(c, { size: 600 });
+      orb.set({ x: O.x, y: O.y, look: -1, lookY: -1 });
+      el('div', { cls: 'h', text: '凌晨 3 点', style: { top: 110, fontSize: 150, color: '#f4f4f5' } }, c);
+      el('div', { cls: 'h', text: '它还醒着', style: { top: 286, fontSize: 190, color: '#3b82f6' } }, c);
+      el('div', { cls: 'tag', text: '03:00 AM · 屏幕角落' }, c);
+      await document.fonts.load('900 150px "Noto Sans SC"', '凌晨点它还醒着屏幕角落');
+      await document.fonts.load('500 26px "JetBrains Mono"', '0123 sync');
+      await document.fonts.ready;
+      window.__ready = true;
+    </script>
+  </body>
+</html>

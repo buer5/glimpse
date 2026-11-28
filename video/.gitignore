@@ -1,0 +1,6 @@
+node_modules/
+build/
+audio/__pycache__/
+# rendered outputs: regenerate with audio/score.py and render/render.mjs
+audio/music.wav
+main.mp4

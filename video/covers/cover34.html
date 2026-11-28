@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <title>Cover 4:3</title>
+    <link rel="icon" href="data:," />
+    <link rel="stylesheet" href="../src/style.css" />
+    <style>
+      html, body, #c { width: 1440px; height: 1080px; overflow: hidden; background: #0d0d0f; }
+      #c { position: relative; }
+      .h { position: absolute; left: 96px; font-family: var(--zh); font-weight: 900; line-height: 1; letter-spacing: -0.02em; }
+      .ring { position: absolute; border-radius: 50%; border: 2px solid #3b82f6; }
+      .clock { position: absolute; left: 100px; top: 196px; font-family: var(--mono); font-weight: 700; font-size: 72px; color: #8e8e98; }
+      .cur { display: inline-block; width: 40px; height: 14px; background: #8e8e98; margin-left: 14px; vertical-align: 4px; }
+    </style>
+    <script>window.__ready = false;</script>
+  </head>
+  <body>
+    <div id="c"></div>
+    <script type="module">
+      import { el } from '../src/lib/core.js';
+      import { createOrb } from '../src/lib/orb.js';
+      const c = document.getElementById('c');
+      const O = { x: 1110, y: 520 };
+      el('div', { cls: 'ring', style: { left: O.x - 380, top: O.y - 380, width: 760, height: 760, opacity: 0.5 } }, c);
+      el('div', { cls: 'ring', style: { left: O.x - 500, top: O.y - 500, width: 1000, height: 1000, opacity: 0.2 } }, c);
+      const orb = createOrb(c, { size: 540 });
+      orb.set({ x: O.x, y: O.y, cloud: 1, face: 'prompt', cursor: true, rotate: 7 });
+      el('div', { cls: 'clock', html: '03:00<span class="cur"></span>' }, c);
+      el('div', { cls: 'h', text: '你说一句', style: { top: 320, fontSize: 180, color: '#f4f4f5' } }, c);
+      el('div', { cls: 'h', text: '它就动手', style: { top: 530, fontSize: 180, color: '#3b82f6' } }, c);
+      await document.fonts.load('900 180px "Noto Sans SC"', '你说一句它就动手');
+      await document.fonts.load('700 72px "JetBrains Mono"', '03:00');
+      await document.fonts.ready;
+      window.__ready = true;
+    </script>
+  </body>
+</html>

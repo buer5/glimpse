@@ -158,7 +158,10 @@ fn install_crash_log() {
 fn main() {
     install_crash_log();
     storage::config::migrate_legacy_data_dir();
-    std::thread::spawn(engine::agent_tools::cleanup_spill_files);
+    std::thread::spawn(|| {
+        engine::agent_tools::cleanup_spill_files();
+        engine::updater::cleanup_downloads();
+    });
     let silent_startup = std::env::args().any(|a| a == "--silent");
     let app_state = AppState::new(silent_startup).expect("Failed to initialize Glimpse AppState");
 
@@ -261,6 +264,7 @@ fn main() {
             crate::win::drop_target::spawn(app_handle.clone());
             engine::state_machine::spawn_proactive_engine(app_handle.clone());
             engine::reminders::spawn_reminder_loop(app_handle.clone());
+            engine::updater::spawn_startup_check(app_handle.clone());
 
             let gs = app.global_shortcut();
             let _ = gs.register(summon_hk.as_str());
@@ -295,6 +299,8 @@ fn main() {
             commands::session_changes,
             commands::session_agent,
             commands::detail_answer,
+            commands::check_update,
+            commands::install_update,
             commands::add_reminder,
             commands::list_reminders,
             commands::cancel_reminders,

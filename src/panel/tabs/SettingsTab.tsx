@@ -167,6 +167,33 @@ export function SettingsTab() {
   const [cfg, setCfg] = useState<ConfigView | null>(null);
   const [usage, setUsage] = useState<UsageSummary | null>(null);
   const [version, setVersion] = useState("");
+  const [update, setUpdate] = useState<Awaited<ReturnType<typeof api.checkUpdate>> | null>(null);
+  const [updateMsg, setUpdateMsg] = useState("");
+  const [updateBusy, setUpdateBusy] = useState(false);
+  const checkUpdate = async () => {
+    setUpdateBusy(true);
+    setUpdateMsg("正在检查…");
+    try {
+      const info = await api.checkUpdate();
+      setUpdate(info);
+      setUpdateMsg(info.newer ? `新版本 ${info.latest} 可以安装` : `已是最新版本 ${info.current}`);
+    } catch (e) {
+      setUpdateMsg(String(e));
+    } finally {
+      setUpdateBusy(false);
+    }
+  };
+  const installUpdate = async () => {
+    if (!update?.installer_url) return;
+    setUpdateBusy(true);
+    setUpdateMsg("正在下载安装包，完成后 Glimpse 会关闭并打开安装程序…");
+    try {
+      await api.installUpdate(update.installer_url);
+    } catch (e) {
+      setUpdateMsg(String(e));
+      setUpdateBusy(false);
+    }
+  };
   useEffect(() => {
     getVersion().then(setVersion).catch(() => {});
   }, []);
@@ -635,8 +662,29 @@ export function SettingsTab() {
                   ))}
                 </div>
               </Row>
-              <Row title="版本">
-                <span className="font-mono-num text-[12px] text-[var(--text-secondary)]">{version}</span>
+              <Row title="版本" desc={updateMsg || undefined}>
+                <div className="flex items-center gap-2">
+                  <span className="font-mono-num text-[12px] text-[var(--text-secondary)]">{version}</span>
+                  {update?.newer && update.installer_url ? (
+                    <button
+                      type="button"
+                      disabled={updateBusy}
+                      onClick={installUpdate}
+                      className="h-7 px-3 rounded-[6px] bg-[var(--accent)] text-[var(--accent-fg)] text-[12px] cursor-pointer disabled:opacity-60"
+                    >
+                      安装 {update.latest}
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={updateBusy}
+                      onClick={checkUpdate}
+                      className="h-7 px-3 win-btn text-[12px] text-[var(--text-primary)] cursor-pointer disabled:opacity-60"
+                    >
+                      检查更新
+                    </button>
+                  )}
+                </div>
               </Row>
             </Group>
 

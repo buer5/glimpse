@@ -128,6 +128,22 @@ export const SLASH_COMMANDS: SlashCommand[] = [
     },
   },
   {
+    name: "update",
+    desc: "检查 Glimpse 有没有新版本",
+    run: async (ctx) => {
+      try {
+        const info = await api.checkUpdate();
+        ctx.addNotice(
+          info.newer
+            ? `**新版本 ${info.latest}**（当前 ${info.current}）\n\n${info.notes}\n\n在 设置 → 外观与自测 里点「安装 ${info.latest}」。`
+            : `已是最新版本 ${info.current}。`
+        );
+      } catch (e) {
+        ctx.addNotice(`检查更新没有完成：${String(e)}`);
+      }
+    },
+  },
+  {
     name: "detail",
     desc: "看上一次答复的详细版本：只显示这一次，不记进对话",
     run: async (ctx) => {

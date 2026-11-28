@@ -899,7 +899,12 @@ const FETCH_MAX_BYTES: usize = 3_000_000;
 /// `HTTPS_PROXY` variables a terminal might set are absent, so the Windows system proxy
 /// (Settings → Network → Proxy, what Clash and similar tools switch on) is applied too.
 pub fn fetch_client() -> reqwest::Client {
-    let mut builder = reqwest::Client::builder().timeout(std::time::Duration::from_secs(20));
+    proxied_client(std::time::Duration::from_secs(20))
+}
+
+/// A client with the same proxy handling as `fetch_client` and the given total timeout.
+pub fn proxied_client(timeout: std::time::Duration) -> reqwest::Client {
+    let mut builder = reqwest::Client::builder().timeout(timeout);
     let env_proxy = ["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY"]
         .iter()
         .any(|k| std::env::var(k).is_ok_and(|v| !v.trim().is_empty()));

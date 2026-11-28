@@ -75,6 +75,11 @@ export const api = {
     listen<{ text: string }>("glimpse://reminder", (e) => cb(e.payload.text)),
   onReminderSet: (cb: (sessionId: string, text: string) => void) =>
     listen<{ session_id: string; text: string }>("glimpse://reminder-set", (e) => cb(e.payload.session_id, e.payload.text)),
+  checkUpdate: () =>
+    invoke<{ current: string; latest: string; newer: boolean; page_url: string; notes: string; installer_url: string | null }>(
+      "check_update"
+    ),
+  installUpdate: (url: string) => invoke<void>("install_update", { url }),
   detailAnswer: (sessionId: string) => invoke<string>("detail_answer", { sessionId }),
   sessionAgent: (sessionId: string) => invoke<boolean>("session_agent", { sessionId }),
   getSessionMessages: (sessionId: string) =>

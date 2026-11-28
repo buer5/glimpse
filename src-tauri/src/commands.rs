@@ -744,6 +744,18 @@ pub async fn side_question(
 const SIDE_QUESTION_RULE: &str = "<side_question>\n用户顺口问了一个旁支问题：它不会打断正在进行的事，也不会记进对话。依据已有对话和常识简短回答，2 到 5 句话。\n</side_question>";
 const DETAIL_RULE: &str = "<detail>\n用户要看上一次答复的详细版本：这份详细版只给用户看，不会记进对话。依据对话里的工具结果和原始数据，把过程、依据、具体数字、涉及的文件和命令、每条建议的理由都写全，用小标题和列表组织。只写对话里确实出现过的事实。\n</detail>";
 
+/// Compares this build with the latest GitHub release.
+#[tauri::command]
+pub async fn check_update(app: AppHandle) -> Result<crate::engine::updater::UpdateInfo, String> {
+    crate::engine::updater::check(&app).await
+}
+
+/// Downloads and starts the installer, then quits so it can replace the program.
+#[tauri::command]
+pub async fn install_update(app: AppHandle, url: String) -> Result<(), String> {
+    crate::engine::updater::install(&app, &url).await
+}
+
 /// `/detail`: the last answer written out in full, shown once and kept out of the conversation.
 #[tauri::command]
 pub async fn detail_answer(state: State<'_, AppState>, session_id: String) -> Result<String, String> {

@@ -1,5 +1,6 @@
 import { formatM } from "../../shared/format";
 import { useEffect, useState, type ReactNode } from "react";
+import { getVersion } from "@tauri-apps/api/app";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { api } from "../../shared/ipc";
 import type { ConfigView, ProviderKind, UsageSummary, VisualState } from "../../shared/types";
@@ -165,6 +166,10 @@ export function SettingsTab() {
   const [section, setSection] = useState<SettingsSection>("model");
   const [cfg, setCfg] = useState<ConfigView | null>(null);
   const [usage, setUsage] = useState<UsageSummary | null>(null);
+  const [version, setVersion] = useState("");
+  useEffect(() => {
+    getVersion().then(setVersion).catch(() => {});
+  }, []);
   const [apiKeyInput, setApiKeyInput] = useState("");
   const [procText, setProcText] = useState("");
   const [kwText, setKwText] = useState("");
@@ -629,6 +634,9 @@ export function SettingsTab() {
                     </button>
                   ))}
                 </div>
+              </Row>
+              <Row title="版本">
+                <span className="font-mono-num text-[12px] text-[var(--text-secondary)]">{version}</span>
               </Row>
             </Group>
 

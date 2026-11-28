@@ -1,0 +1,328 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod commands;
+mod engine;
+mod llm;
+mod state;
+mod storage;
+mod win;
+
+use crate::state::{
+    apply_docked_position, apply_stealth, close_panel_window, derive_visual_state, emit_state,
+    open_panel_window, AppState,
+};
+use crate::storage::config::{save_config_to_disk, AppMode};
+use crate::win::overlay::{
+    apply_capsule_region, apply_panel_liquid_glass, configure_capsule_window,
+    position_capsule_bottom_left, position_panel_above_capsule, set_exclude_from_capture,
+    show_window_no_activate, spawn_hit_test_loop,
+};
+use tauri::{
+    menu::{MenuBuilder, MenuItemBuilder, PredefinedMenuItem},
+    tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
+    Manager, WindowEvent,
+};
+use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
+
+fn normalize_shortcut(s: &str) -> String {
+    let mut parts: Vec<String> = s
+        .split('+')
+        .map(|raw| {
+            let t = raw.trim().to_lowercase();
+            match t.as_str() {
+                "ctrl" | "control" => "control".to_string(),
+                "cmd" | "super" | "meta" | "win" => "super".to_string(),
+                "alt" | "option" => "alt".to_string(),
+                "shift" => "shift".to_string(),
+                other => other
+                    .strip_prefix("key")
+                    .or_else(|| other.strip_prefix("digit"))
+                    .unwrap_or(other)
+                    .to_string(),
+            }
+        })
+        .filter(|p| !p.is_empty())
+        .collect();
+    parts.sort();
+    parts.join("+")
+}
+
+fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
+    let open_item = MenuItemBuilder::with_id("open_panel", "打开主面板").build(app)?;
+    let mode_normal = MenuItemBuilder::with_id("mode_normal", "模式：正常扫描").build(app)?;
+    let mode_manual = MenuItemBuilder::with_id("mode_manual", "模式：仅手动召唤").build(app)?;
+    let mode_privacy = MenuItemBuilder::with_id("mode_privacy", "模式：彻底闭眼").build(app)?;
+    let dock_item = MenuItemBuilder::with_id("toggle_dock", "切换藏边").build(app)?;
+    let stealth_item = MenuItemBuilder::with_id("toggle_stealth", "应急隐身 (Ctrl+Shift+H)").build(app)?;
+    let settings_item = MenuItemBuilder::with_id("open_settings", "设置").build(app)?;
+    let quit_item = MenuItemBuilder::with_id("quit", "退出 Glimpse").build(app)?;
+
+    let menu = MenuBuilder::new(app)
+        .item(&open_item)
+        .item(&PredefinedMenuItem::separator(app)?)
+        .item(&mode_normal)
+        .item(&mode_manual)
+        .item(&mode_privacy)
+        .item(&PredefinedMenuItem::separator(app)?)
+        .item(&dock_item)
+        .item(&stealth_item)
+        .item(&settings_item)
+        .item(&PredefinedMenuItem::separator(app)?)
+        .item(&quit_item)
+        .build()?;
+
+    let mut tray_builder = TrayIconBuilder::with_id("glimpse-tray")
+        .menu(&menu)
+        .tooltip("Glimpse · 视觉桌面伴侣")
+        .show_menu_on_left_click(false);
+
+    if let Some(icon) = app.default_window_icon() {
+        tray_builder = tray_builder.icon(icon.clone());
+    }
+
+    tray_builder
+        .on_menu_event(|app, event| match event.id().as_ref() {
+            "open_panel" => open_panel_window(app, None),
+            "open_settings" => open_panel_window(app, Some("settings")),
+            "mode_normal" | "mode_manual" | "mode_privacy" => {
+                let mode = match event.id().as_ref() {
+                    "mode_normal" => AppMode::NormalScan,
+                    "mode_manual" => AppMode::ManualOnly,
+                    _ => AppMode::PrivacyClosed,
+                };
+                let state = app.state::<AppState>();
+                {
+                    let mut rt = state.runtime.lock().unwrap();
+                    rt.config.mode = mode;
+                    rt.temp_privacy_until = None;
+                    rt.visual_state = derive_visual_state(mode, None);
+                    let _ = save_config_to_disk(&rt.config);
+                }
+                emit_state(app);
+            }
+            "toggle_dock" => {
+                let docked = { app.state::<AppState>().runtime.lock().unwrap().docked };
+                apply_docked_position(app, !docked);
+            }
+            "toggle_stealth" => {
+                let hidden = { app.state::<AppState>().runtime.lock().unwrap().stealth_hidden };
+                apply_stealth(app, !hidden);
+            }
+            "quit" => app.exit(0),
+            _ => {}
+        })
+        .on_tray_icon_event(|tray, event| {
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } = event
+            {
+                let app = tray.app_handle();
+                let is_open = { app.state::<AppState>().runtime.lock().unwrap().panel_open };
+                if is_open {
+                    close_panel_window(app);
+                } else {
+                    open_panel_window(app, None);
+                }
+            }
+        })
+        .build(app)?;
+
+    Ok(())
+}
+
+/// Appends every panic (time, thread, message, backtrace) to `~/.glimpse/logs/crash.log`, so a
+/// window that vanishes leaves something to go on. The default hook still runs afterwards.
+fn install_crash_log() {
+    let default_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        {
+            let dir = storage::logs::logs_dir();
+            let _ = std::fs::create_dir_all(&dir);
+            let thread = std::thread::current().name().unwrap_or("unnamed").to_string();
+            let entry = format!(
+                "{} [{thread}] {info}\n{}\n\n",
+                chrono::Local::now().format("%Y-%m-%d %H:%M:%S"),
+                std::backtrace::Backtrace::force_capture()
+            );
+            if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("crash.log")) {
+                use std::io::Write as _;
+                let _ = f.write_all(entry.as_bytes());
+            }
+        }
+        default_hook(info);
+    }));
+}
+
+fn main() {
+    install_crash_log();
+    storage::config::migrate_legacy_data_dir();
+    std::thread::spawn(engine::agent_tools::cleanup_spill_files);
+    let silent_startup = std::env::args().any(|a| a == "--silent");
+    let app_state = AppState::new(silent_startup).expect("Failed to initialize Glimpse AppState");
+
+    tauri::Builder::default()
+        .manage(app_state)
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            open_panel_window(app, None);
+        }))
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(
+            tauri_plugin_global_shortcut::Builder::new()
+                .with_handler(|app, shortcut, event| {
+                    if event.state != ShortcutState::Pressed {
+                        return;
+                    }
+                    let (summon, stealth) = {
+                        let st = app.state::<AppState>();
+                        let rt = st.runtime.lock().unwrap();
+                        (
+                            rt.config.hotkey_summon.to_lowercase(),
+                            rt.config.hotkey_stealth.to_lowercase(),
+                        )
+                    };
+                    let pressed = normalize_shortcut(&shortcut.to_string());
+                    if !stealth.is_empty() && pressed == normalize_shortcut(&stealth) {
+                        let hidden = { app.state::<AppState>().runtime.lock().unwrap().stealth_hidden };
+                        apply_stealth(app, !hidden);
+                    } else if !summon.is_empty() && pressed == normalize_shortcut(&summon) {
+                        let is_open = { app.state::<AppState>().runtime.lock().unwrap().panel_open };
+                        if is_open {
+                            close_panel_window(app);
+                        } else {
+                            open_panel_window(app, None);
+                        }
+                    }
+                })
+                .build(),
+        )
+        .setup(|app| {
+            setup_tray(app)?;
+
+            let app_handle = app.handle().clone();
+            let (exclude, autostart, theme_is_dark, summon_hk, stealth_hk, hit_rects, alt_passthrough) = {
+                let st = app.state::<AppState>();
+                let rt = st.runtime.lock().unwrap();
+                (
+                    rt.config.exclude_from_capture,
+                    rt.config.autostart_silent,
+                    rt.config.theme != "light",
+                    rt.config.hotkey_summon.clone(),
+                    rt.config.hotkey_stealth.clone(),
+                    st.hit_rects.clone(),
+                    st.alt_passthrough.clone(),
+                )
+            };
+
+            if let Some(capsule) = app.get_webview_window("capsule") {
+                configure_capsule_window(&app_handle, &capsule);
+                set_exclude_from_capture(&capsule, exclude);
+                position_capsule_bottom_left(&capsule, false);
+                apply_capsule_region(&capsule, &[], false);
+                show_window_no_activate(&capsule);
+            }
+
+            if let Some(panel) = app.get_webview_window("panel") {
+                apply_panel_liquid_glass(&panel, theme_is_dark);
+                set_exclude_from_capture(&panel, exclude);
+                position_panel_above_capsule(&panel);
+                let panel_app = app_handle.clone();
+                let panel_win = panel.clone();
+                panel.on_window_event(move |event| {
+                    if let WindowEvent::Focused(false) = event {
+                        let app_delayed = panel_app.clone();
+                        let win_delayed = panel_win.clone();
+                        tauri::async_runtime::spawn(async move {
+                            tokio::time::sleep(std::time::Duration::from_millis(120)).await;
+                            let focused = win_delayed.is_focused().unwrap_or(false);
+                            let pinned = {
+                                app_delayed
+                                    .state::<AppState>()
+                                    .runtime
+                                    .lock()
+                                    .unwrap()
+                                    .panel_pinned
+                            };
+                            if !focused && !pinned {
+                                close_panel_window(&app_delayed);
+                            }
+                        });
+                    }
+                });
+            }
+
+            // Re-register on every launch so the Run entry follows the exe if the install moves.
+            if let Err(e) = commands::sync_autostart(autostart) {
+                eprintln!("[glimpse] {e}");
+            }
+
+            spawn_hit_test_loop(app_handle.clone(), hit_rects, alt_passthrough);
+            crate::win::drop_target::spawn(app_handle.clone());
+            engine::state_machine::spawn_proactive_engine(app_handle.clone());
+            engine::reminders::spawn_reminder_loop(app_handle.clone());
+
+            let gs = app.global_shortcut();
+            let _ = gs.register(summon_hk.as_str());
+            let _ = gs.register(stealth_hk.as_str());
+
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            commands::get_state,
+            commands::set_mode,
+            commands::set_model_tier,
+            commands::set_docked,
+            commands::toggle_panel,
+            commands::close_panel,
+            commands::sync_panel_theme,
+            commands::set_panel_pinned,
+            commands::set_temp_privacy,
+            commands::clear_temp_privacy,
+            commands::toggle_stealth,
+            commands::trigger_manual_scan,
+            commands::send_chat_message,
+            commands::stop_chat_stream,
+            commands::send_agent_message,
+            commands::list_workspace_files,
+            commands::set_thinking_level,
+            commands::stage_dropped_paths,
+            commands::clipboard_file_paths,
+            commands::save_pasted_image,
+            commands::compact_session,
+            commands::export_session,
+            commands::rewind_session,
+            commands::session_changes,
+            commands::session_agent,
+            commands::detail_answer,
+            commands::add_reminder,
+            commands::list_reminders,
+            commands::cancel_reminders,
+            commands::steer_agent,
+            commands::side_question,
+            commands::context_usage,
+            commands::respond_agent_tool,
+            commands::set_agent_enabled,
+            commands::get_session_messages_cmd,
+            commands::dismiss_hook,
+            commands::preview_capsule_state,
+            commands::update_capsule_hit_rects,
+            commands::set_capsule_window_size,
+            commands::consume_dropped_input,
+            commands::get_config,
+            commands::save_config,
+            commands::list_sessions_cmd,
+            commands::toggle_session_pin_cmd,
+            commands::delete_session_cmd,
+            commands::list_memories_cmd,
+            commands::upsert_memory_cmd,
+            commands::delete_memory_cmd,
+            commands::get_today_usage_cmd,
+            commands::respond_approval,
+            commands::preview_approval_proposal,
+            commands::dispatch_async_deep_task,
+            commands::submit_negative_feedback,
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running Glimpse");
+}

@@ -1,0 +1,425 @@
+import { formatM } from "../../shared/format";
+import { api } from "../../shared/ipc";
+import type { AgentMode, PanelTab, StateSnapshot, ThinkingLevel, TodoItem } from "../../shared/types";
+import { MODE_LABEL } from "../status";
+
+/** What a slash command may touch: the panel store plus a few view details. */
+export interface SlashContext {
+  snap: StateSnapshot | null;
+  activeSessionId: string | null;
+  agentEnabled: boolean;
+  agentMode: AgentMode;
+  latestTodos: TodoItem[] | null;
+  addNotice: (text: string) => void;
+  addSummary: (text: string) => void;
+  startNewChat: () => void;
+  setTab: (t: PanelTab) => void;
+  setAgentEnabled: (v: boolean) => void;
+  setAgentMode: (m: AgentMode) => void;
+  runAgentTask: (task: string, mode?: AgentMode) => void;
+  goal: string | null;
+  setGoal: (g: string | null) => void;
+  lastReply: string | null;
+  lastUserText: string | null;
+  resend: (text: string) => void;
+}
+
+export interface SlashCommand {
+  name: string;
+  /** Shown after the name in the menu, e.g. "<plan|auto…>". */
+  args?: string;
+  desc: string;
+  run: (ctx: SlashContext, arg: string) => void | Promise<void>;
+}
+
+const MODES: Record<string, { mode: AgentMode; label: string }> = {
+  plan: { mode: "Plan", label: "Plan" },
+  readonly: { mode: "ReadOnly", label: "只读" },
+  default: { mode: "Default", label: "默认" },
+  auto: { mode: "Auto", label: "Auto" },
+  turbo: { mode: "Turbo", label: "Turbo" },
+};
+
+const THINK: Record<string, ThinkingLevel | null> = { off: null, 默认: null, low: "low", 低: "low", medium: "medium", 中: "medium", high: "high", 高: "high" };
+
+const INIT_TASK =
+  "/init：分析当前工作区，在根目录写一份 AGENTS.md，给以后在这里工作的 Agent 看。先用 Glob / List / Read 了解项目：用途、目录结构、技术栈、怎么安装依赖、怎么构建 / 运行 / 测试、代码风格和约定。AGENTS.md 只写读代码不容易直接看出、但每次都用得上的信息，分条、简短（100 行以内）；已经有 AGENTS.md 就在保留原有内容的基础上补充更新。";
+
+const SECURITY_REVIEW_TASK =
+  "/security-review：从安全角度审查工作区里还没提交的改动。先运行 `git status` 和 `git diff`（不是 git 仓库就说明并结束），重点找：命令或 SQL 注入、路径穿越、密钥或令牌写进代码或日志、不安全的反序列化、权限检查缺失、把用户输入直接拼进 shell 或 HTML。每条写清文件、位置、风险和修法，按严重程度排序；没发现问题也直说。这次只做审查，不修改文件。";
+
+const REVIEW_TASK =
+  "/review：审查工作区里还没提交的改动。先运行 `git status` 和 `git diff`（工作区不是 git 仓库就说明一下并结束），然后逐个文件看改动，指出 bug、遗漏的边界情况、和周围代码不一致的写法，按严重程度排序，每条写清文件、位置和建议的改法。这次只做审查，不修改文件。";
+
+const tokens = formatM;
+
+export const SLASH_COMMANDS: SlashCommand[] = [
+  {
+    name: "help",
+    desc: "列出所有命令",
+    run: (ctx) =>
+      ctx.addNotice(
+        ["**可用命令**", ...SLASH_COMMANDS.map((c) => `- \`/${c.name}${c.args ? ` ${c.args}` : ""}\`：${c.desc}`)].join("\n")
+      ),
+  },
+  { name: "clear", desc: "开始新对话", run: (ctx) => ctx.startNewChat() },
+  {
+    name: "compact",
+    desc: "把当前对话压缩成摘要，后面的请求更省 token",
+    run: async (ctx) => {
+      if (!ctx.activeSessionId) {
+        ctx.addNotice("对话变长后，可以用 /compact 把前文压缩成摘要。");
+        return;
+      }
+      ctx.addNotice("正在压缩对话…");
+      try {
+        ctx.addSummary(await api.compactSession(ctx.activeSessionId));
+      } catch (e) {
+        ctx.addNotice(`压缩没有完成：${String(e)}`);
+      }
+    },
+  },
+  {
+    name: "goal",
+    args: "<要达成的条件 | clear>",
+    desc: "设定目标：Agent 持续工作直到达成",
+    run: (ctx, arg) => {
+      if (!arg) {
+        ctx.addNotice(ctx.goal ? `当前目标：${ctx.goal}。\`/goal clear\` 取消。` : "用法：`/goal 所有测试通过`。设定后，Agent 会一直做到目标达成，或者说明卡在哪里。");
+        return;
+      }
+      if (["clear", "stop", "off", "reset", "cancel", "取消", "清除"].includes(arg.toLowerCase())) {
+        ctx.setGoal(null);
+        ctx.addNotice("目标已取消。");
+        return;
+      }
+      ctx.setGoal(arg);
+      if (!ctx.agentEnabled) ctx.setAgentEnabled(true);
+      ctx.addNotice(`目标已设定：${arg}。接下来的 Agent 任务会一直做到它达成；发一条任务开始吧。`);
+    },
+  },
+  {
+    name: "plan",
+    args: "<任务>",
+    desc: "切到 Plan 模式：先调研出计划，再逐步审批执行",
+    run: (ctx, arg) => {
+      ctx.setAgentMode("Plan");
+      if (arg) ctx.runAgentTask(arg, "Plan");
+      else ctx.addNotice("已切换到 Plan 模式，发一条任务开始。");
+    },
+  },
+  {
+    name: "subagents",
+    args: "[任务]",
+    desc: "用子代理并行调研：各自查、只回传结论，省主对话的 token",
+    run: (ctx, arg) => {
+      if (!arg) {
+        ctx.addNotice(
+          [
+            "**子代理**",
+            "Agent 可以用 `Task` 工具把一项调研交给只读子代理：子代理在自己的上下文里查文件、读日志、抓网页，只把结论汇报回来，主对话保持精简。几项互不相关的调研会同时进行。",
+            "- 现有类型：调研（只读：Read / List / Glob / Search / WebFetch，最多 12 步）",
+            "- 用法：`/subagents 对比 A 和 B 两个目录的配置差异`，或者直接在任务里说「用子代理分别查……」",
+          ].join("\n")
+        );
+        return;
+      }
+      ctx.runAgentTask(`${arg}\n\n（把可以独立进行的调研拆给 Task 子代理并行完成，你负责汇总结论和后续操作。）`);
+    },
+  },
+  {
+    name: "detail",
+    desc: "看上一次答复的详细版本：只显示这一次，不记进对话",
+    run: async (ctx) => {
+      if (!ctx.activeSessionId) {
+        ctx.addNotice("有答复后，用 /detail 查看详细版本。");
+        return;
+      }
+      ctx.addNotice("正在整理详细版本…");
+      try {
+        ctx.addNotice(await api.detailAnswer(ctx.activeSessionId));
+      } catch (e) {
+        ctx.addNotice(`详细版本没有生成：${String(e)}`);
+      }
+    },
+  },
+  {
+    name: "btw",
+    args: "<问题>",
+    desc: "顺口问一句：不打断当前任务，也不记进对话",
+    run: async (ctx, arg) => {
+      if (!arg) {
+        ctx.addNotice("用法：`/btw 这个报错一般是什么原因`。");
+        return;
+      }
+      ctx.addNotice(`> ${arg}`);
+      try {
+        ctx.addNotice(await api.sideQuestion(ctx.activeSessionId, arg));
+      } catch (e) {
+        ctx.addNotice(`没有得到回答：${String(e)}`);
+      }
+    },
+  },
+  {
+    name: "context",
+    desc: "看看这段对话占了多少上下文",
+    run: async (ctx) => {
+      const u = await api.contextUsage(ctx.activeSessionId, ctx.agentEnabled);
+      const total = u.system_chars + u.conversation_chars + u.tool_chars;
+      const pct = (n: number) => (total ? Math.round((n / total) * 100) : 0);
+      const tips: string[] = [];
+      if (u.tool_chars > u.conversation_chars && u.tool_chars > 8000) tips.push("工具输出占了大头：`/compact` 压缩一下，或者让 Agent 把大范围查找交给子代理。");
+      if (total > u.compact_at_chars * 0.7) tips.push("快到自动压缩的长度了，可以先 `/compact`，或者 `/clear` 开新对话。");
+      ctx.addNotice(
+        [
+          `**下一次请求约 ${tokens(total)} token**（按 1 字约 1 token 估算）`,
+          `- 系统提示词：${tokens(u.system_chars)}（${pct(u.system_chars)}%）`,
+          `- 对话内容：${tokens(u.conversation_chars)}（${pct(u.conversation_chars)}%）`,
+          `- 工具输出：${tokens(u.tool_chars)}（${pct(u.tool_chars)}%）`,
+          `- 共 ${u.messages} 条消息；Agent 在约 ${tokens(u.compact_at_chars)} token 时自动压缩`,
+          ...tips.map((t) => `- ${t}`),
+        ].join("\n")
+      );
+    },
+  },
+  {
+    name: "rewind",
+    desc: "撤销上一轮 Agent 对文件的改动",
+    run: async (ctx) => {
+      if (!ctx.activeSessionId) {
+        ctx.addNotice("Agent 在这段对话里改过文件后，可以用 /rewind 撤销。");
+        return;
+      }
+      try {
+        const done = await api.rewindSession(ctx.activeSessionId);
+        ctx.addNotice(["**已撤销上一轮的文件改动**", ...done.map((d) => `- ${d}`), "/rewind 还原 Write / Edit 的改动；命令（Command）带来的变化需要手动处理。"].join("\n"));
+      } catch (e) {
+        ctx.addNotice(String(e));
+      }
+    },
+  },
+  {
+    name: "remind",
+    args: "<时间> <内容> | clear",
+    desc: "到点在角落提醒你，例如 /remind 30m 喝水、/remind 明天 09:00 开会",
+    run: async (ctx, arg) => {
+      const a = arg.trim();
+      if (a === "clear") {
+        const n = await api.cancelReminders(null);
+        ctx.addNotice(n ? `取消了 ${n} 条提醒。` : "目前没有待办提醒。");
+        return;
+      }
+      if (!a) {
+        const list = await api.listReminders();
+        const fmt = (ts: number) => new Date(ts * 1000).toLocaleString("zh-CN", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" });
+        ctx.addNotice(
+          list.length
+            ? ["**待办提醒**", ...list.map((r) => `- ${fmt(r.due_at)} · ${r.text}`), "`/remind clear` 全部取消。"].join("\n")
+            : "用法：`/remind 30m 喝水`、`/remind 18:30 开会`、`/remind 明天 09:00 交周报`。"
+        );
+        return;
+      }
+      // "明天 09:00 开会" keeps its day word with the time.
+      const m = a.match(/^((?:今天|明天|后天)\s*\d{1,2}[:：]\d{2}|\d{4}-\d{2}-\d{2}\s+\d{1,2}:\d{2}|\S+)\s+([\s\S]+)$/);
+      if (!m) {
+        ctx.addNotice("用法：`/remind 30m 喝水`、`/remind 18:30 开会`、`/remind 明天 09:00 交周报`。");
+        return;
+      }
+      try {
+        ctx.addNotice(await api.addReminder(m[1], m[2], ctx.activeSessionId));
+      } catch (e) {
+        ctx.addNotice(String(e));
+      }
+    },
+  },
+  {
+    name: "diff",
+    desc: "列出这段对话里 Agent 改过的文件",
+    run: async (ctx) => {
+      const changes = ctx.activeSessionId ? await api.sessionChanges(ctx.activeSessionId) : [];
+      ctx.addNotice(
+        changes.length
+          ? ["**这段对话里 Agent 改过的文件**（和改动前相比）", ...changes.map((c) => `- ${c}`), "要撤销上一轮的改动，用 /rewind。"].join("\n")
+          : "Agent 用 Write / Edit 改过文件后，这里会列出来（统计本次启动以来的改动）。"
+      );
+    },
+  },
+  { name: "init", desc: "分析工作区，写一份 AGENTS.md 项目说明", run: (ctx) => ctx.runAgentTask(INIT_TASK) },
+  { name: "review", desc: "审查工作区里未提交的改动", run: (ctx) => ctx.runAgentTask(REVIEW_TASK) },
+  { name: "security-review", desc: "从安全角度审查未提交的改动", run: (ctx) => ctx.runAgentTask(SECURITY_REVIEW_TASK) },
+  {
+    name: "permissions",
+    desc: "查看当前权限规则",
+    run: (ctx) =>
+      ctx.addNotice(
+        [
+          `**权限模式：${ctx.agentMode}**`,
+          "- 读取类工具（Read / List / Glob / Search / WebFetch / Todo / Task）在所有模式下都直接执行。",
+          "- Plan / 默认：每次修改和命令都先问你；只读：修改和命令一律不执行。",
+          "- Auto：工作区内直接执行，命令先过安全审查，删除、写到工作区外、改写 git 历史、改系统设置、装软件、下载后执行会先问你。",
+          "- Turbo：全部直接执行。",
+          "切换：`/mode auto` 等，或输入框右下角的模式菜单。",
+        ].join("\n")
+      ),
+  },
+  {
+    name: "mode",
+    args: "<plan|readonly|default|auto|turbo>",
+    desc: "切换 Agents 权限模式",
+    run: (ctx, arg) => {
+      const m = MODES[arg.toLowerCase()];
+      if (!m) {
+        ctx.addNotice(`当前权限模式：${ctx.agentMode}。用法：\`/mode plan\`、\`/mode auto\` 等。`);
+        return;
+      }
+      if (m.mode === "Turbo") {
+        ctx.addNotice("Turbo 会不经询问执行所有操作，请在输入框右下角的模式菜单里确认后开启。");
+        return;
+      }
+      ctx.setAgentMode(m.mode);
+      ctx.addNotice(`权限模式已切换为 ${m.label}。`);
+    },
+  },
+  {
+    name: "think",
+    args: "<off|low|medium|high>",
+    desc: "切换思考深度",
+    run: async (ctx, arg) => {
+      if (!(arg in THINK)) {
+        ctx.addNotice("用法：`/think low`、`/think high`，`/think off` 回到模型默认。");
+        return;
+      }
+      await api.setThinkingLevel(THINK[arg]);
+      ctx.addNotice(`思考深度：${THINK[arg] ?? "模型默认"}。`);
+    },
+  },
+  {
+    name: "model",
+    desc: "在轻量档和深度档之间切换",
+    run: async (ctx) => {
+      const next = ctx.snap?.model_tier === "Light" ? "Deep" : "Light";
+      await api.setModelTier(next);
+      ctx.addNotice(`已切换到${next === "Light" ? "轻量档" : "深度档"}。`);
+    },
+  },
+  {
+    name: "agents",
+    desc: "打开或关闭 Agents 模式",
+    run: (ctx) => {
+      ctx.setAgentEnabled(!ctx.agentEnabled);
+      ctx.addNotice(ctx.agentEnabled ? "已退出 Agents 模式。" : "已进入 Agents 模式。");
+    },
+  },
+  {
+    name: "cost",
+    desc: "今天用了多少 token",
+    run: async (ctx) => {
+      const [u, cfg] = await Promise.all([api.getTodayUsage(), api.getConfig()]);
+      const pct = cfg.daily_token_limit > 0 ? Math.round((u.total_tokens / cfg.daily_token_limit) * 100) : 0;
+      const hit = u.input_tokens > 0 ? Math.round((u.cached_tokens / u.input_tokens) * 100) : 0;
+      ctx.addNotice(
+        [
+          `今天（${u.date}）用了 ${tokens(u.total_tokens)} token，每日额度 ${tokens(cfg.daily_token_limit)} 的 ${pct}%。`,
+          `- 输入 ${tokens(u.input_tokens)} · 输出 ${tokens(u.output_tokens)}`,
+          `- 缓存命中 ${tokens(u.cached_tokens)}（输入的 ${hit}%）：命中部分通常按原价一到二成计费，具体看服务商；服务商没返回命中数时这里显示 0`,
+        ].join("\n")
+      );
+    },
+  },
+  {
+    name: "status",
+    desc: "查看当前状态",
+    run: async (ctx) => {
+      const [u, cfg] = await Promise.all([api.getTodayUsage(), api.getConfig()]);
+      const s = ctx.snap;
+      ctx.addNotice(
+        [
+          "**当前状态**",
+          `- 运行模式：${s ? MODE_LABEL[s.mode] : "未知"} · 模型：${s?.model_tier === "Deep" ? "深度档" : "轻量档"} · 思考：${s?.thinking_level ?? "模型默认"}`,
+          `- Agents：${ctx.agentEnabled ? `开启 · 权限模式 ${ctx.agentMode}` : "关闭"}`,
+          `- 工作区：\`${cfg.agent_workspace}\``,
+          `- 今日用量：${tokens(u.total_tokens)} / ${tokens(cfg.daily_token_limit)} token`,
+        ].join("\n")
+      );
+    },
+  },
+  {
+    name: "todos",
+    desc: "查看 Agent 的任务清单",
+    run: (ctx) => {
+      if (!ctx.latestTodos?.length) {
+        ctx.addNotice("Agent 列出任务清单后，可以在这里查看进度。");
+        return;
+      }
+      const mark = { done: "[x]", in_progress: "[>]", pending: "[ ]" } as const;
+      ctx.addNotice(["**任务清单**", ...ctx.latestTodos.map((t) => `- ${mark[t.status]} ${t.content}`)].join("\n"));
+    },
+  },
+  {
+    name: "export",
+    desc: "把当前对话导出成 Markdown 文件",
+    run: async (ctx) => {
+      if (!ctx.activeSessionId) {
+        ctx.addNotice("开始对话后就能导出。");
+        return;
+      }
+      try {
+        ctx.addNotice(`已导出到 \`${await api.exportSession(ctx.activeSessionId)}\`。`);
+      } catch (e) {
+        ctx.addNotice(`导出没有完成：${String(e)}`);
+      }
+    },
+  },
+  {
+    name: "retry",
+    desc: "把上一条消息重新发一遍",
+    run: (ctx) => {
+      if (!ctx.lastUserText) ctx.addNotice("发过消息后，可以用 /retry 重新发送上一条。");
+      else ctx.resend(ctx.lastUserText);
+    },
+  },
+  {
+    name: "copy",
+    desc: "复制上一条回复",
+    run: async (ctx) => {
+      if (!ctx.lastReply) {
+        ctx.addNotice("有回复后就能复制。");
+        return;
+      }
+      await navigator.clipboard.writeText(ctx.lastReply);
+      ctx.addNotice("上一条回复已复制到剪贴板。");
+    },
+  },
+  {
+    name: "remember",
+    args: "<一条事实>",
+    desc: "记进记忆本，以后每次回答都会参考",
+    run: async (ctx, arg) => {
+      if (!arg) {
+        ctx.addNotice("用法：`/remember 我的项目都用 pnpm`。");
+        return;
+      }
+      await api.upsertMemory({ category: "偏好", scene: "通用", content: arg });
+      ctx.addNotice(`记住了：${arg}`);
+    },
+  },
+  { name: "memory", desc: "打开记忆本", run: (ctx) => ctx.setTab("memory") },
+  { name: "resume", desc: "打开历史会话，接着之前的对话聊", run: (ctx) => ctx.setTab("history") },
+  { name: "config", desc: "打开设置", run: (ctx) => ctx.setTab("settings") },
+];
+
+/** `/name arg` → the command and its argument, or null when the input is not a known command. */
+export function parseSlash(input: string): { cmd: SlashCommand; arg: string } | null {
+  const m = /^\/(\S+)\s*([\s\S]*)$/.exec(input.trim());
+  if (!m) return null;
+  const cmd = SLASH_COMMANDS.find((c) => c.name === m[1].toLowerCase());
+  return cmd ? { cmd, arg: m[2].trim() } : null;
+}
+
+/** Commands whose name starts with what follows the slash, for the menu. */
+export function matchSlash(input: string): SlashCommand[] {
+  const m = /^\/(\S*)$/.exec(input);
+  if (!m) return [];
+  const q = m[1].toLowerCase();
+  return SLASH_COMMANDS.filter((c) => c.name.startsWith(q));
+}

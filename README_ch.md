@@ -1,0 +1,83 @@
+# Glimpse
+
+[English](README.md) | **中文**
+
+常驻屏幕角落的 Windows 桌面 AI 伙伴：
+
+-   屏幕上的东西随时问：报错、网页、文档；
+-   切到 **Agents**，它在你设定的权限下读写文件、运行 PowerShell、抓取网页；
+-   提醒、记住你的习惯和项目，还有一套日常用的斜杠命令。
+
+基于 Tauri 2（Rust）和 React，支持任意 OpenAI 兼容接口、Gemini 和 Claude。
+
+**下载：** [Releases](https://github.com/buer5/glimpse/releases)
+
+|  |  |  |
+| --- | --- | --- |
+| ![Agent 任务](docs/screenshots/agent.png) | ![斜杠命令](docs/screenshots/commands.png) | ![Agents 设置](docs/screenshots/settings.png) |
+| Agent 任务 | 斜杠命令 | Agents 设置 |
+
+## 功能
+
+-   **对话**：随时提问，可以附带当前屏幕、把文件拖到小球上，或者粘贴截图。
+-   **扫一眼**：双击角落小球扫屏；正常扫描模式下，你停下来时它也会看一眼，有值得说的才开口。
+-   **Agents**：Read / List / Glob / Search（正则）/ Edit / Write / Command / WebFetch，只读子代理做调研，任务清单，原生工具调用并以文本协议兜底。五档权限：Plan、只读、默认、Auto、Turbo。
+-   **提醒**：说「半小时后提醒我」，或者输入 `/remind 18:30 开会`，到点由小球提醒。
+-   **记忆本**：记住习惯、偏好和进行中的项目，之后的对话自动用上。
+-   **会话**：每段对话记住自己是 Chat 还是 Agents。
+-   **命令**：输入 `/` 查看全部：`/goal`、`/plan`、`/detail`、`/btw`、`/rewind`、`/diff`、`/remind`、`/cost`、`/context`、`/compact`、`/export` 等。
+
+Agent 的答复保持简短；`/detail` 给出上一次答复的详细版，只显示这一次，不进上下文。
+
+## 文件结构
+
+```
+glimpse/
+├── src/                    React 前端
+│   ├── capsule/            角落小球
+│   ├── panel/              对话、历史、记忆本和设置面板
+│   └── shared/             IPC 接口、类型、图标
+├── src-tauri/              Rust 后端
+│   └── src/
+│       ├── engine/         Agent 循环、工具、命令审查、提醒、主动扫描
+│       ├── llm/            模型接入（OpenAI 兼容、Gemini、Claude）、提示词、额度
+│       ├── storage/        配置、SQLite 会话与记忆、日志
+│       └── win/            截屏、DPAPI、窗口工具
+└── docs/screenshots/       README 用图
+```
+
+## 快速开始
+
+1.  从 [Releases](https://github.com/buer5/glimpse/releases) 下载 `Glimpse_<版本>_x64-setup.exe` 并运行，按当前用户安装，不需要管理员权限。
+2.  打开 设置 → 模型与用量，填写接口地址、模型名称和密钥。
+3.  点角落小球打开面板；要它动手处理文件时，在顶栏打开 **Agents**。
+
+## 数据与隐私
+
+所有数据都在 `~/.glimpse`：
+
+| 内容 | 位置 |
+| --- | --- |
+| 配置 | `config.json`，密钥用 Windows DPAPI 加密，只能在本机本账户解密 |
+| 对话、记忆、提醒、用量 | `glimpse.db` |
+| 诊断日志 | `logs/`，只记录步骤长度、耗时和错误，像密钥的字符串会打码 |
+| 长输出、粘贴的图片 | `spill/`、`pasted/`，自动清理 |
+
+-   截图用完即删；会话保留 3 天，Pin 过的会一直保留。
+-   设置环境变量 `GLIMPSE_HOME` 可以把数据放到别处。
+-   Agent 默认工作区是 `~/.glimpse/workspace`，可在 设置 → Agents 修改。
+
+## 构建
+
+需要 Node.js、pnpm 和 Rust（MSVC 工具链）。
+
+```powershell
+pnpm install
+pnpm tauri dev                 # 开发运行
+pnpm tauri build               # 安装包在 src-tauri/target/release/bundle/nsis/
+cd src-tauri; cargo test       # 后端测试
+```
+
+## 许可
+
+[MIT](LICENSE)

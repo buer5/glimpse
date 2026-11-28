@@ -1,0 +1,415 @@
+use crate::engine::approval::{ActionKind, ActionProposal};
+use crate::storage::config::{load_config, AppConfig, AppMode, ModelTier};
+use crate::storage::db::init_db;
+use crate::win::overlay::{
+    apply_capture_affinity, ensure_panel_on_screen, position_capsule_bottom_left,
+    show_window_no_activate,
+    LogicalRect,
+};
+use chrono::Utc;
+use reqwest::Client;
+use rusqlite::Connection;
+use serde::{Deserialize, Serialize};
+use crate::engine::agent::AgentStatus;
+use std::collections::{HashMap, HashSet};
+use std::sync::{atomic::AtomicBool, Arc, Mutex};
+use tauri::{async_runtime::JoinHandle, AppHandle, Emitter, Manager};
+use uuid::Uuid;
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub enum VisualState {
+    Idle,
+    Scanning,
+    PrivacyClosed,
+    UnreadResult,
+    /// Small talk is on screen; unlike `UnreadResult` it fades back once the line expires.
+    Chatting,
+    Sleep,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DroppedPayload {
+    /// Content of the text files among `files`, for the chat prompt.
+    pub text: String,
+    pub files: Vec<String>,
+    /// The image files among `files`, encoded for vision.
+    pub images: Vec<DroppedImage>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DroppedImage {
+    pub path: String,
+    pub mime: String,
+    pub base64: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct StateSnapshot {
+    pub mode: AppMode,
+    pub model_tier: ModelTier,
+    pub visual_state: VisualState,
+    pub hook_phrase: Option<String>,
+    pub docked: bool,
+    pub stealth_hidden: bool,
+    pub panel_open: bool,
+    pub panel_pinned: bool,
+    pub temp_privacy_until: Option<i64>,
+    pub theme: String,
+    pub exclude_from_capture: bool,
+    pub has_dropped_payload: bool,
+    pub auto_stealth_reason: Option<String>,
+    pub game_suppressed: bool,
+    pub video_dimmed: bool,
+    pub auto_privacy_closed: bool,
+    pub pending_approval: Option<ActionProposal>,
+    pub unread_async_count: u32,
+    pub agent_status: AgentStatus,
+    pub agent_enabled: bool,
+    pub thinking_level: Option<crate::llm::provider::ThinkingLevel>,
+}
+
+pub struct RuntimeState {
+    pub config: AppConfig,
+    pub visual_state: VisualState,
+    pub hook_phrase: Option<String>,
+    pub docked: bool,
+    pub stealth_hidden: bool,
+    pub auto_stealth_reason: Option<String>,
+    pub game_suppressed: bool,
+    pub video_dimmed: bool,
+    pub auto_privacy_closed: bool,
+    pub pending_approval: Option<ActionProposal>,
+    pub approval_seq: u64,
+    pub unread_async_count: u32,
+    pub panel_open: bool,
+    pub panel_pinned: bool,
+    pub temp_privacy_until: Option<i64>,
+    pub dropped_payload: Option<DroppedPayload>,
+    pub silent_startup_until: i64,
+    pub hook_seq: u64,
+    pub privacy_seq: u64,
+    pub active_session_id: Option<String>,
+    /// The chat reply or screen scan being streamed; a new one replaces it.
+    pub active_stream_task: Option<JoinHandle<()>>,
+    /// The running agent loop. Kept apart from chat and scans so they never cut a run short.
+    pub agent_task: Option<JoinHandle<()>>,
+    pub active_proactive_task: Option<JoinHandle<()>>,
+    /// Models that turned out not to take images this run; their screen requests send window
+    /// text straight away instead of paying for a doomed image request first.
+    pub text_only_models: HashSet<String>,
+    pub agent_status: AgentStatus,
+    /// Agents mode is switched on in the panel; the orb keeps its agent look the whole time.
+    pub agent_enabled: bool,
+    /// Tool calls waiting on the user, keyed by tool card id.
+    pub agent_approvals: HashMap<String, tokio::sync::oneshot::Sender<bool>>,
+    /// Per session, the files each agent run changed, newest last, for `/rewind`.
+    pub agent_checkpoints: HashMap<String, Vec<crate::engine::agent::RunCheckpoint>>,
+    /// Per session (chat ones keyed `chat:<id>`): the system prompt in use and a fingerprint of
+    /// the inputs it was built from (memories aside). Reusing it keeps the cached prefix valid.
+    pub agent_heads: HashMap<String, (u64, String)>,
+    /// Messages the user sent while the agent was working, picked up at its next step.
+    pub agent_steer: Vec<(String, String)>,
+}
+
+pub struct AppState {
+    pub runtime: Mutex<RuntimeState>,
+    pub db: Mutex<Connection>,
+    pub hit_rects: Arc<Mutex<Vec<LogicalRect>>>,
+    pub alt_passthrough: Arc<AtomicBool>,
+    pub http_client: Client,
+}
+
+impl AppState {
+    pub fn new(silent_startup: bool) -> Result<Self, String> {
+        let config = load_config();
+        let db = init_db()?;
+        let visual_state = match config.mode {
+            AppMode::PrivacyClosed => VisualState::PrivacyClosed,
+            AppMode::ManualOnly => VisualState::Sleep,
+            AppMode::NormalScan => VisualState::Idle,
+        };
+        let silent_startup_until = if silent_startup {
+            Utc::now().timestamp() + 30
+        } else {
+            0
+        };
+
+        // Streaming replies can run for minutes, so there is no total deadline: a request fails
+        // when connecting stalls or when the stream goes quiet for too long.
+        let http_client = Client::builder()
+            .connect_timeout(std::time::Duration::from_secs(15))
+            .read_timeout(std::time::Duration::from_secs(90))
+            .build()
+            .map_err(|e| format!("Failed to build HTTP client: {e}"))?;
+
+        Ok(Self {
+            runtime: Mutex::new(RuntimeState {
+                config,
+                visual_state,
+                hook_phrase: None,
+                docked: false,
+                stealth_hidden: false,
+                auto_stealth_reason: None,
+                game_suppressed: false,
+                video_dimmed: false,
+                auto_privacy_closed: false,
+                pending_approval: None,
+                approval_seq: 0,
+                unread_async_count: 0,
+                panel_open: false,
+                panel_pinned: false,
+                temp_privacy_until: None,
+                dropped_payload: None,
+                silent_startup_until,
+                hook_seq: 0,
+                privacy_seq: 0,
+                active_session_id: None,
+                active_stream_task: None,
+                agent_task: None,
+                active_proactive_task: None,
+                text_only_models: HashSet::new(),
+                agent_status: AgentStatus::Off,
+                agent_enabled: false,
+                agent_approvals: HashMap::new(),
+                agent_checkpoints: HashMap::new(),
+                agent_heads: HashMap::new(),
+                agent_steer: Vec::new(),
+            }),
+            db: Mutex::new(db),
+            hit_rects: Arc::new(Mutex::new(Vec::new())),
+            alt_passthrough: Arc::new(AtomicBool::new(false)),
+            http_client,
+        })
+    }
+
+    pub fn is_text_only_model(&self, model: &str) -> bool {
+        self.runtime.lock().unwrap().text_only_models.contains(model)
+    }
+
+    pub fn mark_text_only_model(&self, model: &str) {
+        self.runtime.lock().unwrap().text_only_models.insert(model.to_string());
+    }
+
+    pub fn snapshot(&self) -> StateSnapshot {
+        let rt = self.runtime.lock().unwrap();
+        StateSnapshot {
+            mode: rt.config.mode,
+            model_tier: rt.config.model_tier,
+            visual_state: rt.visual_state,
+            hook_phrase: rt.hook_phrase.clone(),
+            docked: rt.docked,
+            stealth_hidden: rt.stealth_hidden,
+            panel_open: rt.panel_open,
+            panel_pinned: rt.panel_pinned,
+            temp_privacy_until: rt.temp_privacy_until,
+            theme: rt.config.theme.clone(),
+            exclude_from_capture: rt.config.exclude_from_capture,
+            has_dropped_payload: rt.dropped_payload.is_some(),
+            auto_stealth_reason: rt.auto_stealth_reason.clone(),
+            game_suppressed: rt.game_suppressed,
+            video_dimmed: rt.video_dimmed,
+            auto_privacy_closed: rt.auto_privacy_closed,
+            pending_approval: rt.pending_approval.clone(),
+            unread_async_count: rt.unread_async_count,
+            agent_status: rt.agent_status,
+            agent_enabled: rt.agent_enabled,
+            thinking_level: rt.config.thinking_level,
+        }
+    }
+}
+
+pub fn emit_state(app: &AppHandle) {
+    if let Some(state) = app.try_state::<AppHandle>() {
+        let _ = state;
+    }
+    if let Some(state) = app.try_state::<AppState>() {
+        let snap = state.snapshot();
+        let _ = app.emit("glimpse://state", snap);
+    }
+}
+
+pub fn derive_visual_state(mode: AppMode, temp_privacy_until: Option<i64>) -> VisualState {
+    if let Some(until) = temp_privacy_until {
+        if Utc::now().timestamp() < until {
+            return VisualState::PrivacyClosed;
+        }
+    }
+    match mode {
+        AppMode::NormalScan => VisualState::Idle,
+        AppMode::ManualOnly => VisualState::Sleep,
+        AppMode::PrivacyClosed => VisualState::PrivacyClosed,
+    }
+}
+
+pub fn show_hook_phrase(app: &AppHandle, phrase: String, duration_secs: u64) {
+    let seq = {
+        let state = app.state::<AppState>();
+        let mut rt = state.runtime.lock().unwrap();
+        if Utc::now().timestamp() < rt.silent_startup_until || rt.stealth_hidden {
+            return;
+        }
+        rt.hook_seq += 1;
+        rt.hook_phrase = Some(phrase);
+        rt.hook_seq
+    };
+    emit_state(app);
+
+    let app_clone = app.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_secs(duration_secs)).await;
+        let should_emit = {
+            let state = app_clone.state::<AppState>();
+            let mut rt = state.runtime.lock().unwrap();
+            if rt.hook_seq == seq {
+                rt.hook_phrase = None;
+                if rt.visual_state == VisualState::Chatting {
+                    rt.visual_state = derive_visual_state(rt.config.mode, rt.temp_privacy_until);
+                }
+                true
+            } else {
+                false
+            }
+        };
+        if should_emit {
+            emit_state(&app_clone);
+        }
+    });
+}
+
+pub fn open_panel_window(app: &AppHandle, active_tab: Option<&str>) {
+    let pending_session = {
+        let state = app.state::<AppState>();
+        let mut rt = state.runtime.lock().unwrap();
+        rt.panel_open = true;
+        rt.hook_phrase = None;
+        rt.unread_async_count = 0;
+        if matches!(rt.visual_state, VisualState::UnreadResult | VisualState::Chatting) {
+            rt.visual_state = derive_visual_state(rt.config.mode, rt.temp_privacy_until);
+        }
+        rt.active_session_id.clone()
+    };
+    if let Some(capsule) = app.get_webview_window("capsule") {
+        let _ = capsule.hide();
+    }
+    if let Some(panel) = app.get_webview_window("panel") {
+        ensure_panel_on_screen(&panel);
+        let _ = panel.show();
+        apply_capture_affinity(&panel);
+        let _ = panel.set_focus();
+        let _ = app.emit("glimpse://panel-anim", "open");
+    }
+    if let Some(tab) = active_tab {
+        let _ = app.emit("glimpse://panel-tab", tab);
+    }
+    if let Some(sid) = pending_session {
+        let _ = app.emit("glimpse://open-session", sid);
+    }
+    emit_state(app);
+}
+
+pub fn close_panel_window(app: &AppHandle) {
+    let restore_capsule = {
+        let state = app.state::<AppState>();
+        let mut rt = state.runtime.lock().unwrap();
+        rt.panel_open = false;
+        // An approval left open in the panel must stay visible once only the orb remains.
+        if rt.agent_status == AgentStatus::WaitingApproval {
+            rt.hook_phrase = Some("待审批 · 点我查看".to_string());
+        }
+        !rt.stealth_hidden && rt.auto_stealth_reason.is_none() && !rt.game_suppressed
+    };
+    if let Some(panel) = app.get_webview_window("panel") {
+        let _ = panel.hide();
+    }
+    if restore_capsule {
+        if let Some(capsule) = app.get_webview_window("capsule") {
+            show_window_no_activate(&capsule);
+        }
+    }
+    emit_state(app);
+}
+
+pub fn apply_docked_position(app: &AppHandle, docked: bool) {
+    {
+        let state = app.state::<AppState>();
+        let mut rt = state.runtime.lock().unwrap();
+        rt.docked = docked;
+    }
+    if let Some(capsule) = app.get_webview_window("capsule") {
+        position_capsule_bottom_left(&capsule, docked);
+    }
+    emit_state(app);
+}
+
+pub fn apply_stealth(app: &AppHandle, hidden: bool) {
+    {
+        let state = app.state::<AppState>();
+        let mut rt = state.runtime.lock().unwrap();
+        rt.stealth_hidden = hidden;
+        if hidden {
+            rt.panel_open = false;
+            rt.hook_phrase = None;
+        }
+    }
+    if let Some(capsule) = app.get_webview_window("capsule") {
+        if hidden {
+            let _ = capsule.hide();
+        } else {
+            show_window_no_activate(&capsule);
+        }
+    }
+    if hidden {
+        if let Some(panel) = app.get_webview_window("panel") {
+            let _ = panel.hide();
+        }
+    }
+    emit_state(app);
+}
+
+/// Surfaces a non-blocking `✓ / ✕` action proposal beside the capsule; auto-rejects on timeout.
+pub fn propose_action(
+    app: &AppHandle,
+    kind: ActionKind,
+    label: String,
+    payload: String,
+    timeout_secs: u64,
+) {
+    let (seq, id) = {
+        let state = app.state::<AppState>();
+        let mut rt = state.runtime.lock().unwrap();
+        if Utc::now().timestamp() < rt.silent_startup_until || rt.stealth_hidden {
+            return;
+        }
+        rt.approval_seq += 1;
+        let id = Uuid::new_v4().to_string();
+        rt.pending_approval = Some(ActionProposal {
+            id: id.clone(),
+            kind,
+            label,
+            payload,
+            expires_at: Utc::now().timestamp() + timeout_secs as i64,
+        });
+        (rt.approval_seq, id)
+    };
+    emit_state(app);
+
+    let app_clone = app.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_secs(timeout_secs)).await;
+        let expired = {
+            let st = app_clone.state::<AppState>();
+            let mut rt = st.runtime.lock().unwrap();
+            if rt.approval_seq == seq
+                && rt.pending_approval.as_ref().is_some_and(|p| p.id == id)
+            {
+                rt.pending_approval = None;
+                true
+            } else {
+                false
+            }
+        };
+        if expired {
+            emit_state(&app_clone);
+        }
+    });
+}

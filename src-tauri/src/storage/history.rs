@@ -1,0 +1,227 @@
+use chrono::Utc;
+use rusqlite::{params, Connection};
+use serde::Serialize;
+use uuid::Uuid;
+
+/// Session started by the user: a chat, a double-click scan or a dispatched deep task.
+pub const ORIGIN_USER: &str = "user";
+/// Session started by the background scanner: a proactive tip or a small-talk line.
+pub const ORIGIN_AUTO: &str = "auto";
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SessionItem {
+    pub id: String,
+    pub title: String,
+    pub scene_tag: String,
+    pub source_app: String,
+    pub origin: String,
+    pub pinned: bool,
+    pub preview: String,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct MessageItem {
+    pub id: String,
+    pub session_id: String,
+    pub role: String,
+    pub content: String,
+    pub created_at: i64,
+}
+
+pub fn create_session_with_message(
+    conn: &Connection,
+    title: &str,
+    scene_tag: &str,
+    source_app: &str,
+    origin: &str,
+    role: &str,
+    content: &str,
+    ts: i64,
+) -> Result<String, String> {
+    let session_id = Uuid::new_v4().to_string();
+    let msg_id = Uuid::new_v4().to_string();
+
+    conn.execute(
+        "INSERT INTO sessions(id, title, scene_tag, source_app, origin, pinned, created_at, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, 0, ?6, ?6)",
+        params![session_id, title, scene_tag, source_app, origin, ts],
+    )
+    .map_err(|e| format!("Failed to insert session: {e}"))?;
+
+    conn.execute(
+        "INSERT INTO messages(id, session_id, role, content, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![msg_id, session_id, role, content, ts],
+    )
+    .map_err(|e| format!("Failed to insert message: {e}"))?;
+
+    Ok(session_id)
+}
+
+pub fn append_message(
+    conn: &Connection,
+    session_id: &str,
+    role: &str,
+    content: &str,
+) -> Result<MessageItem, String> {
+    let now = Utc::now().timestamp();
+    let id = Uuid::new_v4().to_string();
+
+    conn.execute(
+        "INSERT INTO messages(id, session_id, role, content, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![id, session_id, role, content, now],
+    )
+    .map_err(|e| format!("Failed to append message: {e}"))?;
+
+    conn.execute(
+        "UPDATE sessions SET updated_at = ?1 WHERE id = ?2",
+        params![now, session_id],
+    )
+    .map_err(|e| format!("Failed to update session timestamp: {e}"))?;
+
+    Ok(MessageItem {
+        id,
+        session_id: session_id.to_string(),
+        role: role.to_string(),
+        content: content.to_string(),
+        created_at: now,
+    })
+}
+
+pub fn get_session_messages(conn: &Connection, session_id: &str) -> Result<Vec<MessageItem>, String> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT id, session_id, role, content, created_at
+             FROM messages WHERE session_id = ?1 ORDER BY created_at ASC, rowid ASC",
+        )
+        .map_err(|e| format!("Failed to prepare messages query: {e}"))?;
+
+    let rows = stmt
+        .query_map(params![session_id], |r| {
+            Ok(MessageItem {
+                id: r.get(0)?,
+                session_id: r.get(1)?,
+                role: r.get(2)?,
+                content: r.get(3)?,
+                created_at: r.get(4)?,
+            })
+        })
+        .map_err(|e| format!("Failed to query messages: {e}"))?;
+
+    let mut items = Vec::new();
+    for row in rows {
+        items.push(row.map_err(|e| format!("Failed to read message row: {e}"))?);
+    }
+    Ok(items)
+}
+
+pub fn list_sessions(
+    conn: &Connection,
+    scene_tag: Option<&str>,
+    query: Option<&str>,
+    origin: Option<&str>,
+) -> Result<Vec<SessionItem>, String> {
+    let q = query.map(str::trim).filter(|s| !s.is_empty());
+    let scene = scene_tag.map(str::trim).filter(|s| !s.is_empty() && *s != "全部");
+
+    let mut sql = String::from(
+        "SELECT s.id, s.title, s.scene_tag, s.source_app, s.pinned,
+                COALESCE((SELECT m.content FROM messages m WHERE m.session_id = s.id ORDER BY m.created_at DESC LIMIT 1), '') AS preview,
+                s.created_at, s.updated_at, s.origin
+         FROM sessions s
+         WHERE 1=1",
+    );
+
+    let mut owned_params: Vec<String> = Vec::new();
+    if let Some(o) = origin {
+        sql.push_str(" AND s.origin = ?");
+        owned_params.push(o.to_string());
+    }
+    if let Some(sc) = scene {
+        sql.push_str(" AND s.scene_tag = ?");
+        owned_params.push(sc.to_string());
+    }
+    if let Some(kw) = q {
+        sql.push_str(
+            " AND (s.title LIKE ? OR s.source_app LIKE ? OR s.id IN (SELECT session_id FROM messages_fts WHERE messages_fts MATCH ?))",
+        );
+        let like = format!("%{kw}%");
+        let fts = format!("\"{}\"*", kw.replace('"', ""));
+        owned_params.push(like.clone());
+        owned_params.push(like);
+        owned_params.push(fts);
+    }
+
+    sql.push_str(" ORDER BY s.pinned DESC, s.updated_at DESC LIMIT 100");
+
+    let mut stmt = conn
+        .prepare(&sql)
+        .map_err(|e| format!("Failed to prepare session query: {e}"))?;
+
+    let rows = stmt
+        .query_map(rusqlite::params_from_iter(owned_params.iter()), |r| {
+            let pinned_int: i64 = r.get(4)?;
+            Ok(SessionItem {
+                id: r.get(0)?,
+                title: r.get(1)?,
+                scene_tag: r.get(2)?,
+                source_app: r.get(3)?,
+                origin: r.get(8)?,
+                pinned: pinned_int != 0,
+                preview: r.get(5)?,
+                created_at: r.get(6)?,
+                updated_at: r.get(7)?,
+            })
+        })
+        .map_err(|e| format!("Failed to query sessions: {e}"))?;
+
+    let mut items = Vec::new();
+    for row in rows {
+        items.push(row.map_err(|e| format!("Failed to read session row: {e}"))?);
+    }
+    Ok(items)
+}
+
+pub fn toggle_session_pin(conn: &Connection, id: &str) -> Result<bool, String> {
+    let current: i64 = conn
+        .query_row(
+            "SELECT pinned FROM sessions WHERE id = ?1",
+            params![id],
+            |r| r.get(0),
+        )
+        .map_err(|e| format!("Session not found: {e}"))?;
+
+    let next = if current == 0 { 1 } else { 0 };
+    conn.execute(
+        "UPDATE sessions SET pinned = ?1 WHERE id = ?2",
+        params![next, id],
+    )
+    .map_err(|e| format!("Failed to toggle session pin: {e}"))?;
+
+    Ok(next != 0)
+}
+
+pub fn delete_session(conn: &Connection, id: &str) -> Result<(), String> {
+    conn.execute("DELETE FROM sessions WHERE id = ?1", params![id])
+        .map_err(|e| format!("Failed to delete session: {e}"))?;
+    Ok(())
+}
+
+/// Whether the session is an Agents conversation; it reopens in the mode it was last used in.
+pub fn session_agent(conn: &Connection, session_id: &str) -> Result<bool, String> {
+    conn.query_row("SELECT agent FROM sessions WHERE id = ?1", [session_id], |r| r.get::<_, i64>(0))
+        .map(|v| v != 0)
+        .or_else(|e| match e {
+            rusqlite::Error::QueryReturnedNoRows => Ok(false),
+            e => Err(format!("Failed to read session mode: {e}")),
+        })
+}
+
+pub fn set_session_agent(conn: &Connection, session_id: &str, agent: bool) -> Result<(), String> {
+    conn.execute("UPDATE sessions SET agent = ?1 WHERE id = ?2", rusqlite::params![agent as i64, session_id])
+        .map(|_| ())
+        .map_err(|e| format!("Failed to save session mode: {e}"))
+}

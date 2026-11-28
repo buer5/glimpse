@@ -1,0 +1,472 @@
+use serde::{Deserialize, Serialize};
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc, Mutex, OnceLock,
+};
+use tauri::{AppHandle, Emitter, LogicalPosition, Manager, PhysicalPosition, PhysicalSize, WebviewWindow};
+
+#[cfg(windows)]
+use windows::Win32::{
+    Foundation::{BOOL, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
+    Graphics::Dwm::{
+        DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE,
+        DWMWCP_ROUND,
+    },
+    Graphics::Gdi::{
+        CombineRgn, CreateRectRgn, DeleteObject, GetMonitorInfoW, MonitorFromPoint, SetWindowRgn,
+        HRGN, MONITORINFO, MONITOR_DEFAULTTOPRIMARY, RGN_OR,
+    },
+    System::LibraryLoader::{GetModuleHandleW, GetProcAddress},
+    UI::HiDpi::GetDpiForWindow,
+    UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_MENU},
+    UI::WindowsAndMessaging::{
+        CallWindowProcW, GetCursorPos, GetWindowLongPtrW, GetWindowRect, SetWindowDisplayAffinity,
+        IsWindowVisible, SetWindowLongPtrW, SetWindowPos, ShowWindow, GWL_EXSTYLE, GWL_STYLE, GWLP_WNDPROC,
+        MA_NOACTIVATE, MINMAXINFO, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+        SWP_NOZORDER, SW_SHOWNOACTIVATE, WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WM_DISPLAYCHANGE,
+        WM_GETMINMAXINFO, WM_MOUSEACTIVATE, WM_NCACTIVATE, WM_NCPAINT, WM_SETTINGCHANGE, WNDPROC,
+        WS_CAPTION, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_MAXIMIZEBOX,
+        WS_MINIMIZEBOX, WS_SYSMENU, WS_THICKFRAME,
+    },
+};
+
+pub const CAPSULE_IDLE_WIDTH: f64 = 84.0;
+pub const CAPSULE_IDLE_HEIGHT: f64 = 88.0;
+pub const PANEL_WIDTH: f64 = 420.0;
+pub const PANEL_HEIGHT: f64 = 620.0;
+
+static CURRENT_CAPSULE_SIZE: OnceLock<Mutex<(f64, f64)>> = OnceLock::new();
+
+fn capsule_size_store() -> &'static Mutex<(f64, f64)> {
+    CURRENT_CAPSULE_SIZE.get_or_init(|| Mutex::new((CAPSULE_IDLE_WIDTH, CAPSULE_IDLE_HEIGHT)))
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LogicalRect {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+#[cfg(windows)]
+static ORIG_CAPSULE_WNDPROC: OnceLock<isize> = OnceLock::new();
+#[cfg(windows)]
+static APP_HANDLE_FOR_WNDPROC: OnceLock<AppHandle> = OnceLock::new();
+
+#[cfg(windows)]
+pub fn hwnd_from_window(window: &WebviewWindow) -> Option<HWND> {
+    window.hwnd().ok().map(|h| HWND(h.0 as *mut _))
+}
+
+#[cfg(windows)]
+pub fn primary_work_area() -> (i32, i32, i32, i32) {
+    unsafe {
+        let monitor = MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY);
+        let mut info = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        if GetMonitorInfoW(monitor, &mut info).as_bool() {
+            let r = info.rcWork;
+            (r.left, r.top, r.right, r.bottom)
+        } else {
+            (0, 0, 1920, 1040)
+        }
+    }
+}
+
+#[cfg(windows)]
+pub fn window_dpi(hwnd: HWND) -> u32 {
+    let dpi = unsafe { GetDpiForWindow(hwnd) };
+    if dpi == 0 {
+        96
+    } else {
+        dpi
+    }
+}
+
+/// Applies `WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST` and subclasses WndProc
+/// so clicking the corner wisp never steals focus and small `64x64` / `14x64` sizes are never clamped.
+pub fn configure_capsule_window(app: &AppHandle, window: &WebviewWindow) {
+    #[cfg(windows)]
+    if let Some(hwnd) = hwnd_from_window(window) {
+        let _ = APP_HANDLE_FOR_WNDPROC.set(app.clone());
+        unsafe {
+            let ex_style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+            let desired = ex_style
+                | (WS_EX_NOACTIVATE.0 as isize)
+                | (WS_EX_TOOLWINDOW.0 as isize)
+                | (WS_EX_TOPMOST.0 as isize);
+            if desired != ex_style {
+                SetWindowLongPtrW(hwnd, GWL_EXSTYLE, desired);
+            }
+
+            // Once SetWindowRgn is applied DWM stops compositing the frame, and any leftover
+            // caption styles make Windows paint a classic "Glimpse Capsule" title bar over the orb.
+            let style = GetWindowLongPtrW(hwnd, GWL_STYLE);
+            let frame_bits = (WS_CAPTION.0 | WS_THICKFRAME.0 | WS_SYSMENU.0 | WS_MINIMIZEBOX.0
+                | WS_MAXIMIZEBOX.0) as isize;
+            if style & frame_bits != 0 {
+                SetWindowLongPtrW(hwnd, GWL_STYLE, style & !frame_bits);
+                let _ = SetWindowPos(
+                    hwnd,
+                    HWND::default(),
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+                );
+            }
+
+            if ORIG_CAPSULE_WNDPROC.get().is_none() {
+                let prev = SetWindowLongPtrW(
+                    hwnd,
+                    GWLP_WNDPROC,
+                    capsule_wndproc as *const () as usize as isize,
+                );
+                let _ = ORIG_CAPSULE_WNDPROC.set(prev);
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+unsafe extern "system" fn capsule_wndproc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    if msg == WM_MOUSEACTIVATE {
+        return LRESULT(MA_NOACTIVATE as isize);
+    }
+    // The capsule has no non-client area; skip default caption painting entirely.
+    if msg == WM_NCACTIVATE {
+        return LRESULT(1);
+    }
+    if msg == WM_NCPAINT {
+        return LRESULT(0);
+    }
+    if msg == WM_GETMINMAXINFO && lparam.0 != 0 {
+        let mmi = &mut *(lparam.0 as *mut MINMAXINFO);
+        mmi.ptMinTrackSize = POINT { x: 1, y: 1 };
+        return LRESULT(0);
+    }
+    if msg == WM_DISPLAYCHANGE || msg == WM_SETTINGCHANGE {
+        if let Some(app) = APP_HANDLE_FOR_WNDPROC.get() {
+            let app_clone = app.clone();
+            tauri::async_runtime::spawn(async move {
+                if let Some(win) = app_clone.get_webview_window("capsule") {
+                    position_capsule_bottom_left(&win, false);
+                }
+            });
+        }
+    }
+    if let Some(&prev_ptr) = ORIG_CAPSULE_WNDPROC.get() {
+        let prev_proc: WNDPROC = std::mem::transmute(prev_ptr);
+        return CallWindowProcW(prev_proc, hwnd, msg, wparam, lparam);
+    }
+    LRESULT(0)
+}
+
+/// Applies an OS-level `SetWindowRgn` clip mask to the capsule HWND.
+/// This keeps DirectComposition/WebView2 rendering 100% visible (no `WS_EX_LAYERED` alpha zeroing)
+/// while physically cutting away empty regions so clicks pass straight through to underlying apps.
+pub fn apply_capsule_region(window: &WebviewWindow, rects: &[LogicalRect], hide_for_alt: bool) {
+    #[cfg(windows)]
+    if let Some(hwnd) = hwnd_from_window(window) {
+        unsafe {
+            if hide_for_alt {
+                let empty = CreateRectRgn(0, 0, 0, 0);
+                let _ = SetWindowRgn(hwnd, empty, true);
+                return;
+            }
+
+            let scale = window_dpi(hwnd) as f64 / 96.0;
+            let default_rects = [
+                LogicalRect {
+                    x: 0.0,
+                    y: 66.0,
+                    width: 84.0,
+                    height: 22.0,
+                },
+                LogicalRect {
+                    x: 0.0,
+                    y: 0.0,
+                    width: 22.0,
+                    height: 88.0,
+                },
+            ];
+            let active = if rects.is_empty() {
+                &default_rects[..]
+            } else {
+                rects
+            };
+
+            let mut combined: Option<HRGN> = None;
+            for r in active {
+                let l = (r.x * scale).floor() as i32;
+                let t = (r.y * scale).floor() as i32;
+                let right = ((r.x + r.width) * scale).ceil() as i32;
+                let bottom = ((r.y + r.height) * scale).ceil() as i32;
+                let part = CreateRectRgn(l, t, right, bottom);
+                if part.is_invalid() {
+                    continue;
+                }
+                match combined {
+                    None => combined = Some(part),
+                    Some(acc) => {
+                        let _ = CombineRgn(acc, acc, part, RGN_OR);
+                        let _ = DeleteObject(part);
+                    }
+                }
+            }
+
+            if let Some(rgn) = combined {
+                let _ = SetWindowRgn(hwnd, rgn, true);
+            }
+        }
+    }
+}
+
+static EXCLUDE_FROM_CAPTURE: AtomicBool = AtomicBool::new(false);
+
+/// Records whether windows should be hidden from screen-capture/recording tools and applies it
+/// to `window` right away if it is visible.
+pub fn set_exclude_from_capture(window: &WebviewWindow, exclude: bool) {
+    EXCLUDE_FROM_CAPTURE.store(exclude, Ordering::Relaxed);
+    apply_capture_affinity(window);
+}
+
+/// Applies the recorded capture preference. Calling `SetWindowDisplayAffinity` on a *hidden*
+/// transparent window makes DWM keep painting a white ghost of it where it would be, so hidden
+/// windows are skipped here and every show path calls this again after the window is visible.
+pub fn apply_capture_affinity(window: &WebviewWindow) {
+    #[cfg(windows)]
+    if let Some(hwnd) = hwnd_from_window(window) {
+        unsafe {
+            if !IsWindowVisible(hwnd).as_bool() {
+                return;
+            }
+            let affinity = if EXCLUDE_FROM_CAPTURE.load(Ordering::Relaxed) {
+                WDA_EXCLUDEFROMCAPTURE
+            } else {
+                WDA_NONE
+            };
+            let _ = SetWindowDisplayAffinity(hwnd, affinity);
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = window;
+}
+
+/// Resizes and anchors the capsule window flush to the bottom-left corner of the primary work area
+/// without activating or stealing focus.
+pub fn resize_and_anchor_capsule(window: &WebviewWindow, logical_w: f64, logical_h: f64) {
+    {
+        let mut sz = capsule_size_store().lock().unwrap();
+        *sz = (logical_w, logical_h);
+    }
+
+    #[cfg(windows)]
+    if let Some(hwnd) = hwnd_from_window(window) {
+        let (left, _top, _right, bottom) = primary_work_area();
+        let scale = window_dpi(hwnd) as f64 / 96.0;
+        let w_px = (logical_w * scale).round().max(1.0) as u32;
+        let h_px = (logical_h * scale).round().max(1.0) as u32;
+        let x = left;
+        let y = bottom - h_px as i32;
+        let _ = window.set_size(PhysicalSize::new(w_px, h_px));
+        let _ = window.set_position(PhysicalPosition::new(x, y));
+        return;
+    }
+
+    let _ = window.set_position(LogicalPosition::new(0.0, 980.0));
+}
+
+/// Positions the capsule canvas flush to the bottom-left corner of the primary monitor work area.
+pub fn position_capsule_bottom_left(window: &WebviewWindow, docked: bool) {
+    if docked {
+        resize_and_anchor_capsule(window, 16.0, CAPSULE_IDLE_HEIGHT);
+    } else {
+        let (w, h) = *capsule_size_store().lock().unwrap();
+        resize_and_anchor_capsule(window, w, h);
+    }
+}
+
+#[cfg(windows)]
+#[repr(C)]
+struct AccentPolicy {
+    accent_state: u32,
+    accent_flags: u32,
+    gradient_color: u32,
+    animation_id: u32,
+}
+
+#[cfg(windows)]
+#[repr(C)]
+struct WindowCompositionAttribData {
+    attrib: u32,
+    pv_data: *mut std::ffi::c_void,
+    cb_data: usize,
+}
+
+/// Applies Windows 11 rounded corners and real-time Acrylic frosted glass via `SetWindowCompositionAttribute`.
+pub fn apply_panel_liquid_glass(window: &WebviewWindow, dark: bool) {
+    #[cfg(windows)]
+    if let Some(hwnd) = hwnd_from_window(window) {
+        unsafe {
+            let corner = DWMWCP_ROUND;
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_WINDOW_CORNER_PREFERENCE,
+                &corner as *const _ as *const _,
+                std::mem::size_of_val(&corner) as u32,
+            );
+            let dark_val: i32 = if dark { 1 } else { 0 };
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_USE_IMMERSIVE_DARK_MODE,
+                &dark_val as *const _ as *const _,
+                std::mem::size_of_val(&dark_val) as u32,
+            );
+
+            if let Ok(user32) = GetModuleHandleW(windows::core::w!("user32.dll")) {
+                if let Some(proc_addr) =
+                    GetProcAddress(user32, windows::core::s!("SetWindowCompositionAttribute"))
+                {
+                    type SetWcaFn =
+                        unsafe extern "system" fn(HWND, *mut WindowCompositionAttribData) -> BOOL;
+                    let set_wca: SetWcaFn = std::mem::transmute(proc_addr);
+                    // ACCENT_ENABLE_ACRYLICBLURBEHIND = 4, WCA_ACCENT_POLICY = 19, ABGR tint
+                    let gradient_color = if dark {
+                        (195u32 << 24) | (32u32 << 16) | (32u32 << 8) | 32u32
+                    } else {
+                        (210u32 << 24) | (243u32 << 16) | (243u32 << 8) | 243u32
+                    };
+                    let mut policy = AccentPolicy {
+                        accent_state: 4,
+                        accent_flags: 2,
+                        gradient_color,
+                        animation_id: 0,
+                    };
+                    let mut data = WindowCompositionAttribData {
+                        attrib: 19,
+                        pv_data: &mut policy as *mut _ as *mut std::ffi::c_void,
+                        cb_data: std::mem::size_of::<AccentPolicy>(),
+                    };
+                    let _ = set_wca(hwnd, &mut data);
+                }
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (window, dark);
+    }
+}
+
+/// Keeps a user-dragged panel where it was left; only re-anchors when it is no longer fully
+/// inside the primary work area (first open, display change, or dragged off-screen).
+pub fn ensure_panel_on_screen(window: &WebviewWindow) {
+    #[cfg(windows)]
+    if let Some(hwnd) = hwnd_from_window(window) {
+        let (left, top, right, bottom) = primary_work_area();
+        let mut rect = RECT::default();
+        let inside = unsafe { GetWindowRect(hwnd, &mut rect).is_ok() }
+            && rect.left >= left
+            && rect.top >= top
+            && rect.right <= right
+            && rect.bottom <= bottom;
+        if !inside {
+            position_panel_above_capsule(window);
+        }
+        return;
+    }
+    position_panel_above_capsule(window);
+}
+
+/// Positions the main popover panel floating 12px off the bottom-left corner of the primary work area.
+pub fn position_panel_above_capsule(window: &WebviewWindow) {
+    #[cfg(windows)]
+    if let Some(hwnd) = hwnd_from_window(window) {
+        let (left, top, _right, bottom) = primary_work_area();
+        let scale = window_dpi(hwnd) as f64 / 96.0;
+        let width_px = (PANEL_WIDTH * scale).round() as i32;
+        let height_px = (PANEL_HEIGHT * scale).round() as i32;
+        let margin = (12.0 * scale).round() as i32;
+
+        let x = left + margin;
+        let y = (bottom - height_px - margin).max(top + margin);
+        let _ = window.set_size(PhysicalSize::new(width_px as u32, height_px as u32));
+        let _ = window.set_position(PhysicalPosition::new(x, y));
+        return;
+    }
+
+    let _ = window.set_position(LogicalPosition::new(12.0, 408.0));
+}
+
+/// Shows a window without activating or stealing foreground focus.
+pub fn show_window_no_activate(window: &WebviewWindow) {
+    #[cfg(windows)]
+    if let Some(hwnd) = hwnd_from_window(window) {
+        unsafe {
+            let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+        }
+        apply_capture_affinity(window);
+        return;
+    }
+    let _ = window.show();
+}
+
+/// Monitors `Alt` key near the corner wisp so holding `Alt` temporarily clears the `SetWindowRgn`
+/// allowing clicks right through the corner light onto underlying bottom-right UI buttons.
+pub fn spawn_hit_test_loop(
+    app: AppHandle,
+    hit_rects: Arc<Mutex<Vec<LogicalRect>>>,
+    alt_passthrough: Arc<AtomicBool>,
+) {
+    #[cfg(windows)]
+    tauri::async_runtime::spawn(async move {
+        let mut last_alt_dodge = false;
+
+        loop {
+            let mut inside_window_box = false;
+
+            if let Some(capsule) = app.get_webview_window("capsule") {
+                if capsule.is_visible().unwrap_or(false) {
+                    if let Some(hwnd) = hwnd_from_window(&capsule) {
+                        let mut pt = POINT::default();
+                        let mut rect = RECT::default();
+                        let got_pos = unsafe { GetCursorPos(&mut pt).is_ok() };
+                        let got_rect = unsafe { GetWindowRect(hwnd, &mut rect).is_ok() };
+
+                        if got_pos && got_rect {
+                            inside_window_box = pt.x >= rect.left - 24
+                                && pt.x <= rect.right + 24
+                                && pt.y >= rect.top - 24
+                                && pt.y <= rect.bottom + 24;
+
+                            let alt_down = unsafe { (GetAsyncKeyState(VK_MENU.0 as i32) as u16 & 0x8000) != 0 };
+                            let lbtn_down = unsafe { (GetAsyncKeyState(VK_LBUTTON.0 as i32) as u16 & 0x8000) != 0 };
+
+                            let dodge_now = inside_window_box && alt_down && !lbtn_down;
+                            if dodge_now != last_alt_dodge {
+                                last_alt_dodge = dodge_now;
+                                alt_passthrough.store(dodge_now, Ordering::Relaxed);
+                                let rects = hit_rects.lock().unwrap().clone();
+                                apply_capsule_region(&capsule, &rects, dodge_now);
+                                let _ = app.emit("glimpse://alt-passthrough", dodge_now);
+                            }
+                        }
+                    }
+                }
+            }
+
+            let delay_ms = if inside_window_box { 50 } else { 180 };
+            tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
+        }
+    });
+}

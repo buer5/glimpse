@@ -1,0 +1,250 @@
+import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { AssistantAvatar } from "../shared/AgentCloud";
+import { api } from "../shared/ipc";
+import {
+  AgentIcon,
+  BookIcon,
+  ChatIcon,
+  ChevronLeftIcon,
+  CloseIcon,
+  HistoryIcon,
+  MenuIcon,
+  MoonIcon,
+  PinIcon,
+  PlusIcon,
+  SettingsIcon,
+  SunIcon,
+} from "../shared/icons";
+import type { PanelTab } from "../shared/types";
+import { MODE_LABEL, NEXT_MODE, perceptionLabel } from "./status";
+import { PanelProvider, usePanelStore } from "./store";
+import { ChatTab } from "./tabs/ChatTab";
+import { HistoryTab } from "./tabs/HistoryTab";
+import { MemoryTab } from "./tabs/MemoryTab";
+import { SettingsTab } from "./tabs/SettingsTab";
+
+const NAV: { id: PanelTab; label: string; icon: ReactNode }[] = [
+  { id: "chat", label: "对话", icon: <ChatIcon className="w-4 h-4" /> },
+  { id: "history", label: "历史会话", icon: <HistoryIcon className="w-4 h-4" /> },
+  { id: "memory", label: "记忆本", icon: <BookIcon className="w-4 h-4" /> },
+  { id: "settings", label: "设置", icon: <SettingsIcon className="w-4 h-4" /> },
+];
+
+const VIEW_TITLE: Record<PanelTab, string> = {
+  chat: "Glimpse",
+  history: "历史会话",
+  memory: "记忆本",
+  settings: "设置",
+};
+
+function PanelShell() {
+  const { snap, isDark, tab, setTab, startNewChat, agentEnabled, setAgentEnabled, streaming } = usePanelStore();
+  const [animKey, setAnimKey] = useState(0);
+  const [closing, setClosing] = useState(false);
+  const [drawerOpen, setDrawerOpen] = useState(false);
+
+  useEffect(() => {
+    const unAnim = api.onPanelAnim(() => {
+      setClosing(false);
+      setDrawerOpen(false);
+      setAnimKey((k) => k + 1);
+    });
+    return () => {
+      unAnim.then((fn) => fn());
+    };
+  }, []);
+
+  const handleClose = useCallback(() => {
+    setClosing(true);
+    window.setTimeout(() => {
+      setClosing(false);
+      api.closePanel().catch(() => {});
+    }, 120);
+  }, []);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      if (drawerOpen) {
+        setDrawerOpen(false);
+      } else if (!snap?.panel_pinned) {
+        handleClose();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [handleClose, drawerOpen, snap?.panel_pinned]);
+
+  const toggleTheme = async () => {
+    const cfg = await api.getConfig();
+    await api.saveConfig({
+      ...cfg,
+      api_key: null,
+      theme: isDark ? "light" : "dark",
+    });
+  };
+
+  const go = (t: PanelTab) => {
+    setTab(t);
+    setDrawerOpen(false);
+  };
+
+  const pinned = snap?.panel_pinned ?? false;
+
+  return (
+    <div
+      key={animKey}
+      className={`relative w-screen h-screen flex flex-col win-acrylic-shell text-[var(--text-primary)] overflow-hidden ${
+        closing ? "win-flyout-close" : "win-flyout-open"
+      }`}
+    >
+      <header data-tauri-drag-region className="h-12 shrink-0 px-2 flex items-center justify-between gap-2 select-none">
+        <div data-tauri-drag-region className="flex items-center gap-1 min-w-0">
+          {tab === "chat" ? (
+            <button type="button" title="菜单" onClick={() => setDrawerOpen(true)} className="ui-icon-btn !w-8 !h-8">
+              <MenuIcon className="w-4 h-4" />
+            </button>
+          ) : (
+            <button type="button" title="返回对话" onClick={() => setTab("chat")} className="ui-icon-btn !w-8 !h-8">
+              <ChevronLeftIcon className="w-4 h-4" />
+            </button>
+          )}
+          <span data-tauri-drag-region className="text-[14px] font-semibold tracking-tight truncate">
+            {VIEW_TITLE[tab]}
+          </span>
+        </div>
+
+        <div className="flex items-center gap-0.5 shrink-0">
+          {tab === "chat" && (
+            <button
+              type="button"
+              aria-pressed={agentEnabled}
+              disabled={streaming}
+              title={agentEnabled ? "退出 Agents 模式" : "Agents 模式：让 Glimpse 读写文件、执行命令"}
+              onClick={() => setAgentEnabled(!agentEnabled)}
+              className={`h-7 px-2.5 mr-1 rounded-full flex items-center gap-1.5 text-[12px] transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-default ${
+                agentEnabled
+                  ? "bg-[var(--accent)] text-white font-medium"
+                  : "text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]"
+              }`}
+            >
+              <AgentIcon className="w-3.5 h-3.5" />
+              <span>Agents</span>
+            </button>
+          )}
+          {tab === "chat" && (
+            <button type="button" title="新对话" onClick={startNewChat} className="ui-icon-btn !w-8 !h-8">
+              <PlusIcon className="w-4 h-4" />
+            </button>
+          )}
+          <button
+            type="button"
+            title={pinned ? "取消固定" : "固定面板，保持展开"}
+            data-active={pinned}
+            onClick={() => api.setPanelPinned(!pinned)}
+            className={`ui-icon-btn !w-8 !h-8 ${pinned ? "bg-[var(--accent-soft)]" : ""}`}
+          >
+            <PinIcon className="w-4 h-4" />
+          </button>
+          <button type="button" title="收起 (Esc)" onClick={handleClose} className="ui-icon-btn !w-8 !h-8">
+            <CloseIcon className="w-4 h-4" />
+          </button>
+        </div>
+      </header>
+
+      <main className="flex-1 min-h-0 overflow-hidden">
+        {tab === "chat" && <ChatTab />}
+        {tab === "history" && <HistoryTab />}
+        {tab === "memory" && <MemoryTab />}
+        {tab === "settings" && <SettingsTab />}
+      </main>
+
+      {drawerOpen && (
+        <div className="absolute inset-0 z-30 flex">
+          <nav className="drawer-panel w-[236px] h-full flex flex-col border-r border-[var(--border-hairline)]">
+            <div className="h-12 px-3 flex items-center justify-between shrink-0">
+              <div className="flex items-center gap-2 min-w-0">
+                <AssistantAvatar size={20} agent={agentEnabled ? "idle" : null} />
+                <span className="text-[14px] font-semibold tracking-tight">Glimpse</span>
+              </div>
+              <button type="button" title="关闭菜单" onClick={() => setDrawerOpen(false)} className="ui-icon-btn">
+                <CloseIcon className="w-3.5 h-3.5" />
+              </button>
+            </div>
+
+            <div className="px-3 pb-3">
+              <button
+                type="button"
+                onClick={() => {
+                  startNewChat();
+                  go("chat");
+                }}
+                className="ui-btn-primary w-full !h-8 flex items-center justify-center gap-1.5"
+              >
+                <PlusIcon className="w-3.5 h-3.5" />
+                <span>新对话</span>
+              </button>
+            </div>
+
+            <div className="flex-1 px-2 space-y-0.5">
+              {NAV.map((n) => (
+                <button
+                  key={n.id}
+                  type="button"
+                  data-active={tab === n.id}
+                  onClick={() => go(n.id)}
+                  className="drawer-item"
+                >
+                  <span className="shrink-0">{n.icon}</span>
+                  <span>{n.label}</span>
+                </button>
+              ))}
+            </div>
+
+            {snap && (
+              <div className="px-2 py-2 border-t border-[var(--border-hairline)] space-y-0.5 text-[12px]">
+                <button type="button" onClick={() => api.setMode(NEXT_MODE[snap.mode])} className="drawer-item justify-between">
+                  <span className="text-[var(--text-secondary)]">运行模式</span>
+                  <span className="text-[var(--text-primary)]">{MODE_LABEL[snap.mode]}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => api.setModelTier(snap.model_tier === "Light" ? "Deep" : "Light")}
+                  className="drawer-item justify-between"
+                >
+                  <span className="text-[var(--text-secondary)]">模型档位</span>
+                  <span className="text-[var(--text-primary)]">{snap.model_tier === "Light" ? "轻量" : "深度"}</span>
+                </button>
+                <button type="button" onClick={toggleTheme} className="drawer-item justify-between">
+                  <span className="text-[var(--text-secondary)]">外观</span>
+                  <span className="flex items-center gap-1.5 text-[var(--text-primary)]">
+                    {isDark ? <MoonIcon className="w-3.5 h-3.5" /> : <SunIcon className="w-3.5 h-3.5" />}
+                    {isDark ? "深色" : "浅色"}
+                  </span>
+                </button>
+                <div className="px-2.5 pt-1.5 text-[10.5px] text-[var(--text-muted)]">
+                  {perceptionLabel(snap)}
+                  {snap.unread_async_count > 0 && ` · ${snap.unread_async_count} 个后台任务已完成`}
+                </div>
+              </div>
+            )}
+          </nav>
+          <button
+            type="button"
+            aria-label="关闭菜单"
+            onClick={() => setDrawerOpen(false)}
+            className="drawer-scrim flex-1 h-full cursor-default"
+          />
+        </div>
+      )}
+    </div>
+  );
+}
+
+export function PanelApp() {
+  return (
+    <PanelProvider>
+      <PanelShell />
+    </PanelProvider>
+  );
+}

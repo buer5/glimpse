@@ -1,0 +1,689 @@
+import { formatM } from "../../shared/format";
+import { useEffect, useState, type ReactNode } from "react";
+import { open as openDialog } from "@tauri-apps/plugin-dialog";
+import { api } from "../../shared/ipc";
+import type { ConfigView, ProviderKind, UsageSummary, VisualState } from "../../shared/types";
+import { usePanelStore } from "../store";
+
+type SettingsSection = "model" | "privacy" | "agents" | "lab";
+
+const AGENT_MODE_HELP = [
+  { label: "Plan", desc: "先调研出计划，每一步修改都问你" },
+  { label: "只读", desc: "只读取和查找，修改留给你来做" },
+  { label: "默认", desc: "读取直接执行，修改和命令先问你" },
+  { label: "Auto", desc: "工作区内直接执行；删除、写到工作区外、改系统、装软件等命令先问你" },
+  { label: "Turbo", desc: "所有操作直接执行" },
+];
+
+const PROVIDER_DEFAULT_URLS: Record<ProviderKind, string> = {
+  OpenAiCompatible: "https://api.openai.com/v1",
+  Gemini: "https://generativelanguage.googleapis.com",
+  Claude: "https://api.anthropic.com",
+};
+
+const BUILTIN_URLS = new Set(Object.values(PROVIDER_DEFAULT_URLS));
+
+const PREVIEW_STATES: { state: VisualState; label: string; phrase: string | null }[] = [
+  { state: "Idle", label: "待机流光", phrase: null },
+  { state: "Scanning", label: "扫屏思考", phrase: "分析上下文" },
+  { state: "UnreadResult", label: "未读脉冲", phrase: "发现报错线索" },
+  { state: "Chatting", label: "闲聊", phrase: "这段终于跑通了，歇口气？" },
+  { state: "PrivacyClosed", label: "闭眼隐私", phrase: null },
+  { state: "Sleep", label: "休眠", phrase: null },
+];
+
+const PROVIDER_OPTIONS = [
+  { v: "OpenAiCompatible", label: "OpenAI 兼容" },
+  { v: "Gemini", label: "Gemini" },
+  { v: "Claude", label: "Claude" },
+] as const;
+
+const THEME_OPTIONS = [
+  { v: "system", label: "跟随系统" },
+  { v: "light", label: "浅色" },
+  { v: "dark", label: "深色" },
+] as const;
+
+const SECTIONS = [
+  { id: "model", label: "模型与用量" },
+  { id: "privacy", label: "感知与隐私" },
+  { id: "agents", label: "Agents" },
+  { id: "lab", label: "外观与自测" },
+] as const;
+
+function Group({ title, aside, children }: { title: string; aside?: ReactNode; children: ReactNode }) {
+  return (
+    <section>
+      <div className="ui-group-title flex items-center justify-between gap-2">
+        <span>{title}</span>
+        {aside}
+      </div>
+      <div className="ui-group">{children}</div>
+    </section>
+  );
+}
+
+function Row({ title, desc, children }: { title: string; desc?: string; children: ReactNode }) {
+  return (
+    <div className="ui-row">
+      <div className="min-w-0">
+        <div className="ui-row-title">{title}</div>
+        {desc && <div className="ui-row-desc">{desc}</div>}
+      </div>
+      <div className="shrink-0">{children}</div>
+    </div>
+  );
+}
+
+function FluentToggle({
+  checked,
+  onChange,
+  label,
+  desc,
+}: {
+  checked: boolean;
+  onChange: (next: boolean) => void;
+  label: string;
+  desc?: string;
+}) {
+  return (
+    <Row title={label} desc={desc}>
+      <button
+        type="button"
+        role="switch"
+        aria-label={label}
+        aria-checked={checked}
+        data-checked={checked ? "true" : "false"}
+        onClick={() => onChange(!checked)}
+        className="win-switch"
+      >
+        <span className="win-switch-thumb" />
+      </button>
+    </Row>
+  );
+}
+
+function meterLevel(pct: number): "ok" | "warn" | "danger" {
+  return pct >= 90 ? "danger" : pct >= 70 ? "warn" : "ok";
+}
+
+function Meter({ label, used, limit, pct, format = (n: number) => n.toLocaleString("zh-CN") }: { label: string; used: number; limit: number; pct: number; format?: (n: number) => string }) {
+  return (
+    <div className="space-y-1.5">
+      <div className="flex items-baseline justify-between text-[11px]">
+        <span className="text-[var(--text-secondary)]">{label}</span>
+        <span className="font-mono-num text-[var(--text-muted)]">
+          <span className="text-[var(--text-primary)]">{format(used)}</span>
+          {" / "}
+          {format(limit)}
+        </span>
+      </div>
+      <div className="ui-meter" data-level={meterLevel(pct)}>
+        <span style={{ width: `${pct}%` }} />
+      </div>
+    </div>
+  );
+}
+
+function snapshotConfig(c: ConfigView, procText: string, kwText: string): string {
+  return JSON.stringify({
+    mode: c.mode,
+    model_tier: c.model_tier,
+    provider: c.provider,
+    base_url: c.base_url.trim(),
+    light_model: c.light_model.trim(),
+    deep_model: c.deep_model.trim(),
+    daily_token_limit: Number(c.daily_token_limit) || 200000,
+    daily_call_limit: Number(c.daily_call_limit) || 120,
+    auto_downgrade_on_limit: c.auto_downgrade_on_limit,
+    hotkey_summon: c.hotkey_summon.trim(),
+    hotkey_stealth: c.hotkey_stealth.trim(),
+    autostart_silent: c.autostart_silent,
+    exclude_from_capture: c.exclude_from_capture,
+    theme: c.theme,
+    procText: procText.trim(),
+    kwText: kwText.trim(),
+    pause_trigger_secs: Number(c.pause_trigger_secs) || 4,
+    proactive_cooldown_secs: Number(c.proactive_cooldown_secs) || 30,
+    sound_enabled: c.sound_enabled,
+    auto_memory_extract: c.auto_memory_extract,
+    chat_per_hour: c.chat_per_hour,
+    agent_workspace: c.agent_workspace.trim(),
+    auto_agent_on_repeat: c.auto_agent_on_repeat,
+  });
+}
+
+const CHAT_RATE_OPTIONS = [
+  { v: 0, label: "关闭" },
+  { v: 1, label: "1" },
+  { v: 2, label: "2" },
+  { v: 4, label: "4" },
+] as const;
+
+export function SettingsTab() {
+  const { snap, refreshConfigMeta } = usePanelStore();
+  const [section, setSection] = useState<SettingsSection>("model");
+  const [cfg, setCfg] = useState<ConfigView | null>(null);
+  const [usage, setUsage] = useState<UsageSummary | null>(null);
+  const [apiKeyInput, setApiKeyInput] = useState("");
+  const [procText, setProcText] = useState("");
+  const [kwText, setKwText] = useState("");
+  const [savedBaseline, setSavedBaseline] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [savedMsg, setSavedMsg] = useState("");
+  const [errMsg, setErrMsg] = useState("");
+
+  useEffect(() => {
+    api.getConfig().then((c) => {
+      const p = c.blacklist_processes.join(", ");
+      const k = c.blacklist_keywords.join(", ");
+      setCfg(c);
+      setProcText(p);
+      setKwText(k);
+      setSavedBaseline(snapshotConfig(c, p, k));
+    });
+    api.getTodayUsage().then(setUsage).catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    if (!snap) return;
+    setCfg((prev) => {
+      if (!prev) return prev;
+      const updated = {
+        ...prev,
+        theme: snap.theme,
+        mode: snap.mode,
+        model_tier: snap.model_tier,
+      };
+      setSavedBaseline((base) => {
+        if (!base) return base;
+        try {
+          const parsed = JSON.parse(base) as Record<string, unknown>;
+          return JSON.stringify({
+            ...parsed,
+            theme: snap.theme,
+            mode: snap.mode,
+            model_tier: snap.model_tier,
+          });
+        } catch {
+          return base;
+        }
+      });
+      return updated;
+    });
+  }, [snap?.theme, snap?.mode, snap?.model_tier]);
+
+  if (!cfg) {
+    return <div className="p-4 text-xs text-[var(--text-muted)]">正在读取配置…</div>;
+  }
+
+  const isDirty =
+    snapshotConfig(cfg, procText, kwText) !== savedBaseline || apiKeyInput.trim().length > 0;
+
+  const handleProviderChange = (nextProvider: ProviderKind) => {
+    const trimmed = cfg.base_url.trim();
+    const shouldSwapUrl = !trimmed || BUILTIN_URLS.has(trimmed);
+    setCfg({
+      ...cfg,
+      provider: nextProvider,
+      base_url: shouldSwapUrl ? PROVIDER_DEFAULT_URLS[nextProvider] : cfg.base_url,
+    });
+  };
+
+  const persist = async (clearKey = false) => {
+    setSaving(true);
+    setErrMsg("");
+    setSavedMsg("");
+    try {
+      const saved = await api.saveConfig({
+        mode: cfg.mode,
+        model_tier: cfg.model_tier,
+        provider: cfg.provider,
+        base_url: cfg.base_url,
+        light_model: cfg.light_model,
+        deep_model: cfg.deep_model,
+        api_key: apiKeyInput.trim() ? apiKeyInput.trim() : null,
+        clear_api_key: clearKey,
+        daily_token_limit: Number(cfg.daily_token_limit) || 200000,
+        daily_call_limit: Number(cfg.daily_call_limit) || 120,
+        auto_downgrade_on_limit: cfg.auto_downgrade_on_limit,
+        hotkey_summon: cfg.hotkey_summon,
+        hotkey_stealth: cfg.hotkey_stealth,
+        autostart_silent: cfg.autostart_silent,
+        exclude_from_capture: cfg.exclude_from_capture,
+        theme: cfg.theme,
+        blacklist_processes: procText
+          .split(",")
+          .map((s) => s.trim())
+          .filter(Boolean),
+        blacklist_keywords: kwText
+          .split(",")
+          .map((s) => s.trim())
+          .filter(Boolean),
+        pause_trigger_secs: Number(cfg.pause_trigger_secs) || 4,
+        proactive_cooldown_secs: Number(cfg.proactive_cooldown_secs) || 30,
+        sound_enabled: cfg.sound_enabled,
+        auto_memory_extract: cfg.auto_memory_extract,
+        chat_per_hour: cfg.chat_per_hour,
+        agent_workspace: cfg.agent_workspace.trim(),
+        auto_agent_on_repeat: cfg.auto_agent_on_repeat,
+      });
+      const p = saved.blacklist_processes.join(", ");
+      const k = saved.blacklist_keywords.join(", ");
+      setCfg(saved);
+      setProcText(p);
+      setKwText(k);
+      setSavedBaseline(snapshotConfig(saved, p, k));
+      setApiKeyInput("");
+      refreshConfigMeta();
+      setSavedMsg(clearKey ? "已清除密钥" : "已保存 · 热键即时生效");
+      window.setTimeout(() => setSavedMsg(""), 2500);
+    } catch (e) {
+      setErrMsg(String(e));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const tokLimit = Math.max(1, Number(cfg.daily_token_limit) || 200000);
+  const callLimit = Math.max(1, Number(cfg.daily_call_limit) || 120);
+  const tokPct = usage ? Math.min(100, Math.round((usage.total_tokens / tokLimit) * 100)) : 0;
+  const callPct = usage ? Math.min(100, Math.round((usage.vision_calls / callLimit) * 100)) : 0;
+
+  const statusText = errMsg || savedMsg || (isDirty ? "有未保存的修改" : "所有设置已保存");
+
+  return (
+    <div className="h-full flex flex-col text-xs">
+      <div className="px-3 py-2 border-b border-[var(--border-hairline)] shrink-0">
+        <div className="ui-seg ui-seg-fill w-full">
+          {SECTIONS.map((s) => (
+            <button
+              key={s.id}
+              type="button"
+              data-active={section === s.id}
+              onClick={() => setSection(s.id)}
+            >
+              {s.label}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      <div className="flex-1 overflow-y-auto glass-scroll px-3 py-3 space-y-4">
+        {section === "model" && (
+          <>
+            <Group title="多模态 Provider 与密钥">
+              <div className="ui-block space-y-3">
+                <div>
+                  <span className="ui-label">Provider</span>
+                  <div className="ui-seg ui-seg-fill w-full">
+                    {PROVIDER_OPTIONS.map((opt) => (
+                      <button
+                        key={opt.v}
+                        type="button"
+                        data-active={cfg.provider === opt.v}
+                        onClick={() => handleProviderChange(opt.v)}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <label className="block">
+                  <span className="ui-label">Base URL</span>
+                  <input
+                    type="text"
+                    spellCheck={false}
+                    value={cfg.base_url}
+                    onChange={(e) => setCfg({ ...cfg, base_url: e.target.value })}
+                    className="ui-input font-mono-num"
+                  />
+                </label>
+
+                <div className="grid grid-cols-2 gap-2">
+                  <label className="block">
+                    <span className="ui-label">轻量档模型</span>
+                    <input
+                      type="text"
+                      spellCheck={false}
+                      value={cfg.light_model}
+                      onChange={(e) => setCfg({ ...cfg, light_model: e.target.value })}
+                      className="ui-input font-mono-num"
+                    />
+                  </label>
+                  <label className="block">
+                    <span className="ui-label">深度档模型</span>
+                    <input
+                      type="text"
+                      spellCheck={false}
+                      value={cfg.deep_model}
+                      onChange={(e) => setCfg({ ...cfg, deep_model: e.target.value })}
+                      className="ui-input font-mono-num"
+                    />
+                  </label>
+                </div>
+              </div>
+
+              <div className="ui-block">
+                <div className="flex items-center justify-between mb-1">
+                  <span className="text-[11px] text-[var(--text-secondary)]">
+                    API Key
+                    <span className="ml-1.5 font-mono-num text-[var(--text-muted)]">
+                      {cfg.has_api_key ? cfg.api_key_masked : "未设置"}
+                    </span>
+                  </span>
+                  {cfg.has_api_key && (
+                    <button
+                      type="button"
+                      onClick={() => persist(true)}
+                      className="text-[11px] text-[var(--danger)] hover:underline cursor-pointer"
+                    >
+                      清除密钥
+                    </button>
+                  )}
+                </div>
+                <input
+                  type="password"
+                  value={apiKeyInput}
+                  onChange={(e) => setApiKeyInput(e.target.value)}
+                  placeholder={cfg.has_api_key ? "留空沿用当前密钥" : "密钥用 Windows DPAPI 加密，只保存在本机"}
+                  className="ui-input font-mono-num"
+                />
+              </div>
+            </Group>
+
+            <Group
+              title="每日用量保护"
+              aside={
+                usage && (
+                  <span className="font-normal text-[10.5px] text-[var(--text-muted)]">今日实时</span>
+                )
+              }
+            >
+              {usage && (
+                <div className="ui-block grid grid-cols-2 gap-4">
+                  <Meter label="Token" used={usage.total_tokens} limit={tokLimit} pct={tokPct} format={formatM} />
+                  <Meter label="视觉调用" used={usage.vision_calls} limit={callLimit} pct={callPct} />
+                </div>
+              )}
+              <div className="ui-block grid grid-cols-2 gap-2">
+                <label className="block">
+                  <span className="ui-label">日 Token 上限（M）</span>
+                  <input
+                    type="number"
+                    min={0.01}
+                    step={0.1}
+                    value={Number((cfg.daily_token_limit / 1_000_000).toFixed(3))}
+                    onChange={(e) => setCfg({ ...cfg, daily_token_limit: Math.round(Number(e.target.value) * 1_000_000) })}
+                    className="ui-input"
+                  />
+                </label>
+                <label className="block">
+                  <span className="ui-label">日视觉次数上限</span>
+                  <input
+                    type="number"
+                    min={1}
+                    value={cfg.daily_call_limit}
+                    onChange={(e) => setCfg({ ...cfg, daily_call_limit: Number(e.target.value) })}
+                    className="ui-input"
+                  />
+                </label>
+              </div>
+              <FluentToggle
+                label="超限自动降级"
+                desc="达到任一上限后平滑切换为「仅手动召唤」"
+                checked={cfg.auto_downgrade_on_limit}
+                onChange={(v) => setCfg({ ...cfg, auto_downgrade_on_limit: v })}
+              />
+            </Group>
+          </>
+        )}
+
+        {section === "privacy" && (
+          <>
+            <Group title="全局热键">
+              <div className="ui-block grid grid-cols-2 gap-2">
+                <label className="block">
+                  <span className="ui-label">唤出面板</span>
+                  <input
+                    type="text"
+                    spellCheck={false}
+                    value={cfg.hotkey_summon}
+                    onChange={(e) => setCfg({ ...cfg, hotkey_summon: e.target.value })}
+                    className="ui-input font-mono-num"
+                  />
+                </label>
+                <label className="block">
+                  <span className="ui-label">应急隐身</span>
+                  <input
+                    type="text"
+                    spellCheck={false}
+                    value={cfg.hotkey_stealth}
+                    onChange={(e) => setCfg({ ...cfg, hotkey_stealth: e.target.value })}
+                    className="ui-input font-mono-num"
+                  />
+                </label>
+              </div>
+            </Group>
+
+            <Group title="主动感知节奏">
+              <Row title="停顿触发" desc="键鼠静止多久后尝试主动扫描 · 2–30 秒">
+                <input
+                  type="number"
+                  min={2}
+                  max={30}
+                  value={cfg.pause_trigger_secs}
+                  onChange={(e) => setCfg({ ...cfg, pause_trigger_secs: Number(e.target.value) })}
+                  className="ui-input !w-20 text-right"
+                />
+              </Row>
+              <Row title="主动扫描冷却" desc="两次主动提示的最短间隔 · 5–300 秒">
+                <input
+                  type="number"
+                  min={5}
+                  max={300}
+                  value={cfg.proactive_cooldown_secs}
+                  onChange={(e) => setCfg({ ...cfg, proactive_cooldown_secs: Number(e.target.value) })}
+                  className="ui-input !w-20 text-right"
+                />
+              </Row>
+              <Row title="闲聊频率" desc="画面平静时随口聊几句 · 每小时上限，间隔随机">
+                <div className="ui-seg">
+                  {CHAT_RATE_OPTIONS.map((opt) => (
+                    <button
+                      key={opt.v}
+                      type="button"
+                      data-active={cfg.chat_per_hour === opt.v}
+                      onClick={() => setCfg({ ...cfg, chat_per_hour: opt.v })}
+                      className="font-mono-num"
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              </Row>
+            </Group>
+
+            <Group title="系统与行为">
+              <FluentToggle
+                label="开机静默自启"
+                desc="登录后静默启动，只显示角落小球 · 安装版生效"
+                checked={cfg.autostart_silent}
+                onChange={(v) => setCfg({ ...cfg, autostart_silent: v })}
+              />
+              <FluentToggle
+                label="防止被录屏 / 截屏捕获"
+                desc="截图、录屏和屏幕共享时自动隐藏 Glimpse"
+                checked={cfg.exclude_from_capture}
+                onChange={(v) => setCfg({ ...cfg, exclude_from_capture: v })}
+              />
+              <FluentToggle
+                label="轻提示音"
+                desc="后台任务完成或重要提醒时播放"
+                checked={cfg.sound_enabled}
+                onChange={(v) => setCfg({ ...cfg, sound_enabled: v })}
+              />
+              <FluentToggle
+                label="自动提炼记忆"
+                desc="从多轮对话和每半小时的窗口轨迹里整理进记忆本 · 轨迹只含应用名和窗口标题"
+                checked={cfg.auto_memory_extract}
+                onChange={(v) => setCfg({ ...cfg, auto_memory_extract: v })}
+              />
+            </Group>
+
+            <Group title="隐私闭眼黑名单">
+              <div className="ui-block space-y-3">
+                <label className="block">
+                  <span className="ui-label">进程名 · 逗号分隔</span>
+                  <input
+                    type="text"
+                    spellCheck={false}
+                    value={procText}
+                    onChange={(e) => setProcText(e.target.value)}
+                    placeholder="例如 KeePass.exe, WeChat.exe"
+                    className="ui-input font-mono-num text-[11px]"
+                  />
+                </label>
+                <label className="block">
+                  <span className="ui-label">窗口标题关键词 · 逗号分隔</span>
+                  <input
+                    type="text"
+                    value={kwText}
+                    onChange={(e) => setKwText(e.target.value)}
+                    placeholder="例如 银行, 密码, 隐私"
+                    className="ui-input text-[11px]"
+                  />
+                </label>
+              </div>
+            </Group>
+          </>
+        )}
+
+        {section === "agents" && (
+          <>
+            <Group title="工作区">
+              <div className="ui-block space-y-2">
+                <span className="ui-label">Auto 模式下，这个文件夹里的修改和命令直接执行，工作区外的先问你。命令默认在这里运行。</span>
+                <span className="ui-label block">
+                  根目录的 AGENTS.md（或 CLAUDE.md）是项目说明，每次自动读入；对 Agent 说「记住……」，它会写进这里。对话里输入 @ 引用文件。
+                </span>
+                <div className="flex items-center gap-1.5">
+                  <input
+                    type="text"
+                    spellCheck={false}
+                    value={cfg.agent_workspace}
+                    onChange={(e) => setCfg({ ...cfg, agent_workspace: e.target.value })}
+                    placeholder="D:\Work\Agent"
+                    className="ui-input font-mono-num flex-1 min-w-0"
+                  />
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const picked = await openDialog({
+                        directory: true,
+                        multiple: false,
+                        defaultPath: cfg.agent_workspace || undefined,
+                        title: "选择 Agents 工作区",
+                      });
+                      if (typeof picked === "string") setCfg({ ...cfg, agent_workspace: picked });
+                    }}
+                    className="h-8 px-3 shrink-0 win-btn text-[12px] text-[var(--text-primary)] cursor-pointer"
+                  >
+                    选择文件夹
+                  </button>
+                </div>
+              </div>
+            </Group>
+            <Group title="自动处理">
+              <FluentToggle
+                label="重复出现的问题交给 Agent"
+                desc="扫屏第一次发现本机故障时记进记忆本；同一个问题再出现，就直接交给 Agent 处理（默认模式：修改和命令先问你）"
+                checked={cfg.auto_agent_on_repeat}
+                onChange={(v) => setCfg({ ...cfg, auto_agent_on_repeat: v })}
+              />
+            </Group>
+            <Group title="权限模式说明">
+              {AGENT_MODE_HELP.map((m) => (
+                <Row key={m.label} title={m.label} desc={m.desc}>
+                  <span />
+                </Row>
+              ))}
+            </Group>
+          </>
+        )}
+
+        {section === "lab" && (
+          <>
+            <Group title="外观">
+              <Row title="主题">
+                <div className="ui-seg">
+                  {THEME_OPTIONS.map((opt) => (
+                    <button
+                      key={opt.v}
+                      type="button"
+                      data-active={cfg.theme === opt.v}
+                      onClick={() => setCfg({ ...cfg, theme: opt.v })}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              </Row>
+            </Group>
+
+            <Group
+              title="液态边缘状态自测"
+              aside={<span className="font-normal text-[10.5px] text-[var(--text-muted)]">点击时保留当前窗口焦点</span>}
+            >
+              <div className="ui-block flex flex-wrap gap-1">
+                {PREVIEW_STATES.map((item) => (
+                  <button
+                    key={item.state}
+                    type="button"
+                    data-active={snap?.visual_state === item.state}
+                    onClick={() => api.previewCapsuleState(item.state, item.phrase)}
+                    className="ui-chip"
+                  >
+                    {item.label}
+                  </button>
+                ))}
+              </div>
+              <Row title="审批胶囊" desc="在液态边缘弹出一条模拟的批准 / 拒绝请求">
+                <button
+                  type="button"
+                  onClick={() => api.previewApprovalProposal()}
+                  className="h-7 px-3 win-btn text-[11px] text-[var(--text-primary)] cursor-pointer"
+                >
+                  发起测试
+                </button>
+              </Row>
+            </Group>
+          </>
+        )}
+      </div>
+
+      <div className="h-11 px-3 border-t border-[var(--border-hairline)] bg-[var(--bg-surface)] flex items-center justify-between gap-2 shrink-0">
+        <span
+          className={`text-[11px] truncate ${
+            errMsg
+              ? "text-[var(--danger)]"
+              : savedMsg || isDirty
+              ? "text-[var(--accent)]"
+              : "text-[var(--text-muted)]"
+          }`}
+        >
+          {statusText}
+        </span>
+        <button
+          type="button"
+          disabled={saving || !isDirty}
+          onClick={() => persist(false)}
+          className="ui-btn-primary shrink-0"
+        >
+          {saving ? "保存中…" : "保存"}
+        </button>
+      </div>
+    </div>
+  );
+}

@@ -1,0 +1,348 @@
+use crate::llm::prompts::{build_system_prompt, chat_memory_prompt, desktop_memory_digest_prompt, PRIVACY_SENTINEL};
+use crate::llm::provider::{stream_completion, ChatMessageInput, ImageInput};
+use crate::llm::quota::record_usage;
+use crate::llm::vision_fallback::screen_completion;
+use crate::state::{derive_visual_state, emit_state, AppState, VisualState};
+use crate::storage::history::{create_session_with_message, get_session_messages, ORIGIN_USER};
+use crate::storage::memory::{list_memories, upsert_memory, UpsertMemoryInput};
+use crate::win::capture::{capture_on_demand, CaptureOutcome};
+use crate::win::crypto::decrypt_secret;
+use crate::win::sound::play_soft_chime;
+use chrono::Utc;
+use tauri::{AppHandle, Emitter, Manager};
+
+const MEMORY_CATEGORIES: [&str; 3] = ["习惯", "进行中项目", "偏好"];
+
+pub fn parse_auto_memory_lines(text: &str) -> Vec<(String, String, String)> {
+    let trimmed = text.trim();
+    if trimmed.contains("[[NONE]]") {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    for line in trimmed.lines() {
+        if let Some(rest) = line.trim().strip_prefix("MEMORY:") {
+            let parts: Vec<&str> = rest.splitn(3, '|').collect();
+            if parts.len() == 3 {
+                let cat = parts[0].trim().to_string();
+                let scene = parts[1].trim().to_string();
+                let content = parts[2].trim().to_string();
+                // Model output: only the notebook's own categories get in.
+                if MEMORY_CATEGORIES.contains(&cat.as_str()) && !content.is_empty() {
+                    out.push((cat, if scene.is_empty() { "通用".into() } else { scene }, content));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Stores model-distilled memories as `source = "auto"`, skipping facts already in the notebook.
+fn save_auto_memories(conn: &rusqlite::Connection, lines: Vec<(String, String, String)>) {
+    let existing = list_memories(conn, None).unwrap_or_default();
+    for (category, scene, content) in lines {
+        if existing.iter().any(|m| m.content.trim() == content) {
+            continue;
+        }
+        if let Ok(item) = upsert_memory(
+            conn,
+            UpsertMemoryInput {
+                id: None,
+                category,
+                scene,
+                content,
+            },
+        ) {
+            let _ = conn.execute(
+                "UPDATE memories SET source = 'auto' WHERE id = ?1",
+                rusqlite::params![item.id],
+            );
+        }
+    }
+}
+
+/// The notebook as a bullet list, so the distiller can skip facts it already holds.
+fn existing_memories_text(conn: &rusqlite::Connection) -> String {
+    let lines: Vec<String> = list_memories(conn, None)
+        .unwrap_or_default()
+        .iter()
+        .take(60)
+        .map(|m| format!("- [{} / {}] {}", m.category, m.scene, m.content))
+        .collect();
+    if lines.is_empty() { "（暂无）".to_string() } else { lines.join("\n") }
+}
+
+/// Distills durable facts (ongoing projects, tools, recurring topics) from a text-only
+/// window trail. No screenshot is sent; blacklisted windows never reach the trail.
+pub fn spawn_desktop_memory_digest(app: AppHandle, trail: String) {
+    let st = app.state::<AppState>();
+    let (cfg, model, api_key, existing) = {
+        let rt = st.runtime.lock().unwrap();
+        let cfg = rt.config.clone();
+        let model = cfg.light_model.clone();
+        let Some(enc) = cfg.api_key_encrypted.as_deref().filter(|s| !s.is_empty()) else {
+            return;
+        };
+        let Ok(key) = decrypt_secret(enc) else {
+            return;
+        };
+        let conn = st.db.lock().unwrap();
+        let existing = existing_memories_text(&conn);
+        (cfg, model, key, existing)
+    };
+
+    let content = format!("记忆本里已有的条目：\n{existing}\n\n最近的桌面窗口轨迹：\n{trail}");
+    let app_clone = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let st = app_clone.state::<AppState>();
+        let msg = ChatMessageInput {
+            role: "user".to_string(),
+            content,
+            image: None,
+        };
+        let Ok((res, usage)) = stream_completion(
+            &st.http_client,
+            cfg.provider,
+            &cfg.base_url,
+            &api_key,
+            &model,
+            &desktop_memory_digest_prompt(),
+            &[msg],
+            |_| {},
+        )
+        .await
+        else {
+            return;
+        };
+        let conn = st.db.lock().unwrap();
+        let _ = record_usage(&conn, &usage, false);
+        save_auto_memories(&conn, parse_auto_memory_lines(&res));
+    });
+}
+
+/// Dispatches a deep-tier background analysis task. When finished:
+/// - If panel is open, switches straight to the new session.
+/// - If panel is closed, sets subtle `UnreadResult` pulse + soft chime (no intrusive popup).
+pub fn spawn_async_deep_task(
+    app: AppHandle,
+    prompt: String,
+    attach_screen: bool,
+) -> Result<String, String> {
+    let st = app.state::<AppState>();
+    let (cfg, model, api_key) = {
+        let rt = st.runtime.lock().unwrap();
+        let cfg = rt.config.clone();
+        let model = cfg.deep_model.clone();
+        let enc = cfg
+            .api_key_encrypted
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| "尚未配置 API Key，请先在「设置」中填写".to_string())?;
+        let key = decrypt_secret(enc)?;
+        (cfg, model, key)
+    };
+
+    let mut attached_frame = if attach_screen {
+        match capture_on_demand(&cfg.blacklist_processes, &cfg.blacklist_keywords)? {
+            CaptureOutcome::PrivacyBlocked(reason) => return Err(reason),
+            CaptureOutcome::Captured(f) => Some(f),
+        }
+    } else {
+        None
+    };
+
+    let memories = {
+        let conn = st.db.lock().unwrap();
+        list_memories(&conn, None).unwrap_or_default()
+    };
+
+    let scene_tag = attached_frame
+        .as_ref()
+        .map(|f| f.scene_tag.clone())
+        .unwrap_or_else(|| "杂活".to_string());
+    let source_app = attached_frame
+        .as_ref()
+        .map(|f| f.app_name.clone())
+        .unwrap_or_else(|| "Glimpse".to_string());
+
+    let msg = ChatMessageInput {
+        role: "user".to_string(),
+        content: prompt.clone(),
+        image: attached_frame.as_ref().map(|f| ImageInput {
+            mime_type: "image/jpeg".to_string(),
+            base64_data: f.jpeg_base64.clone(),
+        }),
+    };
+    let has_vision = attached_frame.is_some();
+    let screen_hwnd = attached_frame.as_ref().map(|f| f.hwnd);
+    if let Some(ref mut f) = attached_frame {
+        f.burn();
+    }
+
+    let app_clone = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let st = app_clone.state::<AppState>();
+        let sys_prompt = build_system_prompt(&scene_tag, &memories, false);
+        let res = match screen_hwnd {
+            Some(hwnd) => {
+                screen_completion(&st, &cfg, &api_key, &model, &sys_prompt, vec![msg], hwnd, true, |_| {})
+                    .await
+            }
+            None => {
+                stream_completion(
+                    &st.http_client,
+                    cfg.provider,
+                    &cfg.base_url,
+                    &api_key,
+                    &model,
+                    &sys_prompt,
+                    &[msg],
+                    |_| {},
+                )
+                .await
+            }
+        };
+        let Ok((full_text, usage)) = res else {
+            return;
+        };
+
+        if full_text.contains(PRIVACY_SENTINEL) {
+            return;
+        }
+
+        let title: String = prompt.chars().take(26).collect();
+        let session_id = {
+            let conn = st.db.lock().unwrap();
+            let sid = create_session_with_message(
+                &conn,
+                if title.is_empty() { "后台深度分析" } else { &title },
+                &scene_tag,
+                &source_app,
+                ORIGIN_USER,
+                "assistant",
+                full_text.trim(),
+                Utc::now().timestamp(),
+            )
+            .ok();
+            let _ = record_usage(&conn, &usage, has_vision);
+            sid
+        };
+
+        let (panel_open, should_chime) = {
+            let mut rt = st.runtime.lock().unwrap();
+            if let Some(ref sid) = session_id {
+                rt.active_session_id = Some(sid.clone());
+            }
+            if !rt.panel_open {
+                rt.visual_state = VisualState::UnreadResult;
+                rt.unread_async_count += 1;
+            } else {
+                rt.visual_state = derive_visual_state(rt.config.mode, rt.temp_privacy_until);
+            }
+            let can_chime = rt.config.sound_enabled
+                && !rt.stealth_hidden
+                && rt.auto_stealth_reason.is_none()
+                && !rt.game_suppressed;
+            (rt.panel_open, can_chime)
+        };
+
+        if panel_open {
+            if let Some(sid) = session_id {
+                let _ = app_clone.emit("glimpse://open-session", sid);
+            }
+        } else if should_chime {
+            play_soft_chime();
+        }
+        emit_state(&app_clone);
+    });
+
+    Ok("后台深度任务已派发".to_string())
+}
+
+/// Quietly distills a durable user habit or ongoing project into `memories` (`source = "auto"`).
+pub fn spawn_auto_memory_extract(app: AppHandle, session_id: String) {
+    let st = app.state::<AppState>();
+    let (cfg, model, api_key, content) = {
+        let rt = st.runtime.lock().unwrap();
+        if !rt.config.auto_memory_extract {
+            return;
+        }
+        let cfg = rt.config.clone();
+        let model = cfg.light_model.clone();
+        let Some(enc) = cfg.api_key_encrypted.as_deref().filter(|s| !s.is_empty()) else {
+            return;
+        };
+        let Ok(key) = decrypt_secret(enc) else {
+            return;
+        };
+        let conn = st.db.lock().unwrap();
+        let Ok(msgs) = get_session_messages(&conn, &session_id) else {
+            return;
+        };
+        // Every fourth user turn: often enough to catch what people say about themselves while
+        // adding little to the cost of chatting. Tool output and summaries are noise here.
+        let turns: Vec<_> = msgs.iter().filter(|m| m.role == "user" || m.role == "assistant").collect();
+        let user_turns = turns.iter().filter(|m| m.role == "user").count();
+        if user_turns < 4 || user_turns % 4 != 0 {
+            return;
+        }
+        let transcript = turns[turns.len().saturating_sub(8)..]
+            .iter()
+            .map(|m| {
+                let who = if m.role == "user" { "用户" } else { "Glimpse" };
+                let text = crate::engine::agent_tools::parse_tool_blocks(&m.content).0;
+                format!("{who}：{}", text.chars().take(500).collect::<String>())
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        let content = format!("记忆本里已有的条目：\n{}\n\n最近的对话：\n{transcript}", existing_memories_text(&conn));
+        (cfg, model, key, content)
+    };
+
+    let app_clone = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let st = app_clone.state::<AppState>();
+        let sys = chat_memory_prompt();
+        let msg = ChatMessageInput {
+            role: "user".to_string(),
+            content,
+            image: None,
+        };
+        let Ok((res, usage)) = stream_completion(
+            &st.http_client,
+            cfg.provider,
+            &cfg.base_url,
+            &api_key,
+            &model,
+            &sys,
+            &[msg],
+            |_| {},
+        )
+        .await
+        else {
+            return;
+        };
+
+        let conn = st.db.lock().unwrap();
+        let _ = record_usage(&conn, &usage, false);
+        save_auto_memories(&conn, parse_auto_memory_lines(&res));
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_auto_memory_line_and_ignores_none() {
+        assert!(parse_auto_memory_lines("[[NONE]]").is_empty());
+        let parsed = parse_auto_memory_lines(
+            "MEMORY:进行中项目|开发|正在构建 Glimpse Windows AI 伴侣\nMEMORY:习惯||常用 VS Code 写 Rust",
+        );
+        assert_eq!(parsed.len(), 2);
+        assert_eq!(parsed[0].0, "进行中项目");
+        assert_eq!(parsed[0].1, "开发");
+        assert!(parsed[0].2.contains("Glimpse"));
+        assert_eq!(parsed[1].1, "通用");
+        assert!(parse_auto_memory_lines("MEMORY:性格|杂活|比较急躁").is_empty());
+    }
+}

@@ -1,0 +1,83 @@
+# Glimpse
+
+**English** | [中文](README_ch.md)
+
+A Windows desktop AI companion that lives in a corner of the screen:
+
+-   ask about anything on screen: an error, a page, a document;
+-   switch to **Agents** and it reads and edits files, runs PowerShell, and fetches web pages, within the permissions you set;
+-   reminders, a memory of your habits and projects, and slash commands for everyday work.
+
+Built with Tauri 2 (Rust) and React. It works with any OpenAI-compatible API, Gemini or Claude.
+
+**Download:** [Releases](https://github.com/buer5/glimpse/releases)
+
+|  |  |  |
+| --- | --- | --- |
+| ![Agent run](docs/screenshots/agent.png) | ![Slash commands](docs/screenshots/commands.png) | ![Agents settings](docs/screenshots/settings.png) |
+| An agent run | Slash commands | Agents settings |
+
+## Features
+
+-   **Chat**: ask anything; attach the current screen, drop files on the orb, or paste a screenshot.
+-   **Screen glance**: double-click the corner orb to scan the screen. In normal scan mode it also takes a look when you pause, and speaks up only when something is worth it.
+-   **Agents**: Read / List / Glob / Search (regex) / Edit / Write / Command / WebFetch, read-only subagents for research, a task list, and native tool calling with a text-protocol fallback. Five permission modes: Plan, Read-only, Default, Auto, Turbo.
+-   **Reminders**: say “remind me in 30 minutes”, or type `/remind 18:30 standup`. The orb shows it when it is due.
+-   **Memory**: habits, preferences and ongoing projects, used in later conversations.
+-   **Sessions**: each conversation remembers whether it is a chat or an Agents session.
+-   **Commands**: type `/` for the list: `/goal`, `/plan`, `/detail`, `/btw`, `/rewind`, `/diff`, `/remind`, `/cost`, `/context`, `/compact`, `/export` and more.
+
+Agent replies stay short. `/detail` writes out the full version of the last answer, shown once and kept out of the context.
+
+## Files
+
+```
+glimpse/
+├── src/                    React front end
+│   ├── capsule/            the corner orb
+│   ├── panel/              chat, history, memory and settings panel
+│   └── shared/             IPC bindings, types, icons
+├── src-tauri/              Rust back end
+│   └── src/
+│       ├── engine/         agent loop, tools, command guard, reminders, proactive scan
+│       ├── llm/            providers (OpenAI-compatible, Gemini, Claude), prompts, quota
+│       ├── storage/        config, SQLite history and memory, logs
+│       └── win/            screen capture, DPAPI, window helpers
+└── docs/screenshots/       images for the READMEs
+```
+
+## Quick start
+
+1.  Download `Glimpse_<version>_x64-setup.exe` from [Releases](https://github.com/buer5/glimpse/releases) and run it. It installs for the current user, with no admin rights needed.
+2.  Open Settings → Models & usage, and fill in the API endpoint, model names and key.
+3.  Click the orb to open the panel. Turn on **Agents** in the top bar when you want it to work on files.
+
+## Data and privacy
+
+Everything Glimpse keeps lives in `~/.glimpse`:
+
+| What | Where |
+| --- | --- |
+| Settings | `config.json`. The API key is encrypted with Windows DPAPI and only decrypts for your account on this machine |
+| Conversations, memory, reminders, usage | `glimpse.db` |
+| Diagnostics | `logs/`: step sizes, timings and errors only; key-like strings are masked |
+| Long tool output, pasted images | `spill/`, `pasted/`, cleaned up automatically |
+
+-   Screenshots are used once and deleted. Conversations are kept for 3 days; pinned ones are kept until you remove them.
+-   Set `GLIMPSE_HOME` to keep the data somewhere else.
+-   The default agent workspace is `~/.glimpse/workspace`; change it in Settings → Agents.
+
+## Build
+
+You need Node.js, pnpm and Rust (MSVC toolchain).
+
+```powershell
+pnpm install
+pnpm tauri dev                 # run in development
+pnpm tauri build               # installer in src-tauri/target/release/bundle/nsis/
+cd src-tauri; cargo test       # back-end tests
+```
+
+## License
+
+[MIT](LICENSE)

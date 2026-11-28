@@ -1,0 +1,598 @@
+use crate::storage::config::ProviderKind;
+use futures_util::StreamExt;
+use reqwest::Client;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+
+#[derive(Debug, Clone)]
+pub struct ImageInput {
+    pub mime_type: String,
+    pub base64_data: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct ChatMessageInput {
+    pub role: String,
+    pub content: String,
+    pub image: Option<ImageInput>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StreamUsage {
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    /// Prompt tokens served from the provider's prompt cache (part of `input_tokens`).
+    #[serde(default)]
+    pub cached_tokens: u64,
+    /// Why the reply ended (`stop`, `length`, `tool_calls` …), when the provider says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finish_reason: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct StreamEventPayload {
+    pub request_id: String,
+    pub session_id: String,
+    pub delta: String,
+    pub done: bool,
+    pub error: Option<String>,
+    pub privacy_blocked: bool,
+    pub hook_phrase: Option<String>,
+    pub usage: Option<StreamUsage>,
+}
+
+/// The message of an error event sent inside the stream (`{"error": …}` or Claude's
+/// `{"type": "error", …}`), which would otherwise end the reply silently.
+fn sse_error(line: &str) -> Option<String> {
+    let data = line.trim().strip_prefix("data:")?.trim();
+    let val: Value = serde_json::from_str(data).ok()?;
+    let err = val.get("error").filter(|e| !e.is_null())?;
+    let msg = err.get("message").and_then(Value::as_str).map(str::to_string).unwrap_or_else(|| err.to_string());
+    Some(msg.chars().take(240).collect())
+}
+
+/// Native tool calls (`delta.tool_calls`) and the finish reason of one OpenAI-style chunk.
+/// Some gateways turn a model's call into this form even when no tools were declared.
+fn openai_extras(line: &str) -> Option<(Vec<(u64, Option<String>, Option<String>)>, Option<String>)> {
+    let data = line.trim().strip_prefix("data:")?.trim();
+    let val: Value = serde_json::from_str(data).ok()?;
+    let choice = &val["choices"][0];
+    let calls = choice["delta"]["tool_calls"]
+        .as_array()
+        .map(|arr| {
+            arr.iter()
+                .map(|c| {
+                    (
+                        c["index"].as_u64().unwrap_or(0),
+                        c["function"]["name"].as_str().map(str::to_string),
+                        c["function"]["arguments"].as_str().map(str::to_string),
+                    )
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    Some((calls, choice["finish_reason"].as_str().map(str::to_string)))
+}
+
+/// Native calls rewritten as ```tool blocks, the protocol the agent loop parses.
+fn native_calls_as_blocks(calls: &std::collections::BTreeMap<u64, (String, String)>) -> String {
+    calls
+        .values()
+        .filter(|(name, _)| !name.is_empty())
+        .map(|(name, args)| {
+            let mut obj = serde_json::from_str::<Value>(if args.trim().is_empty() { "{}" } else { args })
+                .ok()
+                .and_then(|v| v.as_object().cloned())
+                .unwrap_or_default();
+            obj.insert("tool".into(), Value::String(name.clone()));
+            format!("\n```tool\n{}\n```", Value::Object(obj))
+        })
+        .collect()
+}
+
+pub fn parse_openai_sse_line(line: &str) -> Option<(Option<String>, Option<StreamUsage>, bool)> {
+    let data = line.trim().strip_prefix("data:")?.trim();
+    if data == "[DONE]" {
+        return Some((None, None, true));
+    }
+    let val: Value = serde_json::from_str(data).ok()?;
+    let delta = val["choices"][0]["delta"]["content"]
+        .as_str()
+        .map(str::to_string)
+        .filter(|s| !s.is_empty());
+
+    let usage = val.get("usage").and_then(|u| {
+        if u.is_null() {
+            return None;
+        }
+        Some(StreamUsage {
+            input_tokens: u["prompt_tokens"].as_u64().unwrap_or(0),
+            output_tokens: u["completion_tokens"].as_u64().unwrap_or(0),
+            // OpenAI reports prompt_tokens_details.cached_tokens; DeepSeek prompt_cache_hit_tokens.
+            cached_tokens: u["prompt_tokens_details"]["cached_tokens"]
+                .as_u64()
+                .or_else(|| u["prompt_cache_hit_tokens"].as_u64())
+                .unwrap_or(0),
+                finish_reason: None,
+        })
+    });
+
+    Some((delta, usage, false))
+}
+
+/// A stream that sends nothing for this long is treated as dead.
+const STREAM_STALL: std::time::Duration = std::time::Duration::from_secs(240);
+
+pub fn parse_gemini_sse_line(line: &str) -> Option<(Option<String>, Option<StreamUsage>)> {
+    let data = line.trim().strip_prefix("data:")?.trim();
+    if data == "[DONE]" {
+        return None;
+    }
+    let val: Value = serde_json::from_str(data).ok()?;
+    let delta = val["candidates"][0]["content"]["parts"][0]["text"]
+        .as_str()
+        .map(str::to_string)
+        .filter(|s| !s.is_empty());
+
+    let usage = val.get("usageMetadata").and_then(|u| {
+        if u.is_null() {
+            return None;
+        }
+        Some(StreamUsage {
+            input_tokens: u["promptTokenCount"].as_u64().unwrap_or(0),
+            output_tokens: u["candidatesTokenCount"].as_u64().unwrap_or(0),
+            cached_tokens: u["cachedContentTokenCount"].as_u64().unwrap_or(0),
+            finish_reason: None,
+        })
+    });
+
+    Some((delta, usage))
+}
+
+pub fn parse_claude_sse_line(line: &str) -> Option<(Option<String>, Option<StreamUsage>, bool)> {
+    let data = line.trim().strip_prefix("data:")?.trim();
+    let val: Value = serde_json::from_str(data).ok()?;
+    let kind = val["type"].as_str().unwrap_or("");
+    match kind {
+        "content_block_delta" => {
+            let delta = val["delta"]["text"]
+                .as_str()
+                .map(str::to_string)
+                .filter(|s| !s.is_empty());
+            Some((delta, None, false))
+        }
+        "message_start" => {
+            // Claude's input_tokens excludes cached reads and cache writes; count all three.
+            let u = &val["message"]["usage"];
+            let cached = u["cache_read_input_tokens"].as_u64().unwrap_or(0);
+            let input_tokens = u["input_tokens"].as_u64().unwrap_or(0)
+                + cached
+                + u["cache_creation_input_tokens"].as_u64().unwrap_or(0);
+            if input_tokens > 0 {
+                Some((
+                    None,
+                    Some(StreamUsage {
+                        input_tokens,
+                        output_tokens: 0,
+                        cached_tokens: cached,
+                        finish_reason: None,
+                    }),
+                    false,
+                ))
+            } else {
+                None
+            }
+        }
+        "message_delta" => {
+            let output_tokens = val["usage"]["output_tokens"].as_u64().unwrap_or(0);
+            if output_tokens > 0 {
+                Some((
+                    None,
+                    Some(StreamUsage {
+                        input_tokens: 0,
+                        output_tokens,
+                        cached_tokens: 0,
+                        finish_reason: None,
+                    }),
+                    false,
+                ))
+            } else {
+                None
+            }
+        }
+        "message_stop" => Some((None, None, true)),
+        _ => None,
+    }
+}
+
+/// How hard the model should think. `None` sends nothing, leaving the model's own default.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ThinkingLevel {
+    Low,
+    Medium,
+    High,
+}
+
+impl ThinkingLevel {
+    fn effort(self) -> &'static str {
+        match self {
+            ThinkingLevel::Low => "low",
+            ThinkingLevel::Medium => "medium",
+            ThinkingLevel::High => "high",
+        }
+    }
+
+    /// Gemini takes a token budget instead of a level.
+    fn gemini_budget(self) -> u32 {
+        match self {
+            ThinkingLevel::Low => 1024,
+            ThinkingLevel::Medium => 8192,
+            ThinkingLevel::High => 24576,
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn stream_completion<F>(
+    client: &Client,
+    provider: ProviderKind,
+    base_url: &str,
+    api_key: &str,
+    model: &str,
+    system_prompt: &str,
+    messages: &[ChatMessageInput],
+    on_delta: F,
+) -> Result<(String, StreamUsage), String>
+where
+    F: FnMut(&str),
+{
+    stream_completion_thinking(client, provider, base_url, api_key, model, system_prompt, messages, None, on_delta).await
+}
+
+/// Like `stream_completion`, with an optional thinking level mapped to each provider's knob:
+/// OpenAI-compatible `reasoning_effort`, Claude `output_config.effort`, Gemini `thinkingBudget`.
+/// Thinking text itself is never streamed to `on_delta`; the parsers only read answer text.
+#[allow(clippy::too_many_arguments)]
+pub async fn stream_completion_thinking<F>(
+    client: &Client,
+    provider: ProviderKind,
+    base_url: &str,
+    api_key: &str,
+    model: &str,
+    system_prompt: &str,
+    messages: &[ChatMessageInput],
+    thinking: Option<ThinkingLevel>,
+    on_delta: F,
+) -> Result<(String, StreamUsage), String>
+where
+    F: FnMut(&str),
+{
+    stream_completion_tools(client, provider, base_url, api_key, model, system_prompt, messages, thinking, None, on_delta).await
+}
+
+/// Like `stream_completion_thinking`, declaring `tools` (OpenAI function schema) to
+/// OpenAI-compatible providers. Native calls come back as ```tool blocks at the end of the text.
+/// A gateway that refuses the `tools` field gets the same request without it.
+#[allow(clippy::too_many_arguments)]
+pub async fn stream_completion_tools<F>(
+    client: &Client,
+    provider: ProviderKind,
+    base_url: &str,
+    api_key: &str,
+    model: &str,
+    system_prompt: &str,
+    messages: &[ChatMessageInput],
+    thinking: Option<ThinkingLevel>,
+    tools: Option<&Value>,
+    mut on_delta: F,
+) -> Result<(String, StreamUsage), String>
+where
+    F: FnMut(&str),
+{
+    let mut tools = tools.filter(|_| matches!(provider, ProviderKind::OpenAiCompatible));
+    let resp = loop {
+    let resp = match provider {
+        ProviderKind::OpenAiCompatible => {
+            let base = base_url.trim_end_matches('/');
+            let url = if base.ends_with("/chat/completions") {
+                base.to_string()
+            } else {
+                format!("{base}/chat/completions")
+            };
+
+            let mut msg_list = vec![json!({ "role": "system", "content": system_prompt })];
+            for m in messages {
+                if let Some(img) = &m.image {
+                    msg_list.push(json!({
+                        "role": m.role,
+                        "content": [
+                            { "type": "text", "text": m.content },
+                            {
+                                "type": "image_url",
+                                "image_url": {
+                                    "url": format!("data:{};base64,{}", img.mime_type, img.base64_data),
+                                    "detail": "auto"
+                                }
+                            }
+                        ]
+                    }));
+                } else {
+                    msg_list.push(json!({ "role": m.role, "content": m.content }));
+                }
+            }
+
+            let mut body = json!({
+                "model": model,
+                "messages": msg_list,
+                "stream": true,
+                "stream_options": { "include_usage": true }
+            });
+            match thinking {
+                Some(level) => body["reasoning_effort"] = json!(level.effort()),
+                // Reasoning models reject a custom temperature; only set it when not asking for thinking.
+                None => body["temperature"] = json!(0.4),
+            }
+            if let Some(t) = tools {
+                body["tools"] = t.clone();
+            }
+
+            client
+                .post(&url)
+                .bearer_auth(api_key)
+                .json(&body)
+                .send()
+                .await
+                .map_err(|e| format!("请求失败: {e}"))?
+        }
+        ProviderKind::Gemini => {
+            let base = if base_url.trim().is_empty() || base_url.contains("api.openai.com") {
+                "https://generativelanguage.googleapis.com"
+            } else {
+                base_url.trim_end_matches('/')
+            };
+            let url = format!(
+                "{base}/v1beta/models/{model}:streamGenerateContent?alt=sse&key={api_key}"
+            );
+
+            let contents: Vec<Value> = messages
+                .iter()
+                .map(|m| {
+                    let role = if m.role == "assistant" { "model" } else { "user" };
+                    let mut parts = vec![json!({ "text": m.content })];
+                    if let Some(img) = &m.image {
+                        parts.push(json!({
+                            "inline_data": {
+                                "mime_type": img.mime_type,
+                                "data": img.base64_data
+                            }
+                        }));
+                    }
+                    json!({ "role": role, "parts": parts })
+                })
+                .collect();
+
+            let mut body = json!({
+                "system_instruction": { "parts": [{ "text": system_prompt }] },
+                "contents": contents,
+                "generationConfig": { "temperature": 0.4 }
+            });
+            if let Some(level) = thinking {
+                body["generationConfig"]["thinkingConfig"] = json!({ "thinkingBudget": level.gemini_budget() });
+            }
+
+            client
+                .post(&url)
+                .json(&body)
+                .send()
+                .await
+                .map_err(|e| format!("Gemini 请求失败: {e}"))?
+        }
+        ProviderKind::Claude => {
+            let base = if base_url.trim().is_empty() || base_url.contains("api.openai.com") {
+                "https://api.anthropic.com"
+            } else {
+                base_url.trim_end_matches('/')
+            };
+            let url = if base.ends_with("/v1/messages") {
+                base.to_string()
+            } else {
+                format!("{base}/v1/messages")
+            };
+
+            let msg_list: Vec<Value> = messages
+                .iter()
+                .map(|m| {
+                    if let Some(img) = &m.image {
+                        json!({
+                            "role": m.role,
+                            "content": [
+                                {
+                                    "type": "image",
+                                    "source": {
+                                        "type": "base64",
+                                        "media_type": img.mime_type,
+                                        "data": img.base64_data
+                                    }
+                                },
+                                { "type": "text", "text": m.content }
+                            ]
+                        })
+                    } else {
+                        json!({ "role": m.role, "content": m.content })
+                    }
+                })
+                .collect();
+
+            let mut body = json!({
+                "model": model,
+                "max_tokens": 2048,
+                "system": system_prompt,
+                "messages": msg_list,
+                "stream": true,
+                // Caches the longest stable prefix (system prompt + earlier turns) automatically.
+                "cache_control": { "type": "ephemeral" }
+            });
+            if let Some(level) = thinking {
+                // Thinking tokens count against max_tokens, so leave room for the answer.
+                body["max_tokens"] = json!(16000);
+                body["output_config"] = json!({ "effort": level.effort() });
+            }
+
+            client
+                .post(&url)
+                .header("x-api-key", api_key)
+                .header("anthropic-version", "2023-06-01")
+                .json(&body)
+                .send()
+                .await
+                .map_err(|e| format!("Claude 请求失败: {e}"))?
+        }
+    };
+
+    if tools.is_some() && matches!(resp.status().as_u16(), 400 | 422) {
+        tools = None;
+        continue;
+    }
+    break resp;
+    };
+
+    if !resp.status().is_success() {
+        let status = resp.status();
+        let err_body = resp.text().await.unwrap_or_default();
+        let snippet: String = err_body.chars().take(240).collect();
+        return Err(format!("模型接口返回 {status}: {snippet}"));
+    }
+
+    let mut full_text = String::new();
+    let mut total_usage = StreamUsage::default();
+    let mut buffer = String::new();
+    let mut byte_stream = resp.bytes_stream();
+    let mut native_calls: std::collections::BTreeMap<u64, (String, String)> = std::collections::BTreeMap::new();
+
+    loop {
+        let next = tokio::time::timeout(STREAM_STALL, byte_stream.next())
+            .await
+            .map_err(|_| format!("模型 {} 秒没有任何输出，这次请求先停下", STREAM_STALL.as_secs()))?;
+        let Some(chunk_res) = next else { break };
+        let chunk = chunk_res.map_err(|e| format!("流式读取中断: {e}"))?;
+        buffer.push_str(&String::from_utf8_lossy(&chunk));
+
+        while let Some(pos) = buffer.find('\n') {
+            let line = buffer[..pos].to_string();
+            buffer.drain(..=pos);
+            if line.trim().is_empty() {
+                continue;
+            }
+            if let Some(err) = sse_error(&line) {
+                return Err(format!("模型接口在输出途中报错：{err}"));
+            }
+
+            match provider {
+                ProviderKind::OpenAiCompatible => {
+                    if let Some((calls, finish)) = openai_extras(&line) {
+                        for (idx, name, args) in calls {
+                            let entry = native_calls.entry(idx).or_default();
+                            if let Some(n) = name {
+                                entry.0.push_str(&n);
+                            }
+                            if let Some(a) = args {
+                                entry.1.push_str(&a);
+                            }
+                        }
+                        if finish.is_some() {
+                            total_usage.finish_reason = finish;
+                        }
+                    }
+                    if let Some((delta, usage, done)) = parse_openai_sse_line(&line) {
+                        if let Some(d) = delta {
+                            full_text.push_str(&d);
+                            on_delta(&d);
+                        }
+                        if let Some(u) = usage {
+                            total_usage.input_tokens = u.input_tokens.max(total_usage.input_tokens);
+                            total_usage.output_tokens = u.output_tokens.max(total_usage.output_tokens);
+                            total_usage.cached_tokens = u.cached_tokens.max(total_usage.cached_tokens);
+                        }
+                        if done {
+                            break;
+                        }
+                    }
+                }
+                ProviderKind::Gemini => {
+                    if let Some((delta, usage)) = parse_gemini_sse_line(&line) {
+                        if let Some(d) = delta {
+                            full_text.push_str(&d);
+                            on_delta(&d);
+                        }
+                        if let Some(u) = usage {
+                            total_usage.input_tokens = u.input_tokens.max(total_usage.input_tokens);
+                            total_usage.output_tokens = u.output_tokens.max(total_usage.output_tokens);
+                            total_usage.cached_tokens = u.cached_tokens.max(total_usage.cached_tokens);
+                        }
+                    }
+                }
+                ProviderKind::Claude => {
+                    if let Some((delta, usage, done)) = parse_claude_sse_line(&line) {
+                        if let Some(d) = delta {
+                            full_text.push_str(&d);
+                            on_delta(&d);
+                        }
+                        if let Some(u) = usage {
+                            if u.input_tokens > 0 {
+                                total_usage.input_tokens = u.input_tokens;
+                                total_usage.cached_tokens = u.cached_tokens;
+                            }
+                            if u.output_tokens > 0 {
+                                total_usage.output_tokens = u.output_tokens;
+                            }
+                        }
+                        if done {
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    full_text.push_str(&native_calls_as_blocks(&native_calls));
+    Ok((full_text, total_usage))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_openai_sse_delta_and_usage() {
+        let line = r#"data: {"choices":[{"delta":{"content":"你好"}}],"usage":{"prompt_tokens":120,"completion_tokens":15}}"#;
+        let (delta, usage, done) = parse_openai_sse_line(line).unwrap();
+        assert_eq!(delta.as_deref(), Some("你好"));
+        assert!(!done);
+        let u = usage.unwrap();
+        assert_eq!(u.input_tokens, 120);
+        assert_eq!(u.output_tokens, 15);
+        assert_eq!(parse_openai_sse_line("data: [DONE]"), Some((None, None, true)));
+    }
+
+    #[test]
+    fn parses_gemini_sse_delta_and_usage() {
+        let line = r#"data: {"candidates":[{"content":{"parts":[{"text":"测试"}]}}],"usageMetadata":{"promptTokenCount":50,"candidatesTokenCount":10}}"#;
+        let (delta, usage) = parse_gemini_sse_line(line).unwrap();
+        assert_eq!(delta.as_deref(), Some("测试"));
+        let u = usage.unwrap();
+        assert_eq!(u.input_tokens, 50);
+        assert_eq!(u.output_tokens, 10);
+    }
+
+    #[test]
+    fn parses_claude_sse_events() {
+        let start = r#"data: {"type":"message_start","message":{"usage":{"input_tokens":88}}}"#;
+        let delta = r#"data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"hi"}}"#;
+        let stop = r#"data: {"type":"message_stop"}"#;
+        assert_eq!(parse_claude_sse_line(start).unwrap().1.unwrap().input_tokens, 88);
+        assert_eq!(parse_claude_sse_line(delta).unwrap().0.as_deref(), Some("hi"));
+        assert!(parse_claude_sse_line(stop).unwrap().2);
+    }
+}

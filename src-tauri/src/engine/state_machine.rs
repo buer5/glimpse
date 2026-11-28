@@ -1,0 +1,872 @@
+use crate::engine::approval::parse_action_line;
+use crate::engine::async_tasks::spawn_desktop_memory_digest;
+use crate::engine::context_window::{ActivityTrail, ContextWindow};
+use crate::llm::prompts::{
+    build_proactive_eval_prompt, build_small_talk_prompt, extract_chat_line, extract_hook_and_body,
+    extract_issue, ISSUE_CATEGORY, PRIVACY_SENTINEL, SILENT_SENTINEL,
+};
+use crate::llm::provider::{ChatMessageInput, ImageInput};
+use crate::llm::vision_fallback::screen_completion;
+use crate::llm::quota::{is_quota_exceeded, record_usage};
+use crate::state::{
+    derive_visual_state, emit_state, propose_action, show_hook_phrase, AppState, VisualState,
+};
+use crate::storage::config::{save_config_to_disk, AppMode};
+use crate::storage::feedback::{app_cooldown_penalty_secs, list_recent_feedback};
+use crate::storage::history::{create_session_with_message, ORIGIN_AUTO};
+use crate::storage::memory::{list_memories, upsert_memory, UpsertMemoryInput};
+use crate::win::capture::{
+    capture_on_demand, check_privacy_blacklist, get_foreground_context, hamming_distance,
+    CaptureOutcome,
+};
+use crate::win::input_monitor::{
+    get_system_idle_ms, spawn_input_and_window_monitor, InputSignal,
+};
+use crate::win::overlay::show_window_no_activate;
+use crate::win::stealth::{detect_environment_status, EnvironmentStatus};
+use chrono::Utc;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+use tauri::{AppHandle, Emitter, Manager};
+use tokio::sync::mpsc;
+
+pub const DHASH_SAME_SCREEN_THRESHOLD: u32 = 5;
+
+/// Turns a proactive model reply (`HOOK:` line, body, optional `ACTION:` line) into what the
+/// user sees: a new session holding the body, the hook phrase on the orb, and an approval
+/// request. A reply without a `HOOK:` line pops no phrase (only the unread dot). Returns what
+/// the tip is remembered as, for the return follow-up prompt.
+/// What a scan's `ISSUE:` tag led to.
+enum IssueOutcome {
+    /// First sighting: noted in the memory book; the tip is shown as usual.
+    Noted,
+    /// Seen before but not handed over now (setting off, Glimpse busy, or handed over recently).
+    Known,
+    /// Seen again and handed to the agent; the tip is not shown.
+    HandedToAgent,
+}
+
+/// The memory-book entry for a scan issue: `Some(existing)` when it was already noted, `None`
+/// after noting it now (as an auto entry in the 待处理问题 category).
+pub fn note_scan_issue(app: &AppHandle, name: &str, task: &str, scene: &str) -> Option<crate::storage::memory::MemoryItem> {
+    let st = app.state::<AppState>();
+    let key = format!("{name}：");
+    let conn = st.db.lock().unwrap();
+    let known = list_memories(&conn, Some(ISSUE_CATEGORY)).unwrap_or_default().into_iter().find(|m| m.content.starts_with(&key));
+    if known.is_none() {
+        if let Ok(item) = upsert_memory(
+            &conn,
+            UpsertMemoryInput { id: None, category: ISSUE_CATEGORY.into(), scene: scene.into(), content: format!("{key}{task}") },
+        ) {
+            let _ = conn.execute("UPDATE memories SET source = 'auto' WHERE id = ?1", rusqlite::params![item.id]);
+        }
+    }
+    known
+}
+
+/// How long one problem waits before it may be handed to the agent again.
+const ISSUE_RETRY_SECS: i64 = 6 * 3600;
+
+/// A problem a scan tagged with `ISSUE:<name>|<task>`. The first sighting goes into the memory
+/// book; a later one goes straight to the agent (in Default mode, so edits and commands still
+/// ask) when the setting is on, the panel is closed and nothing else is running.
+fn handle_scan_issue(
+    app: &AppHandle,
+    tracker: &Arc<Mutex<ProactiveTracker>>,
+    name: &str,
+    task: &str,
+    scene: &str,
+) -> IssueOutcome {
+    let st = app.state::<AppState>();
+    let key = format!("{name}：");
+    let Some(memory) = note_scan_issue(app, name, task, scene) else {
+        return IssueOutcome::Noted;
+    };
+    let now = Utc::now().timestamp();
+    let ready = {
+        let rt = st.runtime.lock().unwrap();
+        rt.config.auto_agent_on_repeat && !rt.panel_open && rt.agent_status == crate::engine::agent::AgentStatus::Off
+    };
+    let recently = tracker.lock().unwrap().issue_handoffs.get(name).is_some_and(|t| now - t < ISSUE_RETRY_SECS);
+    if !ready || recently {
+        return IssueOutcome::Known;
+    }
+    let brief = format!("{task}\n（扫屏第二次发现「{name}」，记忆本里已有记录：{}）", memory.content);
+    match crate::engine::agent::start_agent(app.clone(), None, brief, crate::engine::agent_tools::AgentMode::Default, None) {
+        Ok(session_id) => {
+            tracker.lock().unwrap().issue_handoffs.insert(name.to_string(), now);
+            {
+                let conn = st.db.lock().unwrap();
+                let _ = upsert_memory(
+                    &conn,
+                    UpsertMemoryInput {
+                        id: Some(memory.id.clone()),
+                        category: ISSUE_CATEGORY.into(),
+                        scene: memory.scene.clone(),
+                        content: format!("{key}{task}（{} 再次出现，已交给 Agent 处理）", chrono::Local::now().format("%m-%d %H:%M")),
+                    },
+                );
+            }
+            let _ = app.emit("glimpse://open-session", session_id);
+            show_hook_phrase(app, format!("交给 Agent：{name}"), 8);
+            IssueOutcome::HandedToAgent
+        }
+        Err(_) => IssueOutcome::Known,
+    }
+}
+
+pub fn deliver_proactive_result(
+    app: &AppHandle,
+    raw_text: &str,
+    title: &str,
+    scene: &str,
+    source_app: &str,
+    approval_timeout_secs: u64,
+) -> String {
+    let (hook_opt, raw_body) = extract_hook_and_body(raw_text);
+    let (action_opt, body) = parse_action_line(&raw_body);
+
+    let st = app.state::<AppState>();
+    let title: String = title.chars().take(28).collect();
+    let session_id = {
+        let conn = st.db.lock().unwrap();
+        create_session_with_message(
+            &conn,
+            if title.is_empty() { "主动洞察" } else { &title },
+            scene,
+            source_app,
+            ORIGIN_AUTO,
+            "assistant",
+            &body,
+            Utc::now().timestamp(),
+        )
+        .ok()
+    };
+
+    {
+        let mut rt = st.runtime.lock().unwrap();
+        if let Some(sid) = session_id {
+            rt.active_session_id = Some(sid);
+        }
+        rt.visual_state = VisualState::UnreadResult;
+    }
+    match &hook_opt {
+        Some(hook) => {
+            show_hook_phrase(app, hook.clone(), ProactiveTracker::smart_hook_duration_secs(scene))
+        }
+        None => emit_state(app),
+    }
+    if let Some((kind, label, payload)) = action_opt {
+        propose_action(app, kind, label, payload, approval_timeout_secs);
+    }
+    hook_opt.unwrap_or_else(|| body.chars().take(24).collect())
+}
+
+/// Small talk lands in history like any proactive result, but the orb switches to its chat
+/// shape and returns to idle once the line fades instead of waiting as unread.
+fn deliver_chat(app: &AppHandle, line: String, body: &str, scene: &str, source_app: &str) {
+    let st = app.state::<AppState>();
+    let session_id = {
+        let conn = st.db.lock().unwrap();
+        create_session_with_message(
+            &conn,
+            &format!("闲聊 · {line}").chars().take(28).collect::<String>(),
+            scene,
+            source_app,
+            ORIGIN_AUTO,
+            "assistant",
+            body,
+            Utc::now().timestamp(),
+        )
+        .ok()
+    };
+    {
+        let mut rt = st.runtime.lock().unwrap();
+        if let Some(sid) = session_id {
+            rt.active_session_id = Some(sid);
+        }
+        rt.visual_state = VisualState::Chatting;
+    }
+    show_hook_phrase(app, line, CHAT_LINE_SECS);
+}
+
+const CHAT_LINE_SECS: u64 = 10;
+/// Desktop memories are distilled from this much observed window trail at a time.
+const DESKTOP_DIGEST_SPAN_SECS: i64 = 30 * 60;
+pub const AFK_THRESHOLD_MS: u64 = 90_000;
+
+#[derive(Debug, Clone)]
+pub enum TriggerKind {
+    Pause,
+    SceneSwitch,
+    ReturnFollowUp(String),
+}
+
+#[derive(Debug, Default)]
+pub struct ProactiveTracker {
+    pub last_screen_dhash: Option<u64>,
+    pub same_screen_tip_count: u8,
+    pub last_hook_on_screen: Option<String>,
+    pub user_was_away: bool,
+    pub last_eval_ts: i64,
+    pub next_chat_at: i64,
+    pub recent_chats: Vec<String>,
+    /// When each repeated scan issue was last handed to the agent, by issue name.
+    pub issue_handoffs: std::collections::HashMap<String, i64>,
+}
+
+impl ProactiveTracker {
+    /// Spreads small talk irregularly: the gap is the hourly budget's even share scaled by
+    /// a 0.6–1.4 factor, so lines never arrive on a predictable beat.
+    pub fn schedule_next_chat(&mut self, now: i64, per_hour: u32) {
+        if per_hour == 0 {
+            return;
+        }
+        let base = 3600 / per_hour as i64;
+        let nanos = Utc::now().timestamp_subsec_nanos() as i64;
+        let factor_permille = 600 + nanos % 801;
+        self.next_chat_at = now + base * factor_permille / 1000;
+    }
+
+    pub fn chat_slot_open(&self, now: i64, per_hour: u32) -> bool {
+        per_hour > 0 && now >= self.next_chat_at
+    }
+
+    pub fn record_chat(&mut self, now: i64, per_hour: u32, line: String) {
+        self.schedule_next_chat(now, per_hour);
+        self.recent_chats.push(line);
+        if self.recent_chats.len() > 4 {
+            self.recent_chats.remove(0);
+        }
+    }
+
+    pub fn should_skip_by_dhash(&self, new_dhash: u64, is_return_followup: bool) -> bool {
+        let Some(prev) = self.last_screen_dhash else {
+            return is_return_followup;
+        };
+        let same_screen = hamming_distance(prev, new_dhash) <= DHASH_SAME_SCREEN_THRESHOLD;
+        if is_return_followup {
+            !(same_screen && self.same_screen_tip_count == 1)
+        } else {
+            same_screen && self.same_screen_tip_count >= 1
+        }
+    }
+
+    pub fn record_tip_shown(&mut self, dhash: u64, hook: String) {
+        let same_screen = self
+            .last_screen_dhash
+            .map(|prev| hamming_distance(prev, dhash) <= DHASH_SAME_SCREEN_THRESHOLD)
+            .unwrap_or(false);
+        if same_screen {
+            self.same_screen_tip_count = (self.same_screen_tip_count + 1).min(2);
+        } else {
+            self.last_screen_dhash = Some(dhash);
+            self.same_screen_tip_count = 1;
+        }
+        self.last_hook_on_screen = Some(hook);
+        self.user_was_away = false;
+    }
+
+    pub fn mark_away(&mut self) {
+        if self.same_screen_tip_count == 1 {
+            self.user_was_away = true;
+        }
+    }
+
+    pub fn consume_return_trigger(&mut self) -> Option<String> {
+        if self.user_was_away && self.same_screen_tip_count == 1 {
+            self.user_was_away = false;
+            return self.last_hook_on_screen.clone();
+        }
+        None
+    }
+
+    pub fn smart_hook_duration_secs(scene_tag: &str) -> u64 {
+        match scene_tag {
+            "开发" | "阅读" => 6,
+            _ => 8,
+        }
+    }
+}
+
+pub fn is_in_penalty_cooldown(
+    now: i64,
+    prev_eval_ts: i64,
+    base_cooldown: i64,
+    penalty_secs: i64,
+) -> bool {
+    penalty_secs > 0 && (now - prev_eval_ts) < (base_cooldown + penalty_secs)
+}
+
+fn can_run_proactive(app: &AppHandle, cooldown_secs: i64, last_eval_ts: i64) -> bool {
+    let now = Utc::now().timestamp();
+    if now - last_eval_ts < cooldown_secs {
+        return false;
+    }
+    let st = app.state::<AppState>();
+    let rt = st.runtime.lock().unwrap();
+    rt.config.mode == AppMode::NormalScan
+        && !rt.stealth_hidden
+        && rt.auto_stealth_reason.is_none()
+        && !rt.game_suppressed
+        && !rt.video_dimmed
+        && !rt.auto_privacy_closed
+        && rt.temp_privacy_until.is_none()
+        && !rt.panel_open
+        && now >= rt.silent_startup_until
+        && rt.config.api_key_encrypted.as_deref().is_some_and(|s| !s.is_empty())
+}
+
+fn abort_active_proactive(app: &AppHandle) {
+    let st = app.state::<AppState>();
+    let mut rt = st.runtime.lock().unwrap();
+    if let Some(handle) = rt.active_proactive_task.take() {
+        handle.abort();
+        if rt.visual_state == VisualState::Scanning {
+            rt.visual_state = derive_visual_state(rt.config.mode, rt.temp_privacy_until);
+            rt.hook_phrase = None;
+        }
+        drop(rt);
+        emit_state(app);
+    }
+}
+
+fn sync_environment_and_privacy(app: &AppHandle) {
+    let env = detect_environment_status();
+    let fg_ctx = get_foreground_context().ok();
+
+    let (changed, stealth_enter, stealth_exit) = {
+        let st = app.state::<AppState>();
+        let mut rt = st.runtime.lock().unwrap();
+
+        let prev_auto_stealth = rt.auto_stealth_reason.is_some();
+        let prev_game = rt.game_suppressed;
+        let prev_video = rt.video_dimmed;
+        let prev_priv = rt.auto_privacy_closed;
+
+        match env {
+            EnvironmentStatus::ScreenSharingOrRecording(reason) => {
+                rt.auto_stealth_reason = Some(reason);
+                rt.game_suppressed = false;
+                rt.video_dimmed = false;
+            }
+            EnvironmentStatus::FullscreenGame => {
+                rt.auto_stealth_reason = None;
+                rt.game_suppressed = true;
+                rt.video_dimmed = false;
+            }
+            EnvironmentStatus::FullscreenVideo => {
+                rt.auto_stealth_reason = None;
+                rt.game_suppressed = false;
+                rt.video_dimmed = true;
+            }
+            EnvironmentStatus::Normal => {
+                rt.auto_stealth_reason = None;
+                rt.game_suppressed = false;
+                rt.video_dimmed = false;
+            }
+        }
+
+        if let Some(ref ctx) = fg_ctx {
+            let blocked = check_privacy_blacklist(
+                &ctx.app_name,
+                &ctx.window_title,
+                &rt.config.blacklist_processes,
+                &rt.config.blacklist_keywords,
+            )
+            .is_some();
+            rt.auto_privacy_closed = blocked;
+        } else {
+            rt.auto_privacy_closed = false;
+        }
+
+        if rt.auto_privacy_closed {
+            rt.visual_state = VisualState::PrivacyClosed;
+        } else if prev_priv && !rt.auto_privacy_closed {
+            rt.visual_state = derive_visual_state(rt.config.mode, rt.temp_privacy_until);
+        }
+
+        let now_auto_stealth = rt.auto_stealth_reason.is_some();
+        let stealth_enter = !prev_auto_stealth && now_auto_stealth;
+        let stealth_exit = prev_auto_stealth && !now_auto_stealth && !rt.stealth_hidden;
+
+        let changed = prev_auto_stealth != now_auto_stealth
+            || prev_game != rt.game_suppressed
+            || prev_video != rt.video_dimmed
+            || prev_priv != rt.auto_privacy_closed;
+
+        (changed, stealth_enter, stealth_exit)
+    };
+
+    if stealth_enter {
+        if let Some(capsule) = app.get_webview_window("capsule") {
+            let _ = capsule.hide();
+        }
+        if let Some(panel) = app.get_webview_window("panel") {
+            let _ = panel.hide();
+        }
+    } else if stealth_exit {
+        if let Some(capsule) = app.get_webview_window("capsule") {
+            show_window_no_activate(&capsule);
+        }
+    }
+
+    if changed {
+        emit_state(app);
+    }
+}
+
+fn spawn_proactive_eval(
+    app: AppHandle,
+    trigger: TriggerKind,
+    tracker: Arc<Mutex<ProactiveTracker>>,
+    context_window: Arc<Mutex<ContextWindow>>,
+) {
+    let st = app.state::<AppState>();
+    let (cfg, model, api_key) = {
+        let rt = st.runtime.lock().unwrap();
+        let cfg = rt.config.clone();
+        let model = cfg.light_model.clone();
+        let Some(enc) = cfg.api_key_encrypted.as_deref().filter(|s| !s.is_empty()) else {
+            return;
+        };
+        let Ok(key) = crate::win::crypto::decrypt_secret(enc) else {
+            return;
+        };
+        (cfg, model, key)
+    };
+
+    let outcome = match capture_on_demand(&cfg.blacklist_processes, &cfg.blacklist_keywords) {
+        Ok(o) => o,
+        Err(_) => return,
+    };
+
+    let mut frame = match outcome {
+        CaptureOutcome::PrivacyBlocked(_) => return,
+        CaptureOutcome::Captured(f) => f,
+    };
+
+    let is_return = matches!(trigger, TriggerKind::ReturnFollowUp(_));
+    let (prev_eval_ts, chat_recent) = {
+        let tr = tracker.lock().unwrap();
+        if tr.should_skip_by_dhash(frame.dhash, is_return) {
+            frame.burn();
+            return;
+        }
+        let chat_ok = !is_return && tr.chat_slot_open(Utc::now().timestamp(), cfg.chat_per_hour);
+        (tr.last_eval_ts, chat_ok.then(|| tr.recent_chats.clone()))
+    };
+
+    let prev_hook = match trigger {
+        TriggerKind::ReturnFollowUp(h) => Some(h),
+        _ => None,
+    };
+
+    let timeline = {
+        let mut cw = context_window.lock().unwrap();
+        cw.format_timeline(Utc::now().timestamp())
+    };
+    let (memories, recent_feedback, penalty_secs) = {
+        let conn = st.db.lock().unwrap();
+        (
+            list_memories(&conn, None).unwrap_or_default(),
+            list_recent_feedback(&conn, 6).unwrap_or_default(),
+            app_cooldown_penalty_secs(&conn, &frame.app_name),
+        )
+    };
+    if !is_return && is_in_penalty_cooldown(Utc::now().timestamp(), prev_eval_ts, cfg.proactive_cooldown_secs as i64, penalty_secs) {
+        frame.burn();
+        return;
+    }
+
+    tracker.lock().unwrap().last_eval_ts = Utc::now().timestamp();
+
+    {
+        let mut rt = st.runtime.lock().unwrap();
+        if let Some(prev) = rt.active_proactive_task.take() {
+            prev.abort();
+        }
+        rt.visual_state = VisualState::Scanning;
+    }
+    emit_state(&app);
+
+    let app_clone = app.clone();
+    let handle = tauri::async_runtime::spawn(async move {
+        let st = app_clone.state::<AppState>();
+        let sys_prompt = build_proactive_eval_prompt(
+            &frame.scene_tag,
+            &memories,
+            &recent_feedback,
+            &timeline,
+            prev_hook.as_deref(),
+            chat_recent.as_deref(),
+        );
+        // A scan that finds nothing to flag gets a second, small-talk-only pass while a slot is
+        // open: mixed into the suggestion prompt, the model almost always picks silence.
+        let small_talk_prompt =
+            chat_recent.as_deref().map(|recent| build_small_talk_prompt(&frame.scene_tag, &memories, recent, &timeline));
+        let ask = if chat_recent.is_some() {
+            "请按判断顺序决定：给建议、闲聊一句，或保持安静。".to_string()
+        } else {
+            format!("请判断此刻是否有必要主动提供帮助；若无实质价值请仅输出 {SILENT_SENTINEL}")
+        };
+        let user_prompt = format!(
+            "当前应用：{} | 窗口：{}\n视野范围：{}\n{ask}",
+            frame.app_name, frame.window_title, frame.scope
+        );
+        let msg = ChatMessageInput {
+            role: "user".to_string(),
+            content: user_prompt,
+            image: Some(ImageInput {
+                mime_type: "image/jpeg".to_string(),
+                base64_data: frame.jpeg_base64.clone(),
+            }),
+        };
+        let small_talk_msg = ChatMessageInput {
+            role: "user".to_string(),
+            content: format!(
+                "当前应用：{} | 窗口：{}\n视野范围：{}\n现在是闲聊时间，按要求说一句，或者保持安静。",
+                frame.app_name, frame.window_title, frame.scope
+            ),
+            image: msg.image.clone(),
+        };
+        let frame_dhash = frame.dhash;
+        let frame_scene = frame.scene_tag.clone();
+        let frame_app = frame.app_name.clone();
+        let frame_title = frame.window_title.clone();
+        let frame_hwnd = frame.hwnd;
+        frame.burn();
+
+        let res = screen_completion(
+            &st, &cfg, &api_key, &model, &sys_prompt, vec![msg], frame_hwnd, false, |_| {},
+        )
+        .await;
+
+        match res {
+            Ok((raw_text, usage)) => {
+                {
+                    let conn = st.db.lock().unwrap();
+                    if let Ok(summary) =
+                        record_usage(&conn, &usage, true)
+                    {
+                        let mut rt = st.runtime.lock().unwrap();
+                        if rt.config.auto_downgrade_on_limit
+                            && rt.config.mode == AppMode::NormalScan
+                            && is_quota_exceeded(
+                                &summary,
+                                rt.config.daily_token_limit,
+                                rt.config.daily_call_limit,
+                            )
+                        {
+                            rt.config.mode = AppMode::ManualOnly;
+                            rt.config.quota_paused_on = Some(crate::storage::config::local_day());
+                            let _ = save_config_to_disk(&rt.config);
+                        }
+                    }
+                }
+
+                if raw_text.contains(PRIVACY_SENTINEL) {
+                    let mut rt = st.runtime.lock().unwrap();
+                    rt.auto_privacy_closed = true;
+                    rt.visual_state = VisualState::PrivacyClosed;
+                    drop(rt);
+                    emit_state(&app_clone);
+                    return;
+                }
+
+                if raw_text.trim().is_empty() || raw_text.contains(SILENT_SENTINEL) {
+                    if let Some(prompt) = small_talk_prompt.as_deref() {
+                        let talk = screen_completion(
+                            &st, &cfg, &api_key, &model, prompt, vec![small_talk_msg], frame_hwnd, false, |_| {},
+                        )
+                        .await;
+                        if let Ok((text, usage)) = talk {
+                            let _ = record_usage(&st.db.lock().unwrap(), &usage, true);
+                            if let Some((line, body)) = extract_chat_line(&text) {
+                                deliver_chat(&app_clone, line.clone(), &body, &frame_scene, &frame_app);
+                                let mut tr = tracker.lock().unwrap();
+                                tr.record_chat(Utc::now().timestamp(), cfg.chat_per_hour, line.clone());
+                                tr.record_tip_shown(frame_dhash, line);
+                                return;
+                            }
+                        }
+                    }
+                    let mut rt = st.runtime.lock().unwrap();
+                    rt.visual_state =
+                        derive_visual_state(rt.config.mode, rt.temp_privacy_until);
+                    drop(rt);
+                    emit_state(&app_clone);
+                    return;
+                }
+
+                if let Some((line, body)) = extract_chat_line(&raw_text) {
+                    // A chat line without a granted slot is the model overstepping; drop it.
+                    if chat_recent.is_some() {
+                        deliver_chat(&app_clone, line.clone(), &body, &frame_scene, &frame_app);
+                        let mut tr = tracker.lock().unwrap();
+                        tr.record_chat(Utc::now().timestamp(), cfg.chat_per_hour, line.clone());
+                        tr.record_tip_shown(frame_dhash, line);
+                    } else {
+                        let mut rt = st.runtime.lock().unwrap();
+                        rt.visual_state =
+                            derive_visual_state(rt.config.mode, rt.temp_privacy_until);
+                        drop(rt);
+                        emit_state(&app_clone);
+                    }
+                    return;
+                }
+
+                let (raw_text, issue) = extract_issue(&raw_text);
+                if let Some((name, task)) = issue {
+                    match handle_scan_issue(&app_clone, &tracker, &name, &task, &frame_scene) {
+                        IssueOutcome::HandedToAgent => {
+                            tracker.lock().unwrap().record_tip_shown(frame_dhash, name);
+                            return;
+                        }
+                        IssueOutcome::Noted | IssueOutcome::Known => {}
+                    }
+                }
+                let hook = deliver_proactive_result(
+                    &app_clone,
+                    &raw_text,
+                    &frame_title,
+                    &frame_scene,
+                    &frame_app,
+                    8,
+                );
+                let mut tr = tracker.lock().unwrap();
+                tr.record_tip_shown(frame_dhash, hook);
+            }
+            Err(_) => {
+                let mut rt = st.runtime.lock().unwrap();
+                rt.visual_state = derive_visual_state(rt.config.mode, rt.temp_privacy_until);
+                drop(rt);
+                emit_state(&app_clone);
+            }
+        }
+    });
+
+    let mut rt = st.runtime.lock().unwrap();
+    rt.active_proactive_task = Some(handle);
+}
+
+const FIRST_CHAT_AFTER_SECS: i64 = 5 * 60;
+
+/// A pause caused by the daily limit ends with the day: normal scanning comes back on the next
+/// one (a mode the user picked by hand in between clears the pause and is left alone).
+fn resume_after_quota_day(app: &AppHandle) {
+    let resumed = {
+        let st = app.state::<AppState>();
+        let mut rt = st.runtime.lock().unwrap();
+        let due = rt.config.quota_paused_on.as_deref().is_some_and(|day| day != crate::storage::config::local_day());
+        if due {
+            rt.config.quota_paused_on = None;
+            rt.config.mode = AppMode::NormalScan;
+            rt.visual_state = derive_visual_state(AppMode::NormalScan, rt.temp_privacy_until);
+            let _ = save_config_to_disk(&rt.config);
+        }
+        due
+    };
+    if resumed {
+        emit_state(app);
+    }
+}
+
+pub fn spawn_proactive_engine(app: AppHandle) {
+    let (tx, mut rx) = mpsc::unbounded_channel::<InputSignal>();
+    spawn_input_and_window_monitor(tx);
+
+    let tracker = Arc::new(Mutex::new(ProactiveTracker::default()));
+    // The first small-talk slot opens a few minutes after start; later ones follow the
+    // irregular hourly budget.
+    tracker.lock().unwrap().next_chat_at = Utc::now().timestamp() + FIRST_CHAT_AFTER_SECS;
+    let context_window = Arc::new(Mutex::new(ContextWindow::new(10, 300)));
+    let mut trail = ActivityTrail::default();
+
+    tauri::async_runtime::spawn(async move {
+        let mut last_input_at = Instant::now();
+        let mut last_switch_at = Instant::now();
+        let mut pause_pending = false;
+        let mut switch_pending = false;
+        let mut tick = tokio::time::interval(Duration::from_secs(1));
+
+        loop {
+            tokio::select! {
+                Some(sig) = rx.recv() => {
+                    match sig {
+                        InputSignal::Typing | InputSignal::Scroll => {
+                            last_input_at = Instant::now();
+                            pause_pending = true;
+                            abort_active_proactive(&app);
+                        }
+                        InputSignal::ForegroundChanged => {
+                            last_switch_at = Instant::now();
+                            switch_pending = true;
+                            if let Ok(ctx) = get_foreground_context() {
+                                let blocked = {
+                                    let st = app.state::<AppState>();
+                                    let rt = st.runtime.lock().unwrap();
+                                    check_privacy_blacklist(
+                                        &ctx.app_name,
+                                        &ctx.window_title,
+                                        &rt.config.blacklist_processes,
+                                        &rt.config.blacklist_keywords,
+                                    )
+                                    .is_some()
+                                };
+                                if !blocked && !ctx.app_name.to_lowercase().starts_with("glimpse") {
+                                    trail.record(
+                                        ctx.app_name.clone(),
+                                        ctx.window_title.clone(),
+                                        ctx.scene_tag.clone(),
+                                        Utc::now().timestamp(),
+                                    );
+                                }
+                                let mut cw = context_window.lock().unwrap();
+                                cw.record(
+                                    ctx.app_name,
+                                    ctx.window_title,
+                                    ctx.scene_tag,
+                                    Utc::now().timestamp(),
+                                );
+                            }
+                            sync_environment_and_privacy(&app);
+                        }
+                        InputSignal::MouseMove => {
+                            let return_hook = {
+                                let mut tr = tracker.lock().unwrap();
+                                tr.consume_return_trigger()
+                            };
+                            if let Some(prev_hook) = return_hook {
+                                let (cooldown, last_eval) = {
+                                    let st = app.state::<AppState>();
+                                    let cd = st.runtime.lock().unwrap().config.proactive_cooldown_secs as i64;
+                                    let le = tracker.lock().unwrap().last_eval_ts;
+                                    (cd, le)
+                                };
+                                if can_run_proactive(&app, cooldown, last_eval) {
+                                    spawn_proactive_eval(
+                                        app.clone(),
+                                        TriggerKind::ReturnFollowUp(prev_hook),
+                                        tracker.clone(),
+                                        context_window.clone(),
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+                _ = tick.tick() => {
+                    sync_environment_and_privacy(&app);
+                    resume_after_quota_day(&app);
+
+                    if get_system_idle_ms() >= AFK_THRESHOLD_MS {
+                        tracker.lock().unwrap().mark_away();
+                    }
+
+                    // Taken (and reset) even when not allowed to send, so the trail never
+                    // piles up while the user is in manual or privacy mode.
+                    if let Some(digest) = trail.take_digest(Utc::now().timestamp(), DESKTOP_DIGEST_SPAN_SECS) {
+                        let allowed = {
+                            let st = app.state::<AppState>();
+                            let rt = st.runtime.lock().unwrap();
+                            rt.config.auto_memory_extract
+                                && rt.config.mode == AppMode::NormalScan
+                                && rt.temp_privacy_until.is_none()
+                                && rt.config.api_key_encrypted.as_deref().is_some_and(|s| !s.is_empty())
+                        };
+                        if allowed {
+                            spawn_desktop_memory_digest(app.clone(), digest);
+                        }
+                    }
+
+                    let (pause_secs, cooldown_secs) = {
+                        let st = app.state::<AppState>();
+                        let rt = st.runtime.lock().unwrap();
+                        (
+                            rt.config.pause_trigger_secs.max(2) as u64,
+                            rt.config.proactive_cooldown_secs.max(5) as i64,
+                        )
+                    };
+                    let last_eval = tracker.lock().unwrap().last_eval_ts;
+
+                    if switch_pending && last_switch_at.elapsed() >= Duration::from_millis(2200) {
+                        switch_pending = false;
+                        if can_run_proactive(&app, cooldown_secs, last_eval) {
+                            spawn_proactive_eval(
+                                app.clone(),
+                                TriggerKind::SceneSwitch,
+                                tracker.clone(),
+                                context_window.clone(),
+                            );
+                        }
+                    } else if pause_pending && last_input_at.elapsed() >= Duration::from_secs(pause_secs) {
+                        pause_pending = false;
+                        if can_run_proactive(&app, cooldown_secs, last_eval) {
+                            spawn_proactive_eval(
+                                app.clone(),
+                                TriggerKind::Pause,
+                                tracker.clone(),
+                                context_window.clone(),
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn chat_budget_spaces_lines_irregularly_and_can_be_disabled() {
+        let mut tr = ProactiveTracker::default();
+        assert!(!tr.chat_slot_open(10_000, 0));
+
+        tr.schedule_next_chat(10_000, 2);
+        assert!((10_000 + 1080..=10_000 + 2520).contains(&tr.next_chat_at));
+        assert!(!tr.chat_slot_open(10_500, 2));
+        assert!(tr.chat_slot_open(13_000, 2));
+
+        for i in 0..6 {
+            tr.record_chat(13_000, 2, format!("第{i}句"));
+        }
+        assert_eq!(tr.recent_chats.len(), 4);
+        assert_eq!(tr.recent_chats[0], "第2句");
+    }
+
+    #[test]
+    fn tracker_skips_duplicate_dhash_and_caps_at_two_tips() {
+        let mut tr = ProactiveTracker::default();
+        assert!(!tr.should_skip_by_dhash(0x1234_5678, false));
+
+        tr.record_tip_shown(0x1234_5678, "发现报错".into());
+        assert!(tr.should_skip_by_dhash(0x1234_5678, false));
+
+        tr.mark_away();
+        let prev = tr.consume_return_trigger();
+        assert_eq!(prev.as_deref(), Some("发现报错"));
+        assert!(!tr.should_skip_by_dhash(0x1234_5678, true));
+
+        tr.record_tip_shown(0x1234_5678, "换个角度".into());
+        tr.mark_away();
+        assert!(tr.consume_return_trigger().is_none());
+        assert!(tr.should_skip_by_dhash(0x1234_5678, true));
+
+        // New screen resets tip count
+        assert!(!tr.should_skip_by_dhash(!0x1234_5678u64, false));
+    }
+
+    #[test]
+    fn penalty_cooldown_uses_previous_timestamp() {
+        // 40s elapsed with base 30s + penalty 60s => still in cooldown
+        assert!(is_in_penalty_cooldown(1040, 1000, 30, 60));
+        // 95s elapsed with base 30s + penalty 60s => cooldown expired
+        assert!(!is_in_penalty_cooldown(1095, 1000, 30, 60));
+        // Zero penalty => not in penalty cooldown
+        assert!(!is_in_penalty_cooldown(1010, 1000, 30, 0));
+    }
+}

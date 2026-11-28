@@ -1,0 +1,228 @@
+export type AppMode = "NormalScan" | "ManualOnly" | "PrivacyClosed";
+export type ModelTier = "Light" | "Deep";
+export type ProviderKind = "OpenAiCompatible" | "Gemini" | "Claude";
+export type VisualState =
+  | "Idle"
+  | "Scanning"
+  | "PrivacyClosed"
+  | "UnreadResult"
+  | "Chatting"
+  | "Sleep";
+
+export interface LogicalRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+/** Files attached to the next message: dropped, pasted or picked, all by path. */
+export interface DroppedPayload {
+  /** Content of the text files among `files`. */
+  text: string;
+  files: string[];
+  /** The image files among `files`, encoded for vision. */
+  images: { path: string; mime: string; base64: string }[];
+}
+
+export interface MessageItem {
+  id: string;
+  session_id: string;
+  /** "tool": an agent tool call whose content is a JSON `ToolCard`; "summary": auto-compacted earlier turns;
+   *  "context": the agent's run settings (date, mode, goal), sent to the model and not shown. */
+  role: "user" | "assistant" | "tool" | "summary" | "context";
+  content: string;
+  created_at: number;
+}
+
+export interface SendChatInput {
+  session_id: string | null;
+  text: string;
+  attach_screen: boolean;
+  image_base64: string | null;
+  image_mime: string | null;
+}
+
+export interface ChatStreamEvent {
+  request_id: string;
+  session_id: string;
+  delta: string;
+  done: boolean;
+  error: string | null;
+  privacy_blocked: boolean;
+  hook_phrase: string | null;
+  usage: { input_tokens: number; output_tokens: number } | null;
+}
+
+export interface ActionProposal {
+  id: string;
+  kind: "CopyToClipboard" | "OpenUrl" | "SaveMemory";
+  label: string;
+  payload: string;
+  expires_at: number;
+}
+
+export interface StateSnapshot {
+  mode: AppMode;
+  model_tier: ModelTier;
+  visual_state: VisualState;
+  hook_phrase: string | null;
+  docked: boolean;
+  stealth_hidden: boolean;
+  panel_open: boolean;
+  panel_pinned: boolean;
+  temp_privacy_until: number | null;
+  theme: string;
+  exclude_from_capture: boolean;
+  has_dropped_payload: boolean;
+  auto_stealth_reason: string | null;
+  game_suppressed: boolean;
+  video_dimmed: boolean;
+  auto_privacy_closed: boolean;
+  pending_approval: ActionProposal | null;
+  unread_async_count: number;
+  agent_status: AgentStatus;
+  /** Agents mode is switched on in the panel (the orb keeps its agent look meanwhile). */
+  agent_enabled: boolean;
+  /** Thinking depth for chat and agent replies; null leaves the model's default. */
+  thinking_level: ThinkingLevel | null;
+}
+
+export type ThinkingLevel = "low" | "medium" | "high";
+
+export type AgentMode = "Plan" | "ReadOnly" | "Default" | "Auto" | "Turbo";
+export type AgentStatus = "Off" | "Running" | "WaitingApproval";
+
+/** One agent tool call; stored in history as a `role = "tool"` message with this JSON. */
+export interface ToolCard {
+  id: string;
+  tool: string;
+  summary: string;
+  detail: string | null;
+  status: "running" | "pending" | "done" | "error" | "denied";
+  output: string | null;
+  note: string | null;
+}
+
+export type AgentEvent =
+  | { kind: "delta"; session_id: string; step_id: string; text: string }
+  | { kind: "tool"; session_id: string; card: ToolCard }
+  | { kind: "done"; session_id: string; error: string | null }
+  | { kind: "compacted"; session_id: string; summary: string }
+  | { kind: "step_text"; session_id: string; step_id: string; text: string };
+
+/** One row of the agent's `Todo` list; the card's `detail` holds the JSON array. */
+export interface TodoItem {
+  content: string;
+  status: "pending" | "in_progress" | "done";
+}
+
+export interface AgentRequest {
+  session_id: string;
+  task: string;
+}
+
+export interface ConfigView {
+  mode: AppMode;
+  model_tier: ModelTier;
+  provider: ProviderKind;
+  base_url: string;
+  light_model: string;
+  deep_model: string;
+  has_api_key: boolean;
+  api_key_masked: string | null;
+  daily_token_limit: number;
+  daily_call_limit: number;
+  auto_downgrade_on_limit: boolean;
+  hotkey_summon: string;
+  hotkey_stealth: string;
+  autostart_silent: boolean;
+  exclude_from_capture: boolean;
+  theme: string;
+  blacklist_processes: string[];
+  blacklist_keywords: string[];
+  pause_trigger_secs: number;
+  proactive_cooldown_secs: number;
+  sound_enabled: boolean;
+  auto_memory_extract: boolean;
+  chat_per_hour: number;
+  agent_workspace: string;
+  /** A problem a scan has already noted, seen again, goes straight to the agent. */
+  auto_agent_on_repeat: boolean;
+}
+
+export interface SaveConfigInput {
+  mode: AppMode;
+  model_tier: ModelTier;
+  provider: ProviderKind;
+  base_url: string;
+  light_model: string;
+  deep_model: string;
+  api_key: string | null;
+  clear_api_key?: boolean;
+  daily_token_limit: number;
+  daily_call_limit: number;
+  auto_downgrade_on_limit: boolean;
+  hotkey_summon: string;
+  hotkey_stealth: string;
+  autostart_silent: boolean;
+  exclude_from_capture: boolean;
+  theme: string;
+  blacklist_processes: string[];
+  blacklist_keywords: string[];
+  pause_trigger_secs: number;
+  proactive_cooldown_secs: number;
+  sound_enabled: boolean;
+  auto_memory_extract: boolean;
+  chat_per_hour: number;
+  agent_workspace: string;
+  /** A problem a scan has already noted, seen again, goes straight to the agent. */
+  auto_agent_on_repeat: boolean;
+}
+
+/** "user": chats, double-click scans, deep tasks · "auto": background scan tips and small talk. */
+export type SessionOrigin = "user" | "auto";
+
+export interface SessionItem {
+  id: string;
+  title: string;
+  scene_tag: string;
+  source_app: string;
+  origin: SessionOrigin;
+  pinned: boolean;
+  preview: string;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface MemoryItem {
+  id: string;
+  category: string;
+  scene: string;
+  content: string;
+  source: string;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface UsageSummary {
+  date: string;
+  input_tokens: number;
+  output_tokens: number;
+  total_tokens: number;
+  vision_calls: number;
+  /** Prompt tokens the provider served from its prompt cache (part of input_tokens). */
+  cached_tokens: number;
+}
+
+export interface CaptureAttachedEvent {
+  session_id: string;
+  app_name: string;
+  window_title: string;
+  scope: string;
+  width: number;
+  height: number;
+  preview_data_url: string;
+}
+
+export type PanelTab = "chat" | "history" | "memory" | "settings";

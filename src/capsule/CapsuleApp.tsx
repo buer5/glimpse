@@ -1,0 +1,559 @@
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { api } from "../shared/ipc";
+import {
+  CheckIcon,
+  ChevronRightIcon,
+  CloseIcon,
+  DockIcon,
+  EyeIcon,
+  EyeOffIcon,
+  ModeIcon,
+  ScanIcon,
+  SettingsIcon,
+} from "../shared/icons";
+import { MorphOrb } from "../shared/AgentCloud";
+import type { AgentStatus, AppMode, LogicalRect, StateSnapshot } from "../shared/types";
+
+const MODE_LABEL: Record<AppMode, string> = {
+  NormalScan: "正常扫描",
+  ManualOnly: "仅手动召唤",
+  PrivacyClosed: "彻底闭眼",
+};
+
+const NEXT_MODE: Record<AppMode, AppMode> = {
+  NormalScan: "ManualOnly",
+  ManualOnly: "PrivacyClosed",
+  PrivacyClosed: "NormalScan",
+};
+
+// Window is anchored to the work-area bottom-left by Rust, so the orb keeps the same
+// screen position no matter how large the window grows around it.
+const ORB = 34;
+const MARGIN = 12;
+const ORB_CENTER_X = MARGIN + ORB / 2;
+const ACTION = 30;
+const ARC_RADIUS = 62;
+const ARC_ANGLES = [96, 64, 32, 0];
+const SIDE_LEFT = MARGIN + ORB + 8;
+
+const REST_SIZE: [number, number] = [84, 88];
+// Extra width leaves room for labels that extend outward past the rightmost action.
+const ARC_SIZE: [number, number] = [230, 150];
+const MENU_SIZE: [number, number] = [220, 220];
+const SIDE_WIDTH = 320;
+const DOCK_SIZE: [number, number] = [14, 72];
+
+type ArcStage = "rest" | "opening" | "open" | "closing";
+type OrbMood = "idle" | "scan" | "unread" | "chat" | "closed" | "sleep";
+
+interface Layout {
+  w: number;
+  h: number;
+  rects: LogicalRect[];
+}
+
+function fullRect(w: number, h: number): LogicalRect[] {
+  return [{ x: 0, y: 0, width: w, height: h }];
+}
+
+function orbRect(h: number): LogicalRect[] {
+  return [{ x: MARGIN - 4, y: h - MARGIN - ORB - 4, width: ORB + 8, height: ORB + 8 }];
+}
+
+function arcPoint(idx: number, h: number) {
+  const rad = (ARC_ANGLES[idx] * Math.PI) / 180;
+  const cy = h - MARGIN - ORB / 2;
+  return {
+    x: ORB_CENTER_X + ARC_RADIUS * Math.cos(rad),
+    y: cy - ARC_RADIUS * Math.sin(rad),
+    dx: -ARC_RADIUS * Math.cos(rad),
+    dy: ARC_RADIUS * Math.sin(rad),
+  };
+}
+
+// Label sits just beyond the action, pushed outward along the same ray so it never covers a neighbour.
+function tipPlacement(idx: number, h: number): { left: number; top: number; transform: string } {
+  const angle = ARC_ANGLES[idx];
+  const rad = (angle * Math.PI) / 180;
+  const r = ARC_RADIUS + ACTION / 2 + 6;
+  const left = ORB_CENTER_X + r * Math.cos(rad);
+  const top = h - MARGIN - ORB / 2 - r * Math.sin(rad);
+  if (angle >= 80) return { left, top, transform: "translate(-50%, -100%)" };
+  if (angle <= 10) return { left, top, transform: "translate(0, -50%)" };
+  return { left, top, transform: "translate(0, -70%)" };
+}
+
+function moodOf(snap: StateSnapshot): OrbMood {
+  switch (snap.visual_state) {
+    case "Scanning":
+      return "scan";
+    case "UnreadResult":
+      return "unread";
+    case "Chatting":
+      return "chat";
+    case "PrivacyClosed":
+      return "closed";
+    case "Sleep":
+      return "sleep";
+    default:
+      return "idle";
+  }
+}
+
+function Orb({
+  mood,
+  dragOver,
+  badge,
+  agent,
+}: {
+  mood: OrbMood;
+  dragOver: boolean;
+  badge: number | "dot" | null;
+  agent: AgentStatus | null;
+}) {
+  const cloudState = agent === null ? null : agent === "Running" ? "run" : agent === "WaitingApproval" ? "wait" : "idle";
+  return (
+    <MorphOrb
+      agent={cloudState}
+      mood={mood}
+      dragOver={dragOver}
+      eyesClosed={mood === "closed" || mood === "sleep"}
+      eyesLook={mood === "scan"}
+      before={
+        (mood === "scan" || dragOver) &&
+        cloudState === null && (
+          <svg className="orb-ring" viewBox="0 0 46 46" aria-hidden="true">
+            <circle cx="23" cy="23" r="21" />
+          </svg>
+        )
+      }
+      after={
+        badge !== null && (
+          <span className="orb-badge font-mono-num" data-dot={badge === "dot"}>
+            {badge === "dot" ? null : badge > 9 ? "9+" : badge}
+          </span>
+        )
+      }
+    />
+  );
+}
+
+export function CapsuleApp() {
+  const [snap, setSnap] = useState<StateSnapshot | null>(null);
+  const [altPassthrough, setAltPassthrough] = useState(false);
+  const [arcStage, setArcStage] = useState<ArcStage>("rest");
+  const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [dockPeek, setDockPeek] = useState(false);
+  const [dragOver, setDragOver] = useState(false);
+
+  const lastLayoutRef = useRef<string>("");
+  const hoverTimerRef = useRef<number | null>(null);
+  const leaveTimerRef = useRef<number | null>(null);
+  const closeAnimTimerRef = useRef<number | null>(null);
+  const rafRef = useRef<number | null>(null);
+  const clickTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    api.getState().then(setSnap).catch(() => {});
+    const unState = api.onState(setSnap);
+    const unAlt = api.onAltPassthrough(setAltPassthrough);
+    return () => {
+      unState.then((fn) => fn());
+      unAlt.then((fn) => fn());
+    };
+  }, []);
+
+  const displayPhrase = dragOver ? "松手投喂给 Glimpse" : snap?.hook_phrase ?? null;
+  const approval = snap?.pending_approval ?? null;
+  const arcActive = arcStage !== "rest";
+  const hasSide = Boolean(displayPhrase || approval);
+  const hidden = !snap || snap.stealth_hidden || Boolean(snap.auto_stealth_reason) || snap.game_suppressed;
+
+  const computeLayout = useCallback((): Layout | null => {
+    if (!snap || hidden) return null;
+    if (snap.docked && !dockPeek) {
+      return { w: DOCK_SIZE[0], h: DOCK_SIZE[1], rects: fullRect(DOCK_SIZE[0], DOCK_SIZE[1]) };
+    }
+    if (menuOpen) {
+      return { w: MENU_SIZE[0], h: MENU_SIZE[1], rects: fullRect(MENU_SIZE[0], MENU_SIZE[1]) };
+    }
+    if (hasSide) {
+      const h = displayPhrase && approval ? 132 : REST_SIZE[1];
+      return { w: SIDE_WIDTH, h, rects: fullRect(SIDE_WIDTH, h) };
+    }
+    if (arcActive) {
+      return { w: ARC_SIZE[0], h: ARC_SIZE[1], rects: fullRect(ARC_SIZE[0], ARC_SIZE[1]) };
+    }
+    return { w: REST_SIZE[0], h: REST_SIZE[1], rects: orbRect(REST_SIZE[1]) };
+  }, [snap, hidden, dockPeek, menuOpen, hasSide, displayPhrase, approval, arcActive]);
+
+  useLayoutEffect(() => {
+    const layout = computeLayout();
+    if (!layout) return;
+    const key = JSON.stringify(layout);
+    if (key === lastLayoutRef.current) return;
+    lastLayoutRef.current = key;
+    api.setCapsuleWindowSize(layout.w, layout.h, layout.rects).catch(() => {});
+    api.updateCapsuleHitRects(layout.rects).catch(() => {});
+  }, [computeLayout]);
+
+  const clearTimers = () => {
+    for (const ref of [hoverTimerRef, leaveTimerRef, closeAnimTimerRef]) {
+      if (ref.current) {
+        window.clearTimeout(ref.current);
+        ref.current = null;
+      }
+    }
+    if (rafRef.current) {
+      window.cancelAnimationFrame(rafRef.current);
+      rafRef.current = null;
+    }
+  };
+
+  const beginArcOpen = () => {
+    if (closeAnimTimerRef.current) {
+      window.clearTimeout(closeAnimTimerRef.current);
+      closeAnimTimerRef.current = null;
+    }
+    setArcStage("opening");
+    if (rafRef.current) window.cancelAnimationFrame(rafRef.current);
+    // Two frames: let the window grow first, then fan the actions out.
+    rafRef.current = window.requestAnimationFrame(() => {
+      rafRef.current = window.requestAnimationFrame(() => setArcStage("open"));
+    });
+  };
+
+  const beginArcClose = () => {
+    if (hoverTimerRef.current) {
+      window.clearTimeout(hoverTimerRef.current);
+      hoverTimerRef.current = null;
+    }
+    setHoveredIdx(null);
+    setArcStage((curr) => (curr === "rest" ? "rest" : "closing"));
+    if (closeAnimTimerRef.current) window.clearTimeout(closeAnimTimerRef.current);
+    closeAnimTimerRef.current = window.setTimeout(() => {
+      setArcStage("rest");
+      setDockPeek(false);
+    }, 260);
+  };
+
+  const handleZoneEnter = () => {
+    if (leaveTimerRef.current) {
+      window.clearTimeout(leaveTimerRef.current);
+      leaveTimerRef.current = null;
+    }
+    if (closeAnimTimerRef.current) {
+      window.clearTimeout(closeAnimTimerRef.current);
+      closeAnimTimerRef.current = null;
+    }
+    if (snap?.docked) setDockPeek(true);
+    if (arcStage === "closing") {
+      setArcStage("open");
+      return;
+    }
+    if (arcStage === "rest" && !menuOpen && !hasSide) {
+      if (hoverTimerRef.current) window.clearTimeout(hoverTimerRef.current);
+      hoverTimerRef.current = window.setTimeout(beginArcOpen, 180);
+    }
+  };
+
+  const handleZoneLeave = () => {
+    if (hoverTimerRef.current) {
+      window.clearTimeout(hoverTimerRef.current);
+      hoverTimerRef.current = null;
+    }
+    leaveTimerRef.current = window.setTimeout(() => {
+      setMenuOpen(false);
+      if (arcStage !== "rest") {
+        beginArcClose();
+      } else {
+        setDockPeek(false);
+      }
+    }, 220);
+  };
+
+  const handleOrbClick = () => {
+    if (menuOpen) {
+      setMenuOpen(false);
+      return;
+    }
+    if (
+      snap?.hook_phrase ||
+      snap?.visual_state === "UnreadResult" ||
+      snap?.visual_state === "Chatting" ||
+      snap?.agent_status === "WaitingApproval"
+    ) {
+      api.togglePanel("chat").catch(() => {});
+      return;
+    }
+    // Single click toggles the panel; double click triggers a manual scan.
+    if (clickTimerRef.current) {
+      window.clearTimeout(clickTimerRef.current);
+      clickTimerRef.current = null;
+      api.triggerManualScan().catch(() => {});
+      return;
+    }
+    clickTimerRef.current = window.setTimeout(() => {
+      clickTimerRef.current = null;
+      api.togglePanel().catch(() => {});
+    }, 210);
+  };
+
+  const handleContextMenu = (e: React.MouseEvent) => {
+    e.preventDefault();
+    clearTimers();
+    setArcStage("rest");
+    setHoveredIdx(null);
+    setMenuOpen((prev) => !prev);
+  };
+
+  // Files arrive through the native drop target in win/drop_target.rs, with real paths, so
+  // the backend can read them and the agent can open them later.
+  useEffect(() => {
+    const unlisten = api.onFileDrag((ev) => {
+      setDragOver(ev.kind === "enter");
+      if (ev.kind === "drop") api.stageDroppedPaths(ev.paths).catch(() => {});
+    });
+    return () => {
+      unlisten.then((fn) => fn());
+    };
+  }, []);
+
+  if (!snap || hidden) return null;
+
+  if (snap.docked && !dockPeek) {
+    return (
+      <div className="w-full h-full flex items-end justify-start pb-2">
+        <button
+          type="button"
+          aria-label="展开 Glimpse"
+          onMouseEnter={handleZoneEnter}
+          onClick={() => api.setDocked(false)}
+          className="orb-dock"
+        />
+      </div>
+    );
+  }
+
+  const mood = moodOf(snap);
+  const isPrivacyClosed = mood === "closed";
+  const badge: number | "dot" | null =
+    snap.unread_async_count > 0
+      ? snap.unread_async_count
+      : mood === "unread" || snap.agent_status === "WaitingApproval"
+        ? "dot"
+        : null;
+  const winH = computeLayout()?.h ?? REST_SIZE[1];
+  const arcOpen = arcStage === "open" && !menuOpen && !hasSide;
+
+  const actions = [
+    {
+      title: "扫一眼",
+      icon: <ScanIcon className="w-3.5 h-3.5" />,
+      onClick: () => {
+        beginArcClose();
+        api.triggerManualScan();
+      },
+    },
+    {
+      title: isPrivacyClosed ? "恢复视觉" : "闭眼 15 分钟",
+      icon: isPrivacyClosed ? <EyeIcon className="w-3.5 h-3.5" /> : <EyeOffIcon className="w-3.5 h-3.5" />,
+      onClick: () => {
+        beginArcClose();
+        if (isPrivacyClosed) {
+          api.clearTempPrivacy();
+        } else {
+          api.setTempPrivacy(15);
+        }
+      },
+    },
+    {
+      title: "藏到屏幕边缘",
+      icon: <DockIcon className="w-3.5 h-3.5" />,
+      onClick: () => {
+        clearTimers();
+        setArcStage("rest");
+        setDockPeek(false);
+        api.setDocked(!snap.docked);
+      },
+    },
+    {
+      title: `模式 · ${MODE_LABEL[snap.mode]}`,
+      icon: <ModeIcon className="w-3.5 h-3.5" />,
+      onClick: () => api.setMode(NEXT_MODE[snap.mode]),
+    },
+  ];
+
+  const menuItems = [
+    {
+      key: "privacy",
+      icon: snap.temp_privacy_until ? <EyeIcon className="w-3.5 h-3.5" /> : <EyeOffIcon className="w-3.5 h-3.5" />,
+      label: snap.temp_privacy_until ? "恢复扫描" : "临时闭眼 15 分钟",
+      hint: null as string | null,
+      onClick: () => (snap.temp_privacy_until ? api.clearTempPrivacy() : api.setTempPrivacy(15)),
+    },
+    {
+      key: "mode",
+      icon: <ModeIcon className="w-3.5 h-3.5" />,
+      label: "切换模式",
+      hint: MODE_LABEL[snap.mode],
+      onClick: () => api.setMode(NEXT_MODE[snap.mode]),
+    },
+    {
+      key: "dock",
+      icon: <DockIcon className="w-3.5 h-3.5" />,
+      label: snap.docked ? "取消藏边" : "藏到屏幕边缘",
+      hint: null,
+      onClick: () => {
+        setDockPeek(false);
+        api.setDocked(!snap.docked);
+      },
+    },
+    {
+      key: "settings",
+      icon: <SettingsIcon className="w-3.5 h-3.5" />,
+      label: "打开设置",
+      hint: null,
+      onClick: () => api.togglePanel("settings"),
+    },
+  ];
+
+  const dimmed = snap.video_dimmed && !arcActive && !menuOpen && !dragOver;
+
+  return (
+    <div
+      onMouseEnter={handleZoneEnter}
+      onMouseLeave={handleZoneLeave}
+      className={`relative w-full h-full select-none transition-opacity duration-150 ${
+        altPassthrough ? "opacity-25 pointer-events-none" : dimmed ? "opacity-30 hover:opacity-100" : ""
+      }`}
+    >
+      {/* Right-click menu, stacked above the orb */}
+      {menuOpen && (
+        <div
+          role="menu"
+          style={{ left: MARGIN, bottom: MARGIN + ORB + 8 }}
+          className="orb-surface orb-pop-up absolute w-[184px] rounded-[10px] p-1 text-[12px]"
+        >
+          {menuItems.map((item, i) => (
+            <div key={item.key}>
+              {i === menuItems.length - 1 && <div className="my-1 mx-1.5 border-t border-white/10" />}
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setMenuOpen(false);
+                  item.onClick();
+                }}
+                className="w-full h-7 px-2 rounded-[6px] text-left hover:bg-white/10 flex items-center gap-2 cursor-pointer"
+              >
+                <span className="text-zinc-400 shrink-0">{item.icon}</span>
+                <span className="flex-1 truncate">{item.label}</span>
+                {item.hint && <span className="text-[11px] text-zinc-400 shrink-0">{item.hint}</span>}
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {/* Side column: approval request and/or hook phrase, aligned to the orb's row */}
+      {hasSide && !menuOpen && (
+        <div
+          style={{ left: SIDE_LEFT, bottom: MARGIN, maxWidth: SIDE_WIDTH - SIDE_LEFT - 8 }}
+          className="absolute flex flex-col items-start gap-2"
+        >
+          {approval && (
+            <div className="orb-surface orb-pop h-[34px] flex items-center gap-2.5 rounded-full pl-3.5 pr-1">
+              <span title={approval.label} className="text-[12px] text-zinc-100 whitespace-nowrap truncate max-w-[170px]">
+                {approval.label}
+              </span>
+              {/* 4px between the buttons, matching the 4px they keep from the pill's edge. */}
+              <span className="flex items-center gap-1">
+              <button
+                type="button"
+                title="批准"
+                onClick={() => api.respondApproval(approval.id, true).catch(() => {})}
+                className="w-[26px] h-[26px] rounded-full bg-[#2563eb] hover:bg-[#1d4ed8] text-white flex items-center justify-center cursor-pointer transition-colors"
+              >
+                <CheckIcon className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                title="拒绝"
+                onClick={() => api.respondApproval(approval.id, false).catch(() => {})}
+                className="w-[26px] h-[26px] rounded-full bg-white/10 hover:bg-white/20 text-zinc-200 flex items-center justify-center cursor-pointer transition-colors"
+              >
+                <CloseIcon className="w-3.5 h-3.5" />
+              </button>
+              </span>
+            </div>
+          )}
+          {displayPhrase && (
+            <button
+              type="button"
+              onClick={handleOrbClick}
+              onContextMenu={handleContextMenu}
+              className="orb-surface orb-pop h-[34px] max-w-full flex items-center gap-1.5 rounded-[12px] pl-3 pr-2 text-[12px] text-zinc-100 cursor-pointer hover:bg-[#26262a]"
+            >
+              <span className="truncate">{displayPhrase}</span>
+              {!dragOver && <ChevronRightIcon className="w-3.5 h-3.5 text-zinc-400 shrink-0" />}
+            </button>
+          )}
+        </div>
+      )}
+
+      {/* Arc of quick actions fanning out from the orb */}
+      {arcActive &&
+        !menuOpen &&
+        !hasSide &&
+        actions.map((a, idx) => {
+          const p = arcPoint(idx, winH);
+          return (
+            <div key={a.title}>
+              {hoveredIdx === idx && arcOpen && (
+                <div style={tipPlacement(idx, winH)} className="orb-tip absolute pointer-events-none">
+                  {a.title}
+                </div>
+              )}
+              <button
+                type="button"
+                aria-label={a.title}
+                onMouseEnter={() => setHoveredIdx(idx)}
+                onMouseLeave={() => setHoveredIdx((v) => (v === idx ? null : v))}
+                onClick={a.onClick}
+                style={{
+                  left: p.x - ACTION / 2,
+                  top: p.y - ACTION / 2,
+                  transform: arcOpen ? "translate(0, 0) scale(1)" : `translate(${p.dx}px, ${p.dy}px) scale(0.4)`,
+                  opacity: arcOpen ? 1 : 0,
+                  pointerEvents: arcOpen ? "auto" : "none",
+                  transitionDelay: arcOpen ? `${idx * 30}ms` : `${(3 - idx) * 20}ms`,
+                }}
+                className="orb-action absolute"
+              >
+                {a.icon}
+              </button>
+            </div>
+          );
+        })}
+
+      {/* The orb itself */}
+      <button
+        type="button"
+        aria-label="Glimpse 助手"
+        onClick={handleOrbClick}
+        onContextMenu={handleContextMenu}
+        style={{ left: MARGIN, bottom: MARGIN, width: ORB, height: ORB }}
+        className="absolute rounded-full cursor-pointer"
+      >
+        <Orb
+          mood={mood}
+          dragOver={dragOver}
+          badge={badge}
+          agent={snap.agent_enabled || snap.agent_status !== "Off" ? snap.agent_status : null}
+        />
+      </button>
+    </div>
+  );
+}

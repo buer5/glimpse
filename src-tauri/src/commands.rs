@@ -1,0 +1,1292 @@
+use crate::engine::approval::{execute_proposal, parse_action_line, ActionKind};
+use crate::engine::async_tasks::{spawn_async_deep_task, spawn_auto_memory_extract};
+use crate::engine::agent::{self, to_llm_messages, AgentStatus};
+use crate::engine::agent_tools::AgentMode;
+use crate::llm::prompts::{
+    build_system_prompt, extract_agent_request, implied_agent_request, extract_hook_and_body, AGENT_REQUEST_HINT,
+    PRIVACY_SENTINEL, SILENT_SENTINEL,
+};
+use crate::llm::provider::{
+    stream_completion_thinking, ChatMessageInput, ImageInput, StreamEventPayload,
+};
+use crate::llm::quota::{is_quota_exceeded, record_usage};
+use crate::llm::vision_fallback::screen_completion;
+use crate::state::{DroppedImage, 
+    apply_docked_position, apply_stealth, close_panel_window, derive_visual_state, emit_state,
+    open_panel_window, propose_action, show_hook_phrase, AppState, DroppedPayload, StateSnapshot,
+    VisualState,
+};
+use crate::storage::config::{
+    save_config_to_disk, AppMode, ConfigView, ModelTier, SaveConfigInput,
+};
+use crate::storage::db::{get_today_usage, UsageSummary};
+use crate::storage::feedback::record_feedback;
+use crate::storage::history::{
+    append_message, create_session_with_message, delete_session, get_session_messages,
+    list_sessions, toggle_session_pin, MessageItem, SessionItem, ORIGIN_USER,
+};
+use crate::storage::memory::{
+    delete_memory, list_memories, upsert_memory, MemoryItem, UpsertMemoryInput,
+};
+use crate::win::capture::{capture_on_demand_with_mode, CaptureOutcome};
+use crate::win::crypto::decrypt_secret;
+use crate::win::overlay::{
+    apply_capsule_region, apply_panel_liquid_glass, resize_and_anchor_capsule,
+    set_exclude_from_capture, LogicalRect,
+};
+use chrono::Utc;
+use serde::Deserialize;
+use tauri::{AppHandle, Emitter, Manager, State};
+use tauri_plugin_global_shortcut::GlobalShortcutExt;
+use uuid::Uuid;
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct SendChatInput {
+    pub session_id: Option<String>,
+    pub text: String,
+    pub attach_screen: bool,
+    pub image_base64: Option<String>,
+    pub image_mime: Option<String>,
+}
+
+pub(crate) fn resolve_model_and_key(state: &AppState) -> Result<(crate::storage::config::AppConfig, String, String), String> {
+    let rt = state.runtime.lock().unwrap();
+    let cfg = rt.config.clone();
+    let model = match cfg.model_tier {
+        ModelTier::Light => cfg.light_model.clone(),
+        ModelTier::Deep => cfg.deep_model.clone(),
+    };
+    let enc = cfg
+        .api_key_encrypted
+        .as_deref()
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "尚未配置 API Key，请先在「设置」中填写".to_string())?;
+    let api_key = decrypt_secret(enc)?;
+    if api_key.trim().is_empty() {
+        return Err("API Key 为空，请先在「设置」中填写".to_string());
+    }
+    Ok((cfg, model, api_key))
+}
+
+fn maybe_auto_downgrade(app: &AppHandle, state: &AppState, usage: &UsageSummary) {
+    let should_emit = {
+        let mut rt = state.runtime.lock().unwrap();
+        if rt.config.auto_downgrade_on_limit
+            && rt.config.mode == AppMode::NormalScan
+            && is_quota_exceeded(usage, rt.config.daily_token_limit, rt.config.daily_call_limit)
+        {
+            rt.config.mode = AppMode::ManualOnly;
+            rt.config.quota_paused_on = Some(crate::storage::config::local_day());
+            rt.visual_state = derive_visual_state(AppMode::ManualOnly, rt.temp_privacy_until);
+            let _ = save_config_to_disk(&rt.config);
+            true
+        } else {
+            false
+        }
+    };
+    if should_emit {
+        show_hook_phrase(app, "今日额度用完 · 明天恢复扫描".to_string(), 6);
+        emit_state(app);
+    }
+}
+
+#[tauri::command]
+pub fn get_state(state: State<'_, AppState>) -> StateSnapshot {
+    state.snapshot()
+}
+
+#[tauri::command]
+pub fn set_mode(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    mode: AppMode,
+) -> Result<StateSnapshot, String> {
+    {
+        let mut rt = state.runtime.lock().unwrap();
+        rt.config.mode = mode;
+        rt.config.quota_paused_on = None;
+        rt.temp_privacy_until = None;
+        rt.visual_state = derive_visual_state(mode, None);
+        rt.hook_phrase = None;
+        save_config_to_disk(&rt.config)?;
+    }
+    emit_state(&app);
+    Ok(state.snapshot())
+}
+
+#[tauri::command]
+pub fn set_thinking_level(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    level: Option<crate::llm::provider::ThinkingLevel>,
+) -> Result<StateSnapshot, String> {
+    {
+        let mut rt = state.runtime.lock().unwrap();
+        rt.config.thinking_level = level;
+        save_config_to_disk(&rt.config)?;
+    }
+    emit_state(&app);
+    Ok(state.snapshot())
+}
+
+#[tauri::command]
+pub fn set_model_tier(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    tier: ModelTier,
+) -> Result<StateSnapshot, String> {
+    {
+        let mut rt = state.runtime.lock().unwrap();
+        rt.config.model_tier = tier;
+        save_config_to_disk(&rt.config)?;
+    }
+    emit_state(&app);
+    Ok(state.snapshot())
+}
+
+#[tauri::command]
+pub fn set_docked(app: AppHandle, docked: bool) -> StateSnapshot {
+    apply_docked_position(&app, docked);
+    app.state::<AppState>().snapshot()
+}
+
+#[tauri::command]
+pub fn toggle_panel(app: AppHandle, state: State<'_, AppState>, tab: Option<String>) -> StateSnapshot {
+    let is_open = { state.runtime.lock().unwrap().panel_open };
+    if is_open && tab.is_none() {
+        close_panel_window(&app);
+    } else {
+        open_panel_window(&app, tab.as_deref());
+    }
+    state.snapshot()
+}
+
+#[tauri::command]
+pub fn close_panel(app: AppHandle, state: State<'_, AppState>) -> StateSnapshot {
+    close_panel_window(&app);
+    state.snapshot()
+}
+
+#[tauri::command]
+pub fn sync_panel_theme(app: AppHandle, dark: bool) {
+    if let Some(panel) = app.get_webview_window("panel") {
+        apply_panel_liquid_glass(&panel, dark);
+    }
+}
+
+#[tauri::command]
+pub fn set_panel_pinned(app: AppHandle, state: State<'_, AppState>, pinned: bool) -> StateSnapshot {
+    {
+        let mut rt = state.runtime.lock().unwrap();
+        rt.panel_pinned = pinned;
+    }
+    emit_state(&app);
+    state.snapshot()
+}
+
+#[tauri::command]
+pub fn set_temp_privacy(app: AppHandle, state: State<'_, AppState>, minutes: u32) -> StateSnapshot {
+    let seq = {
+        let mut rt = state.runtime.lock().unwrap();
+        rt.privacy_seq += 1;
+        let until = Utc::now().timestamp() + (minutes as i64) * 60;
+        rt.temp_privacy_until = Some(until);
+        rt.visual_state = VisualState::PrivacyClosed;
+        rt.hook_phrase = None;
+        rt.privacy_seq
+    };
+    emit_state(&app);
+
+    let app_clone = app.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_secs((minutes as u64) * 60)).await;
+        let should_emit = {
+            let st = app_clone.state::<AppState>();
+            let mut rt = st.runtime.lock().unwrap();
+            if rt.privacy_seq == seq {
+                rt.temp_privacy_until = None;
+                rt.visual_state = derive_visual_state(rt.config.mode, None);
+                true
+            } else {
+                false
+            }
+        };
+        if should_emit {
+            emit_state(&app_clone);
+        }
+    });
+
+    state.snapshot()
+}
+
+#[tauri::command]
+pub fn clear_temp_privacy(app: AppHandle, state: State<'_, AppState>) -> StateSnapshot {
+    {
+        let mut rt = state.runtime.lock().unwrap();
+        rt.privacy_seq += 1;
+        rt.temp_privacy_until = None;
+        rt.visual_state = derive_visual_state(rt.config.mode, None);
+    }
+    emit_state(&app);
+    state.snapshot()
+}
+
+#[tauri::command]
+pub fn toggle_stealth(app: AppHandle, state: State<'_, AppState>) -> StateSnapshot {
+    let next = { !state.runtime.lock().unwrap().stealth_hidden };
+    apply_stealth(&app, next);
+    state.snapshot()
+}
+
+#[tauri::command]
+pub fn trigger_manual_scan(app: AppHandle, state: State<'_, AppState>) -> StateSnapshot {
+    let is_hidden = { state.runtime.lock().unwrap().stealth_hidden };
+    if is_hidden {
+        return state.snapshot();
+    }
+
+    let (cfg, model, api_key) = match resolve_model_and_key(&state) {
+        Ok(v) => v,
+        Err(_) => {
+            show_hook_phrase(&app, "请先配置密钥".to_string(), 4);
+            open_panel_window(&app, Some("settings"));
+            return state.snapshot();
+        }
+    };
+
+    let outcome = match capture_on_demand_with_mode(
+        &cfg.blacklist_processes,
+        &cfg.blacklist_keywords,
+        true,
+    ) {
+        Ok(o) => o,
+        Err(err) => {
+            let _ = app.emit("glimpse://scan-error", err);
+            show_hook_phrase(&app, "截屏受限".to_string(), 3);
+            return state.snapshot();
+        }
+    };
+
+    let mut frame = match outcome {
+        CaptureOutcome::PrivacyBlocked(reason) => {
+            {
+                let mut rt = state.runtime.lock().unwrap();
+                rt.visual_state = VisualState::PrivacyClosed;
+                rt.hook_phrase = Some("隐私已闭眼".to_string());
+            }
+            let _ = app.emit("glimpse://scan-error", format!("隐私保护已拦截截屏：{reason}"));
+            emit_state(&app);
+            return state.snapshot();
+        }
+        CaptureOutcome::Captured(f) => f,
+    };
+
+    let memories = {
+        let conn = state.db.lock().unwrap();
+        list_memories(&conn, None).unwrap_or_default()
+    };
+
+    {
+        let mut rt = state.runtime.lock().unwrap();
+        if let Some(prev) = rt.active_stream_task.take() {
+            prev.abort();
+        }
+        rt.visual_state = VisualState::Scanning;
+        rt.hook_phrase = Some("正在扫一眼".to_string());
+    }
+    emit_state(&app);
+
+    let app_clone = app.clone();
+    let handle = tauri::async_runtime::spawn(async move {
+        let st = app_clone.state::<AppState>();
+        let sys_prompt = build_system_prompt(&frame.scene_tag, &memories, true);
+        let user_prompt = format!(
+            "当前应用：{} | 窗口：{}\n视野范围：{}\n请评估当前画面，按格式给出极短钩子短语和核心洞察；如果画面里确实没有值得给的建议，只输出 {SILENT_SENTINEL}。",
+            frame.app_name, frame.window_title, frame.scope
+        );
+        let msg = ChatMessageInput {
+            role: "user".to_string(),
+            content: user_prompt.clone(),
+            image: Some(ImageInput {
+                mime_type: "image/jpeg".to_string(),
+                base64_data: frame.jpeg_base64.clone(),
+            }),
+        };
+        // Immediately scrub screenshot bytes from memory once cloned into request
+        frame.burn();
+
+        let res = screen_completion(
+            &st,
+            &cfg,
+            &api_key,
+            &model,
+            &sys_prompt,
+            vec![msg],
+            frame.hwnd,
+            false,
+            |_delta| {},
+        )
+        .await;
+
+        match res {
+            Ok((raw_text, usage)) => {
+                if raw_text.contains(PRIVACY_SENTINEL) {
+                    {
+                        let mut rt = st.runtime.lock().unwrap();
+                        rt.visual_state = VisualState::PrivacyClosed;
+                    }
+                    show_hook_phrase(&app_clone, "敏感画面闭眼".to_string(), 4);
+                    return;
+                }
+
+                if raw_text.trim().is_empty() || raw_text.contains(SILENT_SENTINEL) {
+                    {
+                        let conn = st.db.lock().unwrap();
+                        let _ = record_usage(&conn, &usage, true);
+                        let mut rt = st.runtime.lock().unwrap();
+                        rt.visual_state = derive_visual_state(rt.config.mode, rt.temp_privacy_until);
+                        rt.hook_phrase = None;
+                    }
+                    emit_state(&app_clone);
+                    return;
+                }
+
+                let (raw_text, issue) = crate::llm::prompts::extract_issue(&raw_text);
+                if let Some((name, task)) = issue {
+                    crate::engine::state_machine::note_scan_issue(&app_clone, &name, &task, &frame.scene_tag);
+                }
+                let (hook_opt, raw_body) = extract_hook_and_body(&raw_text);
+                let (action_opt, body) = parse_action_line(&raw_body);
+                let title: String = frame.window_title.chars().take(28).collect();
+                let session_title = if title.is_empty() {
+                    format!("{} 扫屏洞察", frame.scene_tag)
+                } else {
+                    title
+                };
+
+                let session_id = {
+                    let conn = st.db.lock().unwrap();
+                    let sid = create_session_with_message(
+                        &conn,
+                        &session_title,
+                        &frame.scene_tag,
+                        &frame.app_name,
+                        ORIGIN_USER,
+                        "assistant",
+                        &body,
+                        Utc::now().timestamp(),
+                    )
+                    .ok();
+                    if let Ok(summary) =
+                        record_usage(&conn, &usage, true)
+                    {
+                        maybe_auto_downgrade(&app_clone, &st, &summary);
+                    }
+                    sid
+                };
+
+                let panel_is_open = {
+                    let mut rt = st.runtime.lock().unwrap();
+                    if let Some(ref sid) = session_id {
+                        rt.active_session_id = Some(sid.clone());
+                    }
+                    if rt.panel_open {
+                        rt.visual_state =
+                            derive_visual_state(rt.config.mode, rt.temp_privacy_until);
+                    } else {
+                        rt.visual_state = VisualState::UnreadResult;
+                    }
+                    rt.panel_open
+                };
+
+                if panel_is_open {
+                    if let Some(sid) = session_id {
+                        let _ = app_clone.emit("glimpse://open-session", sid);
+                    }
+                    emit_state(&app_clone);
+                } else if let Some(phrase) = hook_opt {
+                    show_hook_phrase(&app_clone, phrase, 7);
+                } else {
+                    // No summary phrase means nothing worth popping up; the unread dot is enough.
+                    emit_state(&app_clone);
+                }
+                // The user asked for this scan, so the approval gets longer than the
+                // 8s a background tip gets before it expires.
+                if let Some((kind, label, payload)) = action_opt {
+                    propose_action(&app_clone, kind, label, payload, 20);
+                }
+            }
+            Err(err) => {
+                {
+                    let mut rt = st.runtime.lock().unwrap();
+                    rt.visual_state = derive_visual_state(rt.config.mode, rt.temp_privacy_until);
+                }
+                let _ = app_clone.emit("glimpse://scan-error", err);
+                show_hook_phrase(&app_clone, "模型请求失败".to_string(), 4);
+            }
+        }
+    });
+
+    {
+        let mut rt = state.runtime.lock().unwrap();
+        rt.active_stream_task = Some(handle);
+    }
+
+    state.snapshot()
+}
+
+#[tauri::command]
+pub fn send_chat_message(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    mut input: SendChatInput,
+) -> Result<String, String> {
+    let user_text = input.text.trim().to_string();
+    if user_text.is_empty() && input.image_base64.is_none() && !input.attach_screen {
+        return Err("消息内容不能为空".to_string());
+    }
+
+    let (cfg, model, api_key) = resolve_model_and_key(&state)?;
+
+    let mut attached_frame = if input.attach_screen {
+        match capture_on_demand_with_mode(&cfg.blacklist_processes, &cfg.blacklist_keywords, true)? {
+            CaptureOutcome::PrivacyBlocked(reason) => return Err(reason),
+            CaptureOutcome::Captured(f) => Some(f),
+        }
+    } else {
+        None
+    };
+
+    let scene_tag = attached_frame
+        .as_ref()
+        .map(|f| f.scene_tag.clone())
+        .unwrap_or_else(|| "杂活".to_string());
+    let source_app = attached_frame
+        .as_ref()
+        .map(|f| f.app_name.clone())
+        .unwrap_or_else(|| "Glimpse".to_string());
+
+    let (session_id, history_msgs, memories) = {
+        let conn = state.db.lock().unwrap();
+        let sid = if let Some(existing) = input.session_id.filter(|s| !s.trim().is_empty()) {
+            append_message(&conn, &existing, "user", &user_text)?;
+            existing
+        } else {
+            let title: String = user_text.chars().take(26).collect();
+            create_session_with_message(
+                &conn,
+                if title.is_empty() { "视觉对话" } else { &title },
+                &scene_tag,
+                &source_app,
+                ORIGIN_USER,
+                "user",
+                &user_text,
+                Utc::now().timestamp(),
+            )?
+        };
+        let msgs = get_session_messages(&conn, &sid)?;
+        let mems = list_memories(&conn, None).unwrap_or_default();
+        (sid, msgs, mems)
+    };
+
+    let request_id = Uuid::new_v4().to_string();
+    let req_id_clone = request_id.clone();
+    let sid_clone = session_id.clone();
+
+    let dropped_img = input.image_base64.take().map(|b64| ImageInput {
+        mime_type: input
+            .image_mime
+            .take()
+            .unwrap_or_else(|| "image/png".to_string()),
+        base64_data: b64,
+    });
+
+    let has_vision = attached_frame.is_some() || dropped_img.is_some();
+
+    let mut llm_messages: Vec<ChatMessageInput> = to_llm_messages(&history_msgs);
+    // For recovering an Agents-mode request the model agreed to without writing `AGENT:`.
+    let asked_text = user_text.clone();
+    let previous_reply = history_msgs.iter().rev().find(|m| m.role == "assistant").map(|m| m.content.clone());
+
+    if let Some(last) = llm_messages.iter_mut().rev().find(|m| m.role == "user") {
+        if let Some(ref frame) = attached_frame {
+            last.content = format!(
+                "[已附带当前屏幕截图 · 应用: {} | 窗口: {} | 视野: {}]\n{}",
+                frame.app_name, frame.window_title, frame.scope, last.content
+            );
+            last.image = Some(ImageInput {
+                mime_type: "image/jpeg".to_string(),
+                base64_data: frame.jpeg_base64.clone(),
+            });
+            let _ = app.emit(
+                "glimpse://capture-attached",
+                serde_json::json!({
+                    "session_id": session_id,
+                    "app_name": frame.app_name,
+                    "window_title": frame.window_title,
+                    "scope": frame.scope,
+                    "width": frame.width,
+                    "height": frame.height,
+                    "preview_data_url": format!("data:image/jpeg;base64,{}", frame.jpeg_base64),
+                }),
+            );
+        } else if let Some(img) = dropped_img {
+            last.image = Some(img);
+        }
+    }
+    // Only a captured screen can fall back to window text; a dropped image has no window.
+    let screen_hwnd = attached_frame.as_ref().map(|f| f.hwnd);
+    if let Some(ref mut frame) = attached_frame {
+        frame.burn();
+    }
+
+    {
+        let mut rt = state.runtime.lock().unwrap();
+        if let Some(prev) = rt.active_stream_task.take() {
+            prev.abort();
+        }
+        rt.active_session_id = Some(session_id.clone());
+    }
+
+    // Frozen per conversation like the agent's: memories learned between turns would otherwise
+    // rewrite the prompt prefix and void the provider's cache on every message.
+    let sys_prompt = {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        build_system_prompt(&scene_tag, &[], false).hash(&mut h);
+        let fingerprint = h.finish();
+        let key = format!("chat:{session_id}");
+        let mut rt = state.runtime.lock().unwrap();
+        match rt.agent_heads.get(&key) {
+            Some((f, head)) if *f == fingerprint => head.clone(),
+            _ => {
+                let head = format!("{}{AGENT_REQUEST_HINT}", build_system_prompt(&scene_tag, &memories, false));
+                rt.agent_heads.insert(key, (fingerprint, head.clone()));
+                head
+            }
+        }
+    };
+    let app_clone = app.clone();
+    let handle = tauri::async_runtime::spawn(async move {
+        let st = app_clone.state::<AppState>();
+        let mut llm_messages = llm_messages;
+        crate::engine::agent_tools::attach_linked_pages(&mut llm_messages).await;
+
+        let emit_delta =|delta: &str| {
+            let _ = app_clone.emit(
+                "glimpse://chat-stream",
+                StreamEventPayload {
+                    request_id: req_id_clone.clone(),
+                    session_id: sid_clone.clone(),
+                    delta: delta.to_string(),
+                    done: false,
+                    error: None,
+                    privacy_blocked: false,
+                    hook_phrase: None,
+                    usage: None,
+                },
+            );
+        };
+        let res = match screen_hwnd {
+            Some(hwnd) => {
+                screen_completion(
+                    &st, &cfg, &api_key, &model, &sys_prompt, llm_messages, hwnd, true, emit_delta,
+                )
+                .await
+            }
+            None => {
+                stream_completion_thinking(
+                    &st.http_client,
+                    cfg.provider,
+                    &cfg.base_url,
+                    &api_key,
+                    &model,
+                    &sys_prompt,
+                    &llm_messages,
+                    cfg.thinking_level,
+                    emit_delta,
+                )
+                .await
+            }
+        };
+
+        match res {
+            Ok((full_text, usage)) => {
+                if full_text.contains(PRIVACY_SENTINEL) {
+                    {
+                        let mut rt = st.runtime.lock().unwrap();
+                        rt.visual_state = VisualState::PrivacyClosed;
+                    }
+                    emit_state(&app_clone);
+                    let _ = app_clone.emit(
+                        "glimpse://chat-stream",
+                        StreamEventPayload {
+                            request_id: req_id_clone,
+                            session_id: sid_clone,
+                            delta: String::new(),
+                            done: true,
+                            error: Some("检测到敏感隐私画面，已自动闭眼停止分析。".to_string()),
+                            privacy_blocked: true,
+                            hook_phrase: None,
+                            usage: None,
+                        },
+                    );
+                    return;
+                }
+
+                let (full_text, agent_task) = extract_agent_request(&full_text);
+                let (full_text, reminder) = crate::llm::prompts::extract_reminder(&full_text);
+                if let Some((when, what)) = reminder {
+                    let note = crate::engine::reminders::add(&st.db.lock().unwrap(), &when, &what, Some(&sid_clone))
+                        .unwrap_or_else(|e| format!("提醒没设上：{e}"));
+                    let _ = app_clone.emit("glimpse://reminder-set", serde_json::json!({ "session_id": sid_clone, "text": note }));
+                }
+                let agent_task = agent_task
+                    .or_else(|| implied_agent_request(&full_text, &asked_text, previous_reply.as_deref()));
+                {
+                    let conn = st.db.lock().unwrap();
+                    let _ = append_message(&conn, &sid_clone, "assistant", &full_text);
+                    if let Ok(summary) =
+                        record_usage(&conn, &usage, has_vision)
+                    {
+                        maybe_auto_downgrade(&app_clone, &st, &summary);
+                    }
+                }
+                spawn_auto_memory_extract(app_clone.clone(), sid_clone.clone());
+                // The model may only ask; the panel shows an approval card before any agent runs.
+                if let Some(task) = agent_task {
+                    let _ = app_clone.emit(
+                        "glimpse://agent-request",
+                        serde_json::json!({ "session_id": sid_clone, "task": task }),
+                    );
+                }
+
+                let _ = app_clone.emit(
+                    "glimpse://chat-stream",
+                    StreamEventPayload {
+                        request_id: req_id_clone,
+                        session_id: sid_clone,
+                        delta: String::new(),
+                        done: true,
+                        error: None,
+                        privacy_blocked: false,
+                        hook_phrase: None,
+                        usage: Some(usage.clone()),
+                    },
+                );
+            }
+            Err(err) => {
+                let _ = app_clone.emit(
+                    "glimpse://chat-stream",
+                    StreamEventPayload {
+                        request_id: req_id_clone,
+                        session_id: sid_clone,
+                        delta: String::new(),
+                        done: true,
+                        error: Some(err),
+                        privacy_blocked: false,
+                        hook_phrase: None,
+                        usage: None,
+                    },
+                );
+            }
+        }
+    });
+
+    {
+        let mut rt = state.runtime.lock().unwrap();
+        rt.active_stream_task = Some(handle);
+    }
+
+    Ok(session_id)
+}
+
+#[tauri::command]
+pub fn stop_chat_stream(app: AppHandle, state: State<'_, AppState>) {
+    let agent_running = {
+        let mut rt = state.runtime.lock().unwrap();
+        for handle in [rt.active_stream_task.take(), rt.agent_task.take()].into_iter().flatten() {
+            handle.abort();
+        }
+        rt.agent_status != AgentStatus::Off
+    };
+    if agent_running {
+        agent::reset_after_stop(&app);
+    }
+}
+
+#[tauri::command]
+pub fn send_agent_message(
+    app: AppHandle,
+    session_id: Option<String>,
+    text: String,
+    mode: AgentMode,
+    goal: Option<String>,
+) -> Result<String, String> {
+    let text = text.trim().to_string();
+    if text.is_empty() {
+        return Err("任务内容不能为空".to_string());
+    }
+    agent::start_agent(app, session_id, text, mode, goal.filter(|g| !g.trim().is_empty()))
+}
+
+/// `/btw`: a quick side question answered from the recent conversation. Nothing is stored and
+/// no tools run, so it neither interrupts nor grows the conversation.
+#[tauri::command]
+pub async fn side_question(
+    state: State<'_, AppState>,
+    session_id: Option<String>,
+    question: String,
+) -> Result<String, String> {
+    ephemeral_answer(&state, session_id, &format!("[顺口一问] {}", question.trim()), SIDE_QUESTION_RULE, 10).await
+}
+
+const SIDE_QUESTION_RULE: &str = "<side_question>\n用户顺口问了一个旁支问题：它不会打断正在进行的事，也不会记进对话。依据已有对话和常识简短回答，2 到 5 句话。\n</side_question>";
+const DETAIL_RULE: &str = "<detail>\n用户要看上一次答复的详细版本：这份详细版只给用户看，不会记进对话。依据对话里的工具结果和原始数据，把过程、依据、具体数字、涉及的文件和命令、每条建议的理由都写全，用小标题和列表组织。只写对话里确实出现过的事实。\n</detail>";
+
+/// `/detail`: the last answer written out in full, shown once and kept out of the conversation.
+#[tauri::command]
+pub async fn detail_answer(state: State<'_, AppState>, session_id: String) -> Result<String, String> {
+    ephemeral_answer(&state, Some(session_id), "[详细版] 把你上一次的答复展开成详细版本。", DETAIL_RULE, 40).await
+}
+
+/// Answers `asked` against the tail of the conversation without storing anything.
+async fn ephemeral_answer(
+    state: &State<'_, AppState>,
+    session_id: Option<String>,
+    asked: &str,
+    rule: &str,
+    tail: usize,
+) -> Result<String, String> {
+    let (cfg, model, api_key) = resolve_model_and_key(state)?;
+    let (history, memories) = {
+        let conn = state.db.lock().unwrap();
+        let history = match session_id.as_deref() {
+            Some(sid) => get_session_messages(&conn, sid)?,
+            None => Vec::new(),
+        };
+        (history, list_memories(&conn, None).unwrap_or_default())
+    };
+    // The tail of the conversation is enough context and keeps the side question cheap.
+    let mut msgs = to_llm_messages(&history);
+    let mut msgs = msgs.split_off(msgs.len().saturating_sub(tail));
+    while msgs.first().is_some_and(|m| m.role != "user") {
+        msgs.remove(0);
+    }
+    let asked = asked.to_string();
+    match msgs.last_mut() {
+        Some(last) if last.role == "user" => last.content.push_str(&format!("\n\n{asked}")),
+        _ => msgs.push(ChatMessageInput { role: "user".into(), content: asked, image: None }),
+    }
+    let system = format!("{}\n{rule}\n", build_system_prompt("杂活", &memories, false));
+    let (answer, usage) =
+        stream_completion_thinking(&state.http_client, cfg.provider, &cfg.base_url, &api_key, &model, &system, &msgs, None, |_| {})
+            .await?;
+    let _ = record_usage(&state.db.lock().unwrap(), &usage, false);
+    Ok(answer.trim().to_string())
+}
+
+/// `/context`: what the next request of this conversation would carry.
+#[tauri::command]
+pub fn context_usage(app: AppHandle, session_id: Option<String>, agent: bool) -> Result<agent::ContextUsage, String> {
+    agent::context_usage(&app, session_id.as_deref(), agent)
+}
+
+/// `/rewind`: undoes the file changes of the session's latest agent run.
+#[tauri::command]
+pub fn rewind_session(app: AppHandle, session_id: String) -> Result<Vec<String>, String> {
+    agent::rewind_last_run(&app, &session_id)
+}
+
+/// `/remind 30m 喝水`: returns the confirmation line.
+#[tauri::command]
+pub fn add_reminder(state: State<'_, AppState>, when: String, text: String, session_id: Option<String>) -> Result<String, String> {
+    crate::engine::reminders::add(&state.db.lock().unwrap(), &when, &text, session_id.as_deref())
+}
+
+#[tauri::command]
+pub fn list_reminders(state: State<'_, AppState>) -> Result<Vec<crate::engine::reminders::Reminder>, String> {
+    crate::engine::reminders::pending(&state.db.lock().unwrap())
+}
+
+/// Cancels one reminder, or all pending ones without an id.
+#[tauri::command]
+pub fn cancel_reminders(state: State<'_, AppState>, id: Option<String>) -> Result<usize, String> {
+    crate::engine::reminders::cancel(&state.db.lock().unwrap(), id.as_deref())
+}
+
+/// The mode a conversation reopens in: Agents if it was last used with the agent.
+#[tauri::command]
+pub fn session_agent(state: State<'_, AppState>, session_id: String) -> Result<bool, String> {
+    crate::storage::history::session_agent(&state.db.lock().unwrap(), &session_id)
+}
+
+/// `/diff`: files the agent changed in this session.
+#[tauri::command]
+pub fn session_changes(app: AppHandle, session_id: String) -> Vec<String> {
+    agent::session_changes(&app, &session_id)
+}
+
+/// A message typed while the agent is working: it joins the current task at the next step.
+#[tauri::command]
+pub fn steer_agent(app: AppHandle, session_id: String, text: String) -> Result<(), String> {
+    agent::steer_agent(&app, &session_id, text.trim())
+}
+
+/// Candidates for the composer's `@` file picker. Async so the folder walk stays off the UI thread.
+#[tauri::command]
+pub async fn list_workspace_files(state: State<'_, AppState>, query: String) -> Result<Vec<String>, String> {
+    let workspace = std::path::PathBuf::from(state.runtime.lock().unwrap().config.agent_workspace.trim());
+    tokio::task::spawn_blocking(move || agent::mention_candidates(&workspace, &query))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn compact_session(app: AppHandle, session_id: String) -> Result<String, String> {
+    agent::compact_session(app, session_id).await
+}
+
+#[tauri::command]
+pub fn export_session(app: AppHandle, session_id: String) -> Result<String, String> {
+    agent::export_session(&app, &session_id)
+}
+
+#[tauri::command]
+pub fn set_agent_enabled(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    enabled: bool,
+    session_id: Option<String>,
+) -> StateSnapshot {
+    // Switching modes inside a conversation is remembered for it.
+    if let Some(sid) = session_id {
+        let _ = crate::storage::history::set_session_agent(&state.db.lock().unwrap(), &sid, enabled);
+    }
+    state.runtime.lock().unwrap().agent_enabled = enabled;
+    emit_state(&app);
+    state.snapshot()
+}
+
+#[tauri::command]
+pub fn respond_agent_tool(app: AppHandle, id: String, approve: bool) -> Result<(), String> {
+    if agent::respond(&app, &id, approve) {
+        Ok(())
+    } else {
+        Err("这条审批已失效（任务已停止或已处理）".to_string())
+    }
+}
+
+#[tauri::command]
+pub fn get_session_messages_cmd(
+    state: State<'_, AppState>,
+    session_id: String,
+) -> Result<Vec<MessageItem>, String> {
+    let conn = state.db.lock().unwrap();
+    get_session_messages(&conn, &session_id)
+}
+
+#[tauri::command]
+pub fn dismiss_hook(app: AppHandle, state: State<'_, AppState>) -> StateSnapshot {
+    {
+        let mut rt = state.runtime.lock().unwrap();
+        rt.hook_phrase = None;
+    }
+    emit_state(&app);
+    state.snapshot()
+}
+
+#[tauri::command]
+pub fn preview_capsule_state(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    visual_state: VisualState,
+    hook_phrase: Option<String>,
+) -> StateSnapshot {
+    {
+        let mut rt = state.runtime.lock().unwrap();
+        rt.visual_state = visual_state;
+        rt.hook_phrase = hook_phrase.clone();
+    }
+    emit_state(&app);
+    if let Some(phrase) = hook_phrase {
+        show_hook_phrase(&app, phrase, 5);
+    }
+    state.snapshot()
+}
+
+#[tauri::command]
+pub fn update_capsule_hit_rects(app: AppHandle, state: State<'_, AppState>, rects: Vec<LogicalRect>) {
+    {
+        let mut guard = state.hit_rects.lock().unwrap();
+        *guard = rects.clone();
+    }
+    let dodging = state
+        .alt_passthrough
+        .load(std::sync::atomic::Ordering::Relaxed);
+    if let Some(capsule) = app.get_webview_window("capsule") {
+        apply_capsule_region(&capsule, &rects, dodging);
+    }
+}
+
+#[tauri::command]
+pub fn set_capsule_window_size(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    width: f64,
+    height: f64,
+    rects: Option<Vec<LogicalRect>>,
+) {
+    let w = width.clamp(14.0, 360.0);
+    let h = height.clamp(48.0, 220.0);
+    if let Some(capsule) = app.get_webview_window("capsule") {
+        resize_and_anchor_capsule(&capsule, w, h);
+        let active_rects = if let Some(explicit) = rects {
+            *state.hit_rects.lock().unwrap() = explicit.clone();
+            explicit
+        } else if w > 84.0 || h > 88.0 {
+            let full = vec![LogicalRect {
+                x: 0.0,
+                y: 0.0,
+                width: w,
+                height: h,
+            }];
+            *state.hit_rects.lock().unwrap() = full.clone();
+            full
+        } else {
+            state.hit_rects.lock().unwrap().clone()
+        };
+        let dodging = state
+            .alt_passthrough
+            .load(std::sync::atomic::Ordering::Relaxed);
+        apply_capsule_region(&capsule, &active_rects, dodging);
+    }
+}
+
+/// Files dropped on the orb or the panel, or pasted into the composer, by path. Images travel
+/// as base64 (for vision, at most `MAX_IMAGES`), text files contribute their content, and every
+/// path is kept so the agent can open them. The chat picks the result up as staged attachments.
+#[tauri::command]
+pub fn stage_dropped_paths(app: AppHandle, state: State<'_, AppState>, paths: Vec<String>) -> StateSnapshot {
+    const IMAGE_MAX: u64 = 4 * 1024 * 1024;
+    const MAX_IMAGES: usize = 6;
+    const TEXT_FILE_MAX: u64 = 1024 * 1024;
+    const TEXT_BUDGET: usize = 6000;
+    let mut text = String::new();
+    let mut images: Vec<DroppedImage> = Vec::new();
+    for p in &paths {
+        let path = std::path::Path::new(p);
+        let Ok(meta) = std::fs::metadata(path) else { continue };
+        if !meta.is_file() {
+            continue;
+        }
+        let ext = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+        let mime = match ext.as_str() {
+            "png" => Some("image/png"),
+            "jpg" | "jpeg" => Some("image/jpeg"),
+            "gif" => Some("image/gif"),
+            "webp" => Some("image/webp"),
+            "bmp" => Some("image/bmp"),
+            _ => None,
+        };
+        if let Some(mime) = mime {
+            if images.len() < MAX_IMAGES && meta.len() <= IMAGE_MAX {
+                if let Ok(bytes) = std::fs::read(path) {
+                    use base64::Engine as _;
+                    images.push(DroppedImage {
+                        path: p.clone(),
+                        mime: mime.to_string(),
+                        base64: base64::engine::general_purpose::STANDARD.encode(bytes),
+                    });
+                }
+            }
+            continue;
+        }
+        if meta.len() <= TEXT_FILE_MAX && text.chars().count() < TEXT_BUDGET {
+            if let Ok(content) = std::fs::read_to_string(path) {
+                let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+                let room = TEXT_BUDGET.saturating_sub(text.chars().count());
+                text.push_str(&format!("### {name}\n{}\n\n", content.chars().take(room).collect::<String>()));
+            }
+        }
+    }
+    state.runtime.lock().unwrap().dropped_payload =
+        Some(DroppedPayload { text: text.trim_end().to_string(), files: paths, images });
+    open_panel_window(&app, Some("chat"));
+    state.snapshot()
+}
+
+/// Saves an image pasted from the clipboard (a screenshot has no file behind it) so it can be
+/// attached by path like any other file. Returns the new file's path.
+#[tauri::command]
+pub fn save_pasted_image(base64: String, mime: String) -> Result<String, String> {
+    use base64::Engine as _;
+    let bytes = base64::engine::general_purpose::STANDARD.decode(base64.trim()).map_err(|e| format!("图片数据无效：{e}"))?;
+    let ext = match mime.as_str() {
+        "image/jpeg" => "jpg",
+        "image/gif" => "gif",
+        "image/webp" => "webp",
+        "image/bmp" => "bmp",
+        _ => "png",
+    };
+    let dir = crate::storage::config::app_data_dir().join("pasted");
+    std::fs::create_dir_all(&dir).map_err(|e| format!("无法创建临时目录：{e}"))?;
+    let path = dir.join(format!("粘贴的图片-{}.{ext}", chrono::Local::now().format("%H%M%S%3f")));
+    std::fs::write(&path, bytes).map_err(|e| format!("保存图片失败：{e}"))?;
+    Ok(path.to_string_lossy().to_string())
+}
+
+/// Paths of the files on the clipboard (Explorer's Copy), empty when it holds none.
+#[tauri::command]
+pub fn clipboard_file_paths() -> Vec<String> {
+    #[cfg(windows)]
+    unsafe {
+        use windows::Win32::Foundation::HWND;
+        use windows::Win32::System::DataExchange::{CloseClipboard, GetClipboardData, IsClipboardFormatAvailable, OpenClipboard};
+        use windows::Win32::UI::Shell::{DragQueryFileW, HDROP};
+        const CF_HDROP: u32 = 15;
+        if IsClipboardFormatAvailable(CF_HDROP).is_err() || OpenClipboard(HWND::default()).is_err() {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        if let Ok(handle) = GetClipboardData(CF_HDROP) {
+            let hdrop = HDROP(handle.0);
+            for i in 0..DragQueryFileW(hdrop, u32::MAX, None) {
+                let len = DragQueryFileW(hdrop, i, None) as usize;
+                let mut buf = vec![0u16; len + 1];
+                DragQueryFileW(hdrop, i, Some(&mut buf));
+                out.push(String::from_utf16_lossy(&buf[..len]));
+            }
+        }
+        let _ = CloseClipboard();
+        out
+    }
+    #[cfg(not(windows))]
+    Vec::new()
+}
+
+#[tauri::command]
+pub fn consume_dropped_input(app: AppHandle, state: State<'_, AppState>) -> Option<DroppedPayload> {
+    let payload = {
+        let mut rt = state.runtime.lock().unwrap();
+        rt.dropped_payload.take()
+    };
+    emit_state(&app);
+    payload
+}
+
+#[tauri::command]
+pub fn get_config(state: State<'_, AppState>) -> ConfigView {
+    let rt = state.runtime.lock().unwrap();
+    rt.config.to_view()
+}
+
+/// Writes or removes the login `Run` entry so it always points at the running executable.
+/// Debug builds are skipped: their exe loads the UI from the Vite dev server, which is not
+/// running at login, so registering them would leave a broken window after every boot.
+pub fn sync_autostart(enabled: bool) -> Result<(), String> {
+    if cfg!(debug_assertions) {
+        return Ok(());
+    }
+    let exe = std::env::current_exe().map_err(|e| format!("无法定位程序路径: {e}"))?;
+    // Quoted so install directories containing spaces still launch; CurrentUser keeps the
+    // entry in HKCU even when Glimpse happens to run elevated.
+    let autolaunch = auto_launch::AutoLaunchBuilder::new()
+        .set_app_name("Glimpse")
+        .set_app_path(&format!("\"{}\"", exe.display()))
+        .set_args(&["--silent"])
+        .set_windows_enable_mode(auto_launch::WindowsEnableMode::CurrentUser)
+        .build()
+        .map_err(|e| format!("开机自启初始化失败: {e}"))?;
+    if enabled {
+        autolaunch.enable().map_err(|e| format!("注册开机自启失败: {e}"))
+    } else if autolaunch.is_enabled().unwrap_or(false) {
+        autolaunch.disable().map_err(|e| format!("取消开机自启失败: {e}"))
+    } else {
+        Ok(())
+    }
+}
+
+#[tauri::command]
+pub fn save_config(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    input: SaveConfigInput,
+) -> Result<ConfigView, String> {
+    let (view, exclude, autostart_silent, old_summon, old_stealth, new_summon, new_stealth) = {
+        let mut rt = state.runtime.lock().unwrap();
+        let old_summon = rt.config.hotkey_summon.clone();
+        let old_stealth = rt.config.hotkey_stealth.clone();
+        rt.config.apply_input(input)?;
+        save_config_to_disk(&rt.config)?;
+        rt.visual_state = derive_visual_state(rt.config.mode, rt.temp_privacy_until);
+        (
+            rt.config.to_view(),
+            rt.config.exclude_from_capture,
+            rt.config.autostart_silent,
+            old_summon,
+            old_stealth,
+            rt.config.hotkey_summon.clone(),
+            rt.config.hotkey_stealth.clone(),
+        )
+    };
+
+    if old_summon != new_summon || old_stealth != new_stealth {
+        let gs = app.global_shortcut();
+        let _ = gs.unregister_all();
+        if !new_summon.is_empty() {
+            if let Err(e) = gs.register(new_summon.as_str()) {
+                let _ = gs.unregister_all();
+                if !old_summon.is_empty() {
+                    let _ = gs.register(old_summon.as_str());
+                }
+                if !old_stealth.is_empty() {
+                    let _ = gs.register(old_stealth.as_str());
+                }
+                return Err(format!("唤出热键注册失败: {e}"));
+            }
+        }
+        if !new_stealth.is_empty() {
+            if let Err(e) = gs.register(new_stealth.as_str()) {
+                let _ = gs.unregister_all();
+                if !old_summon.is_empty() {
+                    let _ = gs.register(old_summon.as_str());
+                }
+                if !old_stealth.is_empty() {
+                    let _ = gs.register(old_stealth.as_str());
+                }
+                return Err(format!("隐身热键注册失败: {e}"));
+            }
+        }
+    }
+
+    if let Some(capsule) = app.get_webview_window("capsule") {
+        set_exclude_from_capture(&capsule, exclude);
+    }
+    if let Some(panel) = app.get_webview_window("panel") {
+        apply_panel_liquid_glass(&panel, view.theme != "light");
+        set_exclude_from_capture(&panel, exclude);
+    }
+
+    sync_autostart(autostart_silent)?;
+
+    emit_state(&app);
+    Ok(view)
+}
+
+#[tauri::command]
+pub fn list_sessions_cmd(
+    state: State<'_, AppState>,
+    scene_tag: Option<String>,
+    query: Option<String>,
+    origin: Option<String>,
+) -> Result<Vec<SessionItem>, String> {
+    let conn = state.db.lock().unwrap();
+    list_sessions(&conn, scene_tag.as_deref(), query.as_deref(), origin.as_deref())
+}
+
+#[tauri::command]
+pub fn toggle_session_pin_cmd(state: State<'_, AppState>, id: String) -> Result<bool, String> {
+    let conn = state.db.lock().unwrap();
+    toggle_session_pin(&conn, &id)
+}
+
+#[tauri::command]
+pub fn delete_session_cmd(state: State<'_, AppState>, id: String) -> Result<(), String> {
+    let conn = state.db.lock().unwrap();
+    delete_session(&conn, &id)
+}
+
+#[tauri::command]
+pub fn list_memories_cmd(
+    state: State<'_, AppState>,
+    category: Option<String>,
+) -> Result<Vec<MemoryItem>, String> {
+    let conn = state.db.lock().unwrap();
+    list_memories(&conn, category.as_deref())
+}
+
+#[tauri::command]
+pub fn upsert_memory_cmd(
+    state: State<'_, AppState>,
+    input: UpsertMemoryInput,
+) -> Result<MemoryItem, String> {
+    let conn = state.db.lock().unwrap();
+    upsert_memory(&conn, input)
+}
+
+#[tauri::command]
+pub fn delete_memory_cmd(state: State<'_, AppState>, id: String) -> Result<(), String> {
+    let conn = state.db.lock().unwrap();
+    delete_memory(&conn, &id)
+}
+
+#[tauri::command]
+pub fn get_today_usage_cmd(state: State<'_, AppState>) -> Result<UsageSummary, String> {
+    let conn = state.db.lock().unwrap();
+    get_today_usage(&conn)
+}
+
+#[tauri::command]
+pub fn respond_approval(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+    approve: bool,
+) -> Result<String, String> {
+    let proposal = {
+        let mut rt = state.runtime.lock().unwrap();
+        let current = rt.pending_approval.take();
+        if let Some(p) = current {
+            if p.id != id {
+                rt.pending_approval = Some(p);
+                return Err("审批已过期".to_string());
+            }
+            p
+        } else {
+            return Err("暂无待审批动作".to_string());
+        }
+    };
+    emit_state(&app);
+
+    if !approve {
+        return Ok("已拒绝".to_string());
+    }
+    let conn = state.db.lock().unwrap();
+    let msg = execute_proposal(&conn, &proposal)?;
+    show_hook_phrase(&app, msg.clone(), 3);
+    Ok(msg)
+}
+
+#[tauri::command]
+pub fn preview_approval_proposal(app: AppHandle) -> StateSnapshot {
+    propose_action(
+        &app,
+        ActionKind::CopyToClipboard,
+        "复制测试命令".to_string(),
+        "echo Glimpse-Verified".to_string(),
+        8,
+    );
+    app.state::<AppState>().snapshot()
+}
+
+#[tauri::command]
+pub fn dispatch_async_deep_task(
+    app: AppHandle,
+    prompt: String,
+    attach_screen: bool,
+) -> Result<String, String> {
+    spawn_async_deep_task(app, prompt, attach_screen)
+}
+
+#[tauri::command]
+pub fn submit_negative_feedback(
+    state: State<'_, AppState>,
+    scene: String,
+    source_app: String,
+    summary: String,
+) -> Result<(), String> {
+    let conn = state.db.lock().unwrap();
+    record_feedback(&conn, &scene, &source_app, &summary)?;
+    Ok(())
+}

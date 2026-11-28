@@ -1,0 +1,406 @@
+use crate::win::crypto::{decrypt_secret, encrypt_secret, mask_secret};
+use serde::{Deserialize, Serialize};
+use std::fs;
+use std::path::PathBuf;
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub enum AppMode {
+    NormalScan,
+    ManualOnly,
+    PrivacyClosed,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub enum ModelTier {
+    Light,
+    Deep,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub enum ProviderKind {
+    OpenAiCompatible,
+    Gemini,
+    Claude,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AppConfig {
+    pub mode: AppMode,
+    pub model_tier: ModelTier,
+    pub provider: ProviderKind,
+    pub base_url: String,
+    pub light_model: String,
+    pub deep_model: String,
+    pub api_key_encrypted: Option<String>,
+    pub daily_token_limit: u64,
+    pub daily_call_limit: u32,
+    pub auto_downgrade_on_limit: bool,
+    pub hotkey_summon: String,
+    pub hotkey_stealth: String,
+    pub autostart_silent: bool,
+    pub exclude_from_capture: bool,
+    pub theme: String,
+    pub blacklist_processes: Vec<String>,
+    pub blacklist_keywords: Vec<String>,
+    #[serde(default = "default_pause_secs")]
+    pub pause_trigger_secs: u32,
+    #[serde(default = "default_cooldown_secs")]
+    pub proactive_cooldown_secs: u32,
+    #[serde(default = "default_true")]
+    pub sound_enabled: bool,
+    #[serde(default = "default_true")]
+    pub auto_memory_extract: bool,
+    /// Upper bound of unprompted small-talk lines per hour; 0 turns small talk off.
+    #[serde(default = "default_chat_per_hour")]
+    pub chat_per_hour: u32,
+    /// Agent Auto mode runs edits and commands freely only inside this folder.
+    #[serde(default = "default_agent_workspace")]
+    pub agent_workspace: String,
+    /// A problem a scan has already noted, seen again, goes straight to the agent.
+    #[serde(default = "default_true")]
+    pub auto_agent_on_repeat: bool,
+    /// Thinking depth for chat and agent replies; `None` leaves the model's default.
+    #[serde(default)]
+    pub thinking_level: Option<crate::llm::provider::ThinkingLevel>,
+    /// Local date (YYYY-MM-DD) on which the daily limit paused normal scanning. The pause lasts
+    /// for that day only; picking a mode by hand clears it.
+    #[serde(default)]
+    pub quota_paused_on: Option<String>,
+}
+
+/// Today's local date as stored in `quota_paused_on`.
+pub fn local_day() -> String {
+    chrono::Local::now().format("%Y-%m-%d").to_string()
+}
+
+/// `~/.glimpse/workspace`, created when the agent first runs.
+fn default_agent_workspace() -> String {
+    app_data_dir().join("workspace").to_string_lossy().to_string()
+}
+
+fn default_chat_per_hour() -> u32 {
+    2
+}
+
+fn default_pause_secs() -> u32 {
+    4
+}
+
+fn default_cooldown_secs() -> u32 {
+    30
+}
+
+fn default_true() -> bool {
+    true
+}
+
+impl Default for AppConfig {
+    fn default() -> Self {
+        Self {
+            mode: AppMode::NormalScan,
+            model_tier: ModelTier::Light,
+            provider: ProviderKind::OpenAiCompatible,
+            base_url: "https://api.openai.com/v1".to_string(),
+            light_model: "gpt-4o-mini".to_string(),
+            deep_model: "gpt-4o".to_string(),
+            api_key_encrypted: None,
+            daily_token_limit: 200_000,
+            daily_call_limit: 120,
+            auto_downgrade_on_limit: true,
+            hotkey_summon: "Alt+Space".to_string(),
+            hotkey_stealth: "Ctrl+Shift+H".to_string(),
+            autostart_silent: true,
+            exclude_from_capture: false,
+            theme: "system".to_string(),
+            blacklist_processes: vec![
+                "WeChat.exe".to_string(),
+                "QQ.exe".to_string(),
+                "Telegram.exe".to_string(),
+                "1Password.exe".to_string(),
+                "Bitwarden.exe".to_string(),
+                "KeePass.exe".to_string(),
+            ],
+            blacklist_keywords: vec![
+                "密码".to_string(),
+                "银行".to_string(),
+                "支付".to_string(),
+                "Password".to_string(),
+                "InPrivate".to_string(),
+                "Incognito".to_string(),
+            ],
+            pause_trigger_secs: 4,
+            proactive_cooldown_secs: 30,
+            sound_enabled: true,
+            auto_memory_extract: true,
+            chat_per_hour: default_chat_per_hour(),
+            thinking_level: None,
+            quota_paused_on: None,
+            auto_agent_on_repeat: true,
+            agent_workspace: default_agent_workspace(),
+        }
+    }
+}
+
+/// Safe DTO exposed to the frontend (never includes plaintext or raw encrypted API key).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ConfigView {
+    pub mode: AppMode,
+    pub model_tier: ModelTier,
+    pub provider: ProviderKind,
+    pub base_url: String,
+    pub light_model: String,
+    pub deep_model: String,
+    pub has_api_key: bool,
+    pub api_key_masked: Option<String>,
+    pub daily_token_limit: u64,
+    pub daily_call_limit: u32,
+    pub auto_downgrade_on_limit: bool,
+    pub hotkey_summon: String,
+    pub hotkey_stealth: String,
+    pub autostart_silent: bool,
+    pub exclude_from_capture: bool,
+    pub theme: String,
+    pub blacklist_processes: Vec<String>,
+    pub blacklist_keywords: Vec<String>,
+    #[serde(default = "default_pause_secs")]
+    pub pause_trigger_secs: u32,
+    #[serde(default = "default_cooldown_secs")]
+    pub proactive_cooldown_secs: u32,
+    #[serde(default = "default_true")]
+    pub sound_enabled: bool,
+    #[serde(default = "default_true")]
+    pub auto_memory_extract: bool,
+    #[serde(default = "default_chat_per_hour")]
+    pub chat_per_hour: u32,
+    #[serde(default = "default_agent_workspace")]
+    pub agent_workspace: String,
+    /// A problem a scan has already noted, seen again, goes straight to the agent.
+    #[serde(default = "default_true")]
+    pub auto_agent_on_repeat: bool,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct SaveConfigInput {
+    pub mode: AppMode,
+    pub model_tier: ModelTier,
+    pub provider: ProviderKind,
+    pub base_url: String,
+    pub light_model: String,
+    pub deep_model: String,
+    /// If `Some(non_empty)`, encrypts and replaces the stored API key; if `None` or empty, keeps existing.
+    pub api_key: Option<String>,
+    pub clear_api_key: Option<bool>,
+    pub daily_token_limit: u64,
+    pub daily_call_limit: u32,
+    pub auto_downgrade_on_limit: bool,
+    pub hotkey_summon: String,
+    pub hotkey_stealth: String,
+    pub autostart_silent: bool,
+    pub exclude_from_capture: bool,
+    pub theme: String,
+    pub blacklist_processes: Vec<String>,
+    pub blacklist_keywords: Vec<String>,
+    #[serde(default = "default_pause_secs")]
+    pub pause_trigger_secs: u32,
+    #[serde(default = "default_cooldown_secs")]
+    pub proactive_cooldown_secs: u32,
+    #[serde(default = "default_true")]
+    pub sound_enabled: bool,
+    #[serde(default = "default_true")]
+    pub auto_memory_extract: bool,
+    #[serde(default = "default_chat_per_hour")]
+    pub chat_per_hour: u32,
+    #[serde(default = "default_agent_workspace")]
+    pub agent_workspace: String,
+    /// A problem a scan has already noted, seen again, goes straight to the agent.
+    #[serde(default = "default_true")]
+    pub auto_agent_on_repeat: bool,
+}
+
+impl AppConfig {
+    pub fn to_view(&self) -> ConfigView {
+        let masked = self
+            .api_key_encrypted
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .and_then(|enc| decrypt_secret(enc).ok())
+            .map(|plain| mask_secret(&plain));
+
+        ConfigView {
+            mode: self.mode,
+            model_tier: self.model_tier,
+            provider: self.provider,
+            base_url: self.base_url.clone(),
+            light_model: self.light_model.clone(),
+            deep_model: self.deep_model.clone(),
+            has_api_key: masked.is_some(),
+            api_key_masked: masked,
+            daily_token_limit: self.daily_token_limit,
+            daily_call_limit: self.daily_call_limit,
+            auto_downgrade_on_limit: self.auto_downgrade_on_limit,
+            hotkey_summon: self.hotkey_summon.clone(),
+            hotkey_stealth: self.hotkey_stealth.clone(),
+            autostart_silent: self.autostart_silent,
+            exclude_from_capture: self.exclude_from_capture,
+            theme: self.theme.clone(),
+            blacklist_processes: self.blacklist_processes.clone(),
+            blacklist_keywords: self.blacklist_keywords.clone(),
+            pause_trigger_secs: self.pause_trigger_secs,
+            proactive_cooldown_secs: self.proactive_cooldown_secs,
+            sound_enabled: self.sound_enabled,
+            auto_memory_extract: self.auto_memory_extract,
+            chat_per_hour: self.chat_per_hour,
+            agent_workspace: self.agent_workspace.clone(),
+            auto_agent_on_repeat: self.auto_agent_on_repeat,
+        }
+    }
+
+    pub fn apply_input(&mut self, input: SaveConfigInput) -> Result<(), String> {
+        self.mode = input.mode;
+        self.model_tier = input.model_tier;
+        self.provider = input.provider;
+        self.base_url = input.base_url.trim().to_string();
+        self.light_model = input.light_model.trim().to_string();
+        self.deep_model = input.deep_model.trim().to_string();
+        self.daily_token_limit = input.daily_token_limit;
+        self.daily_call_limit = input.daily_call_limit;
+        self.auto_downgrade_on_limit = input.auto_downgrade_on_limit;
+        self.hotkey_summon = input.hotkey_summon.trim().to_string();
+        self.hotkey_stealth = input.hotkey_stealth.trim().to_string();
+        self.autostart_silent = input.autostart_silent;
+        self.exclude_from_capture = input.exclude_from_capture;
+        self.theme = input.theme;
+        self.blacklist_processes = input.blacklist_processes;
+        self.blacklist_keywords = input.blacklist_keywords;
+        self.pause_trigger_secs = input.pause_trigger_secs.clamp(2, 30);
+        self.proactive_cooldown_secs = input.proactive_cooldown_secs.clamp(5, 300);
+        self.sound_enabled = input.sound_enabled;
+        self.auto_memory_extract = input.auto_memory_extract;
+        self.chat_per_hour = input.chat_per_hour.min(6);
+        self.auto_agent_on_repeat = input.auto_agent_on_repeat;
+        let ws = input.agent_workspace.trim();
+        if !std::path::Path::new(ws).is_absolute() {
+            return Err("工作区要写完整路径，例如 D:\\Work\\Agent".to_string());
+        }
+        self.agent_workspace = ws.trim_end_matches(['\\', '/']).to_string();
+
+        if input.clear_api_key.unwrap_or(false) {
+            self.api_key_encrypted = None;
+        } else if let Some(raw_key) = input.api_key {
+            let trimmed = raw_key.trim();
+            if !trimmed.is_empty() {
+                self.api_key_encrypted = Some(encrypt_secret(trimmed)?);
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Everything Glimpse keeps (config, conversations, memories, logs) lives in `~/.glimpse`, or
+/// in the folder named by `GLIMPSE_HOME` when that is set.
+pub fn app_data_dir() -> PathBuf {
+    if let Some(custom) = std::env::var_os("GLIMPSE_HOME").filter(|v| !v.is_empty()) {
+        return PathBuf::from(custom);
+    }
+    match dirs::home_dir() {
+        Some(home) => home.join(".glimpse"),
+        None => std::env::current_exe()
+            .ok()
+            .and_then(|exe| Some(exe.parent()?.join(".glimpse")))
+            .unwrap_or_else(|| PathBuf::from(".glimpse")),
+    }
+}
+
+/// Earlier versions kept their data in `%APPDATA%\Glimpse`. On the first start with the new
+/// location, config and conversations are copied over; the old folder stays as it was.
+pub fn migrate_legacy_data_dir() {
+    let new_dir = app_data_dir();
+    let Some(old_dir) = dirs::config_dir().map(|d| d.join("Glimpse")) else { return };
+    if new_dir.join("config.json").exists() || !old_dir.join("config.json").exists() {
+        return;
+    }
+    if fs::create_dir_all(&new_dir).is_err() {
+        return;
+    }
+    for name in ["config.json", "glimpse.db", "glimpse.db-wal", "glimpse.db-shm"] {
+        let from = old_dir.join(name);
+        if from.exists() {
+            let _ = fs::copy(&from, new_dir.join(name));
+        }
+    }
+}
+
+pub fn config_path() -> PathBuf {
+    app_data_dir().join("config.json")
+}
+
+pub fn load_config() -> AppConfig {
+    let path = config_path();
+    if let Ok(content) = fs::read_to_string(&path) {
+        if let Ok(cfg) = serde_json::from_str::<AppConfig>(content.trim_start_matches('\u{feff}')) {
+            // Settings added since the file was written are stored with their defaults.
+            if !content.contains("\"agent_workspace\"") {
+                let _ = save_config_to_disk(&cfg);
+            }
+            return cfg;
+        }
+        // Keep an unreadable config (hand-edited, half-written) for the user before starting fresh.
+        let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
+        let _ = fs::copy(&path, path.with_file_name(format!("config.unreadable-{stamp}.json")));
+    }
+    let default_cfg = AppConfig::default();
+    let _ = save_config_to_disk(&default_cfg);
+    default_cfg
+}
+
+pub fn save_config_to_disk(cfg: &AppConfig) -> Result<(), String> {
+    let path = config_path();
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("Failed to create config dir: {e}"))?;
+    }
+    let json = serde_json::to_string_pretty(cfg)
+        .map_err(|e| format!("Failed to serialize config: {e}"))?;
+    fs::write(&path, json).map_err(|e| format!("Failed to write config: {e}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn config_view_never_leaks_plaintext_key() {
+        let mut cfg = AppConfig::default();
+        let input = SaveConfigInput {
+            mode: cfg.mode,
+            model_tier: cfg.model_tier,
+            provider: cfg.provider,
+            base_url: cfg.base_url.clone(),
+            light_model: cfg.light_model.clone(),
+            deep_model: cfg.deep_model.clone(),
+            api_key: Some("sk-secret-key-987654321".to_string()),
+            clear_api_key: None,
+            daily_token_limit: cfg.daily_token_limit,
+            daily_call_limit: cfg.daily_call_limit,
+            auto_downgrade_on_limit: cfg.auto_downgrade_on_limit,
+            hotkey_summon: cfg.hotkey_summon.clone(),
+            hotkey_stealth: cfg.hotkey_stealth.clone(),
+            autostart_silent: cfg.autostart_silent,
+            exclude_from_capture: cfg.exclude_from_capture,
+            theme: cfg.theme.clone(),
+            blacklist_processes: cfg.blacklist_processes.clone(),
+            blacklist_keywords: cfg.blacklist_keywords.clone(),
+            pause_trigger_secs: cfg.pause_trigger_secs,
+            proactive_cooldown_secs: cfg.proactive_cooldown_secs,
+            sound_enabled: cfg.sound_enabled,
+            auto_memory_extract: cfg.auto_memory_extract,
+            chat_per_hour: cfg.chat_per_hour,
+            agent_workspace: cfg.agent_workspace.clone(),
+            auto_agent_on_repeat: cfg.auto_agent_on_repeat,
+        };
+        cfg.apply_input(input).unwrap();
+        let view = cfg.to_view();
+        assert!(view.has_api_key);
+        let serialized = serde_json::to_string(&view).unwrap();
+        assert!(!serialized.contains("sk-secret-key-987654321"));
+    }
+}

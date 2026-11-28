@@ -1,0 +1,637 @@
+use base64::{engine::general_purpose::STANDARD as B64, Engine};
+use image::{codecs::jpeg::JpegEncoder, imageops::FilterType, RgbImage};
+
+#[cfg(windows)]
+use windows::Win32::{
+    Foundation::{BOOL, HWND, LPARAM, RECT},
+    Graphics::{
+        Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS},
+        Gdi::{
+            BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject, GetDC,
+            GetDIBits, GetMonitorInfoW, MonitorFromPoint, MonitorFromWindow, ReleaseDC,
+            SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, MONITORINFO,
+            MONITOR_DEFAULTTOPRIMARY, MONITOR_DEFAULTTONEAREST, SRCCOPY,
+        },
+    },
+    System::Threading::{
+        GetCurrentProcessId, OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
+        PROCESS_QUERY_LIMITED_INFORMATION,
+    },
+    UI::WindowsAndMessaging::{
+        EnumWindows, GetForegroundWindow, GetWindow, GetWindowLongPtrW, GetWindowRect,
+        GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsIconic,
+        IsWindowVisible, GWL_EXSTYLE, GW_HWNDNEXT, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+        WS_EX_TOPMOST,
+    },
+};
+
+#[derive(Debug, Clone)]
+pub struct WindowContext {
+    pub app_name: String,
+    pub window_title: String,
+    pub scene_tag: String,
+    pub is_split_screen: bool,
+    pub rect: (i32, i32, i32, i32),
+    pub monitor_rect: (i32, i32, i32, i32),
+    /// Raw HWND of the analysed window (0 when only the desktop was found).
+    pub hwnd: isize,
+}
+
+#[derive(Debug, Clone)]
+pub struct CapturedFrame {
+    /// Window the screenshot was taken for; its text is read when the model cannot see images.
+    pub hwnd: isize,
+    pub jpeg_base64: String,
+    pub dhash: u64,
+    #[allow(dead_code)]
+    pub width: u32,
+    #[allow(dead_code)]
+    pub height: u32,
+    pub scope: String,
+    pub app_name: String,
+    pub window_title: String,
+    pub scene_tag: String,
+}
+
+/// Computes a 64-bit difference hash (dHash) from a 9x8 grayscale downsample.
+pub fn compute_dhash(img: &RgbImage) -> u64 {
+    let small = image::imageops::resize(img, 9, 8, FilterType::Triangle);
+    let mut hash: u64 = 0;
+    let mut bit = 0u32;
+    for y in 0..8 {
+        for x in 0..8 {
+            let p1 = small.get_pixel(x, y).0;
+            let p2 = small.get_pixel(x + 1, y).0;
+            let l1 = (p1[0] as u32) * 299 + (p1[1] as u32) * 587 + (p1[2] as u32) * 114;
+            let l2 = (p2[0] as u32) * 299 + (p2[1] as u32) * 587 + (p2[2] as u32) * 114;
+            if l1 > l2 {
+                hash |= 1u64 << bit;
+            }
+            bit += 1;
+        }
+    }
+    hash
+}
+
+pub fn hamming_distance(a: u64, b: u64) -> u32 {
+    (a ^ b).count_ones()
+}
+
+impl CapturedFrame {
+    /// Immediately scrubs the in-memory base64 image buffer after use (burn-after-reading).
+    pub fn burn(&mut self) {
+        unsafe {
+            for b in self.jpeg_base64.as_bytes_mut() {
+                std::ptr::write_volatile(b, 0);
+            }
+        }
+        self.jpeg_base64.clear();
+        self.jpeg_base64.shrink_to_fit();
+    }
+}
+
+pub enum CaptureOutcome {
+    PrivacyBlocked(String),
+    Captured(CapturedFrame),
+}
+
+pub fn classify_scene(app_name: &str, window_title: &str) -> &'static str {
+    let app = app_name.to_lowercase();
+    let title = window_title.to_lowercase();
+
+    let dev_apps = [
+        "code.exe",
+        "cursor.exe",
+        "windsurf.exe",
+        "idea64.exe",
+        "clion64.exe",
+        "pycharm64.exe",
+        "rustrover64.exe",
+        "windowsterminal.exe",
+        "powershell.exe",
+        "pwsh.exe",
+        "cmd.exe",
+        "wezterm-gui.exe",
+        "alacritty.exe",
+    ];
+    if dev_apps.iter().any(|p| app.contains(p))
+        || title.contains("github")
+        || title.contains("stackoverflow")
+        || title.contains("localhost")
+        || title.contains("rust")
+        || title.contains("error")
+        || title.contains("visual studio")
+    {
+        return "开发";
+    }
+
+    let read_apps = ["obsidian.exe", "notion.exe", "acrobat.exe", "sumatrapdf.exe", "zotero.exe"];
+    if read_apps.iter().any(|p| app.contains(p))
+        || title.contains("arxiv")
+        || title.contains("wikipedia")
+        || title.contains("documentation")
+        || title.contains("docs")
+        || title.contains(".pdf")
+    {
+        return "阅读";
+    }
+
+    let surf_apps = ["potplayermini64.exe", "vlc.exe", "mpv.exe"];
+    if surf_apps.iter().any(|p| app.contains(p))
+        || title.contains("bilibili")
+        || title.contains("youtube")
+        || title.contains("淘宝")
+        || title.contains("京东")
+        || title.contains("reddit")
+        || title.contains("x.com")
+        || title.contains("twitter")
+    {
+        return "冲浪";
+    }
+
+    "杂活"
+}
+
+pub fn check_privacy_blacklist(
+    app_name: &str,
+    window_title: &str,
+    blacklist_procs: &[String],
+    blacklist_keywords: &[String],
+) -> Option<String> {
+    let app_lower = app_name.to_lowercase();
+    for proc_pat in blacklist_procs {
+        let p = proc_pat.trim().to_lowercase();
+        if !p.is_empty() && app_lower.contains(&p) {
+            return Some(format!("命中隐私进程黑名单：{proc_pat}"));
+        }
+    }
+
+    let title_lower = window_title.to_lowercase();
+    for kw in blacklist_keywords {
+        let k = kw.trim().to_lowercase();
+        if !k.is_empty() && title_lower.contains(&k) {
+            return Some(format!("命中隐私标题关键词：{kw}"));
+        }
+    }
+
+    None
+}
+
+#[cfg(windows)]
+fn get_window_title(hwnd: HWND) -> String {
+    unsafe {
+        let len = GetWindowTextLengthW(hwnd);
+        if len <= 0 {
+            return String::new();
+        }
+        let mut buf = vec![0u16; (len as usize) + 2];
+        let copied = GetWindowTextW(hwnd, &mut buf);
+        String::from_utf16_lossy(&buf[..copied as usize])
+    }
+}
+
+#[cfg(windows)]
+fn get_process_basename(hwnd: HWND) -> String {
+    unsafe {
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        if pid == 0 {
+            return "unknown.exe".to_string();
+        }
+        let Ok(handle) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
+            return "unknown.exe".to_string();
+        };
+        let mut buf = vec![0u16; 512];
+        let mut size = buf.len() as u32;
+        let ok = QueryFullProcessImageNameW(
+            handle,
+            PROCESS_NAME_WIN32,
+            windows::core::PWSTR(buf.as_mut_ptr()),
+            &mut size,
+        );
+        let _ = windows::Win32::Foundation::CloseHandle(handle);
+        if ok.is_err() || size == 0 {
+            return "unknown.exe".to_string();
+        }
+        let full = String::from_utf16_lossy(&buf[..size as usize]);
+        std::path::Path::new(&full)
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or(full)
+    }
+}
+
+#[cfg(windows)]
+fn get_window_bounds(hwnd: HWND) -> (i32, i32, i32, i32) {
+    unsafe {
+        let mut rect = RECT::default();
+        let dwm = DwmGetWindowAttribute(
+            hwnd,
+            DWMWA_EXTENDED_FRAME_BOUNDS,
+            &mut rect as *mut RECT as *mut _,
+            std::mem::size_of::<RECT>() as u32,
+        );
+        if dwm.is_err() {
+            let _ = GetWindowRect(hwnd, &mut rect);
+        }
+        (rect.left, rect.top, rect.right, rect.bottom)
+    }
+}
+
+#[cfg(windows)]
+struct SplitEnumCtx {
+    fg_hwnd: HWND,
+    fg_rect: (i32, i32, i32, i32),
+    mon_rect: (i32, i32, i32, i32),
+    found_companion: bool,
+}
+
+#[cfg(windows)]
+unsafe extern "system" fn enum_split_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
+    let ctx = &mut *(lparam.0 as *mut SplitEnumCtx);
+    if hwnd == ctx.fg_hwnd || !IsWindowVisible(hwnd).as_bool() || IsIconic(hwnd).as_bool() {
+        return BOOL(1);
+    }
+    let title = get_window_title(hwnd);
+    if title.is_empty() || title.starts_with("Glimpse") {
+        return BOOL(1);
+    }
+    let (l, t, r, b) = get_window_bounds(hwnd);
+    let w = r - l;
+    let h = b - t;
+    let mon_w = ctx.mon_rect.2 - ctx.mon_rect.0;
+    let mon_h = ctx.mon_rect.3 - ctx.mon_rect.1;
+    if w < mon_w / 5 || h < mon_h / 3 {
+        return BOOL(1);
+    }
+    // Check overlap with the same monitor and non-trivial horizontal separation from fg window
+    let overlaps_mon = l < ctx.mon_rect.2 && r > ctx.mon_rect.0 && t < ctx.mon_rect.3 && b > ctx.mon_rect.1;
+    let side_by_side = r <= ctx.fg_rect.0 + 40 || l >= ctx.fg_rect.2 - 40;
+    if overlaps_mon && side_by_side {
+        ctx.found_companion = true;
+        return BOOL(0);
+    }
+    BOOL(1)
+}
+
+pub fn is_system_shell_window(app_name: &str, title: &str) -> bool {
+    let t = title.trim();
+    if t.is_empty() {
+        return true;
+    }
+    let tl = t.to_lowercase();
+    let al = app_name.to_lowercase();
+    matches!(
+        tl.as_str(),
+        "program manager" | "windows input experience" | "default ime" | "msctfime ui"
+    ) || al == "textinputhost.exe"
+}
+
+#[cfg(windows)]
+fn is_ignorable_overlay_window(hwnd: HWND) -> bool {
+    unsafe {
+        let mut cloaked: u32 = 0;
+        let cloak_res = DwmGetWindowAttribute(
+            hwnd,
+            DWMWA_CLOAKED,
+            &mut cloaked as *mut u32 as *mut _,
+            std::mem::size_of::<u32>() as u32,
+        );
+        if cloak_res.is_ok() && cloaked != 0 {
+            return true;
+        }
+        let ex_style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+        (ex_style & (WS_EX_TOPMOST.0 | WS_EX_TOOLWINDOW.0 | WS_EX_NOACTIVATE.0)) != 0
+    }
+}
+
+#[cfg(windows)]
+fn resolve_target_foreground_window() -> Option<HWND> {
+    unsafe {
+        let self_pid = GetCurrentProcessId();
+        let mut hwnd = GetForegroundWindow();
+        if !hwnd.0.is_null() {
+            let mut fg_pid = 0u32;
+            GetWindowThreadProcessId(hwnd, Some(&mut fg_pid));
+            if fg_pid != self_pid && !is_ignorable_overlay_window(hwnd) {
+                let app = get_process_basename(hwnd);
+                let title = get_window_title(hwnd);
+                if !is_system_shell_window(&app, &title) {
+                    return Some(hwnd);
+                }
+            }
+        }
+
+        // Walk Z-order behind Glimpse or any topmost/tool/HUD overlay to find the real active work window.
+        for _ in 0..96 {
+            let Ok(next) = GetWindow(hwnd, GW_HWNDNEXT) else {
+                break;
+            };
+            if next.0.is_null() {
+                break;
+            }
+            hwnd = next;
+            if !IsWindowVisible(hwnd).as_bool() || IsIconic(hwnd).as_bool() {
+                continue;
+            }
+            let mut pid = 0u32;
+            GetWindowThreadProcessId(hwnd, Some(&mut pid));
+            if pid == 0 || pid == self_pid {
+                continue;
+            }
+            if is_ignorable_overlay_window(hwnd) {
+                continue;
+            }
+            let app = get_process_basename(hwnd);
+            let title = get_window_title(hwnd);
+            if is_system_shell_window(&app, &title) {
+                continue;
+            }
+            let (l, t, r, b) = get_window_bounds(hwnd);
+            if r - l < 240 || b - t < 160 {
+                continue;
+            }
+            return Some(hwnd);
+        }
+        None
+    }
+}
+
+#[cfg(windows)]
+pub fn get_foreground_context() -> Result<WindowContext, String> {
+    unsafe {
+        let Some(fg) = resolve_target_foreground_window() else {
+            let monitor = MonitorFromPoint(
+                windows::Win32::Foundation::POINT { x: 0, y: 0 },
+                MONITOR_DEFAULTTOPRIMARY,
+            );
+            let mut mi = MONITORINFO {
+                cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+                ..Default::default()
+            };
+            let mon_rect = if GetMonitorInfoW(monitor, &mut mi).as_bool() {
+                (mi.rcWork.left, mi.rcWork.top, mi.rcWork.right, mi.rcWork.bottom)
+            } else {
+                (0, 0, 1920, 1040)
+            };
+            return Ok(WindowContext {
+                app_name: "Desktop".to_string(),
+                window_title: "桌面".to_string(),
+                scene_tag: "杂活".to_string(),
+                is_split_screen: true,
+                rect: mon_rect,
+                monitor_rect: mon_rect,
+                hwnd: 0,
+            });
+        };
+        let app_name = get_process_basename(fg);
+        let window_title = get_window_title(fg);
+        let scene_tag = classify_scene(&app_name, &window_title).to_string();
+        let rect = get_window_bounds(fg);
+
+        let monitor = MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST);
+        let mut mi = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        let mon_rect = if GetMonitorInfoW(monitor, &mut mi).as_bool() {
+            (mi.rcWork.left, mi.rcWork.top, mi.rcWork.right, mi.rcWork.bottom)
+        } else {
+            (0, 0, 1920, 1040)
+        };
+
+        let fg_w = (rect.2 - rect.0).max(1);
+        let mon_w = (mon_rect.2 - mon_rect.0).max(1);
+        let mut is_split_screen = false;
+        if (fg_w as f64) < (mon_w as f64) * 0.65 {
+            let mut ctx = SplitEnumCtx {
+                fg_hwnd: fg,
+                fg_rect: rect,
+                mon_rect,
+                found_companion: false,
+            };
+            let _ = EnumWindows(Some(enum_split_proc), LPARAM(&mut ctx as *mut _ as isize));
+            is_split_screen = ctx.found_companion;
+        }
+
+        Ok(WindowContext {
+            app_name,
+            window_title,
+            scene_tag,
+            is_split_screen,
+            rect,
+            monitor_rect: mon_rect,
+            hwnd: fg.0 as isize,
+        })
+    }
+}
+
+#[cfg(not(windows))]
+pub fn get_foreground_context() -> Result<WindowContext, String> {
+    Ok(WindowContext {
+        app_name: "unknown".to_string(),
+        window_title: "Desktop".to_string(),
+        scene_tag: "杂活".to_string(),
+        is_split_screen: false,
+        rect: (0, 0, 1280, 720),
+        monitor_rect: (0, 0, 1280, 720),
+        hwnd: 0,
+    })
+}
+
+#[cfg(windows)]
+fn capture_rect_jpeg_b64(rect: (i32, i32, i32, i32)) -> Result<(String, u64, u32, u32), String> {
+    let width = (rect.2 - rect.0).max(1);
+    let height = (rect.3 - rect.1).max(1);
+
+    unsafe {
+        let hdc_screen = GetDC(HWND::default());
+        if hdc_screen.is_invalid() {
+            return Err("GetDC failed".to_string());
+        }
+        let hdc_mem = CreateCompatibleDC(hdc_screen);
+        if hdc_mem.is_invalid() {
+            ReleaseDC(HWND::default(), hdc_screen);
+            return Err("CreateCompatibleDC failed".to_string());
+        }
+        let hbitmap = CreateCompatibleBitmap(hdc_screen, width, height);
+        if hbitmap.is_invalid() {
+            let _ = DeleteDC(hdc_mem);
+            ReleaseDC(HWND::default(), hdc_screen);
+            return Err("CreateCompatibleBitmap failed".to_string());
+        }
+
+        let old_obj = SelectObject(hdc_mem, hbitmap);
+        let blt_res = BitBlt(hdc_mem, 0, 0, width, height, hdc_screen, rect.0, rect.1, SRCCOPY);
+
+        let mut bmi = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: width,
+                biHeight: -height, // Top-down scanlines
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB.0,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+
+        let mut bgra = vec![0u8; (width as usize) * (height as usize) * 4];
+        let lines = if blt_res.is_ok() {
+            GetDIBits(
+                hdc_mem,
+                hbitmap,
+                0,
+                height as u32,
+                Some(bgra.as_mut_ptr() as *mut _),
+                &mut bmi,
+                DIB_RGB_COLORS,
+            )
+        } else {
+            0
+        };
+
+        SelectObject(hdc_mem, old_obj);
+        let _ = DeleteObject(hbitmap);
+        let _ = DeleteDC(hdc_mem);
+        ReleaseDC(HWND::default(), hdc_screen);
+
+        if lines == 0 {
+            return Err("BitBlt/GetDIBits failed".to_string());
+        }
+
+        let mut rgb = Vec::with_capacity((width as usize) * (height as usize) * 3);
+        for px in bgra.chunks_exact(4) {
+            rgb.push(px[2]);
+            rgb.push(px[1]);
+            rgb.push(px[0]);
+        }
+
+        let img = RgbImage::from_raw(width as u32, height as u32, rgb)
+            .ok_or_else(|| "Failed to build RgbImage".to_string())?;
+
+        let final_img = if img.width() > 1280 {
+            let new_h = ((img.height() as f64) * (1280.0 / img.width() as f64)).round() as u32;
+            image::imageops::resize(&img, 1280, new_h.max(1), FilterType::Triangle)
+        } else {
+            img
+        };
+
+        let out_w = final_img.width();
+        let out_h = final_img.height();
+        let dhash = compute_dhash(&final_img);
+        let mut jpeg_bytes = Vec::new();
+        let mut encoder = JpegEncoder::new_with_quality(&mut jpeg_bytes, 78);
+        encoder
+            .encode_image(&final_img)
+            .map_err(|e| format!("JPEG encode error: {e}"))?;
+
+        Ok((B64.encode(&jpeg_bytes), dhash, out_w, out_h))
+    }
+}
+
+pub fn capture_on_demand(
+    blacklist_procs: &[String],
+    blacklist_keywords: &[String],
+) -> Result<CaptureOutcome, String> {
+    capture_on_demand_with_mode(blacklist_procs, blacklist_keywords, false)
+}
+
+pub fn capture_on_demand_with_mode(
+    blacklist_procs: &[String],
+    blacklist_keywords: &[String],
+    prefer_full_monitor: bool,
+) -> Result<CaptureOutcome, String> {
+    let ctx = get_foreground_context()?;
+    if let Some(reason) =
+        check_privacy_blacklist(&ctx.app_name, &ctx.window_title, blacklist_procs, blacklist_keywords)
+    {
+        return Ok(CaptureOutcome::PrivacyBlocked(reason));
+    }
+
+    let win_area = ((ctx.rect.2 - ctx.rect.0).max(1) as i64)
+        * ((ctx.rect.3 - ctx.rect.1).max(1) as i64);
+    let mon_area = ((ctx.monitor_rect.2 - ctx.monitor_rect.0).max(1) as i64)
+        * ((ctx.monitor_rect.3 - ctx.monitor_rect.1).max(1) as i64);
+
+    let (target_rect, scope) = if prefer_full_monitor
+        || ctx.is_split_screen
+        || (win_area as f64) < (mon_area as f64) * 0.60
+    {
+        (ctx.monitor_rect, "当前屏幕".to_string())
+    } else {
+        (ctx.rect, "前台窗口".to_string())
+    };
+
+    #[cfg(windows)]
+    let (jpeg_base64, dhash, width, height) = capture_rect_jpeg_b64(target_rect)?;
+
+    #[cfg(not(windows))]
+    let (jpeg_base64, dhash, width, height) = (String::new(), 0u64, 1280, 720);
+
+    Ok(CaptureOutcome::Captured(CapturedFrame {
+        hwnd: ctx.hwnd,
+        jpeg_base64,
+        dhash,
+        width,
+        height,
+        scope,
+        app_name: ctx.app_name,
+        window_title: ctx.window_title,
+        scene_tag: ctx.scene_tag,
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scene_classification_covers_core_scenarios() {
+        assert_eq!(classify_scene("Code.exe", "main.rs - glimpse"), "开发");
+        assert_eq!(classify_scene("msedge.exe", "arXiv:2401.0001 PDF"), "阅读");
+        assert_eq!(classify_scene("chrome.exe", "Bilibili - 视频"), "冲浪");
+        assert_eq!(classify_scene("explorer.exe", "文档"), "杂活");
+    }
+
+    #[test]
+    fn privacy_blacklist_catches_process_and_keywords() {
+        let procs = vec!["WeChat.exe".to_string(), "1Password.exe".to_string()];
+        let kws = vec!["银行".to_string(), "InPrivate".to_string()];
+
+        assert!(check_privacy_blacklist("wechat.exe", "聊天", &procs, &kws).is_some());
+        assert!(check_privacy_blacklist("msedge.exe", "网上银行登录", &procs, &kws).is_some());
+        assert!(check_privacy_blacklist("Code.exe", "panel.tsx", &procs, &kws).is_none());
+    }
+
+    #[test]
+    fn dhash_distinguishes_similar_vs_different_images() {
+        let mut img_a = RgbImage::new(36, 32);
+        let mut img_b = RgbImage::new(36, 32);
+        let mut img_c = RgbImage::new(36, 32);
+        for y in 0..32 {
+            for x in 0..36 {
+                let v = (x * 7) as u8;
+                img_a.put_pixel(x, y, image::Rgb([v, v, v]));
+                img_b.put_pixel(x, y, image::Rgb([v.saturating_add(1), v, v]));
+                let inv = 255u8.saturating_sub(v);
+                img_c.put_pixel(x, y, image::Rgb([inv, inv, inv]));
+            }
+        }
+        let ha = compute_dhash(&img_a);
+        let hb = compute_dhash(&img_b);
+        let hc = compute_dhash(&img_c);
+        assert_eq!(hamming_distance(ha, ha), 0);
+        assert!(hamming_distance(ha, hb) <= 5);
+        assert!(hamming_distance(ha, hc) > 20);
+    }
+
+    #[test]
+    fn filters_system_shell_windows() {
+        assert!(is_system_shell_window("explorer.exe", "Program Manager"));
+        assert!(is_system_shell_window("TextInputHost.exe", "Windows Input Experience"));
+        assert!(is_system_shell_window("Code.exe", "   "));
+        assert!(!is_system_shell_window("Code.exe", "main.rs - glimpse"));
+    }
+}

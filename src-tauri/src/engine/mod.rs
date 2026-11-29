@@ -5,5 +5,6 @@ pub mod async_tasks;
 pub mod command_guard;
 pub mod context_window;
 pub mod reminders;
+pub mod today;
 pub mod updater;
 pub mod state_machine;

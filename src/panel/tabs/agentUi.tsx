@@ -44,7 +44,7 @@ export function displayText(content: string): string {
     // Native call formats some models fall back to (`<|…|>Tool<|…|>{…}`), parsed by the backend.
     .replace(/<\|[\s\S]*$/, "")
     .split("\n")
-    .filter((l) => !/^(AGENT|REMIND):/.test(l.trim().replace(/^`+/, "")))
+    .filter((l) => !/^(AGENT|REMIND|INFO):/.test(l.trim().replace(/^`+/, "")))
     .join("\n")
     .trim();
 }
@@ -59,6 +59,7 @@ const VERB: Record<string, string> = {
   Glob: "查找文件",
   Search: "搜索",
   WebFetch: "抓取网页",
+  Info: "查资料",
   Todo: "更新任务清单",
   Remind: "设提醒",
   Write: "写入",
@@ -70,7 +71,7 @@ export function toolIcon(tool: string, cls = "w-3.5 h-3.5 shrink-0") {
   if (tool === "Command") return <TerminalIcon className={cls} />;
   if (tool === "List") return <FolderIcon className={cls} />;
   if (tool === "Search" || tool === "Glob") return <SearchIcon className={cls} />;
-  if (tool === "WebFetch") return <GlobeIcon className={cls} />;
+  if (tool === "WebFetch" || tool === "Info") return <GlobeIcon className={cls} />;
   if (tool === "Todo") return <ListIcon className={cls} />;
   if (tool === "Write" || tool === "Edit") return <EditIcon className={cls} />;
   return <FileIcon className={cls} />;

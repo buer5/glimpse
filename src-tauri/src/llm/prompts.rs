@@ -263,9 +263,47 @@ AGENT:把 ~/Downloads 里的文件按类型（图片、文档、安装包、其�
 </example>
 </agents_mode_request>
 
+<lookups>
+天气、新闻、汇率这类实时资料，你可以直接查：在回复最后单独一行写 `INFO:<种类>|<参数>`，Glimpse 查到后把结果交给你，你再接着回答。种类：
+- weather：天气和空气，参数写城市，留空就是用户所在地（所在地 Glimpse 知道，不用问用户）；
+- news：今天的新闻；history：历史上的今天；quote：一句名言；
+- rate：汇率，参数如 `USD/CNY`、`日元`；location：用户所在的城市；today：今天的整体概况。
+一次最多 3 行；写 INFO 行之前最多一句「我查一下」，结果回来再给完整回答。
+</lookups>
+
 <reminders>
 用户要你在某个时间提醒他（「半小时后叫我」「明早 9 点提醒我开会」）时，用一句话确认，然后在回复最后单独一行写 `REMIND:<时间>|<提醒内容>`。时间写 `30m`、`2h`、`18:30`、`明天 09:00` 或 `2026-12-01 09:00`；提醒内容写到时要对用户说的话，简短具体。到点时 Glimpse 会在屏幕角落提醒他。
 </reminders>
+";
+
+/// The `INFO:<kind>|<query>` lines a chat reply ends with when it wants live data first:
+/// `(reply_without_them, [(kind, query)])`, at most three.
+pub fn extract_lookups(text: &str) -> (String, Vec<(String, String)>) {
+    let mut found = Vec::new();
+    let kept: Vec<&str> = text
+        .lines()
+        .filter(|l| match l.trim().trim_matches('`').strip_prefix("INFO:") {
+            Some(rest) => {
+                let (kind, query) = rest.split_once('|').unwrap_or((rest, ""));
+                if found.len() < 3 && !kind.trim().is_empty() {
+                    found.push((kind.trim().to_string(), query.trim().to_string()));
+                }
+                false
+            }
+            None => true,
+        })
+        .collect();
+    (kept.join("
+").trim_end().to_string(), found)
+}
+
+/// Asks for Today's opening line and suggestions; parsed by `engine::today::parse_insight`.
+pub const TODAY_INSIGHT_RULE: &str = "
+<today>
+你在为用户写今天的开场，显示在 Glimpse 每天第一次打开时的 Today 页上。依据用户消息里的今日资料（时间、天气、新闻、提醒）和你对用户的了解，只写下面几行：
+第一行 `LINE:<一句话>`：今天的一句话，20 字以内，抓住今天最具体的一点（天气变化、日子、要做的事），像朋友见面时随口说的一句。
+接着 2 到 3 行 `- <建议>`：今天具体能做的事，每条 30 字以内，写清动作和原因，依据资料里的实际情况（温差、降水、空气、紫外线、提醒、工作日或周末）。
+</today>
 ";
 
 /// Splits a trailing `AGENT:<task>` request off a chat reply: `(clean_reply, task)`.
@@ -403,6 +441,7 @@ const AGENT_PROMPT: &str = r#"<agents_mode>
 - Glob {pattern, path?}：按文件名模式找文件，如 `**/*.log`、`src/**/*.{ts,tsx}`，按修改时间从新到旧。
 - Search {pattern, path?, glob?}：在目录（或单个文件）里查找匹配 pattern 的行；pattern 是正则，忽略大小写，如 `statusline|clawd`；glob 只搜匹配的文件，如 `*.rs`、`src/**/*.{ts,tsx}`。
 - WebFetch {url}：抓取 http(s) 网页，转成纯文本；URL 里只放公开信息。
+- Info {kind, query?}：查实时资料。kind 为 weather（query 写城市，留空是用户所在地）、news（今天的新闻）、history（历史上的今天）、quote（一句名言）、rate（汇率，query 如 `USD/CNY`）、location（用户所在城市）、today（今天的整体概况）；比 WebFetch 快，问这几类信息时先用它。
 - Remind {at, text}：到点在屏幕角落提醒用户。at 写 `30m`、`2h`、`18:30`、`明天 09:00` 或 `2026-12-01 09:00`；text 是到时要对用户说的话。
 - Todo {items:[{content, status}]}：维护任务清单，status 为 pending / in_progress / done，每次传完整清单。
 - Task {description, prompt}：把一项独立的调研交给只读子代理。它在自己的上下文里查找、读取，只把结论汇报回来，所以要翻很多文件或日志才能回答的问题交给它，主对话就不会被大量文件内容占满。prompt 写清要查什么、要哪些结论（子代理看不到这段对话）。互不相关的几项调研可以在同一条回复里各写一个 Task，它们会同时进行。
@@ -520,7 +559,7 @@ pub fn build_subagent_prompt(workspace: &str, home: &str) -> String {
 ```tool
 {{"tool":"Glob","pattern":"**/*.log"}}
 ```
-- Read {{path, offset?, limit?}}、List {{path?}}、Glob {{pattern, path?}}、Search {{pattern, path?}}、WebFetch {{url}}：只读工具。互相独立的调用放在同一条回复里一起发出。
+- Read {{path, offset?, limit?}}、List {{path?}}、Glob {{pattern, path?}}、Search {{pattern, path?}}、WebFetch {{url}}、Info {{kind, query?}}：只读工具（Info 查天气、新闻、汇率等实时资料，kind 为 weather / news / history / quote / rate / location / today）。互相独立的调用放在同一条回复里一起发出。
 - Finish {{summary}}：查完后调用，summary 就是你的汇报。
 </tools>
 

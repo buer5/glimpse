@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.1.0
+
+-   **Today**: the first time you open Glimpse each day, one screen shows the date and lunar date, the weather where you are, a line and a few suggestions written for the day, your reminders, the news, this day in history and a quote. Details open in a drawer from the bottom. Open Today any time from the calendar button above the chat or with `/today`.
+-   **Your city**: found from your IP address by default, or picked in Settings → 感知与隐私.
+-   **Live data in chat and agents**: ask about the weather (any city), the news, this day in history, exchange rates or a quote, and Glimpse looks it up before answering. Agents get the same lookups as the `Info` tool.
+
 ## 1.0.0
 
 The first stable release. It contains everything below; from here on, version numbers follow semantic versioning, and updates install from inside Glimpse (Settings → 外观与自测, or `/update`).

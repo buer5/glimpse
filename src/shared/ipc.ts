@@ -23,6 +23,10 @@ import type {
   UsageSummary,
   VisualState,
   FileChange,
+  Place,
+  PlaceInfo,
+  TodayBrief,
+  TodayInsight,
 } from "./types";
 
 export const api = {
@@ -77,6 +81,14 @@ export const api = {
     listen<{ text: string }>("glimpse://reminder", (e) => cb(e.payload.text)),
   onReminderSet: (cb: (sessionId: string, text: string) => void) =>
     listen<{ session_id: string; text: string }>("glimpse://reminder-set", (e) => cb(e.payload.session_id, e.payload.text)),
+  todayBrief: (force: boolean) => invoke<TodayBrief>("today_brief", { force }),
+  todayInsight: (force: boolean) => invoke<TodayInsight>("today_insight", { force }),
+  todayShouldOpen: () => invoke<boolean>("today_should_open"),
+  todaySettings: () => invoke<{ location: Place | null; today_on_open: boolean }>("today_settings"),
+  setTodayLocation: (place: Place | null) => invoke<void>("set_today_location", { place }),
+  setTodayOnOpen: (enabled: boolean) => invoke<void>("set_today_on_open", { enabled }),
+  searchPlaces: (query: string) => invoke<Place[]>("search_places", { query }),
+  detectPlace: () => invoke<PlaceInfo>("detect_place"),
   checkUpdate: () =>
     invoke<{ current: string; latest: string; newer: boolean; page_url: string; notes: string; installer_url: string | null }>(
       "check_update"

@@ -23,6 +23,17 @@ pub enum ProviderKind {
     Claude,
 }
 
+/// A city picked in Settings for Today and weather lookups.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Place {
+    pub name: String,
+    /// `江苏 · 中国`, shown under the name.
+    #[serde(default)]
+    pub region: String,
+    pub lat: f64,
+    pub lon: f64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppConfig {
     pub mode: AppMode,
@@ -66,6 +77,15 @@ pub struct AppConfig {
     /// for that day only; picking a mode by hand clears it.
     #[serde(default)]
     pub quota_paused_on: Option<String>,
+    /// Where Today's weather is for; `None` follows the IP address.
+    #[serde(default)]
+    pub location: Option<Place>,
+    /// Today opens by itself the first time the panel is opened each day.
+    #[serde(default = "default_true")]
+    pub today_on_open: bool,
+    /// Local date (YYYY-MM-DD) Today last opened by itself.
+    #[serde(default)]
+    pub today_shown_on: Option<String>,
 }
 
 /// Today's local date as stored in `quota_paused_on`.
@@ -137,6 +157,9 @@ impl Default for AppConfig {
             quota_paused_on: None,
             auto_agent_on_repeat: true,
             agent_workspace: default_agent_workspace(),
+            location: None,
+            today_on_open: true,
+            today_shown_on: None,
         }
     }
 }

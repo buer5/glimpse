@@ -3,10 +3,10 @@ import { useEffect, useState, type ReactNode } from "react";
 import { getVersion } from "@tauri-apps/api/app";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { api } from "../../shared/ipc";
-import type { ConfigView, ProviderKind, UsageSummary, VisualState } from "../../shared/types";
+import type { ConfigView, Place, PlaceInfo, ProviderKind, UsageSummary, VisualState } from "../../shared/types";
 import { usePanelStore } from "../store";
 
-type SettingsSection = "model" | "privacy" | "agents" | "lab";
+export type SettingsSection = "model" | "privacy" | "agents" | "lab";
 
 const AGENT_MODE_HELP = [
   { label: "Plan", desc: "先调研出计划，每一步修改都问你" },
@@ -104,6 +104,114 @@ function FluentToggle({
   );
 }
 
+/** Today: where the weather is for, and whether Today opens on the day's first look. */
+function TodaySettingsGroup() {
+  const [manual, setManual] = useState<Place | null>(null);
+  const [onOpen, setOnOpen] = useState(true);
+  const [detected, setDetected] = useState<PlaceInfo | null>(null);
+  const [detectMsg, setDetectMsg] = useState("正在根据 IP 判断…");
+  const [picking, setPicking] = useState(false);
+  const [query, setQuery] = useState("");
+  const [results, setResults] = useState<Place[]>([]);
+  const [searchMsg, setSearchMsg] = useState("");
+
+  useEffect(() => {
+    api.todaySettings().then((s) => {
+      setManual(s.location);
+      setOnOpen(s.today_on_open);
+    });
+    api
+      .detectPlace()
+      .then((p) => {
+        setDetected(p);
+        setDetectMsg("");
+      })
+      .catch((e) => setDetectMsg(String(e)));
+  }, []);
+
+  const search = async () => {
+    if (!query.trim()) return;
+    setSearchMsg("正在查找…");
+    try {
+      const found = await api.searchPlaces(query.trim());
+      setResults(found);
+      setSearchMsg(found.length ? "" : "没找到，换个写法试试，例如「苏州」或「Suzhou」");
+    } catch (e) {
+      setSearchMsg(String(e));
+    }
+  };
+
+  const choose = async (place: Place | null) => {
+    await api.setTodayLocation(place);
+    setManual(place);
+    setPicking(false);
+    setResults([]);
+    setQuery("");
+  };
+
+  const autoDesc = detected ? `根据 IP：${detected.name}${detected.region ? ` · ${detected.region}` : ""}` : detectMsg;
+
+  return (
+    <Group title="Today">
+      <Row title="所在地" desc={manual ? `手动选择 · ${manual.region || manual.name}` : autoDesc}>
+        <div className="flex items-center gap-1.5">
+          <span className="text-[12px] text-[var(--text-primary)]">{manual ? manual.name : "自动"}</span>
+          {manual && (
+            <button type="button" onClick={() => choose(null)} className="h-7 px-2.5 win-btn text-[12px] text-[var(--text-primary)] cursor-pointer">
+              改回自动
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => setPicking((v) => !v)}
+            className="h-7 px-2.5 win-btn text-[12px] text-[var(--text-primary)] cursor-pointer"
+          >
+            {picking ? "收起" : "选择城市"}
+          </button>
+        </div>
+      </Row>
+      {picking && (
+        <div className="ui-block space-y-1.5">
+          <div className="flex items-center gap-1.5">
+            <input
+              autoFocus
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              onKeyDown={(e) => e.key === "Enter" && search()}
+              placeholder="城市名，例如 杭州"
+              className="ui-input flex-1 min-w-0"
+            />
+            <button type="button" onClick={search} disabled={!query.trim()} className="ui-btn-primary shrink-0">
+              查找
+            </button>
+          </div>
+          {searchMsg && <p className="text-[11px] text-[var(--text-muted)]">{searchMsg}</p>}
+          {results.map((p) => (
+            <button
+              key={`${p.lat},${p.lon}`}
+              type="button"
+              onClick={() => choose(p)}
+              className="w-full flex items-baseline gap-2 px-2 py-1.5 rounded-[6px] text-left hover:bg-[var(--bg-subtle)] cursor-pointer"
+            >
+              <span className="text-[12.5px] text-[var(--text-primary)]">{p.name}</span>
+              <span className="text-[11px] text-[var(--text-muted)] truncate">{p.region}</span>
+            </button>
+          ))}
+        </div>
+      )}
+      <FluentToggle
+        label="每天第一次打开时显示 Today"
+        desc="对话页顶栏的日历按钮或 /today 随时打开"
+        checked={onOpen}
+        onChange={(v) => {
+          setOnOpen(v);
+          api.setTodayOnOpen(v);
+        }}
+      />
+    </Group>
+  );
+}
+
 function meterLevel(pct: number): "ok" | "warn" | "danger" {
   return pct >= 90 ? "danger" : pct >= 70 ? "warn" : "ok";
 }
@@ -161,9 +269,9 @@ const CHAT_RATE_OPTIONS = [
   { v: 4, label: "4" },
 ] as const;
 
-export function SettingsTab() {
+export function SettingsTab({ initialSection = "model" }: { initialSection?: SettingsSection }) {
   const { snap, refreshConfigMeta } = usePanelStore();
-  const [section, setSection] = useState<SettingsSection>("model");
+  const [section, setSection] = useState<SettingsSection>(initialSection);
   const [cfg, setCfg] = useState<ConfigView | null>(null);
   const [usage, setUsage] = useState<UsageSummary | null>(null);
   const [version, setVersion] = useState("");
@@ -474,6 +582,7 @@ export function SettingsTab() {
 
         {section === "privacy" && (
           <>
+            <TodaySettingsGroup />
             <Group title="全局热键">
               <div className="ui-block grid grid-cols-2 gap-2">
                 <label className="block">

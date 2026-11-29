@@ -15,6 +15,7 @@ import {
   PlusIcon,
   SettingsIcon,
   SunIcon,
+  TodayIcon,
 } from "../shared/icons";
 import type { PanelTab } from "../shared/types";
 import { MODE_LABEL, NEXT_MODE, perceptionLabel } from "./status";
@@ -23,7 +24,8 @@ import { ChatTab } from "./tabs/ChatTab";
 import { HistoryTab } from "./tabs/HistoryTab";
 import { MemoryTab } from "./tabs/MemoryTab";
 import { RemindersTab } from "./tabs/RemindersTab";
-import { SettingsTab } from "./tabs/SettingsTab";
+import { SettingsTab, type SettingsSection } from "./tabs/SettingsTab";
+import { TodayView } from "./TodayView";
 
 const NAV: { id: PanelTab; label: string; icon: ReactNode }[] = [
   { id: "chat", label: "对话", icon: <ChatIcon className="w-4 h-4" /> },
@@ -46,17 +48,31 @@ function PanelShell() {
   const [animKey, setAnimKey] = useState(0);
   const [closing, setClosing] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [todayOpen, setTodayOpen] = useState(false);
+  const [settingsSection, setSettingsSection] = useState<SettingsSection>("model");
 
   useEffect(() => {
     const unAnim = api.onPanelAnim(() => {
       setClosing(false);
       setDrawerOpen(false);
       setAnimKey((k) => k + 1);
+      // The first opening of each day starts on Today.
+      api.todayShouldOpen().then((open) => open && setTodayOpen(true)).catch(() => {});
     });
+    const openToday = () => setTodayOpen(true);
+    window.addEventListener("glimpse:open-today", openToday);
     return () => {
       unAnim.then((fn) => fn());
+      window.removeEventListener("glimpse:open-today", openToday);
     };
   }, []);
+
+  const closeToday = useCallback(() => setTodayOpen(false), []);
+  const todaySettings = useCallback(() => {
+    setTodayOpen(false);
+    setSettingsSection("privacy");
+    setTab("settings");
+  }, [setTab]);
 
   const handleClose = useCallback(() => {
     setClosing(true);
@@ -89,6 +105,7 @@ function PanelShell() {
   };
 
   const go = (t: PanelTab) => {
+    if (t === "settings") setSettingsSection("model");
     setTab(t);
     setDrawerOpen(false);
   };
@@ -137,6 +154,11 @@ function PanelShell() {
             </button>
           )}
           {tab === "chat" && (
+            <button type="button" title="Today" onClick={() => setTodayOpen(true)} className="ui-icon-btn !w-8 !h-8">
+              <TodayIcon className="w-4 h-4" />
+            </button>
+          )}
+          {tab === "chat" && (
             <button type="button" title="新对话" onClick={startNewChat} className="ui-icon-btn !w-8 !h-8">
               <PlusIcon className="w-4 h-4" />
             </button>
@@ -161,8 +183,10 @@ function PanelShell() {
         {tab === "history" && <HistoryTab />}
         {tab === "reminders" && <RemindersTab />}
         {tab === "memory" && <MemoryTab />}
-        {tab === "settings" && <SettingsTab />}
+        {tab === "settings" && <SettingsTab key={settingsSection} initialSection={settingsSection} />}
       </main>
+
+      {todayOpen && <TodayView onClose={closeToday} onOpenSettings={todaySettings} />}
 
       {drawerOpen && (
         <div className="absolute inset-0 z-30 flex">

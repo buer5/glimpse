@@ -227,6 +227,54 @@ export interface CaptureAttachedEvent {
 
 export type PanelTab = "chat" | "history" | "reminders" | "memory" | "settings";
 
+/** A city picked in Settings. */
+export interface Place {
+  name: string;
+  region: string;
+  lat: number;
+  lon: number;
+}
+
+export interface PlaceInfo extends Place {
+  /** Found from the IP address rather than picked in Settings. */
+  auto: boolean;
+}
+
+export interface TodayWeather {
+  temp: number;
+  feels: number;
+  humidity: number;
+  wind: number;
+  code: number;
+  text: string;
+  is_day: boolean;
+  days: { date: string; code: number; text: string; max: number; min: number; rain: number | null }[];
+  hours: { time: string; temp: number; code: number; rain: number | null }[];
+  sunrise: string | null;
+  sunset: string | null;
+  uv_max: number | null;
+  aqi: number | null;
+  aqi_text: string | null;
+  pm25: number | null;
+}
+
+export interface TodayInsight {
+  line: string;
+  tips: string[];
+}
+
+export interface TodayBrief {
+  day: string;
+  place: PlaceInfo | null;
+  place_error: string | null;
+  weather: TodayWeather | null;
+  news: { items: string[]; link: string | null; source: string } | null;
+  history: { year: string; title: string; link: string | null }[];
+  quote: { text: string; from: string } | null;
+  insight: TodayInsight | null;
+  fetched_at: number;
+}
+
 /** A file the agent changed in its latest run. */
 export interface FileChange {
   kind: "新建" | "修改" | "删除";

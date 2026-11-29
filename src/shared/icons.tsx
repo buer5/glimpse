@@ -6,6 +6,17 @@ import {
   ArrowUp,
   BookOpen,
   Bot,
+  CalendarDays,
+  Cloud,
+  CloudDrizzle,
+  CloudFog,
+  CloudLightning,
+  CloudMoon,
+  CloudRain,
+  CloudSnow,
+  CloudSun,
+  MapPin,
+  RefreshCw,
   Brain,
   Check,
   ChevronDown,
@@ -104,6 +115,23 @@ export const FileVideoIcon = icon(FileVideo);
 export const AgentIcon = icon(Bot);
 export const GlobeIcon = icon(Globe);
 export const BrainIcon = icon(Brain);
+export const TodayIcon = icon(CalendarDays);
+export const RefreshIcon = icon(RefreshCw);
+export const MapPinIcon = icon(MapPin);
+
+/** The glyph for a WMO weather code, as Open-Meteo reports it. */
+export function WeatherIcon({ code, day = true, ...props }: LucideProps & { code: number; day?: boolean }) {
+  const Glyph =
+    code === 0 ? (day ? Sun : Moon)
+    : code <= 2 ? (day ? CloudSun : CloudMoon)
+    : code === 3 ? Cloud
+    : code <= 48 ? CloudFog
+    : code <= 57 ? CloudDrizzle
+    : code <= 67 || (code >= 80 && code <= 82) ? CloudRain
+    : code <= 86 ? CloudSnow
+    : CloudLightning;
+  return <Glyph strokeWidth={STROKE} aria-hidden="true" {...props} />;
+}
 
 /** Agent permission modes, one glyph each (coloured where they are listed). */
 export const PlanModeIcon = icon(ListChecks);

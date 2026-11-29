@@ -215,6 +215,13 @@ export const SLASH_COMMANDS: SlashCommand[] = [
     },
   },
   {
+    name: "today",
+    desc: "打开 Today：天气、新闻、今天的安排和建议",
+    run: () => {
+      window.dispatchEvent(new Event("glimpse:open-today"));
+    },
+  },
+  {
     name: "remind",
     args: "<时间> <内容> | clear",
     desc: "到点在角落提醒你，例如 /remind 30m 喝水、/remind 明天 09:00 开会",

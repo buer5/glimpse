@@ -1033,6 +1033,15 @@ async fn run_subagent(ctx: &RunCtx<'_>, prompt: &str) -> Result<String, String> 
                     Ok(out) => format!("[工具结果] WebFetch {url} · 成功\n{out}"),
                     Err(e) => format!("[工具结果] WebFetch {url} · 失败\n{e}"),
                 },
+                Ok(ToolCall::Info { kind, query }) => {
+                    let manual = ctx.app.state::<AppState>().runtime.lock().unwrap().config.location.clone();
+                    match crate::engine::today::lookup(&kind, &query, manual).await {
+                        Ok(out) => format!("[工具结果] Info {kind} {query} · 成功
+{out}"),
+                        Err(e) => format!("[工具结果] Info {kind} {query} · 失败
+{e}"),
+                    }
+                }
                 Ok(call @ (ToolCall::Read { .. } | ToolCall::List { .. } | ToolCall::Glob { .. } | ToolCall::Search { .. })) => {
                     let (name, summary) = (call.name(), call.summary());
                     let ws = ctx.workspace.to_path_buf();
@@ -1042,7 +1051,7 @@ async fn run_subagent(ctx: &RunCtx<'_>, prompt: &str) -> Result<String, String> 
                         Err(e) => format!("[工具结果] {name} · 失败\n工具线程异常：{e}"),
                     }
                 }
-                Ok(other) => format!("[工具结果] {} · 失败\n子代理只能读取和查找（Read / List / Glob / Search / WebFetch），把需要改动的地方写进汇报里。", other.name()),
+                Ok(other) => format!("[工具结果] {} · 失败\n子代理只能读取和查找（Read / List / Glob / Search / WebFetch / Info），把需要改动的地方写进汇报里。", other.name()),
                 Err(e) => format!("[工具结果] ? · 失败\n{e}"),
             };
             results.push(text);
@@ -1253,6 +1262,10 @@ async fn run_tool(ctx: &RunCtx<'_>, call: ToolCall) -> ToolCard {
     let result = match &call {
         ToolCall::WebFetch { url } => web_fetch(&crate::engine::agent_tools::fetch_client(), url).await,
         ToolCall::Task { prompt, .. } => run_subagent(ctx, prompt).await,
+        ToolCall::Info { kind, query } => {
+            let manual = app.state::<AppState>().runtime.lock().unwrap().config.location.clone();
+            crate::engine::today::lookup(kind, query, manual).await
+        }
         ToolCall::Remind { at, text } => {
             let st = app.state::<AppState>();
             let conn = st.db.lock().unwrap();

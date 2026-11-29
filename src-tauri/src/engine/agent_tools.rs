@@ -64,6 +64,8 @@ pub enum ToolCall {
     Command { command: String, cwd: Option<String>, timeout: Option<u64> },
     Glob { path: String, pattern: String },
     WebFetch { url: String },
+    /// Live data from Today's sources: weather, news, rates … (`engine::today::lookup`).
+    Info { kind: String, query: String },
     Todo { items: Vec<TodoItem> },
     /// Shows `text` on the corner orb at `at` (`30m`, `18:30`, `明天 09:00` …).
     Remind { at: String, text: String },
@@ -94,6 +96,7 @@ impl ToolCall {
             ToolCall::Command { .. } => "Command",
             ToolCall::Glob { .. } => "Glob",
             ToolCall::WebFetch { .. } => "WebFetch",
+            ToolCall::Info { .. } => "Info",
             ToolCall::Todo { .. } => "Todo",
             ToolCall::Remind { .. } => "Remind",
             ToolCall::Finish { .. } => "Finish",
@@ -108,6 +111,7 @@ impl ToolCall {
             | ToolCall::Search { .. }
             | ToolCall::Glob { .. }
             | ToolCall::WebFetch { .. }
+            | ToolCall::Info { .. }
             | ToolCall::Todo { .. }
             | ToolCall::Remind { .. }
             | ToolCall::Finish { .. }
@@ -130,6 +134,8 @@ impl ToolCall {
             ToolCall::Command { command, .. } => command.clone(),
             ToolCall::Glob { path, pattern } => format!("{pattern} · {path}"),
             ToolCall::WebFetch { url } => url.clone(),
+            ToolCall::Info { kind, query } if query.is_empty() => kind.clone(),
+            ToolCall::Info { kind, query } => format!("{kind} · {query}"),
             ToolCall::Todo { items } => {
                 format!("{}/{} 已完成", items.iter().filter(|i| i.status == "done").count(), items.len())
             }
@@ -177,6 +183,7 @@ pub fn native_tool_schema() -> Value {
         f("Glob", "按文件名模式找文件", serde_json::json!({ "pattern": s("如 **/*.log"), "path": s("起始目录") }), &["pattern"]),
         f("Search", "按正则（忽略大小写）查找文件内容", serde_json::json!({ "pattern": s("正则，如 foo|bar"), "path": s("目录或文件"), "glob": s("只搜匹配的文件，如 *.rs") }), &["pattern"]),
         f("WebFetch", "抓取网页为纯文本", serde_json::json!({ "url": s("http(s) 地址") }), &["url"]),
+        f("Info", "查实时资料：天气、新闻、历史上的今天、名言、汇率、所在地", serde_json::json!({ "kind": s("weather / news / history / quote / rate / location / today"), "query": s("weather 写城市（留空为用户所在地），rate 写 USD/CNY") }), &["kind"]),
         f("Todo", "更新任务清单，每次传完整清单", serde_json::json!({ "items": { "type": "array", "items": { "type": "object", "properties": { "content": s("任务"), "status": s("pending / in_progress / done") }, "required": ["content", "status"] } } }), &["items"]),
         f("Remind", "到点在屏幕角落提醒用户", serde_json::json!({ "at": s("30m、2h、18:30、明天 09:00"), "text": s("提醒内容") }), &["at", "text"]),
         f("Task", "把独立调研交给只读子代理", serde_json::json!({ "description": s("简短标题"), "prompt": s("完整的调研要求") }), &["prompt"]),
@@ -218,7 +225,7 @@ pub fn parse_tool_blocks(text: &str) -> (String, Vec<Result<ToolCall, String>>) 
     (prose.trim().to_string(), calls)
 }
 
-const TOOL_NAMES: [&str; 12] = ["Read", "List", "Search", "Glob", "WebFetch", "Todo", "Remind", "Task", "Write", "Edit", "Command", "Finish"];
+const TOOL_NAMES: [&str; 13] = ["Read", "List", "Search", "Glob", "WebFetch", "Info", "Todo", "Remind", "Task", "Write", "Edit", "Command", "Finish"];
 
 /// Some models behind OpenAI-compatible gateways skip the ```tool convention and write their
 /// native call format instead (`<|…|>Glob<|…|>{"name":"Glob","args":{…}}<|end…|>`, a ```json
@@ -351,6 +358,12 @@ fn parse_call(json: &str) -> Result<ToolCall, String> {
             }
             Ok(ToolCall::WebFetch { url })
         }
+        Some("Info") => {
+            let raw = need("kind")?;
+            let kind = crate::engine::today::normalize_kind(&raw)
+                .ok_or_else(|| format!("Info 没有 {raw} 这种资料，可用：{}", crate::engine::today::LOOKUP_KINDS))?;
+            Ok(ToolCall::Info { kind: kind.into(), query: s("query").unwrap_or_default().trim().to_string() })
+        }
         Some("Todo") => {
             let raw = v.get("items").and_then(Value::as_array).ok_or("缺少参数 items（数组）")?;
             let mut items = Vec::new();
@@ -378,7 +391,7 @@ fn parse_call(json: &str) -> Result<ToolCall, String> {
             prompt: need("prompt")?,
         }),
         Some(other) => Err(format!(
-            "未知工具 {other}，可用：Read / List / Search / Glob / WebFetch / Todo / Remind / Task / Write / Edit / Command / Finish"
+            "未知工具 {other}，可用：Read / List / Search / Glob / WebFetch / Info / Todo / Remind / Task / Write / Edit / Command / Finish"
         )),
         None => Err("缺少 tool 字段".to_string()),
     }
@@ -428,6 +441,7 @@ impl ToolCall {
             | ToolCall::Edit { path, .. }
             | ToolCall::Glob { path, .. } => is_inside(workspace, &resolve_path(workspace, path)),
             ToolCall::WebFetch { .. }
+            | ToolCall::Info { .. }
             | ToolCall::Todo { .. }
             | ToolCall::Remind { .. }
             | ToolCall::Finish { .. }
@@ -798,6 +812,7 @@ pub fn execute(call: &ToolCall, workspace: &Path) -> Result<String, String> {
                 .join("；")
         )),
         ToolCall::WebFetch { .. } => unreachable!("WebFetch runs on the async path via web_fetch"),
+        ToolCall::Info { .. } => unreachable!("Info runs on the async path via today::lookup"),
         ToolCall::Finish { .. } => unreachable!("Finish ends the loop in agent::run_loop and never executes"),
         ToolCall::Task { .. } => unreachable!("Task runs a subagent in agent::run_subagent"),
         ToolCall::Remind { .. } => unreachable!("Remind needs the database and runs in agent::run_tool"),

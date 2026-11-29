@@ -587,6 +587,11 @@ pub fn send_chat_message(
                 },
             );
         };
+        // Kept for a follow-up request when the reply asks for live data (`INFO:` lines).
+        let followup_base: Vec<ChatMessageInput> = llm_messages
+            .iter()
+            .map(|m| ChatMessageInput { role: m.role.clone(), content: m.content.clone(), image: None })
+            .collect();
         let res = match screen_hwnd {
             Some(hwnd) => {
                 screen_completion(
@@ -634,6 +639,39 @@ pub fn send_chat_message(
                     return;
                 }
 
+                let (prose, lookups) = crate::llm::prompts::extract_lookups(&full_text);
+                let (full_text, usage) = if lookups.is_empty() {
+                    (full_text, usage)
+                } else {
+                    match answer_with_lookups(&st, &cfg, &api_key, &model, &sys_prompt, followup_base, prose, &lookups, emit_delta).await {
+                        Ok((text, more)) => (
+                            text,
+                            crate::llm::provider::StreamUsage {
+                                input_tokens: usage.input_tokens + more.input_tokens,
+                                output_tokens: usage.output_tokens + more.output_tokens,
+                                cached_tokens: usage.cached_tokens + more.cached_tokens,
+                                finish_reason: more.finish_reason,
+                            },
+                        ),
+                        Err(err) => {
+                            let _ = record_usage(&st.db.lock().unwrap(), &usage, has_vision);
+                            let _ = app_clone.emit(
+                                "glimpse://chat-stream",
+                                StreamEventPayload {
+                                    request_id: req_id_clone,
+                                    session_id: sid_clone,
+                                    delta: String::new(),
+                                    done: true,
+                                    error: Some(err),
+                                    privacy_blocked: false,
+                                    hook_phrase: None,
+                                    usage: None,
+                                },
+                            );
+                            return;
+                        }
+                    }
+                };
                 let (full_text, agent_task) = extract_agent_request(&full_text);
                 let (full_text, reminder) = crate::llm::prompts::extract_reminder(&full_text);
                 if let Some((when, what)) = reminder {
@@ -699,6 +737,60 @@ pub fn send_chat_message(
     }
 
     Ok(session_id)
+}
+
+/// Chat's `INFO:` lines: fetches the data, hands it back to the model and streams the answer
+/// after the reply so far. Returns the whole reply and the follow-up request's usage.
+#[allow(clippy::too_many_arguments)]
+async fn answer_with_lookups(
+    st: &AppState,
+    cfg: &crate::storage::config::AppConfig,
+    api_key: &str,
+    model: &str,
+    system: &str,
+    mut msgs: Vec<ChatMessageInput>,
+    prose: String,
+    lookups: &[(String, String)],
+    mut emit_delta: impl FnMut(&str),
+) -> Result<(String, crate::llm::provider::StreamUsage), String> {
+    let manual = st.runtime.lock().unwrap().config.location.clone();
+    let mut results = Vec::new();
+    for (kind, query) in lookups {
+        let out = crate::engine::today::lookup(kind, query, manual.clone())
+            .await
+            .unwrap_or_else(|e| format!("没查到：{e}"));
+        results.push(format!("[{kind} {query}]
+{out}"));
+    }
+    let prose = prose.trim_end().to_string();
+    msgs.push(ChatMessageInput {
+        role: "assistant".into(),
+        content: if prose.trim().is_empty() { "我查一下。".into() } else { prose.clone() },
+        image: None,
+    });
+    msgs.push(ChatMessageInput {
+        role: "user".into(),
+        content: format!("[查询结果]
+{}
+
+依据这些结果接着回答我刚才的问题，这次直接回答。", results.join("
+
+")),
+        image: None,
+    });
+    if !prose.trim().is_empty() {
+        emit_delta("
+
+");
+    }
+    let (answer, usage) = stream_completion_thinking(
+        &st.http_client, cfg.provider, &cfg.base_url, api_key, model, system, &msgs, cfg.thinking_level, &mut emit_delta,
+    )
+    .await?;
+    let answer = crate::llm::prompts::extract_lookups(&answer).0;
+    Ok((if prose.trim().is_empty() { answer } else { format!("{prose}
+
+{answer}") }, usage))
 }
 
 #[tauri::command]
@@ -825,6 +917,105 @@ pub fn list_reminders(state: State<'_, AppState>) -> Result<Vec<crate::engine::r
 #[tauri::command]
 pub fn cancel_reminders(state: State<'_, AppState>, id: Option<String>) -> Result<usize, String> {
     crate::engine::reminders::cancel(&state.db.lock().unwrap(), id.as_deref())
+}
+
+/// Today's brief: weather, news, this day in history and a line to read.
+#[tauri::command]
+pub async fn today_brief(state: State<'_, AppState>, force: bool) -> Result<crate::engine::today::TodayBrief, String> {
+    let manual = state.runtime.lock().unwrap().config.location.clone();
+    Ok(crate::engine::today::brief(manual, force).await)
+}
+
+/// The model's opening line and suggestions for today, written once a day (or on `force`).
+#[tauri::command]
+pub async fn today_insight(state: State<'_, AppState>, force: bool) -> Result<crate::engine::today::Insight, String> {
+    use crate::engine::today;
+    let manual = state.runtime.lock().unwrap().config.location.clone();
+    let brief = today::brief(manual, false).await;
+    if let Some(existing) = brief.insight.clone().filter(|_| !force) {
+        return Ok(existing);
+    }
+    let (cfg, model, api_key) = resolve_model_and_key(&state)?;
+    let (memories, reminders) = {
+        let conn = state.db.lock().unwrap();
+        (list_memories(&conn, None).unwrap_or_default(), crate::engine::reminders::pending(&conn).unwrap_or_default())
+    };
+    let today = chrono::Local::now().date_naive();
+    let todays: Vec<String> = reminders
+        .iter()
+        .filter_map(|r| chrono::DateTime::from_timestamp(r.due_at, 0).map(|t| (t.with_timezone(&chrono::Local), &r.text)))
+        .filter(|(t, _)| t.date_naive() == today)
+        .map(|(t, text)| format!("- {} {text}", t.format("%H:%M")))
+        .collect();
+    let mut material = today::brief_text(&brief);
+    if !todays.is_empty() {
+        material.push_str(&format!("
+
+今天的提醒：
+{}", todays.join("
+")));
+    }
+    let system = format!("{}{}", build_system_prompt("杂活", &memories, false), crate::llm::prompts::TODAY_INSIGHT_RULE);
+    let msgs = vec![ChatMessageInput { role: "user".into(), content: format!("[今日资料]
+{material}"), image: None }];
+    let (reply, usage) =
+        stream_completion_thinking(&state.http_client, cfg.provider, &cfg.base_url, &api_key, &model, &system, &msgs, None, |_| {}).await?;
+    let _ = record_usage(&state.db.lock().unwrap(), &usage, false);
+    let insight = today::parse_insight(&reply).ok_or("模型这次没有按格式写，稍后再刷新一次")?;
+    today::set_insight(insight.clone());
+    Ok(insight)
+}
+
+/// True the first time the panel opens on a new day (when Today opening by itself is on);
+/// the day is recorded so it opens once.
+#[tauri::command]
+pub fn today_should_open(state: State<'_, AppState>) -> bool {
+    let mut rt = state.runtime.lock().unwrap();
+    let day = crate::storage::config::local_day();
+    if !rt.config.today_on_open || rt.config.today_shown_on.as_deref() == Some(day.as_str()) {
+        return false;
+    }
+    rt.config.today_shown_on = Some(day);
+    let _ = save_config_to_disk(&rt.config);
+    true
+}
+
+#[derive(serde::Serialize)]
+pub struct TodaySettings {
+    location: Option<crate::storage::config::Place>,
+    today_on_open: bool,
+}
+
+#[tauri::command]
+pub fn today_settings(state: State<'_, AppState>) -> TodaySettings {
+    let rt = state.runtime.lock().unwrap();
+    TodaySettings { location: rt.config.location.clone(), today_on_open: rt.config.today_on_open }
+}
+
+/// Picks the city for Today and weather lookups; `None` goes back to following the IP.
+#[tauri::command]
+pub fn set_today_location(state: State<'_, AppState>, place: Option<crate::storage::config::Place>) -> Result<(), String> {
+    let mut rt = state.runtime.lock().unwrap();
+    rt.config.location = place;
+    save_config_to_disk(&rt.config)
+}
+
+#[tauri::command]
+pub fn set_today_on_open(state: State<'_, AppState>, enabled: bool) -> Result<(), String> {
+    let mut rt = state.runtime.lock().unwrap();
+    rt.config.today_on_open = enabled;
+    save_config_to_disk(&rt.config)
+}
+
+#[tauri::command]
+pub async fn search_places(query: String) -> Result<Vec<crate::storage::config::Place>, String> {
+    crate::engine::today::search_places(&query).await
+}
+
+/// Where the IP address says the user is, for the automatic option in Settings.
+#[tauri::command]
+pub async fn detect_place() -> Result<crate::engine::today::PlaceInfo, String> {
+    crate::engine::today::current_place(None).await
 }
 
 /// The mode a conversation reopens in: Agents if it was last used with the agent.

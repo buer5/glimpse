@@ -8,11 +8,11 @@ import { createCaption } from '../lib/caption.js';
 import { mixHex, glyph } from './_g4night.js';
 import { icon } from '../lib/icons.js';
 
-const WIN = { x: 140, y: 160, w: 1000, h: 540 };
+const WIN = { x: 60, y: 600, w: 960, h: 560 };
 const BAR = 56; // title bar
 const TOOL = 52; // address-bar row
 const CONTENT = { top: BAR + TOOL, h: WIN.h - BAR - TOOL };
-const ORB = { x: 1500, y: 430, size: 320 };
+const ORB = { x: 540, y: 1390, size: 300 };
 const TITLE = [['网上'], ['银行', true], [' - 输入'], ['密码', true]];
 const CLOSE_AT = 2.0; // 24.000
 const HIT_AT = 1.5; // 23.500
@@ -49,7 +49,7 @@ export default {
   mount(root) {
     css(root, { background: '#0D0D0F' });
     // Slow push for the whole shot (window + orb); captions stay put.
-    const cam = el('div', { style: { position: 'absolute', inset: 0, transformOrigin: '960px 450px' } }, root);
+    const cam = el('div', { style: { position: 'absolute', inset: 0, transformOrigin: '540px 1000px' } }, root);
 
     // ---- generic browser window
     const win = el('div', {
@@ -58,7 +58,7 @@ export default {
         border: '1px solid rgba(255,255,255,0.09)', overflow: 'hidden', boxShadow: '0 24px 60px rgba(0,0,0,0.45)',
       },
     }, cam);
-    const title = el('div', { cls: 'zh', style: { position: 'absolute', left: 30, top: 0, height: BAR, display: 'flex', alignItems: 'center', fontSize: 36, fontWeight: 700, color: '#F4F4F5', whiteSpace: 'pre' } }, win);
+    const title = el('div', { style: { position: 'absolute', left: 30, top: 0, height: BAR, display: 'flex', alignItems: 'center', fontFamily: 'var(--ui)', fontSize: 34, fontWeight: 700, color: '#F4F4F5', whiteSpace: 'pre' } }, win);
     const chars = [];
     const rules = [];
     for (const [text, hit] of TITLE) {
@@ -117,11 +117,13 @@ export default {
     // Night: the whole picture sits 10% lower; captions stay above it at full white.
     block(root, { inset: 0, background: '#000', opacity: 0.1 });
 
+    // Two beats: the keywords land (看到密码), then the eyes shut (它先闭眼).
+    const cap1 = createCaption(root, { zh: '看到密码，', baseline: 470 - 130, inAt: 0.5 });
     const cap = createCaption(root, {
-      zh: '看到密码，它先闭眼', en: 'IT CLOSES ITS EYES.', fact: '规则：密码 · 银行 · 支付 · Password · InPrivate',
-      layout: 'L', baseline: 880, factBaseline: 964, inAt: CLOSE_AT, factAt: 3.0,
+      zh: '它先[闭眼]', en: 'IT CLOSES ITS EYES.', fact: '规则：密码 · 银行 · 支付 · Password · InPrivate',
+      inAt: CLOSE_AT, factAt: 3.0,
     });
-    return { cam, chars, rules, iris, blades, seams, rim, stamp, orb, cap };
+    return { cam, chars, rules, iris, blades, seams, rim, stamp, orb, cap, cap1 };
   },
 
   update(t, ctx, s, T) {
@@ -136,7 +138,7 @@ export default {
     // Iris: 24.000 close to half (200ms), hold 120ms, reopen by 24.520. It never shuts.
     const c = t < CLOSE_AT + 0.2 ? ease.outCubic(seg(t, CLOSE_AT, CLOSE_AT + 0.2)) : 1 - ease.inOutCubic(seg(t, CLOSE_AT + 0.32, CLOSE_AT + 0.52));
     if (c > 0.001) {
-      const g = irisShape(c, 1000 / 2, (540 - 108) / 2, IRIS_R);
+      const g = irisShape(c, WIN.w / 2, CONTENT.h / 2, IRIS_R);
       attr(s.blades, 'd', g.blades);
       attr(s.seams, 'd', g.seams);
       css(s.iris, { opacity: clamp(c * 4) });
@@ -150,10 +152,11 @@ export default {
     s.orb.set({
       x: ORB.x, y: ORB.y, scale: 1,
       blink: t < CLOSE_AT ? blinkPair(T) : 0,
-      look: lerp(-1, -0.35, shut), lookY: lerp(-0.45, 0, shut),
+      look: lerp(-0.2, 0, shut), lookY: lerp(-1, -0.2, shut),
       closed: shut, color: mixHex('#2563EB', '#52525B', shut),
     });
 
+    s.cap1.update(t);
     s.cap.update(t);
   },
 };

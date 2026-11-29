@@ -1,9 +1,10 @@
 // Shared pieces for the cold open (S01–S03): the 03:00 error-log wall, the orb's resting pose at the
 // S01→S02 cut, the rewind schedule, and the clock/ring geometry that hands over to the global HUD.
-import { el, css, attr, seg, lerp, clamp, ease, FPS } from '../lib/core.js';
+import { el, css, attr, seg, lerp, clamp, ease, FPS, W, H } from '../lib/core.js';
+import { HUD_GEO } from '../lib/hud.js';
 
-/** The orb in S01/S02: 320px, centred at (960,420). */
-export const ORB = { x: 960, y: 420, d: 320 };
+/** The orb in S01/S02: 360px, centred at (540,820). */
+export const ORB = { x: 540, y: 820, d: 360 };
 export const DARK = '#0E1A33';
 export const BLUE = '#2563EB';
 /** Eyes drop +10px (on a 320px orb) to read the caption: lookY is in units of 2px×(d/34). */
@@ -18,9 +19,9 @@ export function mixHex(a, b, p) {
 }
 
 // ------------------------------------------------------------------ 03:00 log wall
-// Seven 44px rows (band y 266–574 behind the orb), two entries per row spanning x 160–1760,
-// rising at 90px/s; rows fade over one row height as they cross the band edges.
-const LOG = { gap: 44, first: 288, last: 552, opacity: 0.18, rows: [-7, 17], speed: 90 };
+// 44px rows filling the band y 470–1170 behind the orb, one entry per row from x 72, rising at
+// 90px/s; rows fade over one row height as they cross the band edges.
+const LOG = { gap: 44, first: 492, last: 1148, opacity: 0.18, rows: [-14, 34], speed: 90 };
 const BASE_SEC = 2 * 3600 + 58 * 60 + 41; // [02:58:41]
 
 function logLine(n) {
@@ -36,10 +37,9 @@ export function createLog(parent) {
   for (let r = LOG.rows[0]; r <= LOG.rows[1]; r++) {
     const row = el('div', {
       cls: 'mono',
-      style: { position: 'absolute', left: 0, top: 0, width: 1920, height: LOG.gap, lineHeight: `${LOG.gap}px`, fontSize: 24, fontWeight: 500, color: '#FF99A4', whiteSpace: 'pre', opacity: 0 },
+      style: { position: 'absolute', left: 0, top: 0, width: W, height: LOG.gap, lineHeight: `${LOG.gap}px`, fontSize: 24, fontWeight: 400, color: '#FF99A4', whiteSpace: 'pre', opacity: 0 },
     }, root);
-    el('span', { text: logLine(2 * r), style: { position: 'absolute', left: 160 } }, row);
-    el('span', { text: logLine(2 * r + 1), style: { position: 'absolute', right: 160 } }, row);
+    el('span', { text: logLine(r), style: { position: 'absolute', left: 72 } }, row);
     rows.push({ r, row });
   }
   /** scroll: px the wall has risen; fade: global 0..1 multiplier. */
@@ -81,8 +81,8 @@ export const flipsDone = (g) => REWIND.filter((tk) => tk <= g + 1e-9).length;
 
 // ------------------------------------------------------------------ HUD geometry (mirrors src/lib/hud.js)
 export const HUDG = {
-  clock: { left: 64, top: 48, size: 40, slotW: 24, slotH: 48, opacity: 0.7, weight: 500 },
-  ring: { cx: 1920 - 64 - 32, cy: 40 + 32, r: 28, width: 8 },
+  clock: { left: HUD_GEO.left, top: HUD_GEO.top, size: 40, slotW: HUD_GEO.slotW, slotH: 48, opacity: 0.7, weight: 700 },
+  ring: { cx: HUD_GEO.ringCx, cy: HUD_GEO.ringCy, r: 28, width: 8 },
 };
 /** hud.js colon rule: full on even beats, 0.25 on odd beats. */
 export const colonOn = (g) => (Math.floor(g * 2) % 2 === 0 ? 1 : 0.25);
@@ -162,7 +162,7 @@ export function setRing(ring, { cx, cy, r, width, frac, opacity = 1 }) {
   css(ring.svg, { opacity });
 }
 export function createRingSvg(parent) {
-  const svg = el('svg', { attrs: { width: 1920, height: 1080, viewBox: '0 0 1920 1080' }, style: { position: 'absolute', left: 0, top: 0, overflow: 'visible', pointerEvents: 'none' } }, parent);
+  const svg = el('svg', { attrs: { width: W, height: H, viewBox: `0 0 ${W} ${H}` }, style: { position: 'absolute', left: 0, top: 0, overflow: 'visible', pointerEvents: 'none' } }, parent);
   const track = el('circle', { attrs: { fill: 'none', stroke: 'rgba(255,255,255,0.09)' } }, svg);
   const arc = el('circle', { attrs: { fill: 'none', stroke: '#2563EB', 'stroke-linecap': 'round' } }, svg);
   return { svg, track, arc };

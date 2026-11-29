@@ -1,6 +1,6 @@
 // Shared pieces for S16–S18 (the drop): the agent's run-state motion, the panel stage with the
 // agent.png conversation, rolling digit strips and the giant cloud's styling hooks.
-import { el, css, attr, seg, ease, lerp, clamp } from '../lib/core.js';
+import { el, css, attr, seg, ease, lerp, clamp, MONO_ADV } from '../lib/core.js';
 import { createPanel, PANEL_STAGE } from '../lib/panel.js';
 
 /** Run state starts half a beat after the drop and ends when the reply is complete. */
@@ -54,26 +54,42 @@ export const SCRIPT = [
   { at: 34.5, type: 'say', text: '先找日志和配置。' },
   { at: 34.75, type: 'step', text: '查找了 2 次' },
   { at: 35.25, type: 'say', text: '超时都出在同步任务上，看一下配置。' },
-  { at: 35.75, type: 'step', text: '读取了 1 个文件，写入了 1 个文件', open: true },
-  { at: 36.0, type: 'tool', icon: 'file-text', verb: '读取', target: 'config.json' },
-  { at: 36.25, type: 'tool', icon: 'pencil', verb: '修改', target: 'config.json' },
+  { at: 35.75, type: 'step', text: '读取了 1 个文件，写入了 1 个文件' },
   { at: 37.0, type: 'say', text: '原因：`config.json` 里同步超时只有 500ms，日志里 12 次 `timeout` 都来自同步任务。' },
   { at: 37.5, type: 'bullet', text: '`config.json`：`timeout_ms` 改为 5000' },
   { at: 37.75, type: 'say', text: '重启同步服务后生效；要看完整分析，输入 /detail。' },
-  { at: 38.0, type: 'actions' },
+  { at: 38.0, type: 'changes', files: [['修改', 'config.json', 1, 1]] },
 ];
 
-/** Panel stage P: 420×620 panel scaled 1.5 with its top-left at (150, 75), status row masked. */
-export function createPanelStage(parent) {
+/** RunBar while the agent works (global seconds → what it is doing, ops · elapsed). */
+const RUN = [
+  [34.5, '在想下一步', '0 个操作 · 1 秒'],
+  [34.75, '正在搜索 timeout', '1 个操作 · 3 秒'],
+  [35.0, '正在查找文件 config.*', '2 个操作 · 5 秒'],
+  [35.75, '正在读取 config.json', '3 个操作 · 8 秒'],
+  [36.25, '正在修改 config.json', '4 个操作 · 11 秒'],
+  [37.0, '在想下一步', '4 个操作 · 14 秒'],
+];
+export function runState(gt) {
+  if (gt < RUN[0][0] || gt >= RUN_TO) return null;
+  let r = RUN[0];
+  for (const k of RUN) if (gt >= k[0]) r = k;
+  return { doing: r[1], count: r[2] };
+}
+
+/** Panel stage P: 420×620 panel scaled 1.9 at PANEL_STAGE, inside a camera box the shots can push.
+ *  extra: script items appended after the agent.png conversation (later shots in the same session). */
+export function createPanelStage(parent, extra = []) {
+  const cam = el('div', { style: { position: 'absolute', inset: 0, transformOrigin: '0 0' } }, parent);
   const box = el('div', {
     style: {
       position: 'absolute', left: PANEL_STAGE.x, top: PANEL_STAGE.y, width: 420, height: 620,
       transform: `scale(${PANEL_STAGE.scale})`, transformOrigin: '0 0',
     },
-  }, parent);
-  const panel = createPanel(box, { agents: true, script: SCRIPT, footer: false });
+  }, cam);
+  const panel = createPanel(box, { agents: true, script: [...SCRIPT, ...extra] });
   const first = panel.items.find((it) => it.avatar);
-  const ps = { box, panel, first, avatar: first.avatar, av: first.avatar.root.parentElement, center: null };
+  const ps = { cam, box, panel, first, avatar: first.avatar, av: first.avatar.root.parentElement, center: null };
   matchScreenshot(ps);
   return ps;
 }
@@ -87,8 +103,8 @@ const FIT = {
   avatar: { s: 0.78, dy: -4.4 },
   pad: 29,
   user: [1, 24.3],
-  // margin below each item, in SCRIPT order (user, say, step, say, step, tool, tool, say, bullet, say, actions)
-  below: [null, 3.6, 7.4, 4.4, 8.2, 7, 9.4, 3.2, 2.4, 10.4, 8],
+  // margin below each item, in SCRIPT order (user, say, step, say, step, say, bullet, say, changes)
+  below: [null, 3.6, 7.4, 4.4, 8.2, 3.2, 2.4, 10.4, 0],
   reasonLine: 22,
 };
 function matchScreenshot(ps) {
@@ -125,6 +141,8 @@ function matchScreenshot(ps) {
       css(verb, { fontSize: 11.5, fontWeight: 500 });
       css(target, { fontSize: 10.7, marginLeft: 1 });
       css(chev, { marginLeft: 0 });
+    } else if (it.type === 'changes') {
+      css(it.wrap, { marginTop: 40 });
     } else if (it.type === 'actions') {
       css(it.wrap, { paddingLeft: FIT.pad - 0.8, gap: 12.2, marginTop: 6 });
       for (const k of kids) {
@@ -138,8 +156,8 @@ function matchScreenshot(ps) {
 }
 
 /** ui-pop (180 ms, 4 px) per message; the avatar holds still while its line pops in. */
-export function updatePanelStage(ps, gt) {
-  ps.panel.update(gt, {});
+export function updatePanelStage(ps, gt, state = {}) {
+  ps.panel.update(gt, { run: runState(gt), ...state });
   for (const it of ps.panel.items) {
     const p = ease.ui(seg(gt, it.at, it.at + 0.18));
     css(it.wrap, { opacity: p, transform: `translateY(${lerp(4, 0, p)}px)` });
@@ -166,7 +184,7 @@ export function avatarCenter(ps) {
  * set(pos): pos is a cell index (fractional while rolling).
  */
 export function createStrip(parent, { cells, size, x, top, color = '#F4F4F5', weight = 700 }) {
-  const w = size * 0.6;
+  const w = size * MONO_ADV;
   const box = el('div', { style: { position: 'absolute', left: x, top, width: w, height: size, overflow: 'hidden' } }, parent);
   const strip = el('div', { style: { position: 'absolute', left: 0, top: 0, width: w } }, box);
   const nodes = cells.map((c) => el('div', {
@@ -192,7 +210,7 @@ export function mix(a, b, p) {
   return `rgb(${A.map((v, i) => Math.round(lerp(v, B[i], q))).join(',')})`;
 }
 
-/** Texture word: JetBrains Mono 26px #8E8E98 at 60 %. */
+/** Texture word: Space Mono 26px #8E8E98 at 60 %. */
 export function textureWord(parent, text, { cx, baseline }) {
   return el('div', {
     text,

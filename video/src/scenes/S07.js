@@ -1,18 +1,20 @@
 // S07 · 14:00 — a meeting starts sharing the screen; the orb folds into a point of light and steps out.
 import { el, css, seg, ease, lerp } from '../lib/core.js';
+import { DESK } from '../lib/desk.js';
+import { WIN } from './_g2-day.js';
 import { blinkPair } from '../lib/orb.js';
 import { createCaption } from '../lib/caption.js';
 import { createRing } from '../lib/fxkit.js';
 import { kStage, mixHex, ui } from './_g3-day2.js';
 
-const ORB = { x: 330, y: 520 };
+const ORB = DESK.orbK;
 const T_BAR = 0.25; // 14.250 share bar slides down
 const T_GONE = 0.5; // 14.500 orb collapses
 const COLLAPSE = 0.18;
 
 export default {
   mount(root) {
-    const { desk, win } = kStage(root, { orbSize: 240, win: { title: '周会 · 4 人' } });
+    const { desk, win } = kStage(root, { orbSize: 280, win: { ...WIN, title: '周会 · 4 人' } });
 
     // 2×2 generic call grid with initial avatars
     const grid = el('div', { style: { position: 'absolute', inset: 12, display: 'grid', gridTemplateColumns: '1fr 1fr', gridTemplateRows: '1fr 1fr', gap: 10 } }, win.body);
@@ -27,7 +29,7 @@ export default {
         text: ch,
         style: {
           width: 76, height: 76, borderRadius: '50%', background: '#3A3A41', color: '#E4E4E7', display: 'flex', alignItems: 'center', justifyContent: 'center',
-          fontFamily: 'var(--sans)', fontWeight: 600, fontSize: 32,
+          fontFamily: 'var(--display)', fontWeight: 600, fontSize: 32,
         },
       }, tile);
       el('div', { style: { position: 'absolute', left: 16, bottom: 14, width: 54, height: 8, borderRadius: 4, background: 'rgba(255,255,255,0.10)' } }, tile);
@@ -36,7 +38,7 @@ export default {
     // generic "sharing your screen" bar, top-centre of W
     const bar = el('div', {
       style: {
-        position: 'absolute', left: 1250 - 240, top: 124, width: 480, height: 56, borderRadius: 10, background: '#1C1C1F',
+        position: 'absolute', left: 540 - 240, top: WIN.y + 14, width: 480, height: 56, borderRadius: 10, background: '#1C1C1F',
         border: '1px solid rgba(255,255,255,0.09)', boxShadow: '0 14px 36px rgba(0,0,0,0.5)', display: 'flex', alignItems: 'center',
         padding: '0 10px 0 22px', boxSizing: 'border-box', zIndex: 20,
       },
@@ -56,7 +58,7 @@ export default {
     const ripple = createRing(fxLayer, { color: 'rgba(255,255,255,0.4)', width: 1 });
 
     const cap = createCaption(root, {
-      zh: '你一共享，它就消失', en: 'SHARE YOUR SCREEN. IT STEPS OUT.', fact: '靠窗口标题与进程名识别',
+      lines: ['你一共享，', '它就[消失]'], en: 'SHARE YOUR SCREEN. IT STEPS OUT.', fact: '靠窗口标题与进程名识别',
       layout: 'L', inAt: 0, factAt: 0.75,
     });
     return { desk, bar, ripple, cap };

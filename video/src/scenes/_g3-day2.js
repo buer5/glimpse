@@ -1,4 +1,4 @@
-// Helpers shared by S07–S10 (day two: share, capture, small talk, drop).
+// Helpers for the corner close-up shots (S07 share, S23 reminder, the new-scene pointer).
 import { el, css, lerp, seg, ease } from '../lib/core.js';
 import { createDesk, createWindow } from '../lib/desk.js';
 

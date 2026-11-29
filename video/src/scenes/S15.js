@@ -2,8 +2,8 @@
 // (6.5×2.4 → 52×19) lit at 31.5 and out at 31.75. S16 flips these same digits to 03:00 in place.
 import { el, css } from '../lib/core.js';
 
-/** Clock geometry S16 picks up: 180px JetBrains Mono 700, 180px line box centred on (960, 470). */
-const BIG_CLOCK = { cx: 960, cy: 470, size: 180 };
+/** Clock geometry S16 picks up: 170px Space Mono 700, 170px line box centred on (540, 880). */
+const BIG_CLOCK = { cx: 540, cy: 880, size: 170 };
 
 export default {
   mount(root) {
@@ -17,7 +17,7 @@ export default {
       },
     }, root);
     el('span', { text: '02:59' }, line);
-    // Sits on the baseline 24px right of the digits; the negative right margin keeps the digits centred on x=960.
+    // Sits on the baseline 24px right of the digits; the negative right margin keeps the digits centred on x=540.
     const cursor = el('span', {
       style: { display: 'inline-block', width: 52, height: 19, borderRadius: 9.5, background: '#F4F4F5', marginLeft: 24, marginRight: -76, verticalAlign: 'baseline' },
     }, line);

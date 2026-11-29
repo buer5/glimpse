@@ -2,15 +2,17 @@
 // Typing stops → 4 s idle countdown (compressed to one second) → scan state → one frame is captured
 // as a card, a copy goes through the orb to the configured model API, and the in-memory frame is
 // pixelated and zeroed block by block.
-import { el, css, attr, seg, lerp, kf, ease, hash, FPS } from '../lib/core.js';
+import { el, css, attr, seg, lerp, kf, ease, hash, FPS, W, H } from '../lib/core.js';
 import { blinkPair, lookAt } from '../lib/orb.js';
 import { createCaption } from '../lib/caption.js';
 import { createStage, createCode, createDots, paintCodeWindow, texText, outBefore, ORB, WIN, TYPE } from './_g2-day.js';
 
 const T = { stop: 8.5, scan: 9.5, rise: 9.75, send: 10.0, land: 10.25, zero: 10.25, gone: 10.75, cut: 11.0 };
 const RING_R = ORB.r + 18;
-const CARD = { x: 330, y: 300, s: 0.25 }; // resting card: 275×90 above the orb
-const NODE = { x: 1520, y: 560 };
+const CARD = { x: 640, y: 1170, s: 0.25 }; // resting card: 240×105 right of the orb, above the taskbar
+const NODE = { x: 900, y: 1340 };
+const RISE_C = { x: 860, y: 900 }; // control points of the card's rise and the copy's dive
+const DIVE_C = { x: 420, y: 1090 };
 const BLOCK = 32; // canvas px at window scale = 8px on the 0.25 card
 const BLACK = [5, 5, 6];
 
@@ -67,7 +69,7 @@ export default {
     const fx = stage.fx;
 
     // countdown ring r+18 with four tick dots (12 / 3 / 6 / 9)
-    const svg = el('svg', { attrs: { width: 1920, height: 1080, viewBox: '0 0 1920 1080' }, style: { position: 'absolute', left: 0, top: 0, overflow: 'visible' } }, fx);
+    const svg = el('svg', { attrs: { width: W, height: H, viewBox: `0 0 ${W} ${H}` }, style: { position: 'absolute', left: 0, top: 0, overflow: 'visible' } }, fx);
     const circ = 2 * Math.PI * RING_R;
     const ring = el('circle', {
       attrs: {
@@ -88,7 +90,7 @@ export default {
     const line = el('line', { attrs: { x1: L0.x, y1: L0.y, x2: L1.x, y2: L1.y, stroke: '#3B82F6', 'stroke-width': 1, 'stroke-dasharray': `${lineLen} ${lineLen}`, opacity: 0 } }, svg);
     const node = el('div', { style: { position: 'absolute', left: NODE.x - 7, top: NODE.y - 7, width: 14, height: 14, borderRadius: '50%', border: '2px solid #3B82F6', boxSizing: 'border-box', opacity: 0 } }, fx);
     const pulse = el('div', { style: { position: 'absolute', left: 0, top: 0, borderRadius: '50%', border: '1.5px solid #3B82F6', boxSizing: 'border-box', opacity: 0 } }, fx);
-    const nodeLabel = el('div', { cls: 'mono', text: '模型 API', style: { position: 'absolute', left: NODE.x + 26, top: NODE.y - 21, fontSize: 30, fontWeight: 500, color: '#C4C4CC', whiteSpace: 'pre', opacity: 0 } }, fx);
+    const nodeLabel = el('div', { cls: 'mono', text: '模型 API', style: { position: 'absolute', left: NODE.x - 200, width: 400, textAlign: 'center', top: NODE.y + 24, fontSize: 30, fontWeight: 400, color: '#C4C4CC', whiteSpace: 'pre', opacity: 0 } }, fx);
 
     // capture frame on the window (2 frames, 2px white)
     const frame = el('div', { style: { position: 'absolute', left: WIN.x - 5, top: WIN.y - 5, width: WIN.w + 10, height: WIN.h + 10, border: '2px solid #FFFFFF', borderRadius: 15, boxSizing: 'border-box', opacity: 0 } }, fx);
@@ -182,8 +184,8 @@ export default {
 
     // ---- captured card rises from the window to above the orb (9.5 → 9.75)
     const rp = ease.ui(seg(tg, T.scan, T.rise));
-    const cx = quad(WIN.x + WIN.w / 2, 820, CARD.x, rp);
-    const cy = quad(WIN.y + WIN.h / 2, 170, CARD.y, rp);
+    const cx = quad(WIN.x + WIN.w / 2, RISE_C.x, CARD.x, rp);
+    const cy = quad(WIN.y + WIN.h / 2, RISE_C.y, CARD.y, rp);
     const cs = lerp(1, CARD.s, rp);
     const cardOut = 1 - seg(tg, T.gone, T.gone + 0.2);
     const cardOn = tg >= T.scan ? Math.min(seg(tg, T.scan, T.scan + 3 / FPS), cardOut) : 0;
@@ -193,8 +195,8 @@ export default {
     // ---- the copy dives into the orb (9.75 → 10.0), then rides the line to the API (10.0 → 10.25)
     if (tg >= T.rise && tg < T.send) {
       const p = ease.inQuad(seg(tg, T.rise, T.send));
-      const x = quad(CARD.x, 570, ORB.x, p);
-      const y = quad(CARD.y, 330, ORB.y, p);
+      const x = quad(CARD.x, DIVE_C.x, ORB.x, p);
+      const y = quad(CARD.y, DIVE_C.y, ORB.y, p);
       placeCard(s.copy, x, y, lerp(CARD.s, CARD.s * 0.3, p), 1 - seg(p, 0.7, 0.95), 1);
     } else if (tg >= T.send && tg < T.land) {
       const p = ease.inOutCubic(seg(tg, T.send, T.land));
@@ -211,7 +213,7 @@ export default {
     const nIn = ease.ui(seg(tg, T.send, T.send + 6 / FPS));
     const filled = tg >= T.land && tg < T.land + 0.2;
     css(s.node, { opacity: tg >= T.send ? nIn * outAll : 0, background: filled ? '#3B82F6' : 'transparent', transform: `scale(${lerp(0.4, 1, nIn)})` });
-    css(s.nodeLabel, { opacity: tg >= T.send ? nIn * outAll : 0, transform: `translateX(${lerp(-10, 0, nIn)}px)` });
+    css(s.nodeLabel, { opacity: tg >= T.send ? nIn * outAll : 0, transform: `translateY(${lerp(-8, 0, nIn)}px)` });
     const pp = seg(tg, T.land, T.land + 0.35);
     const pr = lerp(7, 34, ease.outCubic(pp));
     css(s.pulse, { opacity: tg >= T.land && pp < 1 ? 0.8 * (1 - pp) : 0, left: NODE.x - pr, top: NODE.y - pr, width: pr * 2, height: pr * 2 });

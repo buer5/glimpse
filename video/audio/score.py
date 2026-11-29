@@ -1,7 +1,7 @@
-"""Soundtrack for the 44 s cut (120 BPM, A minor → A major). All times are OUTPUT seconds of the
-edited film; picture hits (2.0, 22.0, 33.5) are sample-exact.
+"""Soundtrack for the 47.5 s 9:16 cut (120 BPM, A minor → A major). All times are OUTPUT seconds of
+the edited film; picture hits (2.0 cold open, 21.5 drop, 38.5 final) are sample-exact.
 
-    python audio/score.py      → audio/music.wav (48 kHz, 24-bit stereo, 44.0 s)
+    python audio/score.py      → audio/music.wav (48 kHz, 24-bit stereo, 47.5 s)
 """
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ import numpy as np
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import synth as S  # noqa: E402
 
-DUR = 44.0
+DUR = 47.5
 BEAT = 0.5
 FPS = 60
 OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "music.wav")
@@ -28,10 +28,13 @@ CH = {
 }
 ROOT = {"Am9": 33, "Am": 33, "F": 29, "Fmaj7": 29, "C": 36, "G": 31, "E7": 28, "Fadd9": 29, "Aadd9": 33}
 CHORDS = [  # (start, end, chord)
-    (3.5, 6.0, "Am9"), (6.0, 8.0, "F"), (8.0, 10.0, "G"), (10.0, 12.0, "Am"), (12.0, 14.0, "F"),
-    (14.0, 15.5, "Fmaj7"), (15.5, 17.5, "Am9"), (17.5, 18.0, "Am"), (18.0, 20.0, "F"), (20.0, 21.5, "E7"),
-    (22.0, 24.0, "Am"), (24.0, 26.0, "F"), (26.0, 28.0, "C"), (28.0, 29.5, "G"), (29.5, 31.5, "Am"),
-    (31.5, 33.25, "G"), (33.5, 35.5, "Fadd9"), (35.5, 36.5, "C"), (36.5, 37.5, "G"), (37.5, 44.0, "Aadd9"),
+    (3.5, 6.0, "Am9"), (6.0, 8.0, "F"), (8.0, 10.0, "G"), (10.0, 11.5, "Am"), (11.5, 13.5, "F"),
+    (13.5, 15.0, "Fmaj7"), (15.0, 17.0, "Am9"), (17.0, 17.5, "Am"), (17.5, 19.5, "F"), (19.5, 21.0, "E7"),
+    # the drop: two rounds of Am F C G, then the reminder bar
+    (21.5, 23.5, "Am"), (23.5, 25.5, "F"), (25.5, 27.5, "C"), (27.5, 28.5, "G"),
+    (28.5, 30.5, "Am"), (30.5, 32.5, "F"), (32.5, 34.0, "C"), (34.0, 36.0, "G"),
+    (36.0, 37.25, "Am"), (37.25, 38.25, "G"),
+    (38.5, 40.5, "Fadd9"), (40.5, 41.5, "C"), (41.5, 42.0, "G"), (42.0, 47.5, "Aadd9"),
 ]
 
 
@@ -79,9 +82,24 @@ def main():
     m = S.Mix(DUR)
     A = m.add
 
+    def arp(a, b, step, octave_add=24, cut=1200, gain=0.28, bus="music"):
+        t = a
+        k = 0
+        while t < b - 1e-6:
+            c = chord_at(t)
+            if c:
+                tones = CH[c][:3] + [CH[c][0] + 12]
+                note = tones[k % 4] + octave_add
+                A(S.pluck(S.midi_hz(note), 0.3, cutoff_peak=cut * 3, cutoff_base=cut * 0.4, decay=0.08), t, gain, pan=0.25 * ((-1) ** k), bus=bus, verb=0.15)
+            t += step
+            k += 1
+
+    def typing(at, n, every):
+        for i in range(n):
+            A(S.tick(2600, 0.02), at + i * every, 0.16)
+
     # ============================================================ 0–3 cold open (S01)
-    dr = S.drone(55.0, 3.6, lfo=0.15, cutoff=(150, 1200))
-    A(dr, 0.0, 0.32, bus="music")
+    A(S.drone(55.0, 3.6, lfo=0.15, cutoff=(150, 1200)), 0.0, 0.32, bus="music")
     for at, g in [(0.0, 0.85), (1.0, 0.85), (2.75, 0.6)]:
         A(S.heartbeat(), at, g)
     A(S.power_on(0.25), 0.5, 0.35)
@@ -100,14 +118,13 @@ def main():
     A(S.kick(0.6, 120, 40), 3.5, 0.8)
     A(S.whoosh(0.3, True), 4.5, 0.3)
 
-    # ============================================================ day (S03 S05 S06 S07)
-    for k in range(int((14.0 - 5.0) / BEAT)):           # clock motif: a tick every beat
+    # ============================================================ day (S03 5.0, S05 6.5, S06 9.0, S07 11.5)
+    for k in range(int((13.5 - 5.0) / BEAT)):           # clock motif: a tick every beat
         A(S.tick(2000, 0.006), 5.0 + k * BEAT, 0.12)
     A(sweep_sine(600, 1200, 0.06), 5.25, 0.5)
     A(S.whoosh(0.5, True), 5.5, 0.35)
     A(S.tick(4000, 0.008), 6.0, 0.3)                    # blink 2
-    kicks = [6.0] + [8.0 + i * 1.0 for i in range(6)]   # beats 1 & 3; 6.5–8.0 is the typing stop
-    for at in kicks:
+    for at in [6.0, 8.0, 9.0, 10.0, 11.0, 11.5, 12.5]:  # 6.5–8.0 is the typing stop
         A(S.kick(), at, 0.7)
         m.duck(at)
     for i in range(4):                                  # 4 s countdown
@@ -117,185 +134,188 @@ def main():
     A(S.hp(S.whoosh(0.25, True), 2000), 7.75, 0.3)
     A(S.blip(1760, 0.08), 8.0, 0.22)
     A(S.bitcrush(S.glitch(0.5, seed=4), 5, 10) * np.linspace(1, 0, S.n_of(0.5)), 8.25, 0.2)
-    # 1/8 pluck arpeggio 6.0–6.5 and 8.0–14.0
-    def arp(a, b, step, octave_add=24, cut=1200, gain=0.28, bus="music"):
-        t = a
-        k = 0
-        while t < b - 1e-6:
-            c = chord_at(t)
-            if c:
-                tones = CH[c][:3] + [CH[c][0] + 12]
-                note = tones[k % 4] + octave_add
-                A(S.pluck(S.midi_hz(note), 0.3, cutoff_peak=cut * 3, cutoff_base=cut * 0.4, decay=0.08), t, gain, pan=0.25 * ((-1) ** k), bus=bus, verb=0.15)
-            t += step
-            k += 1
     arp(6.0, 6.5, 0.25)
-    arp(8.0, 14.0, 0.25)
-    for i in range(int((14.0 - 9.0) / 0.25)):          # hats 1/8 from 9.0
+    arp(8.0, 13.5, 0.25)
+    for i in range(int((13.5 - 9.0) / 0.25)):          # hats 1/8 from 9.0
         A(S.hat(), 9.0 + i * 0.25, 0.12 if i % 2 else 0.07, pan=0.3)
     for i in range(6):                                  # window switches
         A(S.tick(2600, 0.03), 9.0 + i * 0.25, 0.3)
         A(S.lp(S.noise(S.n_of(0.08)), 1200) * S.expdec(S.n_of(0.08), 0.03), 9.0 + i * 0.25, 0.12)
     A(chime(1.6), 10.5, 1.0, verb=0.25)                 # HOOK speaks
     A(S.pluck(S.midi_hz(81), 0.5), 10.5, 0.3, verb=0.3)
-    for at in (12.5, 13.5):                             # clap 2 & 4
+    for at in (12.0, 13.0):                             # clap 2 & 4
         A(S.clap(), at, 0.45, verb=0.15)
     for i in range(8):                                  # bass 1/8
-        A(S.bass(S.midi_hz(ROOT["F"]), 0.22), 12.0 + i * 0.25, 0.5, bus="music")
-    A(sweep_sine(660, 660, 0.12), 12.25, 0.15)
-    A(sweep_sine(990, 990, 0.12), 12.37, 0.15)
-    A(sweep_sine(1200, 300, 0.09), 12.5, 0.4)           # it steps out
+        A(S.bass(S.midi_hz(ROOT["F"]), 0.22), 11.5 + i * 0.25, 0.5, bus="music")
+    A(sweep_sine(660, 660, 0.12), 11.75, 0.15)
+    A(sweep_sine(990, 990, 0.12), 11.87, 0.15)
+    A(sweep_sine(1200, 300, 0.09), 12.0, 0.4)           # it steps out
 
-    # ============================================================ privacy low (S11, 14.0–17.5)
+    # ============================================================ privacy low (S11, 13.5–17.0)
     for i in range(5):                                  # title typing (6 frames a char)
-        A(S.tick(2600, 0.02), 14.0 + i * 0.1, 0.15)
-    for k in range(int((17.5 - 14.0) / BEAT)):
-        A(S.tick(2000, 0.006), 14.0 + k * BEAT, 0.05)
-    A(S.tick(4000, 0.008), 14.5, 0.3)                   # blink 3
-    A(S.blip(1320, 0.04), 15.0, 0.15)
-    A(S.blip(1320, 0.04), 15.033, 0.15)
-    A(S.lp(sweep_sine(220, 110, 0.24), 800), 15.5, 0.45)  # eyes close
-    A(S.heartbeat(), 15.5, 0.6)
+        A(S.tick(2600, 0.02), 13.5 + i * 0.1, 0.15)
+    for k in range(int((17.0 - 13.5) / BEAT)):
+        A(S.tick(2000, 0.006), 13.5 + k * BEAT, 0.05)
+    A(S.tick(4000, 0.008), 14.0, 0.3)                   # blink 3
+    A(S.blip(1320, 0.04), 14.5, 0.15)
+    A(S.blip(1320, 0.04), 14.533, 0.15)
+    A(S.lp(sweep_sine(220, 110, 0.24), 800), 15.0, 0.45)  # eyes close
+    A(S.heartbeat(), 15.0, 0.6)
     n = S.n_of(0.2)
-    A(S.bp(S.noise(n), 800, 3000) * np.sin(np.linspace(0, np.pi, n)), 15.5, 0.18)
-    A(S.bell(880, 2.5), 16.0, 0.3, verb=0.45)
+    A(S.bp(S.noise(n), 800, 3000) * np.sin(np.linspace(0, np.pi, n)), 15.0, 0.18)
+    A(S.bell(880, 2.5), 15.5, 0.3, verb=0.45)
 
-    # ============================================================ night (S13 S14 S15, 17.5–22.0)
-    for at in (17.5, 18.5):
+    # ============================================================ night (S13 17.0, S14 18.5, S15 21.0)
+    for at in (17.0, 18.0):
         A(S.kick(), at, 0.6)
         m.duck(at)
     for i in range(5):
-        A(sq_dunk(), 17.5 + i * 0.25, 0.15)
-    A(sweep_sine(120, 60, 0.2), 18.75, 0.4)
-    r = S.riser(3.5, 200, 9000, True, 2.2)
-    A(r, 18.0, 0.55, verb=0.2)
-    for i in range(20):                                 # user types (4 frames a char)
-        A(S.tick(2600, 0.02), 19.25 + i * 4 / FPS, 0.18)
-    # snare roll 1/8 → 1/16 → 1/32
-    t = 19.0
-    while t < 21.5 - 1e-6:
-        step = 0.25 if t < 20.0 else 0.125 if t < 21.0 else 0.0625
-        vel = 0.2 + 0.6 * (t - 19.0) / 2.5
+        A(sq_dunk(), 17.0 + i * 0.25, 0.15)
+    A(sweep_sine(120, 60, 0.2), 18.25, 0.4)
+    A(S.riser(3.5, 200, 9000, True, 2.2), 17.5, 0.55, verb=0.2)
+    typing(18.75, 20, 4 / FPS)                          # the user types
+    t = 18.5                                            # snare roll 1/8 → 1/16 → 1/32
+    while t < 21.0 - 1e-6:
+        step = 0.25 if t < 19.5 else 0.125 if t < 20.5 else 0.0625
+        vel = 0.2 + 0.6 * (t - 18.5) / 2.5
         A(S.snare(0.2), t, vel * 0.6, verb=0.1)
         t += step
-    A(S.kick(0.08, 200, 60), 21.0, 0.5)
-    A(S.blip(1320, 0.06), 21.5, 0.3)                    # vacuum: only the cursor
+    A(S.kick(0.08, 200, 60), 20.5, 0.5)                 # send
+    A(S.blip(1320, 0.06), 21.0, 0.3)                    # vacuum: only the cursor
 
-    # ============================================================ DROP (22.0–33.25)
-    A(S.sub_boom(3.5, 70, 32), 22.0, 1.0, verb=0.3)
-    A(crash(), 22.0, 0.55, verb=0.3)
-    A(S.clap(), 22.0, 0.6)
+    # ============================================================ DROP (21.5–38.25)
+    DROP = 21.5
+    A(S.sub_boom(3.5, 70, 32), DROP, 1.0, verb=0.3)
+    A(crash(), DROP, 0.55, verb=0.3)
+    A(S.clap(), DROP, 0.6)
     n = S.n_of(0.46)
-    A(S.sweep_filter(S.noise(n), np.linspace(400, 2000, n), "lp") * np.sin(np.linspace(0, np.pi, n)), 22.0, 0.4)
-    A(S.square(1760, S.n_of(0.05)) * S.expdec(S.n_of(0.05), 0.02), 22.133, 0.12)
-    drop_end = 33.25
-    t = 22.0
+    A(S.sweep_filter(S.noise(n), np.linspace(400, 2000, n), "lp") * np.sin(np.linspace(0, np.pi, n)), DROP, 0.4)
+    A(S.square(1760, S.n_of(0.05)) * S.expdec(S.n_of(0.05), 0.02), DROP + 0.133, 0.12)
+    drop_end = 38.25
+    rests = [(33.75, 34.0), (36.75, 37.25)]             # kick drops before the slash fill and under the time-lapse
+    t = DROP
     i = 0
     while t < drop_end - 1e-6:                          # four on the floor
-        if not (31.25 <= t < 31.5):
+        if not any(a <= t < b for a, b in rests):
             A(S.kick(), t, 0.9)
             m.duck(t)
-        A(S.hat(open_=True), t + 0.25, 0.12, pan=-0.2)
-        if i % 2 == 1:
-            A(S.clap(), t, 0.42, verb=0.12)
+            A(S.hat(open_=True), t + 0.25, 0.12, pan=-0.2)
+            if i % 2 == 1:
+                A(S.clap(), t, 0.42, verb=0.12)
         t += BEAT
         i += 1
     for a, b, c in CHORDS:
-        if a >= 22.0 and b <= drop_end + 1e-6:
+        if a >= DROP and b <= drop_end + 1e-6:
             A(chord_stab(c, b - a, cutoff=2600, level=0.55), a, 0.6, bus="music", verb=0.15)
             for k in range(int(round((b - a) / 0.25))):
                 A(S.bass(S.midi_hz(ROOT[c]), 0.22), a + k * 0.25, 0.55, bus="music")
-    arp(22.0, drop_end, 0.125, octave_add=24, cut=2200, gain=0.2)
-    # tool-row melody and counters (S17)
-    A(S.whoosh(0.5, False), 24.0, 0.3)
-    for at, note in zip([24.5, 24.75, 25.25, 25.75, 26.0, 26.25], [81, 84, 88, 81, 84, 86]):
+    arp(DROP, 36.75, 0.125, octave_add=24, cut=2200, gain=0.2)
+    # S17 23.5: reads the logs — tool-row melody and the ×12 counter
+    A(S.whoosh(0.5, False), 23.5, 0.3)
+    for at, note in zip([24.0, 24.25, 24.75, 25.25, 25.5, 25.75], [81, 84, 88, 81, 84, 86]):
         A(S.blip(S.midi_hz(note), 0.09, fm=0.3), at, 0.25, verb=0.2)
     for k in range(24):
-        A(S.tick(3000, 0.01), 24.75 + k * 0.03125, 0.12)
-    # 500 → 5000 (S18)
-    A(S.whoosh(0.16, True), 27.25, 0.3)
+        A(S.tick(3000, 0.01), 24.25 + k * 0.03125, 0.12)
+    # S18 26.0: 500 → 5000
+    A(S.whoosh(0.16, True), 26.25, 0.3)
     for k in range(10):
-        A(S.tick(3000, 0.01), 27.5 + k * 0.03, 0.12)
-    A(chime(1.6), 28.0, 1.0, verb=0.25)
-    A(S.kick(0.3, 180, 60), 28.0, 0.5)
-    A(S.hp(S.noise(S.n_of(0.25)), 4000) * np.sin(np.linspace(0, np.pi, S.n_of(0.25))), 28.25, 0.08)
-    # /goal (S19)
-    A(S.bitcrush(S.glitch(0.2, seed=21), 6, 6), 29.5, 0.25)
-    for k in range(12):
-        A(S.tick(2600, 0.02), 29.5 + k * 3 / FPS, 0.18)
-    A(S.tick(2000, 0.015), 30.25, 0.3)
-    A(S.kick(0.18, 90, 40), 30.5, 0.6)
-    A(S.tock(), 30.5, 0.3)
-    A(S.lp(S.square(110, S.n_of(0.08)), 2000) * 0.6 + S.lp(S.square(S.midi_hz(70), S.n_of(0.08)), 2000) * 0.3, 30.75, 0.3)
-    A(sweep_sine(180, 90, 0.12), 31.0, 0.3)
-    A(S.bell(1318.5, 0.6), 31.25, 0.35, verb=0.3)
-    # slash menu (S22)
-    A(S.bitcrush(S.glitch(0.2, seed=33), 6, 6), 31.5, 0.25)
-    for at, note in zip([31.75, 32.0, 32.25, 32.5, 32.75, 33.0, 33.25], [81, 84, 88, 91, 93, 91, 88]):
+        A(S.tick(3000, 0.01), 26.5 + k * 0.03, 0.12)
+    A(chime(1.6), 27.0, 1.0, verb=0.25)
+    A(S.kick(0.3, 180, 60), 27.0, 0.5)
+    A(S.hp(S.noise(S.n_of(0.25)), 4000) * np.sin(np.linspace(0, np.pi, S.n_of(0.25))), 27.25, 0.08)
+    # S20 28.5: the diff opens red then green; the pointer settles on 撤销
+    A(S.tick(2600, 0.02), 28.65, 0.3)
+    A(S.blip(S.midi_hz(69), 0.1), 29.15, 0.3)
+    A(S.blip(S.midi_hz(81), 0.1), 29.217, 0.3)
+    A(S.whoosh(0.35, False), 29.45, 0.22)
+    A(S.tick(3200, 0.015), 29.9, 0.35)
+    # S21 30.5: the mode menu, five rows walked, Turbo asks first
+    A(S.tick(2600, 0.02), 30.62, 0.35)
+    A(S.blip(2093, 0.05), 30.65, 0.15)
+    for k, note in enumerate([76, 79, 81, 84, 88]):
+        A(S.blip(S.midi_hz(note), 0.08, fm=0.2), 30.9 + k * 0.2, 0.22 + 0.04 * k, pan=0.15 * ((-1) ** k))
+    A(S.tick(2600, 0.02), 31.9, 0.35)
+    A(sweep_sine(880, 660, 0.09), 31.92, 0.25)
+    A(sweep_sine(880, 660, 0.09), 32.04, 0.2)
+    # S24 32.5: /remember, saved
+    typing(32.5, 22, 2 / FPS)
+    A(S.blip(1760, 0.06), 33.25, 0.3)
+    A(S.bell(1318.5, 0.8), 33.27, 0.25, verb=0.3)
+    # S22 34.0: the slash menu, 30+
+    A(S.bitcrush(S.glitch(0.2, seed=33), 6, 6), 34.0, 0.25)
+    for at, note in zip([34.25, 34.5, 34.75, 35.0, 35.25, 35.5, 35.75], [81, 84, 88, 91, 93, 91, 88]):
         A(S.blip(S.midi_hz(note), 0.08), at, 0.2)
     for k in range(32):
-        A(S.tick(3000, 0.01), 31.75 + k * 0.03125, 0.1)
-    A(S.blip(2093, 0.06), 32.75, 0.3)
-    A(S.riser(1.25, 300, 8000, False, 2.0), 32.0, 0.45)
-    A(S.reverse_swell(0.25), 33.25, 0.5)
+        A(S.tick(3000, 0.01), 34.25 + k * 0.03125, 0.1)
+    A(S.blip(2093, 0.06), 35.25, 0.3)
+    # S23 36.0: /remind, the night runs out, the reminder rings at 37.25
+    typing(36.0, 19, 2 / FPS)
+    A(S.blip(1760, 0.06), 36.7, 0.25)
+    A(S.whoosh(0.3, False), 36.8, 0.3)
+    for k in range(9):                                  # the clock spins 03:16 → 09:30
+        A(S.tock(), 36.75 + k * 0.0625, 0.18 + 0.02 * k, pan=0.2 * ((-1) ** k))
+    A(chime(1.8), 37.25, 1.0, verb=0.3)
+    A(S.kick(0.3, 180, 60), 37.25, 0.6)
+    A(S.riser(1.0, 300, 8000, False, 2.0), 37.25, 0.45)
+    A(S.reverse_swell(0.25), 38.25, 0.5)
 
-    # ============================================================ FINAL HIT + slogan (S28, 33.5–37.5)
-    A(S.sub_boom(3.5, 72, 30), 33.5, 1.0, verb=0.35)
-    A(crash(2.2), 33.5, 0.65, verb=0.35)
-    A(S.kick(), 33.5, 1.0)
-    A(S.kick(), 33.583, 0.8)
-    A(S.clap(), 33.5, 0.65, verb=0.2)
-    for at, g in [(33.75, 0.3), (34.0, 0.2)]:
+    # ============================================================ FINAL HIT + slogan (S28, 38.5–42.0)
+    HIT = 38.5
+    A(S.sub_boom(3.5, 72, 30), HIT, 1.0, verb=0.35)
+    A(crash(2.2), HIT, 0.65, verb=0.35)
+    A(S.kick(), HIT, 1.0)
+    A(S.kick(), HIT + 0.083, 0.8)
+    A(S.clap(), HIT, 0.65, verb=0.2)
+    for at, g in [(HIT + 0.25, 0.3), (HIT + 0.5, 0.2)]:
         n = S.n_of(0.3)
         A(S.sine(60, n) * S.expdec(n, 0.1), at, g)
-    t = 33.5
+    t = HIT
     i = 0
-    while t < 37.5 - 1e-6:
-        if t > 33.5:
+    while t < 42.0 - 1e-6:
+        if t > HIT:
             A(S.kick(), t, 0.85)
         m.duck(t)
-        if t < 37.0:
+        if t < 41.5:
             A(S.hat(open_=True), t + 0.25, 0.11, pan=0.2)
             if i % 2 == 1:
                 A(S.clap(), t, 0.4, verb=0.12)
         t += BEAT
         i += 1
     for a, b, c in CHORDS:
-        if 33.5 <= a < 37.5:
+        if HIT <= a < 42.0:
             A(chord_stab(c, b - a, cutoff=6000 if c == "Fadd9" else 3000, level=0.6), a, 0.6, bus="music", verb=0.2)
             for k in range(int(round((b - a) / 0.25))):
                 A(S.bass(S.midi_hz(ROOT[c]), 0.22), a + k * 0.25, 0.55, bus="music")
-    arp(33.5, 37.0, 0.125, octave_add=24, cut=2600, gain=0.18)
-    A(S.tick(4000, 0.008), 34.5, 0.35)                  # blink 4
-    A(S.blip(3000, 1.0, fm=0.6), 35.5, 0.12)
+    arp(HIT, 41.5, 0.125, octave_add=24, cut=2600, gain=0.18)
+    A(S.tick(4000, 0.008), 39.5, 0.35)                  # blink 4
+    A(S.blip(3000, 1.0, fm=0.6), 40.5, 0.12)
 
-    # ============================================================ end card + outro (37.5–44)
-    A(S.pad(CH["Aadd9"], 6.5, cutoff=2200, level=0.55, attack=0.05, release=2.0), 37.5, 0.7, bus="music", verb=0.35)
-    A(chord_stab("Aadd9", 2.5, cutoff=5000, level=0.45), 37.5, 0.5, bus="music", verb=0.3)
-    A(chime(1.4), 37.5, 1.0, verb=0.3)
+    # ============================================================ end card + outro (42.0–47.5)
+    A(S.pad(CH["Aadd9"], 5.5, cutoff=2200, level=0.55, attack=0.05, release=2.0), 42.0, 0.7, bus="music", verb=0.35)
+    A(chord_stab("Aadd9", 2.5, cutoff=5000, level=0.45), 42.0, 0.5, bus="music", verb=0.3)
+    A(chime(1.4), 42.0, 1.0, verb=0.3)
     for k in range(8):
         note = [88, 85, 83, 81][k % 4]
-        A(S.pluck(S.midi_hz(note), 0.4, cutoff_peak=5000, decay=0.1), 37.75 + k * 0.25, 0.16, pan=0.3 * ((-1) ** k), verb=0.35)
-    for at in (38.35, 38.75):
+        A(S.pluck(S.midi_hz(note), 0.4, cutoff_peak=5000, decay=0.1), 42.25 + k * 0.25, 0.16, pan=0.3 * ((-1) ** k), verb=0.35)
+    for at in (42.85, 43.25):
         A(S.tick(2600, 0.02), at, 0.15)
-    A(S.blip(1760, 0.08), 38.75, 0.15)
-    A(S.tick(4000, 0.008), 40.5, 0.35)                  # blink 5
-    A(S.pluck(S.midi_hz(81), 0.6), 41.5, 0.25, verb=0.4)
-    A(S.pluck(S.midi_hz(88), 0.6), 41.5, 0.2, verb=0.4)
-    A(chime(1.2), 42.0, 1.0, verb=0.35)
+    A(S.blip(1760, 0.08), 43.25, 0.15)
+    A(S.tick(4000, 0.008), 45.0, 0.35)                  # blink 5
+    A(S.pluck(S.midi_hz(81), 0.6), 45.75, 0.25, verb=0.4)
+    A(S.pluck(S.midi_hz(88), 0.6), 45.75, 0.2, verb=0.4)
+    A(chime(1.2), 46.25, 1.0, verb=0.35)
 
     # ============================================================ render, stutters, master
     ir = S.make_ir(2.6, 0.02, 6500)
     mix = m.render(duck_buses=("music",), duck_depth=0.5, duck_release=0.2, ir=ir, verb_return=0.3)
-    # 1/16 stutter fills before the DROP-B section cuts
-    for x in (29.5, 31.5):
+    # 1/16 stutter fills into the diff (S20) and the slash menu (S22)
+    for x in (28.5, 34.0):
         a, b = S.n_of(x - 0.25), S.n_of(x - 0.1875)
         piece = mix[a:b].copy()
         for k in range(4):
             mix[a + k * (b - a): a + (k + 1) * (b - a)] = piece * (0.9 - 0.1 * k)
-    # true silence windows (picture vacuum before the two biggest hits)
-    # true silence before the DROP (the cursor blip at 21.5 is the only sound in that beat)
-    sa, sr, sb = S.n_of(21.56), S.n_of(21.61), S.n_of(22.0)
+    # true silence before the DROP (the cursor blip at 21.0 is the only sound in that beat)
+    sa, sr, sb = S.n_of(21.06), S.n_of(21.11), S.n_of(21.5)
     mix[sa:sr] *= np.linspace(1, 0, sr - sa)[:, None]
     mix[sr:sb] = 0
     mix = mix[: S.n_of(DUR)]

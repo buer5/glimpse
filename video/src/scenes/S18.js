@@ -1,12 +1,12 @@
 // S18 · 37.0–40.0 — the fix. The reply concludes (agent.png, word for word); the right zone strikes
 // 500 and slot-rolls 5000, a check pops, then the replica dissolves into the real screenshot.
-import { el, css, seg, ease, lerp } from '../lib/core.js';
+import { el, css, seg, ease, lerp, MONO_ADV } from '../lib/core.js';
 import { createCaption } from '../lib/caption.js';
 import { PANEL_STAGE } from '../lib/panel.js';
 import { createPanelStage, updatePanelStage, createStrip, textureWord, CHECK_PATH } from './_g5-drop.js';
 
-const NUM = { cx: 1340, cy: 470, size: 280 };
-const CW = NUM.size * 0.6;
+const NUM = { cx: 540, cy: 482, size: 200 };
+const CW = NUM.size * MONO_ADV;
 const TOP = NUM.cy - NUM.size * 0.495; // digit glyph box centred on cy
 const ROLL = 37.5;
 const STAG = 4 / 60;
@@ -27,7 +27,7 @@ export default {
     css(root, { background: '#0D0D0F' });
     const ps = createPanelStage(root);
 
-    // Real screenshot (525×775 at 1.25×) scaled ×1.2 onto the replica, status row masked like the replica.
+    // Real screenshot (525×775 at 1.25×) laid exactly over the replica.
     const S = PANEL_STAGE.scale;
     const shot = el('div', {
       style: {
@@ -36,11 +36,10 @@ export default {
       },
     }, root);
     el('img', { attrs: { src: SHOT, alt: '' }, style: { position: 'absolute', left: 0, top: 0, width: 420 * S, height: 620 * S, display: 'block' } }, shot);
-    el('div', { style: { position: 'absolute', left: 0, right: 0, top: 741 * 1.2, bottom: 0, background: '#111112' } }, shot);
     el('div', { style: { position: 'absolute', inset: 0, borderRadius: 14 * S, border: `${S}px solid rgba(255,255,255,0.09)` } }, shot);
     const label = el('div', {
       text: '实机截图',
-      style: { position: 'absolute', left: 800, top: 960 - 30 * 0.86, height: 30, lineHeight: '30px', fontFamily: 'var(--mono)', fontWeight: 500, fontSize: 30, color: '#C4C4CC', whiteSpace: 'pre' },
+      style: { position: 'absolute', right: 1080 - PANEL_STAGE.x - 420 * PANEL_STAGE.scale, top: PANEL_STAGE.y - 46, height: 30, lineHeight: '30px', fontFamily: 'var(--mono)', fontWeight: 400, fontSize: 28, color: '#C4C4CC', whiteSpace: 'pre' },
     }, root);
 
     // Right zone X: timeout_ms · 500 → 5000
@@ -51,11 +50,11 @@ export default {
     const strike = el('div', { style: { position: 'absolute', top: NUM.cy - 3, height: 6, left: 0, width: 0, background: '#3B82F6' } }, zone);
 
     const check = el('div', {
-      style: { position: 'absolute', left: NUM.cx - 40, top: 660 - 40, width: 80, height: 80, borderRadius: '50%', background: '#2563EB', display: 'flex', alignItems: 'center', justifyContent: 'center', opacity: 0 },
+      style: { position: 'absolute', left: NUM.cx + 2 * CW + 40, top: NUM.cy - 40, width: 80, height: 80, borderRadius: '50%', background: '#2563EB', display: 'flex', alignItems: 'center', justifyContent: 'center', opacity: 0 },
       html: `<svg width="44" height="44" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" style="display:block"><path d="${CHECK_PATH}"/></svg>`,
     }, root);
 
-    const cap = createCaption(root, { zh: '改配置，修好了', en: 'FIXES THE CONFIG.', layout: 'R', inAt: 0, outAt: 2.88 });
+    const cap = createCaption(root, { zh: '改配置，修好了', en: 'FIXES THE CONFIG.', baseline: 300, inAt: 0, outAt: 2.88 });
     return { ps, shot, label, zone, tex, num, cols, strike, check, cap };
   },
 

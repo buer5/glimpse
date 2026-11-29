@@ -47,9 +47,9 @@ export async function launch() {
   });
 }
 
-/** Open a stage page (or any page under video/) at 1920x1080 × scale and wait until it is ready. */
+/** Open a stage page (or any page under video/) at 1080x1920 (9:16) × scale and wait until it is ready. */
 export async function openStage(browser, base, { scale = 1, page: pagePath = '/src/index.html', query = '' } = {}) {
-  const context = await browser.newContext({ viewport: { width: 1920, height: 1080 }, deviceScaleFactor: scale });
+  const context = await browser.newContext({ viewport: { width: 1080, height: 1920 }, deviceScaleFactor: scale });
   const page = await context.newPage();
   const errors = [];
   page.on('pageerror', (e) => errors.push(String(e)));

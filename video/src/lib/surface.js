@@ -20,7 +20,7 @@ export function createBubble(parent, { text = '', x = 0, y = 0, k = 4, chevron =
       position: 'absolute', left: x, top: y - 34 * k, height: 34 * k, display: 'flex', alignItems: 'center', gap: 6 * k,
       padding: `0 ${8 * k}px 0 ${12 * k}px`, borderRadius: 12 * k, background: SURFACE.bg, border: SURFACE.border,
       boxShadow: SURFACE.shadow, color: '#F4F4F5', fontSize: 12 * k, fontWeight: 500, whiteSpace: 'nowrap',
-      fontFamily: mono ? 'var(--mono)' : 'var(--sans)', transformOrigin: '0% 100%',
+      fontFamily: mono ? 'var(--ui-mono)' : 'var(--ui)', transformOrigin: '0% 100%',
     },
   }, parent);
   const label = el('span', { text }, root);

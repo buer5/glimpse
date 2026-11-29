@@ -1,20 +1,20 @@
-// S28 (60–64): the final hit. The app icon's blue ring fills in and becomes the orb, which slides
-// right while the slogan hard-cuts in on the left: 看得懂，/ 也干得了 · IT SEES. IT DOES.
+// S28 (60–63.5): the final hit. The app icon's blue ring fills in and becomes the orb, which drops
+// to the lower half while the slogan hard-cuts in above it: 看得懂，/ 也干得了 · IT SEES. IT DOES.
 import { el, css, attr, seg, ease, lerp, FPS } from '../lib/core.js';
 import { createOrb, blinkPair } from '../lib/orb.js';
 import { createCaption } from '../lib/caption.js';
 import { createRing, createFlash, shake } from '../lib/fxkit.js';
 
-const ICON = { x: 960, y: 450, size: 256 }; // icon.png geometry: ring r 57–87 of 128, corner r ≈ 51
-const ORB_SIZE = 380;
-const ORB_TO = { x: 1400, y: 470 };
+const ICON = { x: 540, y: 960, size: 256 }; // icon.png geometry: ring r 57–87 of 128, corner r ≈ 51
+const ORB_SIZE = 400;
+const ORB_TO = { x: 540, y: 1250 };
 const slide = ease.bezier(0.16, 1, 0.3, 1);
 const FILL = 8 / FPS;
 
 export default {
   mount(root) {
     css(root, { background: '#0D0D0F' });
-    const world = el('div', { style: { position: 'absolute', inset: 0, transformOrigin: '1400px 470px' } }, root);
+    const world = el('div', { style: { position: 'absolute', inset: 0, transformOrigin: `${ORB_TO.x}px ${ORB_TO.y}px` } }, root);
     const icon = el('svg', { attrs: { viewBox: '0 0 256 256', width: ICON.size, height: ICON.size }, style: { position: 'absolute', left: ICON.x - 128, top: ICON.y - 128 } }, world);
     const square = el('rect', { attrs: { x: 1, y: 1, width: 254, height: 254, rx: 51, fill: '#121318' } }, icon);
     const ring = el('circle', { attrs: { cx: 128, cy: 128, r: 72, fill: 'none', stroke: '#2563EB', 'stroke-width': 30 } }, icon);
@@ -22,9 +22,9 @@ export default {
     const orb = createOrb(world, { size: ORB_SIZE });
     const flash = createFlash(root);
 
-    const l1 = createCaption(root, { zh: '看得懂，', layout: 'L', x: 160, size: 150, baseline: 640, inAt: 0, hard: true });
-    const l2 = createCaption(root, { zh: '也[干得了]', layout: 'L', x: 160, size: 150, baseline: 820, inAt: 0.25, hard: true });
-    const en = el('div', { cls: 'mono', text: 'IT SEES. IT DOES.', style: { position: 'absolute', left: 166, top: 876, fontSize: 30, fontWeight: 500, letterSpacing: '0.25em', color: '#C4C4CC', opacity: 0 } }, root);
+    const l1 = createCaption(root, { zh: '看得懂，', size: 168, baseline: 470, inAt: 0, hard: true });
+    const l2 = createCaption(root, { zh: '也[干得了]', size: 168, baseline: 665, inAt: 0.25, hard: true });
+    const en = el('div', { text: 'IT SEES. IT DOES.', style: { position: 'absolute', left: 90, top: 716, fontFamily: 'var(--display)', fontSize: 30, fontWeight: 500, letterSpacing: '0.2em', color: '#C4C4CC', opacity: 0 } }, root);
     return { world, icon, square, ring, rings, orb, flash, l1, l2, en };
   },
   update(t, ctx, s, gt) {
@@ -50,14 +50,14 @@ export default {
     const lookL = seg(t, 2.0, 2.3) - seg(t, 2.7, 3.0);
     s.orb.set({
       x, y, scale: lerp(startScale, 1, p), opacity: t < FILL ? 0 : 1,
-      blink: blinkPair(gt), look: -lookL,
+      blink: blinkPair(gt), look: -0.4 * lookL, lookY: -0.7 * p,
       ring: t >= 2 && t < 3.2 ? ((t - 2) * 360) / 1.1 : null, ringOpacity: 1 - seg(t, 2.9, 3.2),
     });
     // eyes fade in (opacity, not scaleY, so it never reads as a blink)
     s.orb.root.lastElementChild.style.opacity = String(eyes);
 
     // first ring leaves the icon on the hit, the next two follow the orb to its rest position
-    s.rings.forEach((r, i) => r.update(t, { at: i * 0.25, x: i ? ORB_TO.x : ICON.x, y: i ? ORB_TO.y : ICON.y, r0: i ? 190 : 90, r1: 900, dur: 0.75 }));
+    s.rings.forEach((r, i) => r.update(t, { at: i * 0.25, x: i ? ORB_TO.x : ICON.x, y: i ? ORB_TO.y : ICON.y, r0: i ? 200 : 90, r1: 1000, dur: 0.75 }));
     s.flash.update(t, 0, 0.2);
     s.l1.update(t);
     s.l2.update(t);

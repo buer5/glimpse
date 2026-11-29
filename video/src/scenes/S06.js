@@ -124,7 +124,7 @@ function terminal(L) {
     [err, '#FF99A4'],
   ];
   rows.forEach(([text, color], i) =>
-    el('div', { cls: 'mono', text, style: { position: 'absolute', left: 32, top: 22 + i * 46, fontSize: 28, lineHeight: '40px', fontWeight: 500, color, whiteSpace: 'pre' } }, L),
+    el('div', { cls: 'mono', text, style: { position: 'absolute', left: 28, top: 26 + i * 48, fontSize: 24, lineHeight: '40px', fontWeight: 400, color, whiteSpace: 'pre' } }, L),
   );
 }
 
@@ -151,7 +151,7 @@ export default {
       return L;
     });
     const silent = texText(stage.fx, '[[SILENT]]');
-    const bubble = createBubble(root, { text: '缺少 serde 的 derive 特性', x: ORB.x + ORB.r + 32, y: ORB.y + ORB.r, k: 4 });
+    const bubble = createBubble(root, { text: '缺少 serde 的 derive 特性', x: ORB.x + ORB.r + 24, y: ORB.y + 50, k: 3.2 });
 
     const cap = createCaption(root, {
       zh: '扫视 <0|#F4F4F5> · 开口 <0|#F4F4F5>',

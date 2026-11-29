@@ -9,10 +9,10 @@ import {
   HUDG, colonOn, makeClock, createHudTwin, createRingSvg, setRing,
 } from './_g1.js';
 
-const FONT = 180; // central clock: JetBrains Mono 700, 180px (the HUD clock's DOM at 4.5×)
+const FONT = 170; // central clock: Space Mono 700, 170px (the HUD clock's DOM at 4.25×)
 const S = FONT / HUDG.clock.size;
-const C = { x: 960, y: 420 }; // clock and ring centre
-const RING = { r: 300, width: 10 }; // 600px ring keeps the five 108px glyph cells clear of the stroke
+const C = { x: 540, y: 820 }; // clock and ring centre (the S01 orb's seat)
+const RING = { r: 310, width: 10 }; // 620px ring keeps the five 106px glyph cells clear of the stroke
 const FLY = [4.5, 4.8];
 const flyEase = ease.bezier(0.16, 1, 0.3, 1);
 
@@ -39,10 +39,10 @@ export default {
     const ring = createRingSvg(root);
     const clock = makeClock(root, S, '03:00', { 0: TENS.values, 1: ONES.values });
     css(clock.root, { fontWeight: 700 });
-    const delta = el('div', { cls: 'mono', text: '−0h', style: { position: 'absolute', left: C.x + RING.r + 28, top: C.y - 20, height: 40, lineHeight: '40px', fontSize: 30, fontWeight: 500, color: '#8E8E98', whiteSpace: 'pre' } }, root);
+    const delta = el('div', { cls: 'mono', text: '−0h', style: { position: 'absolute', left: 0, right: 0, textAlign: 'center', top: C.y + 112, height: 40, lineHeight: '40px', fontSize: 32, fontWeight: 400, color: '#8E8E98', whiteSpace: 'pre' } }, root);
     const orb = createOrb(root, { size: ORB.d });
     const twin = createHudTwin(root);
-    const cap = createCaption(root, { zh: '它的 <24> 小时', en: '24 HOURS IN THE CORNER', layout: 'C', size: 120, inAt: 0.5, outAt: 1.875 });
+    const cap = createCaption(root, { zh: '它的 <24> 小时', en: '24 HOURS IN THE CORNER', layout: 'C', size: 124, baseline: 1400, inAt: 0.5, outAt: 1.875 });
     return { log, ring, clock, delta, orb, twin, cap };
   },
 

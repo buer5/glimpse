@@ -1,5 +1,6 @@
 // High-fidelity replica of the Glimpse panel (dark theme, 420×620 logical px, as in
-// docs/screenshots/agent.png at 1.25× DPI). Content appears on a timed script.
+// docs/screenshots/agent.png at 1.25× DPI), in the fonts Windows renders it with (Segoe UI,
+// Microsoft YaHei UI, Cascadia Mono). Content appears on a timed script.
 import { el, css, seg, ease, lerp, clamp } from './core.js';
 import { icon } from './icons.js';
 import { createOrb } from './orb.js';
@@ -17,7 +18,11 @@ const C = {
   green: '#22c55e',
   menuBg: '#18181a',
   menuSel: '#1d293e',
+  surface: '#1a1a1b',
+  danger: '#ff99a4',
+  success: '#6ccb8f',
 };
+export const PANEL_COL = C;
 
 /** Inline markup: `code` → mono chip. Returns array of {kind:'text'|'code', text}. */
 function parseInline(s) {
@@ -39,7 +44,7 @@ function richLine(parent, text, style) {
     if (part.kind === 'code') {
       const chip = el('span', {
         style: {
-          fontFamily: 'var(--mono)', fontSize: '0.9em', fontWeight: 600, background: C.chip, borderRadius: 5,
+          fontFamily: 'var(--ui-mono)', fontSize: '0.9em', fontWeight: 600, background: C.chip, borderRadius: 5,
           padding: '1px 6px', margin: '0 3px', color: C.text, display: 'inline-block', lineHeight: 1.5,
         },
       }, node);
@@ -68,16 +73,18 @@ function revealChars(line, n) {
  *   {at, type:'bullet', text, cps?}
  *   {at, type:'actions'}                           copy / thumbs-down / book icons
  *   {at, type:'gap', h}
+ *   {at, type:'notice', text}                      12px secondary line at the avatar indent
+ *   {at, type:'changes', files:[[kind, name, added, removed]]}   ChangesCard under the answer
  *  update(t, {composer, caret, footer, highlight}) — composer text typed by the caller.
  */
-/** Panel stage P (storyboard): 1.25× native screenshot scale × 1.2 = 1.5, top-left at (150, 75). */
-export const PANEL_STAGE = { x: 150, y: 75, scale: 1.5 };
+/** Panel stage P (9:16): 420×620 × 1.9 = 798×1178, centred, top at y 600 under the caption zone. */
+export const PANEL_STAGE = { x: 141, y: 600, scale: 1.9 };
 
-export function createPanel(parent, { agents = true, script = [], width = 420, height = 620, placeholder = '交给 Agent 做点什么... @ 引用文件 · / 命令', footerLeft = '仅手动召唤 · 轻量档 · 正常感知', footer = true } = {}) {
+export function createPanel(parent, { agents = true, script = [], width = 420, height = 620, placeholder = '交给 Agent 做点什么... @ 引用文件 · / 命令', footerLeft = '正常扫描 · 轻量档 · 游戏抑制', footer = true } = {}) {
   const root = el('div', {
     style: {
       position: 'absolute', left: 0, top: 0, width, height, background: C.bg, borderRadius: 14,
-      border: `1px solid ${C.hair}`, overflow: 'hidden', fontFamily: 'var(--sans)', color: C.text,
+      border: `1px solid ${C.hair}`, overflow: 'hidden', fontFamily: 'var(--ui)', color: C.text,
       boxShadow: '0 30px 80px rgba(0,0,0,0.55), 0 0 0 1px rgba(0,0,0,0.4)', transformOrigin: '0 0',
     },
   }, parent);
@@ -132,16 +139,42 @@ export function createPanel(parent, { agents = true, script = [], width = 420, h
       css(wrap, { paddingLeft: 30, margin: '0 0 7px', display: 'flex', alignItems: 'center', gap: 7, fontSize: 12, color: C.text2 });
       el('span', { html: icon(it.icon || 'file-text', 14, C.text2, 2) }, wrap);
       el('span', { text: it.verb, style: { fontWeight: 600 } }, wrap);
-      el('span', { text: it.target, style: { fontFamily: 'var(--mono)', color: C.muted, fontSize: 12 } }, wrap);
+      el('span', { text: it.target, style: { fontFamily: 'var(--ui-mono)', color: C.muted, fontSize: 12 } }, wrap);
       el('span', { html: icon('chevron-right', 13, C.muted, 2) }, wrap);
     } else if (it.type === 'actions') {
       css(wrap, { paddingLeft: 30, margin: '6px 0 8px', display: 'flex', gap: 14 });
       for (const n of ['copy', 'thumbs-down', 'book-open']) el('span', { html: icon(n, 15, C.muted, 2) }, wrap);
     } else if (it.type === 'gap') {
       css(wrap, { height: it.h || 10 });
+    } else if (it.type === 'notice') {
+      css(wrap, { paddingLeft: 30, margin: '0 0 8px', fontSize: 12, lineHeight: 1.625, color: C.text2 });
+      entry.line = richLine(wrap, it.text, {});
+    } else if (it.type === 'changes') {
+      // ChangesCard: ml-30, 10px radius, header row h-8 with 撤销, then one row per file.
+      css(wrap, { marginLeft: 30, marginTop: 14, borderRadius: 10, border: `1px solid ${C.hair}`, background: C.surface, fontSize: 12 });
+      const head = el('div', { style: { height: 32, padding: '0 12px', display: 'flex', alignItems: 'center', justifyContent: 'space-between', borderBottom: `1px solid ${C.hair}` } }, wrap);
+      entry.title = el('span', { text: `这一轮改动了 ${it.files.length} 个文件`, style: { color: C.text2 } }, head);
+      entry.undo = el('span', { text: '撤销', style: { height: 24, padding: '0 8px', borderRadius: 6, fontSize: 11.5, color: C.text2, display: 'flex', alignItems: 'center' } }, head);
+      const body = el('div', { style: { padding: '4px 0' } }, wrap);
+      entry.rows = it.files.map(([kind, name, add, rem]) => {
+        const row = el('div', { style: { padding: '2px 12px', display: 'flex', alignItems: 'center', gap: 8 } }, body);
+        el('span', { text: kind, style: { fontSize: 11, color: C.muted } }, row);
+        el('span', { text: name, style: { flex: 1, fontFamily: 'var(--ui-mono)', fontSize: 11.5, fontWeight: 600 } }, row);
+        const n = el('span', { style: { fontFamily: 'var(--ui-mono)', fontSize: 11 } }, row);
+        if (add) el('span', { text: `+${add}`, style: { color: C.success } }, n);
+        if (add && rem) n.append(' ');
+        if (rem) el('span', { text: `−${rem}`, style: { color: C.danger } }, n);
+        return row;
+      });
     }
     items.push(entry);
   }
+
+  // run bar (RunBar): above the composer while the agent works — pulse dot, what it is doing, ops · time
+  const runBar = el('div', { style: { position: 'absolute', left: 20, right: 20, bottom: 34 + 84 + 6, height: 24, display: 'none', alignItems: 'center', gap: 8, fontSize: 11.5, color: C.muted } }, root);
+  const runDot = el('span', { style: { width: 6, height: 6, borderRadius: 3, background: C.blue, flexShrink: 0 } }, runBar);
+  const runDoing = el('span', { style: { flex: 1, color: C.text2, whiteSpace: 'nowrap', overflow: 'hidden' } }, runBar);
+  const runCount = el('span', { style: { fontFamily: 'var(--ui-mono)', flexShrink: 0 } }, runBar);
 
   // composer
   const comp = el('div', {
@@ -171,7 +204,13 @@ export function createPanel(parent, { agents = true, script = [], width = 420, h
   if (!footer) css(foot, { visibility: 'hidden' });
 
   function update(t, state = {}) {
-    const { composer = '', caretOn = false, scroll = 0, agentsOn = agents, running = false } = state;
+    const { composer = '', caretOn = false, scroll = 0, agentsOn = agents, running = false, run = null } = state;
+    css(runBar, { display: run ? 'flex' : 'none' });
+    if (run) {
+      runDoing.textContent = run.doing;
+      runCount.textContent = run.count;
+      css(runDot, { opacity: 0.45 + 0.55 * (0.5 + 0.5 * Math.cos(t * Math.PI * 2)) });
+    }
     css(pill, agentsOn ? { background: C.blue, color: '#fff' } : { background: 'transparent', color: C.text2 });
     css(agentsLbl, { opacity: agentsOn ? 1 : 0 });
     for (const it of items) {
@@ -196,5 +235,5 @@ export function createPanel(parent, { agents = true, script = [], width = 420, h
     css(send, { background: composer ? C.blue : '#2a3446', opacity: composer ? 1 : 0.75 });
   }
   update(0);
-  return { root, update, setFooter: (s) => (footL.textContent = s), composer: comp, input, inputText, list, inner, header, pill, send, items };
+  return { root, update, setFooter: (s) => (footL.textContent = s), composer: comp, input, inputText, list, inner, header, pill, send, items, mode, runBar };
 }

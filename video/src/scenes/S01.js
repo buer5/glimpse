@@ -1,7 +1,7 @@
 // S01 · 0–3s cold open. 03:00, error logs rising; a dark orb powers on (0.500), blinks (1.250), looks
 // down at the line, takes hit 1 (2.000: pop, shock ring, 2-frame flash, shake, log jump), then shows
 // its >_ face for two frames under a slice glitch (2.500).
-import { el, css, seg, lerp, kf, ease, frameOf, FPS } from '../lib/core.js';
+import { el, css, seg, lerp, kf, ease, frameOf, FPS, W, H } from '../lib/core.js';
 import { createOrb, blinkPair } from '../lib/orb.js';
 import { createCaption } from '../lib/caption.js';
 import { createRing, createFlash, shake } from '../lib/fxkit.js';
@@ -14,8 +14,8 @@ const BASE = ORB.d / SIZE;
 
 // Slice glitch, hand-laid for its two frames: [top, bottom, dx]; everything outside the bands stays put.
 const SLICES = [
-  [[268, 330, 12], [330, 398, -6], [398, 462, 12], [512, 560, -12], [782, 816, -12], [816, 850, 8]],
-  [[292, 366, -12], [366, 430, 6], [430, 486, -12], [486, 552, 12], [794, 834, 12], [834, 872, -8]],
+  [[652, 720, 14], [720, 800, -8], [800, 868, 14], [930, 990, -14], [1170, 1262, -14], [1310, 1404, 10]],
+  [[680, 770, -14], [770, 840, 8], [840, 905, -14], [905, 975, 14], [1190, 1280, 14], [1300, 1420, -10]],
 ];
 const glitchOn = (t) => t >= GLITCH && t < GLITCH + 2 / FPS;
 
@@ -41,7 +41,7 @@ function buildShot(parent) {
   // >_ on the round body, same geometry as the Agents prompt face
   const face = el('svg', { attrs: { viewBox: '0 0 34 34' }, style: { position: 'absolute', left: 0, top: 0, width: SIZE, height: SIZE, overflow: 'visible', opacity: 0 } }, orb.root);
   face.innerHTML = '<polyline points="11.5,13 16,17 11.5,21" fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/><rect x="18" y="19.6" width="6.5" height="2.4" rx="1.2" fill="#fff"/>';
-  const cap = createCaption(parent, { zh: '凌晨 3 点，谁还[醒着]？', en: "03:00 AM. WHO'S STILL UP?", layout: 'C', inAt: 0.75, outAt: 2.875 });
+  const cap = createCaption(parent, { lines: ['凌晨 3 点，', '谁还[醒着]？'], en: "03:00 AM. WHO'S STILL UP?", layout: 'C', size: 124, baseline: 1400, inAt: 0.75, outAt: 2.875 });
 
   return function update(t, g) {
     // power-on at 0.500: navy silhouette → blue in 120ms with one flicker frame
@@ -66,7 +66,7 @@ function buildShot(parent) {
     css(face, { opacity: prompt ? 1 : 0, transform: `translateY(${(lookY * 2 * (SIZE / 34)).toFixed(2)}px)` });
 
     log.update(logScroll(g));
-    ring.update(t, { at: HIT, x: ORB.x, y: ORB.y, r0: (ORB.d / 2) * 1.1, r1: 800, dur: 0.6, peak: 0.9 });
+    ring.update(t, { at: HIT, x: ORB.x, y: ORB.y, r0: (ORB.d / 2) * 1.1, r1: 900, dur: 0.6, peak: 0.9 });
     cap.update(t);
   };
 }
@@ -80,7 +80,7 @@ export default {
     const slices = SLICES[0].map(() => {
       const clip = el('div', { style: { position: 'absolute', inset: 0, display: 'none', zIndex: 80 } }, root);
       const inner = el('div', { style: { position: 'absolute', inset: 0 } }, clip);
-      el('div', { style: { position: 'absolute', left: -40, top: 0, width: 2000, height: 1080, background: '#0D0D0F' } }, inner);
+      el('div', { style: { position: 'absolute', left: -40, top: 0, width: W + 80, height: H, background: '#0D0D0F' } }, inner);
       return { clip, inner, update: buildShot(inner) };
     });
     const flash = createFlash(root);
@@ -99,7 +99,7 @@ export default {
       css(sl.clip, { display: on ? 'block' : 'none' });
       if (!on) return;
       const [y0, y1, off] = set[i];
-      css(sl.clip, { clipPath: `inset(${y0}px 0px ${1080 - y1}px 0px)` });
+      css(sl.clip, { clipPath: `inset(${y0}px 0px ${H - y1}px 0px)` });
       css(sl.inner, { transform: `translateX(${off}px)` });
       sl.update(t, g);
     });

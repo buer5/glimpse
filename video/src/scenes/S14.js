@@ -53,7 +53,7 @@ function attachment(composer) {
   }, row);
   const names = el('span', { style: { display: 'flex', flexDirection: 'column', minWidth: 0 } }, row);
   el('span', { text: 'sync.log', style: { fontSize: 12, lineHeight: 1.45, color: C.text } }, names);
-  el('span', { text: 'D:\\sync\\logs\\sync.log', style: { fontSize: 10.5, lineHeight: 1.45, color: C.muted, fontFamily: 'var(--mono)' } }, names);
+  el('span', { text: 'D:\\sync\\logs\\sync.log', style: { fontSize: 10.5, lineHeight: 1.45, color: C.muted, fontFamily: 'var(--ui-mono)' } }, names);
   return row;
 }
 
@@ -64,7 +64,7 @@ export default {
     const stage = el('div', {
       style: { position: 'absolute', left: PANEL_STAGE.x, top: PANEL_STAGE.y, width: 420, height: 620, transform: `scale(${PANEL_STAGE.scale})`, transformOrigin: '0 0' },
     }, rise);
-    const panel = createPanel(stage, { agents: true, footer: false, script: [{ at: SEND_AT, type: 'user', text: PROMPT }] });
+    const panel = createPanel(stage, { agents: true, script: [{ at: SEND_AT, type: 'user', text: PROMPT }] });
     const empty = emptyState(panel.list);
     const att = attachment(panel.composer);
     // Send button holds both faces: arrow (idle) and the filled stop square shown while the Agent runs.
@@ -72,7 +72,7 @@ export default {
     const arrow = el('span', { html: icon('arrow-up', 16, '#ffffff', 2.2) }, panel.send);
     const stop = el('span', { html: glyph('square', 14, '#ffffff', 1.75, '#ffffff'), style: { display: 'none' } }, panel.send);
 
-    const cap = createCaption(root, { zh: '你说一句——', en: 'JUST SAY IT.', layout: 'R', size: 120, inAt: TYPE_AT });
+    const cap = createCaption(root, { zh: '你说一句——', en: 'JUST SAY IT.', size: 124, inAt: TYPE_AT });
     // A lighter dash so the punctuation does not read as another 一 at weight 900.
     for (const c of cap.chars.slice(-2)) css(c, { fontWeight: 400 });
     return { rise, panel, empty, att, arrow, stop, cap };

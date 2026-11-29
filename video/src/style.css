@@ -1,17 +1,17 @@
 @font-face {
-  font-family: 'Inter';
-  src: url('../node_modules/@fontsource-variable/inter/files/inter-latin-wght-normal.woff2') format('woff2');
-  font-weight: 100 900;
+  font-family: 'Unbounded';
+  src: url('../node_modules/@fontsource-variable/unbounded/files/unbounded-latin-wght-normal.woff2') format('woff2');
+  font-weight: 200 900;
 }
 @font-face {
-  font-family: 'Space Grotesk';
-  src: url('../node_modules/@fontsource-variable/space-grotesk/files/space-grotesk-latin-wght-normal.woff2') format('woff2');
-  font-weight: 300 700;
+  font-family: 'Space Mono';
+  src: url('../node_modules/@fontsource/space-mono/files/space-mono-latin-400-normal.woff2') format('woff2');
+  font-weight: 400;
 }
 @font-face {
-  font-family: 'JetBrains Mono';
-  src: url('../node_modules/@fontsource-variable/jetbrains-mono/files/jetbrains-mono-latin-wght-normal.woff2') format('woff2');
-  font-weight: 100 800;
+  font-family: 'Space Mono';
+  src: url('../node_modules/@fontsource/space-mono/files/space-mono-latin-700-normal.woff2') format('woff2');
+  font-weight: 700;
 }
 
 :root {
@@ -25,10 +25,14 @@
   --blue: #2563eb;
   --blue-2: #3b82f6;
   --blue-glow: rgba(59, 130, 246, 0.55);
-  --sans: 'Inter', 'Noto Sans SC', 'Microsoft YaHei', sans-serif;
-  --display: 'Space Grotesk', 'Noto Sans SC', sans-serif;
-  --zh: 'Noto Sans SC', 'Microsoft YaHei', sans-serif;
-  --mono: 'JetBrains Mono', 'Cascadia Mono', 'Noto Sans SC', monospace;
+  /* Film type: Latin and digits in Unbounded / Space Mono, Chinese in Noto Sans SC. */
+  --sans: 'Unbounded', 'Noto Sans SC', sans-serif;
+  --display: 'Unbounded', 'Noto Sans SC', sans-serif;
+  --zh: 'Unbounded', 'Noto Sans SC', sans-serif;
+  --mono: 'Space Mono', 'Noto Sans SC', monospace;
+  /* The app's own UI as Windows renders it (src/styles/global.css falls through to these). */
+  --ui: 'Segoe UI Variable Text', 'Segoe UI', 'Microsoft YaHei UI', 'Microsoft YaHei', sans-serif;
+  --ui-mono: 'Cascadia Mono', Consolas, 'Microsoft YaHei UI', monospace;
 }
 
 * {
@@ -39,8 +43,8 @@
 
 html,
 body {
-  width: 1920px;
-  height: 1080px;
+  width: 1080px;
+  height: 1920px;
   overflow: hidden;
   background: var(--bg);
   color: var(--text);
@@ -51,8 +55,8 @@ body {
 
 #stage {
   position: relative;
-  width: 1920px;
-  height: 1080px;
+  width: 1080px;
+  height: 1920px;
   overflow: hidden;
   background: var(--bg);
 }

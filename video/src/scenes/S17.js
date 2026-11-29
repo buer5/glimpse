@@ -1,7 +1,7 @@
 // S17 · 34.0–37.0 — match cut: the giant cloud arcs down into the reply avatar while the panel fades
 // in beneath it; the agent works through the log (lines from agent.png), and the right zone counts
 // timeout ×00 → ×12 on 32nd notes.
-import { el, css, seg, ease, lerp } from '../lib/core.js';
+import { el, css, seg, ease, lerp, MONO_ADV } from '../lib/core.js';
 import { createOrb } from '../lib/orb.js';
 import { createCaption } from '../lib/caption.js';
 import {
@@ -11,10 +11,10 @@ import {
 
 const CUT = 34.0;
 const LAND = 34.5;
-const ORB = { x: 960, y: 450, size: 520 };
-const ARC = { x: 560, y: 110 }; // control point of the flight's quadratic arc
-// Right zone counter: JetBrains Mono 700 120px, baseline 470, centred on x 1340.
-const CNT = { cx: 1340, baseline: 470, size: 120 };
+const ORB = { x: 540, y: 880, size: 520 };
+const ARC = { x: 260, y: 520 }; // control point of the flight's quadratic arc
+// Top-zone counter under the caption: Space Mono 700 110px, baseline 545, centred.
+const CNT = { cx: 540, baseline: 545, size: 110 };
 const TICK0 = 34.75;
 const TICK = 1 / 16; // 32nd note at 120 BPM
 const RED = '#FF99A4';
@@ -26,8 +26,8 @@ export default {
 
     // Right zone X
     const zone = el('div', { style: { position: 'absolute', inset: 0 } }, root);
-    const tex = textureWord(zone, 'sync.log', { cx: CNT.cx, baseline: 340 });
-    const cw = CNT.size * 0.6;
+    const tex = textureWord(zone, 'sync.log', { cx: CNT.cx, baseline: 418 });
+    const cw = CNT.size * MONO_ADV;
     const left = CNT.cx - (cw * 11) / 2;
     const top = CNT.baseline - CNT.size * 0.86;
     const counter = el('div', { style: { position: 'absolute', inset: 0 } }, zone);
@@ -43,7 +43,7 @@ export default {
 
     const orb = createOrb(root, { size: ORB.size });
     const parts = orbParts(orb);
-    const cap = createCaption(root, { zh: '读日志，找原因', en: 'READS THE LOGS.', layout: 'R', inAt: 0.5, outAt: 2.88 });
+    const cap = createCaption(root, { zh: '读日志，找原因', en: 'READS THE LOGS.', baseline: 300, inAt: 0.5, outAt: 2.88 });
     return { ps, zone, tex, counter, tens, ones, orb, parts, cap };
   },
 

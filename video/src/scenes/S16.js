@@ -1,19 +1,21 @@
 // S16 · 32.0–34.0 — THE DROP. On the downbeat: 02:59 flips to 03:00, a 2-frame white flash, the
 // giant orb bursts out behind the clock and morphs into the >_ cloud, three shock rings, 8 px shake.
 // The clock rises to the top, then flies home into the HUD slot (HUD takes over at 33.8).
-import { el, css, seg, ease, lerp, clamp } from '../lib/core.js';
+import { el, css, seg, ease, lerp, clamp, MONO_ADV } from '../lib/core.js';
+import { HUD_GEO } from '../lib/hud.js';
 import { createOrb, blinkPair } from '../lib/orb.js';
 import { createCaption } from '../lib/caption.js';
 import { createRing, createFlash, shake } from '../lib/fxkit.js';
 import { orbParts, setStroke, turn, cursorOn, cssEase, camEase, CLOUD_STROKE, DROP_D, PUSH } from './_g5-drop.js';
 
 const DROP = 32.0;
-const ORB = { x: 960, y: 450, size: 520 };
-// Central clock (same geometry as S15): JetBrains Mono 700 180px, glyph box centred on (960, 470).
-const CLK = { cx: 960, cy: 470, size: 180 };
-const SLOT = CLK.size * 0.6;
-// HUD clock slot: left 64, line box 48–96, 40px → centre (124, 72).
-const HUD = { cx: 64 + 60, cy: 72, size: 40 };
+const ORB = { x: 540, y: 880, size: 520 };
+// Central clock (same geometry as S15): Space Mono 700 170px, glyph box centred on (540, 880).
+const CLK = { cx: 540, cy: 880, size: 170 };
+const SLOT = CLK.size * MONO_ADV;
+// HUD clock slot (hud.js HUD_GEO): line box centre.
+const HUD = { cx: HUD_GEO.left + HUD_GEO.slotW * 2.5, cy: HUD_GEO.top + 24, size: 40 };
+const TOP_Y = 330; // the clock's perch above the cloud before it flies home
 const RINGS = [32.0, 32.133, 32.267];
 const flipEase = ease.outCubic;
 
@@ -44,7 +46,7 @@ export default {
       return { cur, old };
     });
 
-    const cap = createCaption(world, { zh: '它还醒着。', en: 'STILL UP. ON IT.', layout: 'C', size: 132, hard: true, inAt: 0, outAt: 1.88 });
+    const cap = createCaption(world, { zh: '它还醒着。', en: 'STILL UP. ON IT.', layout: 'C', size: 140, baseline: 1340, hard: true, inAt: 0, outAt: 1.88 });
     const flash = createFlash(root);
     return { world, rings, orb, parts, clock, slots, cap, flash };
   },
@@ -77,7 +79,7 @@ export default {
 
     // ---- shock rings from the cloud's edge to 1500 px across, 750 ms ease-out, 0.9 → 0
     const edge = (at) => (DROP_D / 2) * (16.5 / 17) * lerp(0.6, 1, ease.pop(seg(at, DROP, DROP + 8 / 60)));
-    s.rings.forEach((r, i) => r.update(gt, { at: RINGS[i], x: ORB.x, y: ORB.y, r0: edge(RINGS[i]), r1: 750, dur: 0.75, peak: 0.9 }));
+    s.rings.forEach((r, i) => r.update(gt, { at: RINGS[i], x: ORB.x, y: ORB.y, r0: edge(RINGS[i]), r1: 900, dur: 0.75, peak: 0.9 }));
 
     // ---- clock: flip (frame 0 already a quarter through), shrink to 96 px at (960,150) by 32.25,
     // fly home to the HUD 33.5–33.8 (700 → 500 weight, 70 %), then cross-fade under the HUD.
@@ -97,13 +99,13 @@ export default {
     const sHud = HUD.size / CLK.size;
     const cs = lerp(lerp(1, sTop, up), sHud, home);
     const cx = lerp(CLK.cx, HUD.cx, home);
-    const cy = lerp(lerp(CLK.cy, 150, up), HUD.cy, home);
+    const cy = lerp(lerp(CLK.cy, TOP_Y, up), HUD.cy, home);
     const hudA = 0.7 * ease.ui(seg(gt, 33.8, 34.1));
     const op = gt < 33.8 ? lerp(1, 0.7, home) : (0.7 - hudA) / (1 - hudA);
     css(s.clock, {
       transform: `translate(${(cx - CLK.cx).toFixed(2)}px, ${(cy - CLK.cy).toFixed(2)}px) scale(${cs.toFixed(4)})`,
       opacity: op.toFixed(3),
-      fontWeight: Math.round(lerp(700, 500, home)),
+      fontWeight: 700,
     });
 
     s.cap.update(t);

@@ -1,17 +1,18 @@
 // Subtitle system (the cut has no voice-over: captions carry the whole story).
-// Layouts: L (x=120), R (x=880, right zone beside the panel), C (centred); baseline y=860.
-// Markup in `zh`: [词] → accent colour; [词|#hex] → that colour; <12> → JetBrains Mono 700 in accent;
-// <12|#hex> → mono in that colour.
-import { el, css, seg, ease, lerp, FPS } from './core.js';
+// 9:16 frame: captions sit in the top zone above the picture. Layouts: L (x=84) and C (centred);
+// default baseline y=470 for the last line, extra lines stack upward.
+// Markup in `zh`: [词] → accent colour; [词|#hex] → that colour; <12> → Space Mono 700 in accent;
+// <12|#hex> → mono in that colour. Latin and digits elsewhere fall to Unbounded via var(--zh).
+import { el, css, seg, ease, lerp, FPS, W, H } from './core.js';
 
 export const CAP = {
   white: '#F4F4F5',
   accent: '#3B82F6',
   en: '#8E8E98',
   fact: '#C4C4CC',
-  baseline: 860,
-  factBaseline: 944,
-  size: 104,
+  left: 84,
+  baseline: 470,
+  size: 112,
 };
 
 function parse(zh) {
@@ -30,20 +31,22 @@ function parse(zh) {
 }
 
 /**
- * createCaption(parent, opts) → { root, update(localT) }
- * opts: zh, en?, fact?, layout 'L'|'R'|'C', size (px), baseline, x (override left for L/R),
- *       inAt, outAt (local seconds; outAt null = stays to scene end), factAt?, enAt?,
- *       hard (whole line hard-cut with scale 1.12→1 over 8 frames), lines (array of zh lines instead of zh)
+ * createCaption(parent, opts) → { root, update(localT), chars, lines }
+ * opts: zh | lines (array of zh lines), en?, fact?, layout 'L'|'C', size (px), baseline (last line), x (left for L),
+ *       inAt, outAt (local seconds; outAt null = stays to scene end), factAt?, enAt?, lineGap?,
+ *       hard (whole line hard-cut with scale 1.12→1 over 8 frames)
  */
 export function createCaption(parent, o) {
   const size = o.size || CAP.size;
   const baseline = o.baseline || CAP.baseline;
   const layout = o.layout || 'L';
-  const left = o.x ?? (layout === 'R' ? 880 : 120);
-  const root = el('div', { cls: 'caption', style: { position: 'absolute', left: 0, top: 0, width: 1920, height: 1080, pointerEvents: 'none', zIndex: 50 } }, parent);
+  const left = o.x ?? CAP.left;
+  const centred = layout === 'C';
+  const root = el('div', { cls: 'caption', style: { position: 'absolute', left: 0, top: 0, width: W, height: H, pointerEvents: 'none', zIndex: 50 } }, parent);
+  const at = (extra = 0) => (centred ? { left: 0, right: 0, textAlign: 'center' } : { left: left + extra });
 
   const lines = o.lines || [o.zh];
-  const lineGap = o.lineGap ?? size * 1.2;
+  const lineGap = o.lineGap ?? size * 1.16;
   const chars = [];
   const lineEls = lines.map((zh, li) => {
     const top = baseline - (lines.length - 1 - li) * lineGap - size * 0.86;
@@ -51,8 +54,7 @@ export function createCaption(parent, o) {
       cls: 'zh',
       style: {
         position: 'absolute', top, whiteSpace: 'pre', fontSize: size, lineHeight: 1, fontWeight: 900, color: CAP.white,
-        letterSpacing: '-0.01em', ...(layout === 'C' ? { left: 0, right: 0, textAlign: 'center' } : { left }),
-        transformOrigin: layout === 'C' ? '50% 60%' : '0% 60%',
+        letterSpacing: '-0.01em', ...at(), transformOrigin: centred ? '50% 60%' : '0% 60%',
       },
     }, root);
     for (const part of parse(zh)) {
@@ -71,13 +73,13 @@ export function createCaption(parent, o) {
     return line;
   });
 
-  const below = baseline + 44;
+  const below = baseline + 40;
   const enEl = o.en
     ? el('div', {
         text: o.en.toUpperCase(),
         style: {
-          position: 'absolute', top: below - 28 * 0.8 + 6, fontFamily: 'Inter, var(--zh)', fontWeight: 500, fontSize: 28, letterSpacing: '0.16em',
-          color: CAP.en, whiteSpace: 'pre', ...(layout === 'C' ? { left: 0, right: 0, textAlign: 'center' } : { left: left + 4 }),
+          position: 'absolute', top: below - 24 * 0.8 + 6, fontFamily: 'var(--display)', fontWeight: 500, fontSize: 24, letterSpacing: '0.14em',
+          color: CAP.en, whiteSpace: 'pre', ...at(4),
         },
       }, root)
     : null;
@@ -85,8 +87,8 @@ export function createCaption(parent, o) {
     ? el('div', {
         text: o.fact,
         style: {
-          position: 'absolute', top: (o.factBaseline || CAP.factBaseline) - 30 * 0.82 + (o.en ? 20 : 0), fontFamily: 'var(--mono)', fontWeight: 500, fontSize: 30,
-          color: CAP.fact, whiteSpace: 'pre', ...(layout === 'C' ? { left: 0, right: 0, textAlign: 'center' } : { left: left + 4 }),
+          position: 'absolute', top: below + (o.en ? 52 : 6), fontFamily: 'var(--mono)', fontWeight: 400, fontSize: 28,
+          color: CAP.fact, whiteSpace: 'pre', ...at(4),
         },
       }, root)
     : null;
@@ -120,5 +122,5 @@ export function createCaption(parent, o) {
     }
   }
   update(0);
-  return { root, update, chars, lines: lineEls };
+  return { root, update, chars, lines: lineEls, en: enEl, fact: factEl };
 }

@@ -1,22 +1,27 @@
-// Desktop stage. D = full desktop at 2.5× (orb 85px bottom-left, 60px taskbar);
-// K = camera pushed in on the orb (×2.82: orb 240px centred at (330,520), taskbar band y 725–894 at 60%).
+// Desktop stage (9:16). D = the whole 1920×1080 desktop fitted to the frame width (×0.5625, centred
+// vertically; orb 48px bottom-left); K = camera pushed in on the orb (×3.3: orb 280px centred at
+// (240,1290), taskbar band y 1430–1628, windows float in the zone above it).
 // The orb is NOT inside the scaled world: it is a separate createOrb at its largest size, placed
 // in screen space from the camera, so it never upscales.
-import { el, css, lerp, clamp } from './core.js';
+import { el, css, lerp, clamp, W, H } from './core.js';
 import { createOrb } from './orb.js';
 
 let deskCount = 0;
 
+const ZD = W / 1920;
 export const DESK = {
   taskbarH: 60,
-  orbD: 85, // orb diameter in D
-  orbWorld: { x: 30 + 42.5, y: 1080 - 60 - 30 - 42.5 }, // orb centre in D
-  orbK: { x: 330, y: 520 }, // orb centre on screen in K
-  zoomK: 2.82,
+  orbD: 85, // orb diameter in world px
+  orbWorld: { x: 30 + 42.5, y: 1080 - 60 - 30 - 42.5 }, // orb centre in the world
+  zoomD: ZD,
+  originD: { x: 0, y: (H - 1080 * ZD) / 2 }, // world top-left on screen in D
+  orbK: { x: 240, y: 1290 }, // orb centre on screen in K
+  zoomK: 3.3,
 };
+DESK.orbScreenD = { x: DESK.originD.x + DESK.orbWorld.x * ZD, y: DESK.originD.y + DESK.orbWorld.y * ZD };
 
 /** Generic window frame (screen space). Returns {root, body, title}. */
-export function createWindow(parent, { x = 700, y = 110, w = 1100, h = 360, title = '', bg = '#141416' } = {}) {
+export function createWindow(parent, { x = 60, y = 600, w = 960, h = 420, title = '', bg = '#141416' } = {}) {
   const root = el('div', {
     style: { position: 'absolute', left: x, top: y, width: w, height: h, background: bg, borderRadius: 12, border: '1px solid rgba(255,255,255,0.09)', overflow: 'hidden', boxShadow: '0 24px 60px rgba(0,0,0,0.45)' },
   }, parent);
@@ -29,7 +34,7 @@ export function createWindow(parent, { x = 700, y = 110, w = 1100, h = 360, titl
 
 /**
  * createDesk(parent, {orbSize}) → { root, world, orb, set(state) }
- * state: { cam 0 (D) .. 1 (K), brightness 0..1, taskbarOpacityK (0.6), showOrb, orb: {...orb params minus x,y,scale} }
+ * state: { cam 0 (D) .. 1 (K), brightness 0..1, taskbarK (0.6), showOrb, orb: {...orb params minus x,y,scale} }
  */
 export function createDesk(parent, { orbSize = 260 } = {}) {
   const root = el('div', { style: { position: 'absolute', inset: 0, background: '#0D0D0F', overflow: 'hidden' } }, parent);
@@ -51,17 +56,17 @@ export function createDesk(parent, { orbSize = 260 } = {}) {
 
   /** Screen position + display diameter of the orb for camera c. */
   function orbScreen(c) {
-    const z = lerp(1, DESK.zoomK, c);
-    const ax = lerp(DESK.orbWorld.x, DESK.orbK.x, c);
-    const ay = lerp(DESK.orbWorld.y, DESK.orbK.y, c);
+    const z = lerp(DESK.zoomD, DESK.zoomK, c);
+    const ax = lerp(DESK.orbScreenD.x, DESK.orbK.x, c);
+    const ay = lerp(DESK.orbScreenD.y, DESK.orbK.y, c);
     return { x: ax, y: ay, d: DESK.orbD * z, z };
   }
 
   function set(st = {}) {
     const { cam = 0, brightness = 1, taskbarK = 0.6, showOrb = true, orb: o = {}, orbOffset = [0, 0], orbScaleMul = 1 } = st;
     const c = clamp(cam);
-    const z = lerp(1, DESK.zoomK, c);
     const s = orbScreen(c);
+    const z = s.z;
     // world transform keeps the orb's world point on its screen anchor
     css(world, { transform: `translate(${s.x - DESK.orbWorld.x * z}px, ${s.y - DESK.orbWorld.y * z}px) scale(${z})` });
     css(taskbar, { opacity: lerp(1, taskbarK, c) });

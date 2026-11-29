@@ -1,24 +1,24 @@
-// g2-day (S04–S06): the K close-up stage shared by the three "day" shots — desk at cam=1,
+// g2-day (S05–S06): the K close-up stage shared by the "day" shots — desk at cam=1,
 // a foreground window W, the code editor that types until 8.500 and the typing-signal dots.
-import { el, css, seg, lerp, clamp, ease, FPS } from '../lib/core.js';
-import { createDesk, createWindow } from '../lib/desk.js';
+import { el, css, seg, lerp, clamp, ease, FPS, W, H } from '../lib/core.js';
+import { createDesk, createWindow, DESK } from '../lib/desk.js';
 
-/** Orb in K: centre (330,520), 240px. */
-export const ORB = { x: 330, y: 520, r: 120, size: 240 };
-/** Window W frame and its content area (screen px). */
-export const WIN = { x: 700, y: 110, w: 1100, h: 360, bar: 44 };
+/** Orb in K: centre (240,1290), 280px. */
+export const ORB = { x: DESK.orbK.x, y: DESK.orbK.y, r: 140, size: 280 };
+/** Window W frame and its content area (screen px): full width, floating above the orb. */
+export const WIN = { x: 60, y: 620, w: 960, h: 420, bar: 44 };
 export const BODY = { x: WIN.x, y: WIN.y + WIN.bar, w: WIN.w, h: WIN.h - WIN.bar };
 
 export const TEX = { fontSize: 26, color: '#8E8E98', opacity: 0.6 };
 const BAR = '#26262A';
 const BAR_DIM = '#1C1C20';
 
-/** Texture text (JetBrains Mono 26px #8E8E98 at 60%): carries mood, not information. */
+/** Texture text (Space Mono 26px #8E8E98 at 60%): carries mood, not information. */
 export function texText(parent, text, style = {}) {
   return el('div', {
     cls: 'mono',
     text,
-    style: { position: 'absolute', left: 0, top: 0, fontSize: TEX.fontSize, fontWeight: 500, color: TEX.color, whiteSpace: 'pre', opacity: 0, ...style },
+    style: { position: 'absolute', left: 0, top: 0, fontSize: TEX.fontSize, fontWeight: 400, color: TEX.color, whiteSpace: 'pre', opacity: 0, ...style },
   }, parent);
 }
 
@@ -109,7 +109,7 @@ export function codeGeometry(tg) {
  * Bars are created once (max token count) and only resized.
  */
 export function createCode(win) {
-  const layer = el('div', { style: { position: 'absolute', left: -BODY.x, top: -BODY.y, width: 1920, height: 1080 } }, win.body);
+  const layer = el('div', { style: { position: 'absolute', left: -BODY.x, top: -BODY.y, width: W, height: H } }, win.body);
   const hl = el('div', { style: { position: 'absolute', left: BODY.x, width: BODY.w, height: CODE.pitch, background: 'rgba(255,255,255,0.025)' } }, layer);
   const rowEls = [];
   for (let r = 0; r < LINES.length + 1; r++) {
@@ -150,7 +150,7 @@ export function paintCodeWindow(g, tg, { title = 'state_machine.rs', bg = '#1818
   g.fillRect(0, 0, WIN.w, WIN.h);
   g.fillStyle = hair;
   g.fillRect(0, WIN.bar - 1, WIN.w, 1);
-  g.font = '500 20px "JetBrains Mono"';
+  g.font = '400 20px "Space Mono"';
   g.fillStyle = text;
   g.textBaseline = 'middle';
   g.fillText(title, 18, WIN.bar / 2 + 1);

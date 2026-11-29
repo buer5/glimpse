@@ -38,22 +38,22 @@ export default {
       const row = el('div', {
         style: { display: 'flex', alignItems: 'baseline', gap: 7, padding: '6.5px 8px', borderRadius: 6, whiteSpace: 'nowrap', overflow: 'hidden' },
       }, menu);
-      el('span', { text: cmd, style: { fontFamily: 'var(--mono)', fontWeight: 700, fontSize: 13, color: '#F4F4F5' } }, row);
-      if (args) el('span', { text: args, style: { fontFamily: 'var(--mono)', fontSize: 11.5, color: '#8E8E98' } }, row);
+      el('span', { text: cmd, style: { fontFamily: 'var(--ui-mono)', fontWeight: 700, fontSize: 13, color: '#F4F4F5' } }, row);
+      if (args) el('span', { text: args, style: { fontFamily: 'var(--ui-mono)', fontSize: 11.5, color: '#8E8E98' } }, row);
       el('span', { text: desc, style: { fontSize: 12, color: '#C4C4CC', overflow: 'hidden', textOverflow: 'ellipsis' } }, row);
       return row;
     });
 
-    // right zone: odometer 00 → 30, then a blue "+"
+    // top zone under the caption: odometer 00 → 30, then a blue "+"
     const big = el('div', {
       cls: 'mono',
-      style: { position: 'absolute', left: 880, top: 170, fontSize: 300, fontWeight: 700, lineHeight: 1, color: '#F4F4F5', letterSpacing: '-0.04em', display: 'flex' },
+      style: { position: 'absolute', left: 72, top: 352, fontSize: 210, fontWeight: 700, lineHeight: 1, color: '#F4F4F5', letterSpacing: '-0.04em', display: 'flex' },
     }, root);
     const num = el('span', { text: '00' }, big);
     const plus = el('span', { text: '+', style: { color: '#3B82F6', display: 'inline-block', transformOrigin: '30% 60%' } }, big);
-    const label = el('div', { cls: 'mono', text: 'slash commands', style: { position: 'absolute', left: 892, top: 140, fontSize: 26, color: '#8E8E98', letterSpacing: '0.08em' } }, root);
+    const label = el('div', { cls: 'mono', text: 'slash commands', style: { position: 'absolute', left: 480, top: 510, fontSize: 28, color: '#8E8E98', letterSpacing: '0.06em' } }, root);
 
-    const cap = createCaption(root, { zh: '敲个 [/]，它就上岗', en: '30+ slash commands.', layout: 'R', inAt: 0 });
+    const cap = createCaption(root, { zh: '敲个 [/]，它就上岗', en: '30+ SLASH COMMANDS.', baseline: 290, inAt: 0 });
     return { ps, menu, rows, num, plus, label, cap };
   },
   update(t, ctx, s) {

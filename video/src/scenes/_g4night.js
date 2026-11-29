@@ -1,5 +1,5 @@
-// Night block (S11–S15) helpers: colour mixing, the extra Lucide glyphs these shots need,
-// and the sync.log terminal on desktop stage D that S12 and S13 share as one continuous stage.
+// Night block helpers (S11–S14): colour mixing, the extra Lucide glyphs these shots need,
+// and the sync.log terminal S13 floats above the corner orb.
 import { el, css, seg, ease, lerp, hash, frameOf } from '../lib/core.js';
 import { createDesk, createWindow } from '../lib/desk.js';
 
@@ -24,7 +24,7 @@ export function glyph(name, size = 24, color = 'currentColor', sw = 1.75, fill =
   return `<svg xmlns="http://www.w3.org/2000/svg" width="${size}" height="${size}" viewBox="0 0 24 24" fill="${fill}" stroke="${color}" stroke-width="${sw}" stroke-linecap="round" stroke-linejoin="round" style="display:block">${body}</svg>`;
 }
 
-// ------------------------------------------------------------------ sync.log terminal (S12 + S13)
+// ------------------------------------------------------------------ sync.log terminal (S13)
 
 /** Error line n (1..12) lands at LOG_T0 + (n-1)·LOG_STEP global seconds (every 15 frames). */
 export const LOG_T0 = 26.0;
@@ -44,19 +44,19 @@ const PRE = [
 ];
 const LOG_ERR = '#FF99A4';
 const LOG_INFO = '#8E8E98';
-const LH = 44; // 30px JetBrains Mono rows
-const SLOTS = 9; // visible rows; the last one holds the cursor
-const TERM = { x: 360, y: 150, w: 1200, h: 490 };
-// S13's push pivots left of the terminal centre so the corner orb stays in frame (terminal drifts ~22px right).
-const PIVOT = { x: 600, y: TERM.y + TERM.h / 2 };
+const LH = 44; // 26px Space Mono rows
+const SLOTS = 11; // visible rows; the last one holds the cursor
+const TERM = { x: 40, y: 590, w: 1000, h: 600 };
+// S13's push pivots on the terminal's lower left so the corner orb stays in frame.
+const PIVOT = { x: 380, y: 1000 };
 const push = ease.bezier(0.22, 1, 0.36, 1);
 
-/** Desktop D with the corner orb and the tail -f terminal. update(T global, {cam scale}). */
+/** Corner close-up K with the tail -f terminal floating above the orb. update(T global, {cam scale}). */
 export function createNightDesk(root) {
-  // Camera wrapper for S13's push-in. The orb is built at its largest on-screen size (85 × 1.06).
+  // Camera wrapper for S13's push-in. The orb is built at its largest on-screen size (280 × 1.06).
   const cam = el('div', { style: { position: 'absolute', inset: 0, transformOrigin: `${PIVOT.x}px ${PIVOT.y}px` } }, root);
-  const desk = createDesk(cam, { orbSize: 91 });
-  const win = createWindow(desk.world, { ...TERM, title: 'sync.log' });
+  const desk = createDesk(cam, { orbSize: 297 });
+  const win = createWindow(cam, { ...TERM, title: 'sync.log' });
   // The buffer clips at its own edges, so scrolled-off rows vanish under the title bar.
   const stack = el('div', { style: { position: 'absolute', left: 36, right: 36, top: (TERM.h - 44 - SLOTS * LH) / 2, height: SLOTS * LH, overflow: 'hidden' } }, win.body);
 
@@ -64,17 +64,17 @@ export function createNightDesk(root) {
     el('div', {
       cls: 'mono',
       text,
-      style: { position: 'absolute', left: 0, top: 0, height: LH, lineHeight: `${LH}px`, fontSize: 30, fontWeight: 500, color, whiteSpace: 'pre' },
+      style: { position: 'absolute', left: 0, top: 0, height: LH, lineHeight: `${LH}px`, fontSize: 26, fontWeight: 400, color, whiteSpace: 'pre' },
     }, stack);
   const rows = [
     ...PRE.map((s) => ({ node: mk(s, LOG_INFO), at: -1 })),
     ...STAMPS.map((st, i) => ({ node: mk(`[${st}] sync · request timeout after 500ms (${i + 1}/12)`, LOG_ERR), at: LOG_T0 + i * LOG_STEP })),
   ];
-  const cursor = el('div', { style: { position: 'absolute', left: 0, top: 0, width: 17, height: 32, background: '#C4C4CC' } }, stack);
+  const cursor = el('div', { style: { position: 'absolute', left: 0, top: 0, width: 16, height: 30, background: '#C4C4CC' } }, stack);
 
   function update(T, { scale = 1 } = {}) {
     css(cam, { transform: `scale(${scale})` });
-    desk.set({ cam: 0, orb: { look: 0.75, lookY: -0.55 } });
+    desk.set({ cam: 1, orb: { look: 0.45, lookY: -0.85 } });
 
     // Each landed line scrolls the buffer up one row (terminal behaviour), 120ms on the UI curve.
     let scrolled = 0;

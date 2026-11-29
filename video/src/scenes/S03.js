@@ -10,7 +10,7 @@ import { createHudTwin } from './_g1.js';
 const POP = 5.25;
 const PUSH = [5.5, 6.0];
 const pushEase = ease.bezier(0.65, 0, 0.35, 1);
-const GAZE = { x: 330, y: 815 }; // centre of the 「开机即在」 line
+const GAZE = { x: 308, y: 420 }; // centre of the 「开机即在」 line
 
 export default {
   mount(root) {

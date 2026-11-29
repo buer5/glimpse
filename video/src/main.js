@@ -58,10 +58,16 @@ function seek(T) {
 
 async function ready() {
   await document.fonts.ready;
-  const probes = ['900 40px "Noto Sans SC"', '700 40px "Noto Sans SC"', '500 40px "Noto Sans SC"', '700 40px "Space Grotesk"', '500 40px "Inter"', '800 40px "Inter"', '500 40px "JetBrains Mono"'];
+  const probes = ['900 40px "Noto Sans SC"', '700 40px "Noto Sans SC"', '500 40px "Noto Sans SC"', '900 40px "Unbounded"', '600 40px "Unbounded"', '400 40px "Unbounded"', '400 40px "Space Mono"', '700 40px "Space Mono"'];
   await Promise.all(probes.map((f) => document.fonts.load(f, '你的电脑醒了 Glimpse 0123')));
   await Promise.all([...document.images].map((img) => (img.complete ? img.decode().catch(() => {}) : new Promise((r) => (img.onload = img.onerror = r)))));
-  for (const s of scenes) if (s.mod.ready) await s.mod.ready(s.ctx, s.state);
+  // Scenes measure their own layout in ready(), so each is laid out (shown) while it runs.
+  for (const s of scenes) {
+    if (!s.mod.ready) continue;
+    s.root.style.display = 'block';
+    await s.mod.ready(s.ctx, s.state);
+    s.root.style.display = 'none';
+  }
   seek(0);
 }
 

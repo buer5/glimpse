@@ -1,8 +1,10 @@
 // Deterministic motion toolkit. Every visual is a pure function of time t (seconds),
 // so any frame can be rendered in any order by any worker.
 
-export const W = 1920;
-export const H = 1080;
+export const W = 1080;
+export const H = 1920;
+/** Advance width of Space Mono (612/1000 em): slot width for odometers and clocks. */
+export const MONO_ADV = 0.62;
 export const FPS = 60;
 
 export const clamp = (x, a = 0, b = 1) => Math.min(b, Math.max(a, x));

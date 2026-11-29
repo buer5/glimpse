@@ -35,14 +35,20 @@
      - `parse_tool_blocks` 新增 `find_tool_fence_end()`，查找闭合 ```` ``` ```` 时使用 `matching_brace` 跳过 JSON 字符串字面量内部，避免 `Write` / `Edit` 内容中包含 Markdown 代码块时提前截断。
      - `spawn_shell` 改用 PowerShell `-EncodedCommand`（UTF-16LE Base64）传递命令，消除 Windows 命令行参数对双引号、`$`、反斜杠与换行符的二次转义冲突。
 
+9. **会话中「存入记忆本」支持再次点击取消删除**
+   - `src/panel/store.tsx`、`src/panel/tabs/ChatTab.tsx`：记录存入后返回的 `savedMemoryId`，移除按钮 `disabled={m.savedMemory}` 限制；再次点击调用 `api.deleteMemory(savedMemoryId)` 并恢复未存入状态。
+10. **历史预览过滤与复制内容清理**
+    - `src-tauri/src/storage/history.rs`：`list_sessions` 的预览子查询过滤 `m.role NOT IN ('tool', 'context')`，避免历史列表预览展示内部工具 JSON 或上下文标记。
+    - `src/panel/tabs/ChatTab.tsx`：复制助手消息时通过 `displayText(m.content)` 剔除内部 tool 代码块。
+
 ## 3. 已验证项
 
 - `cargo test --manifest-path src-tauri/Cargo.toml`：72 passed, 0 failed（3 ignored）。
 - `cargo test --manifest-path src-tauri/Cargo.toml live_sources -- --ignored --nocapture`：通过，实测 IP 定位与 Open-Meteo 天气/空气质量接口返回正常。
 - `pnpm run build`（`tsc --noEmit && vite build`）：编译与类型检查通过。
+- `pnpm tauri build`：通过，已生成安装包 `src-tauri/target/release/bundle/nsis/Glimpse_1.1.1_x64-setup.exe`（4.54 MiB）。
 
 ## 4. 接手注意事项
 
 - **Windows Git 权限提示**：若 `git` 报 `dubious ownership`，可使用 `git -c safe.directory=D:/project/247agent ...` 或配置 `safe.directory`。
 - **模型字符串约束**：请勿擅自修改配置文件或代码中的模型 ID 字符串。
-- **未做全量 Tauri 打包**：本轮已验证 Rust 单元测试与前端 `tsc --noEmit && vite build`，尚未执行 `pnpm tauri build` 生成安装包；如需发版可按常规流程构建。

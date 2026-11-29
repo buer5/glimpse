@@ -129,7 +129,7 @@ pub fn list_sessions(
 
     let mut sql = String::from(
         "SELECT s.id, s.title, s.scene_tag, s.source_app, s.pinned,
-                COALESCE((SELECT m.content FROM messages m WHERE m.session_id = s.id ORDER BY m.created_at DESC LIMIT 1), '') AS preview,
+                COALESCE((SELECT m.content FROM messages m WHERE m.session_id = s.id AND m.role NOT IN ('tool', 'context') ORDER BY m.created_at DESC, m.rowid DESC LIMIT 1), '') AS preview,
                 s.created_at, s.updated_at, s.origin
          FROM sessions s
          WHERE 1=1",

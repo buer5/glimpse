@@ -506,7 +506,7 @@ export function ChatTab() {
             <button
               type="button"
               title={copiedId === m.id ? "已复制" : "复制"}
-              onClick={() => handleCopyMessage(m.id, m.content)}
+              onClick={() => handleCopyMessage(m.id, displayText(m.content))}
               className="ui-icon-btn !w-6 !h-6"
             >
               {copiedId === m.id ? (
@@ -527,9 +527,8 @@ export function ChatTab() {
             </button>
             <button
               type="button"
-              title={m.savedMemory ? "已存入记忆本" : "存入记忆本"}
+              title={m.savedMemory ? "点击从记忆本移除" : "存入记忆本"}
               data-active={m.savedMemory}
-              disabled={m.savedMemory}
               onClick={() => saveMessageToMemory(m)}
               className="ui-icon-btn !w-6 !h-6"
             >

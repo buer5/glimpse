@@ -12,6 +12,7 @@ export interface UiMessage {
   /** role "changes": the files the agent run changed, shown with an undo button. */
   changes?: FileChange[];
   savedMemory?: boolean;
+  savedMemoryId?: string;
   downvoted?: boolean;
   captureMeta?: {
     app_name: string;
@@ -519,13 +520,24 @@ export function PanelProvider({ children }: { children: ReactNode }) {
   }, [draft, attachScreen]);
 
   const saveMessageToMemory = useCallback((msg: UiMessage) => {
+    if (msg.savedMemory && msg.savedMemoryId) {
+      api
+        .deleteMemory(msg.savedMemoryId)
+        .then(() => {
+          setMessages((prev) =>
+            prev.map((m) => (m.id === msg.id ? { ...m, savedMemory: false, savedMemoryId: undefined } : m))
+          );
+        })
+        .catch(() => {});
+      return;
+    }
     const snippet = msg.content.trim().slice(0, 200);
     if (!snippet) return;
     api
       .upsertMemory({ category: "偏好", scene: "对话沉淀", content: snippet })
-      .then(() => {
+      .then((item) => {
         setMessages((prev) =>
-          prev.map((m) => (m.id === msg.id ? { ...m, savedMemory: true } : m))
+          prev.map((m) => (m.id === msg.id ? { ...m, savedMemory: true, savedMemoryId: item.id } : m))
         );
       })
       .catch(() => {});

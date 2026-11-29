@@ -203,7 +203,7 @@ pub fn parse_tool_blocks(text: &str) -> (String, Vec<Result<ToolCall, String>>) 
     while let Some(start) = rest.find("```tool") {
         prose.push_str(&rest[..start]);
         let after = &rest[start + "```tool".len()..];
-        let Some(end) = after.find("```") else {
+        let Some(end) = find_tool_fence_end(after) else {
             calls.push(Err("tool 代码块没有闭合".to_string()));
             rest = "";
             break;
@@ -223,6 +223,25 @@ pub fn parse_tool_blocks(text: &str) -> (String, Vec<Result<ToolCall, String>>) 
         }
     }
     (prose.trim().to_string(), calls)
+}
+
+/// Finds the closing ``` of a ```tool block without stopping on ``` inside JSON string literals.
+fn find_tool_fence_end(after: &str) -> Option<usize> {
+    let mut i = 0;
+    let bytes = after.as_bytes();
+    while i < bytes.len() {
+        if bytes[i] == b'{' {
+            if let Some(close) = matching_brace(after, i) {
+                i = close + 1;
+                continue;
+            }
+        }
+        if after[i..].starts_with("```") {
+            return Some(i);
+        }
+        i += after[i..].chars().next()?.len_utf8();
+    }
+    None
 }
 
 const TOOL_NAMES: [&str; 13] = ["Read", "List", "Search", "Glob", "WebFetch", "Info", "Todo", "Remind", "Task", "Write", "Edit", "Command", "Finish"];
@@ -1154,13 +1173,18 @@ fn run_command(command: &str, cwd: &Path, timeout: Duration) -> Result<String, S
 }
 
 fn spawn_shell(program: &str, command: &str, cwd: &Path) -> std::io::Result<std::process::Child> {
+    use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
+    // Without these, Windows PowerShell 5.1 prints in the console code page and reads
+    // BOM-less UTF-8 files (what Write produces) as GBK, so Chinese turns to mojibake.
+    // Pass via -EncodedCommand (UTF-16LE Base64) so quotes, `$`, newlines and backslashes
+    // in the command never collide with Windows command-line escaping.
+    let script = format!(
+        "[Console]::OutputEncoding=[Text.Encoding]::UTF8; $PSDefaultParameterValues['*:Encoding']='utf8'; $ErrorActionPreference='Continue'; {command}"
+    );
+    let utf16: Vec<u8> = script.encode_utf16().flat_map(|u| u.to_le_bytes()).collect();
+    let encoded = B64.encode(utf16);
     let mut proc = Proc::new(program);
-    proc.args(["-NoProfile", "-NonInteractive", "-Command"])
-        // Without these, Windows PowerShell 5.1 prints in the console code page and reads
-        // BOM-less UTF-8 files (what Write produces) as GBK, so Chinese turns to mojibake.
-        .arg(format!(
-            "[Console]::OutputEncoding=[Text.Encoding]::UTF8; $PSDefaultParameterValues['*:Encoding']='utf8'; $ErrorActionPreference='Continue'; {command}"
-        ))
+    proc.args(["-NoProfile", "-NonInteractive", "-EncodedCommand", &encoded])
         .current_dir(cwd)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())

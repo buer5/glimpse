@@ -470,6 +470,7 @@ pub fn send_chat_message(
         let conn = state.db.lock().unwrap();
         let sid = if let Some(existing) = input.session_id.filter(|s| !s.trim().is_empty()) {
             append_message(&conn, &existing, "user", &user_text)?;
+            crate::storage::history::sync_session_on_user_turn(&conn, &existing, &user_text, false)?;
             existing
         } else {
             let title: String = user_text.chars().take(26).collect();

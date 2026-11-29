@@ -225,3 +225,84 @@ pub fn set_session_agent(conn: &Connection, session_id: &str, agent: bool) -> Re
         .map(|_| ())
         .map_err(|e| format!("Failed to save session mode: {e}"))
 }
+
+fn infer_scene_from_text(text: &str) -> Option<&'static str> {
+    let lower = text.to_lowercase();
+    if [
+        "代码", "报错", "编译", "构建", "文件", "命令", "git", "rust", "cargo", "npm", "pnpm",
+        "python", "ts", "tsx", "bug", "debug", "api", "sql", "脚本", "终端",
+    ]
+    .iter()
+    .any(|k| lower.contains(k))
+    {
+        return Some("开发");
+    }
+    if ["文章", "论文", "文档", "翻译", "总结", "读", "readme", "pdf", "笔记"]
+        .iter()
+        .any(|k| lower.contains(k))
+    {
+        return Some("阅读");
+    }
+    if ["网页", "价格", "买", "商品", "视频", "新闻", "攻略", "链接", "http"]
+        .iter()
+        .any(|k| lower.contains(k))
+    {
+        return Some("冲浪");
+    }
+    None
+}
+
+/// Promotes a system-triggered (`auto`) session to `user` when the user continues chatting in it,
+/// and adjusts `scene_tag` / `title` based on the latest user input.
+pub fn sync_session_on_user_turn(
+    conn: &Connection,
+    session_id: &str,
+    user_text: &str,
+    is_agent: bool,
+) -> Result<(), String> {
+    let row: Option<(String, String, String)> = conn
+        .query_row(
+            "SELECT origin, title, scene_tag FROM sessions WHERE id = ?1",
+            params![session_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .ok();
+    let Some((origin, title, current_scene)) = row else {
+        return Ok(());
+    };
+
+    let clean: String = user_text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let next_scene = infer_scene_from_text(&clean).unwrap_or_else(|| {
+        if origin == ORIGIN_AUTO && is_agent {
+            "开发"
+        } else {
+            current_scene.as_str()
+        }
+    });
+
+    let next_title = if origin == ORIGIN_AUTO && !clean.is_empty() {
+        let snippet: String = clean.chars().take(22).collect();
+        if is_agent {
+            format!("Agent · {snippet}")
+        } else {
+            snippet
+        }
+    } else {
+        title
+    };
+
+    if is_agent {
+        conn.execute(
+            "UPDATE sessions SET origin = ?1, title = ?2, scene_tag = ?3, agent = 1 WHERE id = ?4",
+            params![ORIGIN_USER, next_title, next_scene, session_id],
+        )
+        .map_err(|e| format!("Failed to update session: {e}"))?;
+    } else {
+        conn.execute(
+            "UPDATE sessions SET origin = ?1, title = ?2, scene_tag = ?3 WHERE id = ?4",
+            params![ORIGIN_USER, next_title, next_scene, session_id],
+        )
+        .map_err(|e| format!("Failed to update session: {e}"))?;
+    }
+    Ok(())
+}

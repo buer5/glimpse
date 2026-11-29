@@ -204,18 +204,24 @@ async fn ip_place() -> Result<PlaceInfo, String> {
     if let Some(p) = with_cache(|c| c.ip_place.clone().filter(|_| now - c.ip_checked_at < IP_TTL_SECS)) {
         return Ok(p);
     }
-    let client = direct_client();
-    let found = match get_json(&client, "https://ipwho.is/?lang=zh-CN&fields=success,city,region,country,latitude,longitude").await {
+    let direct = direct_client();
+    let mut found = match get_json(&direct, "https://ipwho.is/?lang=zh-CN&fields=success,city,region,country,latitude,longitude").await {
         Ok(v) => parse_ipwho(&v),
         Err(_) => None,
     };
-    let found = match found {
-        Some(p) => Some(p),
-        None => get_json(&client, "http://ip-api.com/json/?lang=zh-CN&fields=status,city,regionName,country,lat,lon")
+    if found.is_none() {
+        found = get_json(&direct, "http://ip-api.com/json/?lang=zh-CN&fields=status,city,regionName,country,lat,lon")
             .await
             .ok()
-            .and_then(|v| parse_ip_api(&v)),
-    };
+            .and_then(|v| parse_ip_api(&v));
+    }
+    if found.is_none() {
+        let proxied = client();
+        found = get_json(&proxied, "https://ipwho.is/?lang=zh-CN&fields=success,city,region,country,latitude,longitude")
+            .await
+            .ok()
+            .and_then(|v| parse_ipwho(&v));
+    }
     let place = found.ok_or("没能根据 IP 判断所在城市，可以在 设置 → 感知与隐私 里手动选一个")?;
     with_cache(|c| {
         c.ip_place = Some(place.clone());
@@ -375,7 +381,6 @@ fn parse_weather(forecast: &Value, air: Option<&Value>) -> Option<Weather> {
 }
 
 pub async fn weather(lat: f64, lon: f64) -> Result<Weather, String> {
-    let client = client();
     let forecast_url = format!(
         "https://api.open-meteo.com/v1/forecast?latitude={lat:.4}&longitude={lon:.4}\
          &current=temperature_2m,apparent_temperature,relative_humidity_2m,weather_code,wind_speed_10m,is_day\
@@ -386,7 +391,12 @@ pub async fn weather(lat: f64, lon: f64) -> Result<Weather, String> {
     let air_url = format!(
         "https://air-quality-api.open-meteo.com/v1/air-quality?latitude={lat:.4}&longitude={lon:.4}&current=us_aqi,pm2_5&timezone=auto"
     );
-    let (forecast, air) = tokio::join!(get_json(&client, &forecast_url), get_json(&client, &air_url));
+    let proxied = client();
+    let (mut forecast, mut air) = tokio::join!(get_json(&proxied, &forecast_url), get_json(&proxied, &air_url));
+    if forecast.is_err() {
+        let direct = direct_client();
+        (forecast, air) = tokio::join!(get_json(&direct, &forecast_url), get_json(&direct, &air_url));
+    }
     parse_weather(&forecast?, air.ok().as_ref()).ok_or_else(|| "天气数据格式和预期不同".to_string())
 }
 
@@ -547,7 +557,9 @@ pub async fn brief(manual: Option<Place>, force: bool) -> TodayBrief {
     let day = local_day();
     let now = Utc::now().timestamp();
     let prev = with_cache(|c| c.brief.clone()).filter(|b| b.day == day);
-    if let Some(b) = prev.as_ref().filter(|b| !force && now - b.fetched_at < BRIEF_TTL_SECS && place_matches(b, manual.as_ref())) {
+    if let Some(b) = prev.as_ref().filter(|b| {
+        !force && b.weather.is_some() && now - b.fetched_at < BRIEF_TTL_SECS && place_matches(b, manual.as_ref())
+    }) {
         return b.clone();
     }
     let place = current_place(manual.as_ref()).await;

@@ -50,7 +50,7 @@ const COMPONENTS: Components = {
   li: ({ children }) => <li className="pl-0.5">{children}</li>,
   strong: ({ children }) => <strong className="font-semibold text-[var(--text-primary)]">{children}</strong>,
   a: ({ href, children }) => (
-    <a href={href} target="_blank" rel="noreferrer" className="text-[var(--accent)] hover:underline underline-offset-2">
+    <a href={href} target="_blank" rel="noreferrer" className="text-[var(--accent)] hover:underline underline-offset-2 break-all">
       {children}
     </a>
   ),
@@ -84,7 +84,7 @@ const COMPONENTS: Components = {
       return <CodeBlock lang={lang ?? ""} code={code.replace(/\n$/, "")} />;
     }
     return (
-      <code className="px-1 py-0.5 mx-0.5 rounded bg-[var(--bg-subtle)] border border-[var(--border-hairline)] font-mono-num text-[0.88em]">
+      <code className="px-1 py-0.5 mx-0.5 rounded bg-[var(--bg-subtle)] border border-[var(--border-hairline)] font-mono-num text-[0.88em] break-all">
         {children}
       </code>
     );
@@ -93,7 +93,7 @@ const COMPONENTS: Components = {
 
 export function MarkdownView({ content }: { content: string }) {
   return (
-    <div className="break-words leading-relaxed">
+    <div className="min-w-0 max-w-full break-words [overflow-wrap:anywhere] leading-relaxed">
       <ReactMarkdown remarkPlugins={[remarkGfm]} components={COMPONENTS}>
         {content}
       </ReactMarkdown>

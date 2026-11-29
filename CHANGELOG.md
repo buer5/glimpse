@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.1.1
+
+-   **Vision fallback & prompts**: guide text-only models to trigger window-text fallback reliably and keep replies concise.
+-   **Today weather**: fall back between proxied and direct HTTP clients and avoid caching failed weather fetches.
+-   **Agent reliability**: pin agent runs to low thinking level, promote continued auto-scan sessions to user history with per-turn scene/title updates, confirm before reverting changes, fix streaming auto-scroll jitter and text overflow, and pass PowerShell commands via `-EncodedCommand` while preserving fenced code inside tool JSON.
+
 ## 1.1.0
 
 -   **Today**: the first time you open Glimpse each day, one screen shows the date and lunar date, the weather where you are, a line and a few suggestions written for the day, your reminders, the news, this day in history and a quote. Details open in a drawer from the bottom. Open Today any time from the calendar button above the chat or with `/today`.

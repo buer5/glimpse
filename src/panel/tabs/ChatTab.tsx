@@ -381,6 +381,12 @@ export function ChatTab() {
       animRef.current = null;
     }
   };
+  const onUserScrollIntent = (deltaY?: number) => {
+    stopFollowAnim();
+    if (deltaY !== undefined && deltaY < 0) {
+      followRef.current = false;
+    }
+  };
   const easeToBottom = () => {
     const el = scrollRef.current;
     if (!el) return;
@@ -403,7 +409,16 @@ export function ChatTab() {
   }, [messages.length, lastRole]);
   useEffect(() => {
     // The home screen (no messages yet) stays at the top.
-    if (followRef.current && messages.length > 0) easeToBottom();
+    if (!followRef.current || messages.length === 0) return;
+    const el = scrollRef.current;
+    if (!el) return;
+    if (streaming) {
+      // Snap directly during streaming instead of restarting an eased rAF on every token.
+      stopFollowAnim();
+      el.scrollTop = el.scrollHeight - el.clientHeight;
+    } else {
+      easeToBottom();
+    }
   }, [messages.length, lastMsgLen, streaming]);
 
   useLayoutEffect(() => {
@@ -600,9 +615,10 @@ export function ChatTab() {
       <div
         ref={scrollRef}
         onScroll={onListScroll}
-        onWheel={stopFollowAnim}
-        onPointerDown={stopFollowAnim}
-        className="flex-1 overflow-y-auto glass-scroll"
+        onWheel={(e) => onUserScrollIntent(e.deltaY)}
+        onTouchStart={() => onUserScrollIntent(-1)}
+        onPointerDown={() => onUserScrollIntent()}
+        className="flex-1 overflow-y-auto overflow-x-hidden glass-scroll"
       >
         {isEmpty ? (
           <div className="min-h-full flex flex-col px-5 pt-6 pb-4">

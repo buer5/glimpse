@@ -62,20 +62,25 @@ pub fn is_vision_unsupported_error(err: &str) -> bool {
 
 pub fn looks_like_vision_refusal(text: &str) -> bool {
     let t = text.trim();
-    if t.chars().count() > 400 {
+    if t.chars().count() > 600 {
         return false;
     }
     let lower = t.to_lowercase();
     const PHRASES: &[&str] = &[
         "无法查看图片", "无法看到图片", "无法查看图像", "无法识别图片", "无法查看截图", "无法看图",
-        "看不到图片", "看不到截图", "看不到图像", "不能查看图片", "不能看图", "不支持图片",
-        "不支持图像", "不支持查看图片", "没有看到图片", "没有看到截图", "没有收到图片", "未收到图片",
+        "无法识图", "没有识图", "不支持识图", "没有视觉能力", "纯文本模型", "无法查看屏幕", "无法读取屏幕",
+        "看不到图片", "看不到截图", "看不到图像", "看不到屏幕", "不能查看图片", "不能看图", "不支持图片",
+        "不支持图像", "不支持查看图片", "没有看到图片", "没有看到截图", "没有看到屏幕", "没有收到图片", "未收到图片",
         "没有提供图片", "未提供图片", "没有附带图片", "无法处理图片", "无法读取图片", "无法读取截图",
+        "无法直接识别", "无法解析图片", "无法理解图片",
         "can't see images", "cannot see images", "can't view images", "cannot view images",
         "unable to view images", "unable to see images", "can't see the image", "cannot see the image",
+        "can't see the screen", "cannot see the screen", "cannot view the screen", "unable to see the screen",
+        "can't read images", "cannot read images", "cannot analyze images", "unable to analyze images",
         "don't see any image", "do not see any image", "no image was", "no image attached",
         "not able to view images", "can't process images", "cannot process images",
         "unable to process images", "doesn't support images", "don't have the ability to see",
+        "no vision", "text-only model", "don't have vision", "do not have vision",
         "can't view the screenshot", "cannot view the screenshot", "unable to view the screenshot",
     ];
     PHRASES.iter().any(|p| lower.contains(p))
@@ -114,11 +119,14 @@ where
         .await;
         match res {
             Ok((text, usage)) => {
-                if flushed || !looks_like_vision_refusal(&text) {
+                if !looks_like_vision_refusal(&text) {
                     if !flushed && !held.is_empty() {
                         on_delta(&held);
                     }
                     return Ok(ScreenReply { text, usage, used_window_text: false });
+                }
+                if flushed {
+                    on_delta("\n\n---\n\n");
                 }
                 spent = usage;
             }

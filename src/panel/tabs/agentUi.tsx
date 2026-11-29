@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type ComponentType, type ReactNode } from "react";
+import { confirm } from "@tauri-apps/plugin-dialog";
 import type { LucideProps } from "lucide-react";
 import {
   AutoModeIcon,
@@ -236,6 +237,11 @@ export function ChangesCard({ changes, onUndo }: { changes: FileChange[]; onUndo
             type="button"
             disabled={busy}
             onClick={async () => {
+              const ok = await confirm(`确定撤销这一轮对 ${changes.length} 个文件的改动吗？此操作会覆盖当前文件内容。`, {
+                title: "确认撤销改动",
+                kind: "warning",
+              });
+              if (!ok) return;
               setBusy(true);
               try {
                 setUndone(await onUndo());

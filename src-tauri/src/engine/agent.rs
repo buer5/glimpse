@@ -367,6 +367,7 @@ pub fn start_agent(
         let sid = match session_id.filter(|s| !s.trim().is_empty()) {
             Some(existing) => {
                 append_message(&conn, &existing, "user", &text)?;
+                crate::storage::history::sync_session_on_user_turn(&conn, &existing, &text, true)?;
                 existing
             }
             None => create_session_with_message(
@@ -698,7 +699,7 @@ async fn run_loop(
                 ctx.model,
                 &system,
                 &convo,
-                ctx.cfg.thinking_level,
+                Some(crate::llm::provider::ThinkingLevel::Low),
                 Some(&tools),
                 |d| {
                     if first_token.load(std::sync::atomic::Ordering::Relaxed) == 0 {

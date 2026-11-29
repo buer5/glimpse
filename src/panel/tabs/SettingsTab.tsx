@@ -275,7 +275,7 @@ export function SettingsTab({ initialSection = "model" }: { initialSection?: Set
   const [section, setSection] = useState<SettingsSection>(initialSection);
   const [cfg, setCfg] = useState<ConfigView | null>(null);
   const [usage, setUsage] = useState<UsageSummary | null>(null);
-  const [version, setVersion] = useState("1.2.0");
+  const [version, setVersion] = useState("1.2.1");
   const [update, setUpdate] = useState<Awaited<ReturnType<typeof api.checkUpdate>> | null>(updateInfo);
   const [updateMsg, setUpdateMsg] = useState(() =>
     updateInfo?.newer ? `新版本 ${updateInfo.latest} 可以安装` : ""

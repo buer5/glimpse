@@ -6,7 +6,7 @@ import {
   buildMockChatText,
   buildMockEntryPlan,
   executeAssistantPlan,
-  parseAssistantPlan,
+  parseAssistantPlans,
   streamMockReply,
 } from "../shared/mockModel";
 import type {
@@ -157,7 +157,8 @@ export function PanelProvider({ children }: { children: ReactNode }) {
   const activeSessionIdRef = useRef<string | null>(null);
   activeSessionIdRef.current = activeSessionId;
   const mockAbortRef = useRef<AbortController | null>(null);
-  const pendingEntryRef = useRef(false);
+  const pendingEntryRef = useRef<{ active: boolean; editId?: string }>({ active: false });
+  const skipSessionReloadRef = useRef<string | null>(null);
   const [updateInfo, setUpdateInfo] = useState<UpdateCheckInfo | null>(null);
 
   const refreshUpdateCheck = useCallback(async () => {
@@ -244,15 +245,24 @@ export function PanelProvider({ children }: { children: ReactNode }) {
         streamingRef.current = false;
         setStreaming(false);
         if (ev.error) {
-          pendingEntryRef.current = false;
+          pendingEntryRef.current = { active: false };
           setStreamError(ev.error);
-        } else if (pendingEntryRef.current) {
-          pendingEntryRef.current = false;
-          const plan = parseAssistantPlan(finalText);
-          if (plan) {
-            executeAssistantPlan(plan)
-              .then((summary) => {
-                setMessages((prev) => [...prev, { id: crypto.randomUUID(), role: "notice", content: summary }]);
+        } else if (pendingEntryRef.current.active) {
+          const editId = pendingEntryRef.current.editId;
+          pendingEntryRef.current = { active: false };
+          const plans = parseAssistantPlans(finalText);
+          if (plans.length === 0) {
+            setMessages((prev) => [
+              ...prev,
+              { id: crypto.randomUUID(), role: "notice", content: "未能从回复中识别到可写入的 JSON，未自动保存。" },
+            ]);
+          } else {
+            Promise.all(plans.map((p) => executeAssistantPlan(p, editId)))
+              .then((summaries) => {
+                setMessages((prev) => [
+                  ...prev,
+                  ...summaries.map((content) => ({ id: crypto.randomUUID(), role: "notice" as const, content })),
+                ]);
               })
               .catch((err) => setStreamError(String(err)));
           }
@@ -359,6 +369,10 @@ export function PanelProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     if (!activeSessionId) return;
+    if (skipSessionReloadRef.current === activeSessionId) {
+      skipSessionReloadRef.current = null;
+      return;
+    }
     // Never overwrite in-flight streaming tokens when a brand-new session id is assigned
     if (streamingRef.current) return;
     api
@@ -611,10 +625,13 @@ export function PanelProvider({ children }: { children: ReactNode }) {
           ac.signal
         );
         if (!ac.signal.aborted) {
-          const parsed = parseAssistantPlan(fullReply);
-          if (parsed) {
-            const summary = await executeAssistantPlan(parsed);
-            setMessages((prev) => [...prev, { id: crypto.randomUUID(), role: "notice", content: summary }]);
+          const plans = parseAssistantPlans(fullReply);
+          if (plans.length > 0) {
+            const summaries = await Promise.all(plans.map((p) => executeAssistantPlan(p, req.editId)));
+            setMessages((prev) => [
+              ...prev,
+              ...summaries.map((content) => ({ id: crypto.randomUUID(), role: "notice" as const, content })),
+            ]);
           }
         }
       } catch (e) {
@@ -629,20 +646,43 @@ export function PanelProvider({ children }: { children: ReactNode }) {
     }
 
     // Tauri 运行时：将结构化指令发往真实模型，流结束后由 unStream 解析 JSON 并执行
+    const now = new Date();
+    const weekdays = ["日", "一", "二", "三", "四", "五", "六"];
+    const nowLocal = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(
+      now.getDate()
+    ).padStart(2, "0")}（周${weekdays[now.getDay()]}）${String(now.getHours()).padStart(2, "0")}:${String(
+      now.getMinutes()
+    ).padStart(2, "0")}`;
+
     const modelPrompt = [
-      `请把以下来自「${sourceLabel}」的输入整理成 JSON 操作并简短确认：`,
-      `目标倾向：${req.target}`,
-      req.editId ? `操作：编辑（id=${req.editId}）` : "操作：添加",
+      `[系统录入请求 · 严格按格式返回]`,
+      `当前本地时间：${nowLocal}`,
+      `来源页面：${sourceLabel}`,
+      `用户指定目标：${req.target === "auto" ? "auto（请根据内容自动判断最合适的唯一目标）" : req.target}`,
+      req.editId ? `操作类型：edit（编辑已有记忆 id="${req.editId}"）` : "操作类型：add",
       req.category ? `分类参考：${req.category}` : "",
       req.scene ? `场景参考：${req.scene}` : "",
       req.whenHint ? `时间参考：${req.whenHint}` : "",
-      `内容：${req.rawText.trim()}`,
-      `请先写一句自然简短的确认，再附带一个 \`\`\`json 代码块：{"action":"add|edit","target":"note|habit|countdown|reminder|memory","detail_level":"concise|detailed","reason":"...","payload":{...}}。`,
+      `用户输入：${req.rawText.trim()}`,
+      ``,
+      `分类规则（当目标为 auto 时）：`,
+      `- habit：每天/每日/定期坚持的日常习惯`,
+      `- reminder：有具体时间点需要到点弹窗提醒的事项`,
+      `- countdown：有明确将来日期的重要日子、账单、生日或截止日`,
+      `- note：想法、买东西、待办备忘等普通随手记`,
+      `详略规则：简单日常琐事用 concise 简略记录；包含背景/步骤/复杂内容时用 detailed 提炼整理要点。`,
+      ``,
+      `请先写 1 句简短自然的确认（不要输出 REMIND: 或 AGENT: 标签），然后必须输出一个 \`\`\`json 代码块（也可输出数组）：`,
+      `- note: {"action":"add","target":"note","detail_level":"concise|detailed","reason":"...","payload":{"content":"..."}}`,
+      `- habit: {"action":"add","target":"habit","detail_level":"concise","reason":"...","payload":{"title":"..."}}`,
+      `- countdown: {"action":"add","target":"countdown","detail_level":"concise|detailed","reason":"...","payload":{"title":"...","target_date":"YYYY-MM-DD"}}`,
+      `- reminder: {"action":"add","target":"reminder","detail_level":"concise|detailed","reason":"...","payload":{"when":"30m|2h|18:30|明天 09:00|YYYY-MM-DD HH:MM","text":"..."}}`,
+      `- memory: {"action":"add|edit","target":"memory","detail_level":"concise|detailed","reason":"...","payload":{"id":"${req.editId ?? ""}","category":"习惯|进行中项目|偏好","scene":"开发|阅读|生活|通用","content":"..."}}`,
     ]
-      .filter(Boolean)
+      .filter((line) => line !== "")
       .join("\n");
 
-    pendingEntryRef.current = true;
+    pendingEntryRef.current = { active: true, editId: req.editId };
     try {
       const sid = await api.sendChatMessage({
         session_id: activeSessionIdRef.current,
@@ -650,12 +690,16 @@ export function PanelProvider({ children }: { children: ReactNode }) {
         attach_screen: false,
         image_base64: null,
         image_mime: null,
+        display_text: userDisplay,
+        suppress_auto_side_effects: true,
       });
       if (sid && sid !== activeSessionIdRef.current) {
+        skipSessionReloadRef.current = sid;
+        activeSessionIdRef.current = sid;
         setActiveSessionId(sid);
       }
     } catch (e) {
-      pendingEntryRef.current = false;
+      pendingEntryRef.current = { active: false };
       streamingRef.current = false;
       setStreaming(false);
       setStreamError(String(e));
@@ -665,7 +709,7 @@ export function PanelProvider({ children }: { children: ReactNode }) {
   const stopStream = useCallback(() => {
     mockAbortRef.current?.abort();
     mockAbortRef.current = null;
-    pendingEntryRef.current = false;
+    pendingEntryRef.current = { active: false };
     if (isTauriRuntime()) {
       api.stopChatStream().catch(() => {});
     }

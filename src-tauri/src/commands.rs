@@ -47,6 +47,10 @@ pub struct SendChatInput {
     pub attach_screen: bool,
     pub image_base64: Option<String>,
     pub image_mime: Option<String>,
+    #[serde(default)]
+    pub display_text: Option<String>,
+    #[serde(default)]
+    pub suppress_auto_side_effects: bool,
 }
 
 pub(crate) fn resolve_model_and_key(state: &AppState) -> Result<(crate::storage::config::AppConfig, String, String), String> {
@@ -466,14 +470,23 @@ pub fn send_chat_message(
         .map(|f| f.app_name.clone())
         .unwrap_or_else(|| "Glimpse".to_string());
 
+    let suppress_side_effects = input.suppress_auto_side_effects;
+    let stored_text = input
+        .display_text
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&user_text)
+        .to_string();
+
     let (session_id, history_msgs, memories) = {
         let conn = state.db.lock().unwrap();
         let sid = if let Some(existing) = input.session_id.filter(|s| !s.trim().is_empty()) {
-            append_message(&conn, &existing, "user", &user_text)?;
-            crate::storage::history::sync_session_on_user_turn(&conn, &existing, &user_text, false)?;
+            append_message(&conn, &existing, "user", &stored_text)?;
+            crate::storage::history::sync_session_on_user_turn(&conn, &existing, &stored_text, false)?;
             existing
         } else {
-            let title: String = user_text.chars().take(26).collect();
+            let title: String = stored_text.chars().take(26).collect();
             create_session_with_message(
                 &conn,
                 if title.is_empty() { "视觉对话" } else { &title },
@@ -481,7 +494,7 @@ pub fn send_chat_message(
                 &source_app,
                 ORIGIN_USER,
                 "user",
-                &user_text,
+                &stored_text,
                 Utc::now().timestamp(),
             )?
         };
@@ -510,6 +523,7 @@ pub fn send_chat_message(
     let previous_reply = history_msgs.iter().rev().find(|m| m.role == "assistant").map(|m| m.content.clone());
 
     if let Some(last) = llm_messages.iter_mut().rev().find(|m| m.role == "user") {
+        last.content = user_text.clone();
         if let Some(ref frame) = attached_frame {
             last.content = format!(
                 "[已附带当前屏幕截图 · 应用: {} | 窗口: {} | 视野: {}]\n{}",
@@ -673,15 +687,24 @@ pub fn send_chat_message(
                         }
                     }
                 };
-                let (full_text, agent_task) = extract_agent_request(&full_text);
-                let (full_text, reminder) = crate::llm::prompts::extract_reminder(&full_text);
+                let (full_text, agent_task, reminder) = if suppress_side_effects {
+                    (full_text, None, None)
+                } else {
+                    let (t1, task) = extract_agent_request(&full_text);
+                    let (t2, rem) = crate::llm::prompts::extract_reminder(&t1);
+                    (t2, task, rem)
+                };
                 if let Some((when, what)) = reminder {
                     let note = crate::engine::reminders::add(&st.db.lock().unwrap(), &when, &what, Some(&sid_clone))
                         .unwrap_or_else(|e| format!("提醒没设上：{e}"));
                     let _ = app_clone.emit("glimpse://reminder-set", serde_json::json!({ "session_id": sid_clone, "text": note }));
+                    let _ = app_clone.emit("glimpse://life-updated", ());
                 }
-                let agent_task = agent_task
-                    .or_else(|| implied_agent_request(&full_text, &asked_text, previous_reply.as_deref()));
+                let agent_task = if suppress_side_effects {
+                    None
+                } else {
+                    agent_task.or_else(|| implied_agent_request(&full_text, &asked_text, previous_reply.as_deref()))
+                };
                 {
                     let conn = st.db.lock().unwrap();
                     let _ = append_message(&conn, &sid_clone, "assistant", &full_text);

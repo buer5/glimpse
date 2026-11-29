@@ -6,7 +6,7 @@
 
 - **项目路径**：`D:\project\247agent`
 - **远程仓库**：`https://github.com/buer5/glimpse.git`（分支 `main`）
-- **当前版本**：`1.2.0`（已完成前端重构、Rust 后端持久化与定时扫描联动、`pnpm tauri build` 安装包编译及 GitHub Release 发布）
+- **当前版本**：`1.2.1`（在 `1.2.0` 基础上修复真模型 AI 自动归类与 JSON 解析/时间规范化/会话展示文本竞态，已完成 `pnpm tauri build` 安装包编译及 GitHub Release 发布）
 - **目录说明**：`video/` 为独立宣传视频工程，Git 对比与业务代码改动均排除该目录。
 
 ## 2. 1.2.0 新增功能与架构摘要

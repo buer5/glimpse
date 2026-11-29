@@ -1,5 +1,5 @@
 import { api } from "./ipc";
-import { parseQuickEntry, shortMonthDay, smartReminderSlot } from "./lifeParser";
+import { addDaysKey, normalizeReminderWhen, parseQuickEntry, shortMonthDay, smartReminderSlot } from "./lifeParser";
 import type { AssistantEntryPlan, AssistantEntryRequest } from "./types";
 
 function inferScene(text: string, fallback = "日常"): string {
@@ -169,65 +169,128 @@ export async function streamMockReply(
   }
 }
 
-export function parseAssistantPlan(replyText: string): AssistantEntryPlan | null {
-  const blocks = [...replyText.matchAll(/```json\s*([\s\S]*?)```/gi)];
-  const candidate = blocks.length > 0 ? blocks[blocks.length - 1][1] : null;
-  if (!candidate) return null;
-  try {
-    const parsed = JSON.parse(candidate.trim()) as Partial<AssistantEntryPlan>;
-    if (!parsed || !parsed.target || !parsed.payload) return null;
-    return {
-      action: parsed.action === "edit" ? "edit" : "add",
-      target: parsed.target,
-      detail_level: parsed.detail_level === "detailed" ? "detailed" : "concise",
-      reason: parsed.reason ?? "",
-      payload: parsed.payload,
-    };
-  } catch {
-    return null;
-  }
+function normalizePlanTarget(rawTarget: unknown): AssistantEntryPlan["target"] | null {
+  if (typeof rawTarget !== "string") return null;
+  const k = rawTarget.trim().toLowerCase();
+  if (k === "note" || k === "notes" || k === "随手记" || k === "备忘") return "note";
+  if (k === "habit" || k === "habits" || k === "习惯") return "habit";
+  if (k === "countdown" || k === "countdowns" || k === "日子" || k === "倒数日") return "countdown";
+  if (k === "reminder" || k === "reminders" || k === "提醒") return "reminder";
+  if (k === "memory" || k === "memories" || k === "记忆" || k === "记忆本") return "memory";
+  return null;
 }
 
-export async function executeAssistantPlan(plan: AssistantEntryPlan): Promise<string> {
+function coerceEntryPlan(obj: unknown): AssistantEntryPlan | null {
+  if (!obj || typeof obj !== "object") return null;
+  const rec = obj as Record<string, unknown>;
+  const target = normalizePlanTarget(rec.target ?? rec.type ?? rec.kind);
+  if (!target) return null;
+  const rawPayload =
+    rec.payload && typeof rec.payload === "object"
+      ? (rec.payload as AssistantEntryPlan["payload"])
+      : {
+          id: typeof rec.id === "string" ? rec.id : undefined,
+          content: typeof rec.content === "string" ? rec.content : undefined,
+          title: typeof rec.title === "string" ? rec.title : undefined,
+          target_date: typeof rec.target_date === "string" ? rec.target_date : undefined,
+          when: typeof rec.when === "string" ? rec.when : undefined,
+          text: typeof rec.text === "string" ? rec.text : undefined,
+          category: typeof rec.category === "string" ? rec.category : undefined,
+          scene: typeof rec.scene === "string" ? rec.scene : undefined,
+        };
+  return {
+    action: rec.action === "edit" ? "edit" : "add",
+    target,
+    detail_level: rec.detail_level === "detailed" ? "detailed" : "concise",
+    reason: typeof rec.reason === "string" ? rec.reason : "",
+    payload: rawPayload,
+  };
+}
+
+export function parseAssistantPlans(replyText: string): AssistantEntryPlan[] {
+  const candidates: string[] = [];
+  for (const m of replyText.matchAll(/```(?:json)?\s*([\s\S]*?)```/gi)) {
+    if (m[1]?.trim()) candidates.push(m[1].trim());
+  }
+  // Fallback: extract trailing bare JSON object or array if the model skipped fences.
+  const firstBrace = replyText.indexOf("{");
+  const lastBrace = replyText.lastIndexOf("}");
+  if (firstBrace >= 0 && lastBrace > firstBrace) {
+    candidates.push(replyText.slice(firstBrace, lastBrace + 1));
+  }
+  const firstBracket = replyText.indexOf("[");
+  const lastBracket = replyText.lastIndexOf("]");
+  if (firstBracket >= 0 && lastBracket > firstBracket) {
+    candidates.push(replyText.slice(firstBracket, lastBracket + 1));
+  }
+
+  for (const raw of candidates) {
+    try {
+      const parsed = JSON.parse(raw) as unknown;
+      if (Array.isArray(parsed)) {
+        const list = parsed.map(coerceEntryPlan).filter((x): x is AssistantEntryPlan => x !== null);
+        if (list.length > 0) return list;
+      } else {
+        const one = coerceEntryPlan(parsed);
+        if (one) return [one];
+      }
+    } catch {
+      // try next candidate
+    }
+  }
+  return [];
+}
+
+export function parseAssistantPlan(replyText: string): AssistantEntryPlan | null {
+  return parseAssistantPlans(replyText)[0] ?? null;
+}
+
+export async function executeAssistantPlan(
+  plan: AssistantEntryPlan,
+  fallbackEditId?: string
+): Promise<string> {
   const levelLabel = plan.detail_level === "detailed" ? "详细" : "简略";
   const p = plan.payload;
   switch (plan.target) {
     case "note": {
-      const content = p.content || p.title || "";
+      const content = p.content || p.text || p.title || "";
       if (!content.trim()) return "内容为空，未写入随手记";
       await api.addLifeNote(content.trim());
       return `已添加到随手记（${levelLabel}）· ${content.trim()}`;
     }
     case "habit": {
-      const title = p.title || p.content || "";
+      const title = p.title || p.content || p.text || "";
       if (!title.trim()) return "内容为空，未写入习惯";
       await api.addHabit(title.trim());
       return `已添加到习惯（${levelLabel}）· ${title.trim()}`;
     }
     case "countdown": {
-      const title = p.title || p.content || "";
-      const date = p.target_date || new Date(Date.now() + 86400000).toISOString().slice(0, 10);
+      const title = p.title || p.content || p.text || "";
+      const date = p.target_date && /^\d{4}-\d{2}-\d{2}$/.test(p.target_date.trim())
+        ? p.target_date.trim()
+        : addDaysKey(1);
       if (!title.trim()) return "内容为空，未写入日子";
       await api.addCountdown(title.trim(), date);
       return `已添加到日子（${shortMonthDay(date)}）· ${title.trim()}`;
     }
     case "reminder": {
-      const when = p.when || smartReminderSlot().when;
+      const when = normalizeReminderWhen(p.when || smartReminderSlot().when);
       const text = p.text || p.content || p.title || "";
       if (!text.trim()) return "内容为空，未创建提醒";
       await api.addReminder(when, text.trim(), null);
       return `已创建提醒（${levelLabel}）· ${when} ${text.trim()}`;
     }
     case "memory": {
-      const content = p.content || p.text || "";
+      const content = p.content || p.text || p.title || "";
       if (!content.trim()) return "内容为空，未写入记忆本";
+      const editId = plan.action === "edit" ? p.id || fallbackEditId : undefined;
       await api.upsertMemory({
-        id: plan.action === "edit" ? p.id : undefined,
+        id: editId,
         category: p.category || "偏好",
         scene: p.scene || "通用",
         content: content.trim(),
       });
-      return `${plan.action === "edit" ? "已更新" : "已写入"}记忆本（${levelLabel}）· [${p.category || "偏好"}] ${content.trim()}`;
+      return `${editId ? "已更新" : "已写入"}记忆本（${levelLabel}）· [${p.category || "偏好"}] ${content.trim()}`;
     }
   }
 }

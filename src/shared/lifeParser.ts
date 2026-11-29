@@ -102,14 +102,21 @@ function normalizeHourMinute(
 ): { when: string; display: string } | null {
   let h = Number(rawHour);
   if (Number.isNaN(h) || h > 23) return null;
-  if (dayWord === "今晚" && h < 12) h += 12;
+  if ((dayWord === "今晚" || dayWord === "晚上" || dayWord === "下午") && h < 12) h += 12;
   const min = rawMin === "半" ? 30 : rawMin ? Number(rawMin) : 0;
   if (Number.isNaN(min) || min > 59) return null;
   const hm = `${String(h).padStart(2, "0")}:${String(min).padStart(2, "0")}`;
-  if (dayWord === "明早" || dayWord === "明天") {
+  if (dayWord === "明早" || dayWord === "明天" || dayWord === "明日") {
     return { when: `明天 ${hm}`, display: `明天 ${hm}` };
   }
-  if (dayWord === "今晚" || dayWord === "今天") {
+  if (dayWord === "后天") {
+    return { when: `后天 ${hm}`, display: `后天 ${hm}` };
+  }
+  if (dayWord === "今晚" || dayWord === "今天" || dayWord === "下午" || dayWord === "晚上") {
+    const cand = new Date(now.getFullYear(), now.getMonth(), now.getDate(), h, min);
+    if (cand.getTime() <= now.getTime()) {
+      return { when: `明天 ${hm}`, display: `明天 ${hm}` };
+    }
     return { when: hm, display: `今天 ${hm}` };
   }
   const cand = new Date(now.getFullYear(), now.getMonth(), now.getDate(), h, min);
@@ -117,6 +124,37 @@ function normalizeHourMinute(
     return { when: `明天 ${hm}`, display: `明天 ${hm}` };
   }
   return { when: hm, display: `今天 ${hm}` };
+}
+
+/** Normalizes loose model/user time expressions into `reminders::parse_when`-compatible strings. */
+export function normalizeReminderWhen(raw: string, now = new Date()): string {
+  const s = raw.trim().replace(/：/g, ":").replace(/\s+/g, " ");
+  if (!s) return smartReminderSlot(now).when;
+  if (/^\+?\d+(?:\.\d+)?\s*(?:s|m|min|h|d|秒|分|分钟|小时|天)$/i.test(s)) {
+    return s.replace(/分钟|分/, "m").replace(/小时|个小时/, "h").replace(/\s+/g, "");
+  }
+  if (/^(\d{4}-\d{2}-\d{2}\s+\d{1,2}:\d{2}|(今天|明天|后天)\s+\d{1,2}:\d{2}|\d{1,2}:\d{2})$/.test(s)) {
+    if (s.startsWith("今天 ")) return s.slice(3).trim();
+    return s;
+  }
+  const rel = s.match(/(\d+)\s*(分钟|分|小时|个小时|天)后?/);
+  if (rel) {
+    const unit = rel[2].includes("小时") ? "h" : rel[2] === "天" ? "d" : "m";
+    return `${rel[1]}${unit}`;
+  }
+  const cn = s.match(/(今天|明天|明日|明早|后天|今晚)?\s*(上午|早上|中午|下午|晚上)?\s*(\d{1,2})\s*(?:[:点](\d{1,2}|半))?/);
+  if (cn) {
+    let h = Number(cn[3]);
+    const period = cn[2] || (cn[1] === "今晚" ? "晚上" : "");
+    if ((period === "下午" || period === "晚上") && h < 12) h += 12;
+    if (period === "中午" && h < 11) h += 12;
+    const min = cn[4] === "半" ? 30 : cn[4] ? Number(cn[4]) : 0;
+    const hm = `${String(Math.min(23, h)).padStart(2, "0")}:${String(Math.min(59, min)).padStart(2, "0")}`;
+    if (cn[1] === "明天" || cn[1] === "明日" || cn[1] === "明早") return `明天 ${hm}`;
+    if (cn[1] === "后天") return `后天 ${hm}`;
+    return hm;
+  }
+  return s;
 }
 
 export function parseQuickEntry(raw: string, now = new Date()): ParsedQuickEntry {
@@ -133,7 +171,7 @@ export function parseQuickEntry(raw: string, now = new Date()): ParsedQuickEntry
   }
 
   // 2. 相对时间提醒：「30分钟后拿快递」「2小时后提醒我开会」
-  const relMatch = input.match(/^(\d{1,3})\s*(分钟|分|m|小时|h)后?\s*(?:提醒我?)?\s*(.+)$/i);
+  const relMatch = input.match(/^(?:提醒我\s*)?(\d{1,3})\s*(分钟|分|m|小时|h)后?\s*(?:提醒我?)?\s*(.+)$/i);
   if (relMatch) {
     const num = Number(relMatch[1]);
     const unit = relMatch[2].toLowerCase().startsWith("h") || relMatch[2].includes("小时") ? "h" : "m";
@@ -149,8 +187,10 @@ export function parseQuickEntry(raw: string, now = new Date()): ParsedQuickEntry
     }
   }
 
-  // 3. 明确钟点提醒：「明早9点带身份证」「18:30 开会」「今晚8点半提醒我吃药」
-  const clockMatch = input.match(/^(今晚|明早|明天|今天)?\s*(\d{1,2})\s*(?:[:：点](\d{1,2}|半)?)\s*(?:提醒我?)?\s*(.+)$/);
+  // 3. 明确钟点提醒：「明早9点带身份证」「18:30 开会」「提醒我今晚8点半吃药」
+  const clockMatch = input.match(
+    /^(?:提醒我\s*)?(今晚|明早|明天|明日|后天|今天|下午|晚上)?\s*(?:上午|早上|中午|下午|晚上)?\s*(\d{1,2})\s*(?:[:：点](\d{1,2}|半)?)\s*(?:提醒我?)?\s*(.+)$/
+  );
   if (clockMatch) {
     const text = clockMatch[4].trim();
     const slot = normalizeHourMinute(clockMatch[1], clockMatch[2], clockMatch[3], now);
@@ -164,15 +204,33 @@ export function parseQuickEntry(raw: string, now = new Date()): ParsedQuickEntry
     }
   }
 
-  // 4. 含「提醒我」但未写时间：默认下个合理时段
+  // 4. 含「提醒我」但只有日期（如「提醒我明天交房租」）或未写时间
   if (/提醒我/.test(input)) {
-    const text = input.replace(/提醒我/g, "").trim() || input;
+    const stripped = input.replace(/提醒我/g, "").trim() || input;
+    if (/^(明天|明日|明早)/.test(stripped)) {
+      const text = stripped.replace(/^(明天|明日|明早)\s*/, "").trim() || stripped;
+      return {
+        kind: "reminder",
+        when: "明天 09:00",
+        text,
+        hint: `回车设为提醒 · 明天 09:00 ${text}`,
+      };
+    }
+    if (/^后天/.test(stripped)) {
+      const text = stripped.replace(/^后天\s*/, "").trim() || stripped;
+      return {
+        kind: "reminder",
+        when: "后天 09:00",
+        text,
+        hint: `回车设为提醒 · 后天 09:00 ${text}`,
+      };
+    }
     const slot = smartReminderSlot(now);
     return {
       kind: "reminder",
       when: slot.when,
-      text,
-      hint: `回车设为提醒 · ${slot.label} ${text}`,
+      text: stripped,
+      hint: `回车设为提醒 · ${slot.label} ${stripped}`,
     };
   }
 

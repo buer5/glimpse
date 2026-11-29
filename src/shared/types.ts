@@ -41,6 +41,8 @@ export interface SendChatInput {
   attach_screen: boolean;
   image_base64: string | null;
   image_mime: string | null;
+  display_text?: string | null;
+  suppress_auto_side_effects?: boolean;
 }
 
 export interface ChatStreamEvent {

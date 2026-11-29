@@ -1,5 +1,6 @@
 import { formatM } from "../../shared/format";
 import { api } from "../../shared/ipc";
+import { parseQuickEntry, shortMonthDay } from "../../shared/lifeParser";
 import type { AgentMode, PanelTab, StateSnapshot, ThinkingLevel, TodoItem } from "../../shared/types";
 import { MODE_LABEL } from "../status";
 
@@ -424,6 +425,31 @@ export const SLASH_COMMANDS: SlashCommand[] = [
       }
       await api.upsertMemory({ category: "偏好", scene: "通用", content: arg });
       ctx.addNotice(`记住了：${arg}`);
+    },
+  },
+  {
+    name: "note",
+    args: "[内容]",
+    desc: "打开随手记，或直接记下一句",
+    run: async (ctx, arg) => {
+      if (!arg) {
+        ctx.setTab("life");
+        return;
+      }
+      const parsed = parseQuickEntry(arg);
+      if (parsed.kind === "habit") {
+        await api.addHabit(parsed.title);
+        ctx.addNotice(`已加入习惯：${parsed.title}`);
+      } else if (parsed.kind === "countdown") {
+        await api.addCountdown(parsed.title, parsed.targetDate);
+        ctx.addNotice(`已记入日子：${shortMonthDay(parsed.targetDate)} ${parsed.title}`);
+      } else if (parsed.kind === "reminder") {
+        await api.addReminder(parsed.when, parsed.text, ctx.activeSessionId);
+        ctx.addNotice(`已设提醒：${parsed.when} · ${parsed.text}`);
+      } else {
+        await api.addLifeNote(parsed.content);
+        ctx.addNotice(`已记入随手记：${parsed.content}`);
+      }
     },
   },
   { name: "memory", desc: "打开记忆本", run: (ctx) => ctx.setTab("memory") },

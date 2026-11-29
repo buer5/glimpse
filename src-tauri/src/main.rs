@@ -337,6 +337,19 @@ fn main() {
             commands::preview_approval_proposal,
             commands::dispatch_async_deep_task,
             commands::submit_negative_feedback,
+            commands::get_life_overview,
+            commands::add_life_note,
+            commands::toggle_life_note,
+            commands::clear_done_life_notes,
+            commands::delete_life_note,
+            commands::convert_note_to_reminder,
+            commands::add_habit,
+            commands::toggle_habit,
+            commands::delete_habit,
+            commands::add_countdown,
+            commands::delete_countdown,
+            commands::dismiss_auto_care,
+            commands::generate_evening_summary,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Glimpse");

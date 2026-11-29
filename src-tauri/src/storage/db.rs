@@ -116,6 +116,7 @@ pub fn init_schema(conn: &Connection) -> Result<(), String> {
             .map_err(|e| format!("Failed to add usage_daily.cached_tokens: {e}"))?;
     }
     crate::engine::reminders::init_schema(conn)?;
+    crate::storage::life::init_schema(conn)?;
     Ok(())
 }
 

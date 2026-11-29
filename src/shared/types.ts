@@ -225,7 +225,95 @@ export interface CaptureAttachedEvent {
   preview_data_url: string;
 }
 
-export type PanelTab = "chat" | "history" | "reminders" | "memory" | "settings";
+export type PanelTab = "chat" | "life" | "history" | "reminders" | "memory" | "settings";
+
+export interface LifeNote {
+  id: string;
+  content: string;
+  done: boolean;
+  reminder_label?: string | null;
+  created_at: number;
+}
+
+export interface HabitItem {
+  id: string;
+  title: string;
+  streak: number;
+  done_today: boolean;
+  last_done_day: string | null;
+}
+
+export interface CountdownItem {
+  id: string;
+  title: string;
+  target_date: string; // YYYY-MM-DD
+}
+
+export interface EveningSummary {
+  day: string;
+  line: string;
+  highlights: string[];
+  generated_at: number;
+}
+
+export interface AutoCareItem {
+  id: string;
+  kind: "workspace" | "reminder" | "memory";
+  title: string;
+  detail?: string | null;
+  workspace_path?: string | null;
+  source_path?: string | null;
+  preview?: string | null;
+  apply_task?: string | null;
+  created_at: number;
+}
+
+export interface LifeOverview {
+  notes: LifeNote[];
+  habits: HabitItem[];
+  countdowns: CountdownItem[];
+  evening_summary: EveningSummary | null;
+  auto_care: AutoCareItem[];
+}
+
+export interface UpdateCheckInfo {
+  current: string;
+  latest: string;
+  newer: boolean;
+  page_url: string;
+  notes: string;
+  installer_url: string | null;
+}
+
+export type EntryTargetKind = "auto" | "note" | "habit" | "countdown" | "reminder" | "memory";
+
+export interface AssistantEntryRequest {
+  source: "life" | "reminders" | "memory";
+  target: EntryTargetKind;
+  rawText: string;
+  /** Optional editing context from MemoryTab or RemindersTab */
+  editId?: string;
+  category?: string;
+  scene?: string;
+  whenHint?: string;
+}
+
+export interface AssistantEntryPlan {
+  action: "add" | "edit";
+  target: "note" | "habit" | "countdown" | "reminder" | "memory";
+  detail_level: "concise" | "detailed";
+  reason: string;
+  payload: {
+    id?: string;
+    content?: string;
+    title?: string;
+    target_date?: string;
+    when?: string;
+    text?: string;
+    category?: string;
+    scene?: string;
+  };
+}
 
 /** A city picked in Settings. */
 export interface Place {

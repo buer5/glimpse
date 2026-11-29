@@ -3,7 +3,7 @@ use crate::engine::async_tasks::spawn_desktop_memory_digest;
 use crate::engine::context_window::{ActivityTrail, ContextWindow};
 use crate::llm::prompts::{
     build_proactive_eval_prompt, build_small_talk_prompt, extract_chat_line, extract_hook_and_body,
-    extract_issue, ISSUE_CATEGORY, PRIVACY_SENTINEL, SILENT_SENTINEL,
+    extract_issue, extract_reminder, ISSUE_CATEGORY, PRIVACY_SENTINEL, SILENT_SENTINEL,
 };
 use crate::llm::provider::{ChatMessageInput, ImageInput};
 use crate::llm::vision_fallback::screen_completion;
@@ -67,6 +67,95 @@ pub fn note_scan_issue(app: &AppHandle, name: &str, task: &str, scene: &str) -> 
 /// How long one problem waits before it may be handed to the agent again.
 const ISSUE_RETRY_SECS: i64 = 6 * 3600;
 
+/// Copies a referenced local text/config file safely into `<agent_workspace>/auto/` without
+/// touching the original file, and records it in `life_auto_care` for user review.
+fn note_scan_issue_stage_copy(app: &AppHandle, name: &str, task: &str) -> Option<String> {
+    let st = app.state::<AppState>();
+    let workspace = {
+        let rt = st.runtime.lock().unwrap();
+        std::path::PathBuf::from(rt.config.agent_workspace.trim())
+    };
+    let path_re = regex::Regex::new(r#"([A-Za-z]:[\\/][^\s"'`<>|]+|~/[^\s"'`<>|]+)"#).ok()?;
+    let raw_match = path_re.find(task)?.as_str().trim_end_matches(['.', ',', '，', '。', ')', '）']);
+    let src_path = if let Some(rest) = raw_match.strip_prefix("~/") {
+        let home = std::env::var("USERPROFILE").or_else(|_| std::env::var("HOME")).ok()?;
+        std::path::PathBuf::from(home).join(rest)
+    } else {
+        std::path::PathBuf::from(raw_match)
+    };
+    if !src_path.is_file() {
+        return None;
+    }
+    let file_name = src_path.file_name()?.to_string_lossy().to_string();
+    let lower_name = file_name.to_lowercase();
+    if [".env", "key", "secret", "token", "id_rsa", "credentials"].iter().any(|k| lower_name.contains(k)) {
+        return None;
+    }
+    let meta = std::fs::metadata(&src_path).ok()?;
+    if meta.len() > 256 * 1024 {
+        return None;
+    }
+    let auto_dir = workspace.join("auto");
+    std::fs::create_dir_all(&auto_dir).ok()?;
+    let dest_path = auto_dir.join(&file_name);
+    std::fs::copy(&src_path, &dest_path).ok()?;
+
+    let dest_str = dest_path.to_string_lossy().to_string();
+    let src_str = src_path.to_string_lossy().to_string();
+    let apply_task = format!(
+        "参考已备好在工作区副本 {dest_str} 的文件，解决「{name}」：{task}。修改原文件 {src_str} 前先给我看 diff。"
+    );
+    let title = format!("已把 {file_name} 拷到工作区待处理");
+    let detail = format!("原文件未动，副本在 {dest_str}");
+    {
+        let conn = st.db.lock().unwrap();
+        let _ = crate::storage::life::add_auto_care(
+            &conn,
+            crate::storage::life::NewAutoCare {
+                kind: "workspace",
+                title: &title,
+                detail: Some(&detail),
+                workspace_path: Some(&dest_str),
+                source_path: Some(&src_str),
+                preview: None,
+                apply_task: Some(&apply_task),
+                ref_id: None,
+            },
+        );
+    }
+    let _ = app.emit("glimpse://life-updated", ());
+    Some(dest_str)
+}
+
+fn handle_scan_reminder(app: &AppHandle, when: &str, text: &str) {
+    let st = app.state::<AppState>();
+    let added = {
+        let conn = st.db.lock().unwrap();
+        if let Ok((id, confirm)) = crate::engine::reminders::add_with_id(&conn, when, text, None) {
+            let title = format!("看到屏幕上的约定，已设提醒");
+            let _ = crate::storage::life::add_auto_care(
+                &conn,
+                crate::storage::life::NewAutoCare {
+                    kind: "reminder",
+                    title: &title,
+                    detail: Some(&confirm),
+                    workspace_path: None,
+                    source_path: None,
+                    preview: None,
+                    apply_task: None,
+                    ref_id: Some(&id),
+                },
+            );
+            true
+        } else {
+            false
+        }
+    };
+    if added {
+        let _ = app.emit("glimpse://life-updated", ());
+    }
+}
+
 /// A problem a scan tagged with `ISSUE:<name>|<task>`. The first sighting goes into the memory
 /// book; a later one goes straight to the agent (in Default mode, so edits and commands still
 /// ask) when the setting is on, the panel is closed and nothing else is running.
@@ -91,6 +180,7 @@ fn handle_scan_issue(
     if !ready || recently {
         return IssueOutcome::Known;
     }
+    let _ = note_scan_issue_stage_copy(app, name, task);
     let brief = format!("{task}\n（扫屏第二次发现「{name}」，记忆本里已有记录：{}）", memory.content);
     match crate::engine::agent::start_agent(app.clone(), None, brief, crate::engine::agent_tools::AgentMode::Default, None) {
         Ok(session_id) => {
@@ -616,6 +706,10 @@ fn spawn_proactive_eval(
                     return;
                 }
 
+                let (raw_text, scan_reminder) = extract_reminder(&raw_text);
+                if let Some((when, text)) = scan_reminder {
+                    handle_scan_reminder(&app_clone, &when, &text);
+                }
                 let (raw_text, issue) = extract_issue(&raw_text);
                 if let Some((name, task)) = issue {
                     match handle_scan_issue(&app_clone, &tracker, &name, &task, &frame_scene) {
@@ -623,7 +717,10 @@ fn spawn_proactive_eval(
                             tracker.lock().unwrap().record_tip_shown(frame_dhash, name);
                             return;
                         }
-                        IssueOutcome::Noted | IssueOutcome::Known => {}
+                        IssueOutcome::Noted => {
+                            let _ = note_scan_issue_stage_copy(&app_clone, &name, &task);
+                        }
+                        IssueOutcome::Known => {}
                     }
                 }
                 let hook = deliver_proactive_result(

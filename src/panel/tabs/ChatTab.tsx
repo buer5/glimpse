@@ -19,7 +19,8 @@ import {
 } from "../../shared/icons";
 import { AssistantAvatar } from "../../shared/AgentCloud";
 import { MarkdownView } from "../../shared/MarkdownView";
-import type { ToolCard } from "../../shared/types";
+import { daysUntil, formatDaysLeft } from "../../shared/lifeParser";
+import type { LifeOverview, ToolCard } from "../../shared/types";
 import { AutoHeight } from "../../shared/Motion";
 import { Attachments } from "./Attachments";
 import { reminderTime, useReminders } from "./RemindersTab";
@@ -259,6 +260,16 @@ export function ChatTab() {
   const listEndRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const { list: upcoming, refresh: refreshUpcoming } = useReminders();
+  const [life, setLife] = useState<LifeOverview | null>(null);
+  useEffect(() => {
+    if (messages.length > 0) return;
+    const loadLife = () => api.getLifeOverview().then(setLife).catch(() => {});
+    loadLife();
+    const un = api.onLifeUpdated(loadLife);
+    return () => {
+      un.then((fn) => fn());
+    };
+  }, [messages.length]);
   // `@` file picker: where the token starts in the draft and what follows the @.
   const [mention, setMention] = useState<{ start: number; query: string } | null>(null);
   // null while the first lookup for this token is in flight.
@@ -617,36 +628,106 @@ export function ChatTab() {
         onWheel={(e) => onUserScrollIntent(e.deltaY)}
         onTouchStart={() => onUserScrollIntent(-1)}
         onPointerDown={() => onUserScrollIntent()}
-        className="flex-1 overflow-y-auto overflow-x-hidden glass-scroll"
+        className={`flex-1 overflow-x-hidden ${isEmpty ? "overflow-y-hidden" : "overflow-y-auto glass-scroll"}`}
       >
         {isEmpty ? (
-          <div className="min-h-full flex flex-col px-5 pt-6 pb-4">
-            <div className="flex-1">
-              <AssistantAvatar size={40} agent={agentEnabled ? "idle" : null} />
-              <h1 className="mt-4 text-[22px] font-semibold tracking-tight">{greeting()}</h1>
-              <p className="mt-1 text-[14px] text-[var(--text-secondary)]">有什么可以帮你？</p>
+          <div className="h-full flex flex-col justify-between px-5 pt-3 pb-2.5 overflow-hidden">
+            <div>
+              <AssistantAvatar size={34} agent={agentEnabled ? "idle" : null} />
+              <h1 className="mt-2.5 text-[20px] leading-tight font-semibold tracking-tight">{greeting()}</h1>
+              <p className="mt-0.5 text-[13px] text-[var(--text-secondary)]">有什么可以帮你？</p>
 
-              {upcoming.length > 0 && (
-                <button
-                  type="button"
-                  onClick={() => setTab("reminders")}
-                  className="mt-5 w-full text-left rounded-[10px] border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3 py-2 cursor-pointer hover:border-[var(--accent)]"
-                >
-                  <div className="flex items-center gap-1.5 text-[11px] text-[var(--text-muted)]">
-                    <ClockIcon className="w-3 h-3" />
-                    接下来
-                  </div>
-                  {upcoming.slice(0, 3).map((r) => (
-                    <div key={r.id} className="mt-1 flex items-baseline gap-2 text-[12.5px]">
-                      <span className="shrink-0 font-mono-num text-[11.5px] text-[var(--text-secondary)]">{reminderTime(r.due_at)}</span>
-                      <span className="min-w-0 truncate">{r.text}</span>
+              {(() => {
+                const topCare = life?.auto_care[0] ?? null;
+                const nearCountdown =
+                  life?.countdowns
+                    .map((c) => ({ ...c, days: daysUntil(c.target_date) }))
+                    .filter((c) => c.days >= 0 && c.days <= 7)
+                    .sort((a, b) => a.days - b.days)[0] ?? null;
+                const nextHabit = life?.habits.find((h) => !h.done_today) ?? null;
+                const rows: ReactNode[] = [];
+                if (topCare) {
+                  rows.push(
+                    <button
+                      key={`care-${topCare.id}`}
+                      type="button"
+                      onClick={() => setTab("life")}
+                      className="w-full grid grid-cols-[62px_minmax(0,1fr)] items-baseline gap-2 text-left text-[12px] cursor-pointer hover:text-[var(--accent)]"
+                    >
+                      <span className="text-[11px] text-[var(--accent)]">替你留心</span>
+                      <span className="min-w-0 truncate text-[var(--text-primary)]">{topCare.title}</span>
+                    </button>
+                  );
+                }
+                for (const r of upcoming.slice(0, topCare ? 1 : 2)) {
+                  rows.push(
+                    <button
+                      key={`rem-${r.id}`}
+                      type="button"
+                      onClick={() => setTab("reminders")}
+                      className="w-full grid grid-cols-[62px_minmax(0,1fr)] items-baseline gap-2 text-left text-[12px] cursor-pointer hover:text-[var(--accent)]"
+                    >
+                      <span className="font-mono-num text-[11px] text-[var(--text-secondary)]">
+                        {reminderTime(r.due_at)}
+                      </span>
+                      <span className="min-w-0 truncate text-[var(--text-primary)]">{r.text}</span>
+                    </button>
+                  );
+                }
+                if (rows.length < 3 && nearCountdown) {
+                  rows.push(
+                    <button
+                      key={`cd-${nearCountdown.id}`}
+                      type="button"
+                      onClick={() => setTab("life")}
+                      className="w-full grid grid-cols-[62px_minmax(0,1fr)] items-baseline gap-2 text-left text-[12px] cursor-pointer hover:text-[var(--accent)]"
+                    >
+                      <span className="font-mono-num text-[11px] text-[var(--text-secondary)]">
+                        {formatDaysLeft(nearCountdown.days)}
+                      </span>
+                      <span className="min-w-0 truncate text-[var(--text-primary)]">{nearCountdown.title}</span>
+                    </button>
+                  );
+                }
+                if (rows.length < 3 && nextHabit) {
+                  rows.push(
+                    <button
+                      key={`hab-${nextHabit.id}`}
+                      type="button"
+                      onClick={async () => {
+                        const next = await api.toggleHabit(nextHabit.id);
+                        setLife((prev) => (prev ? { ...prev, habits: next } : prev));
+                      }}
+                      className="w-full grid grid-cols-[62px_minmax(0,1fr)] items-baseline gap-2 text-left text-[12px] cursor-pointer hover:text-[var(--accent)]"
+                    >
+                      <span className="text-[11px] text-[var(--text-muted)]">打卡</span>
+                      <span className="min-w-0 truncate text-[var(--text-secondary)]">{nextHabit.title}</span>
+                    </button>
+                  );
+                }
+                if (rows.length === 0) return null;
+                return (
+                  <div className="mt-3 rounded-[10px] border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3 py-2 space-y-0.5">
+                    <div className="flex items-center justify-between text-[11px] text-[var(--text-muted)]">
+                      <span className="flex items-center gap-1.5">
+                        <ClockIcon className="w-3 h-3" />
+                        今天
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setTab("life")}
+                        className="hover:text-[var(--accent)] cursor-pointer"
+                      >
+                        随手记 ›
+                      </button>
                     </div>
-                  ))}
-                </button>
-              )}
+                    {rows.slice(0, 3)}
+                  </div>
+                );
+              })()}
 
               {!hasApiKey && (
-                <div className="mt-5 flex items-center justify-between gap-3 px-3 py-2.5 rounded-[10px] border border-[var(--border-hairline)] bg-[var(--bg-surface)]">
+                <div className="mt-3 flex items-center justify-between gap-3 px-3 py-2 rounded-[10px] border border-[var(--border-hairline)] bg-[var(--bg-surface)]">
                   <div className="min-w-0">
                     <div className="text-[12px] font-medium">配置模型密钥</div>
                     <div className="text-[11px] text-[var(--text-muted)]">填好密钥就能对话和扫屏</div>
@@ -657,18 +738,18 @@ export function ChatTab() {
                 </div>
               )}
 
-              <div className="mt-5 grid grid-cols-2 gap-2">
+              <div className="mt-3 grid grid-cols-2 gap-2">
                 <button
                   type="button"
                   disabled={isScanning}
                   onClick={() => api.triggerManualScan()}
-                  className="starter-card"
+                  className="starter-card !p-2.5"
                 >
-                  <span className="text-[var(--accent)]">
+                  <span className="text-[var(--accent)] !mb-1">
                     <ScanIcon className="w-4 h-4" />
                   </span>
                   <span className="starter-title">扫一眼屏幕</span>
-                  <span className="starter-desc">看看当前窗口有什么值得注意</span>
+                  <span className="starter-desc truncate w-full">看看当前窗口有什么值得注意</span>
                 </button>
                 {STARTER_PROMPTS.map((item) => (
                   <button
@@ -678,17 +759,17 @@ export function ChatTab() {
                       setAttachScreen(true);
                       sendMessage(item.prompt, true);
                     }}
-                    className="starter-card"
+                    className="starter-card !p-2.5"
                   >
-                    <span className="text-[var(--text-secondary)]">{item.icon}</span>
+                    <span className="text-[var(--text-secondary)] !mb-1">{item.icon}</span>
                     <span className="starter-title">{item.title}</span>
-                    <span className="starter-desc">{item.desc}</span>
+                    <span className="starter-desc truncate w-full">{item.desc}</span>
                   </button>
                 ))}
               </div>
             </div>
 
-            <p className="mt-6 text-[11px] leading-relaxed text-[var(--text-muted)]">
+            <p className="text-[10.5px] text-[var(--text-muted)] truncate">
               双击角落小球扫屏 · 把文件拖到小球上投喂 · 截图用完即删
             </p>
           </div>

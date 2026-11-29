@@ -1,5 +1,27 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { smartReminderSlot } from "./lifeParser";
+import {
+  addPreviewReminder,
+  cancelPreviewReminder,
+  deletePreviewMemory,
+  deletePreviewSession,
+  getPreviewConfig,
+  getPreviewReminders,
+  getPreviewState,
+  getPreviewUpdate,
+  isTauriRuntime,
+  listPreviewMemories,
+  listPreviewSessions,
+  onPreviewLifeChange,
+  onPreviewStateChange,
+  patchPreviewState,
+  PREVIEW_TODAY,
+  previewLifeOps,
+  savePreviewConfig,
+  togglePreviewSessionPin,
+  upsertPreviewMemory,
+} from "./lifePreview";
 import type {
   AgentEvent,
   AgentMode,
@@ -8,7 +30,12 @@ import type {
   CaptureAttachedEvent,
   ChatStreamEvent,
   ConfigView,
+  CountdownItem,
   DroppedPayload,
+  EveningSummary,
+  HabitItem,
+  LifeNote,
+  LifeOverview,
   LogicalRect,
   MemoryItem,
   MessageItem,
@@ -29,19 +56,49 @@ import type {
   TodayInsight,
 } from "./types";
 
+const noopUnlisten: UnlistenFn = () => {};
+
+function safeListen<T>(event: string, cb: (payload: T) => void): Promise<UnlistenFn> {
+  if (!isTauriRuntime()) return Promise.resolve(noopUnlisten);
+  return listen<T>(event, (e) => cb(e.payload));
+}
+
 export const api = {
-  getState: () => invoke<StateSnapshot>("get_state"),
-  setMode: (mode: AppMode) => invoke<StateSnapshot>("set_mode", { mode }),
-  setModelTier: (tier: ModelTier) => invoke<StateSnapshot>("set_model_tier", { tier }),
-  setDocked: (docked: boolean) => invoke<StateSnapshot>("set_docked", { docked }),
-  togglePanel: (tab?: PanelTab) => invoke<StateSnapshot>("toggle_panel", { tab: tab ?? null }),
-  closePanel: () => invoke<StateSnapshot>("close_panel"),
-  syncPanelTheme: (dark: boolean) => invoke<void>("sync_panel_theme", { dark }),
-  setPanelPinned: (pinned: boolean) => invoke<StateSnapshot>("set_panel_pinned", { pinned }),
+  getState: () =>
+    isTauriRuntime() ? invoke<StateSnapshot>("get_state") : Promise.resolve(getPreviewState()),
+  setMode: (mode: AppMode) =>
+    isTauriRuntime()
+      ? invoke<StateSnapshot>("set_mode", { mode })
+      : Promise.resolve(patchPreviewState({ mode })),
+  setModelTier: (tier: ModelTier) =>
+    isTauriRuntime()
+      ? invoke<StateSnapshot>("set_model_tier", { tier })
+      : Promise.resolve(patchPreviewState({ model_tier: tier })),
+  setDocked: (docked: boolean) =>
+    isTauriRuntime()
+      ? invoke<StateSnapshot>("set_docked", { docked })
+      : Promise.resolve(patchPreviewState({ docked })),
+  togglePanel: (tab?: PanelTab) =>
+    isTauriRuntime()
+      ? invoke<StateSnapshot>("toggle_panel", { tab: tab ?? null })
+      : Promise.resolve(getPreviewState()),
+  closePanel: () =>
+    isTauriRuntime()
+      ? invoke<StateSnapshot>("close_panel")
+      : Promise.resolve(getPreviewState()),
+  syncPanelTheme: (dark: boolean) =>
+    isTauriRuntime() ? invoke<void>("sync_panel_theme", { dark }) : Promise.resolve(),
+  setPanelPinned: (pinned: boolean) =>
+    isTauriRuntime()
+      ? invoke<StateSnapshot>("set_panel_pinned", { pinned })
+      : Promise.resolve(patchPreviewState({ panel_pinned: pinned })),
   setTempPrivacy: (minutes: number) => invoke<StateSnapshot>("set_temp_privacy", { minutes }),
   clearTempPrivacy: () => invoke<StateSnapshot>("clear_temp_privacy"),
   toggleStealth: () => invoke<StateSnapshot>("toggle_stealth"),
-  triggerManualScan: () => invoke<StateSnapshot>("trigger_manual_scan"),
+  triggerManualScan: () =>
+    isTauriRuntime()
+      ? invoke<StateSnapshot>("trigger_manual_scan")
+      : Promise.resolve(getPreviewState()),
   dismissHook: () => invoke<StateSnapshot>("dismiss_hook"),
   previewCapsuleState: (visualState: VisualState, hookPhrase: string | null) =>
     invoke<StateSnapshot>("preview_capsule_state", { visualState, hookPhrase }),
@@ -69,64 +126,122 @@ export const api = {
       { sessionId, agent }
     ),
   respondAgentTool: (id: string, approve: boolean) => invoke<void>("respond_agent_tool", { id, approve }),
-  listWorkspaceFiles: (query: string) => invoke<string[]>("list_workspace_files", { query }),
-  setThinkingLevel: (level: ThinkingLevel | null) => invoke<StateSnapshot>("set_thinking_level", { level }),
+  listWorkspaceFiles: (query: string) =>
+    isTauriRuntime() ? invoke<string[]>("list_workspace_files", { query }) : Promise.resolve([]),
+  setThinkingLevel: (level: ThinkingLevel | null) =>
+    isTauriRuntime()
+      ? invoke<StateSnapshot>("set_thinking_level", { level })
+      : Promise.resolve(patchPreviewState({ thinking_level: level })),
   setAgentEnabled: (enabled: boolean, sessionId: string | null) =>
-    invoke<StateSnapshot>("set_agent_enabled", { enabled, sessionId }),
-  addReminder: (when: string, text: string, sessionId: string | null) =>
-    invoke<string>("add_reminder", { when, text, sessionId }),
-  listReminders: () => invoke<{ id: string; due_at: number; text: string }[]>("list_reminders"),
-  cancelReminders: (id: string | null) => invoke<number>("cancel_reminders", { id }),
+    isTauriRuntime()
+      ? invoke<StateSnapshot>("set_agent_enabled", { enabled, sessionId })
+      : Promise.resolve(patchPreviewState({ agent_enabled: enabled })),
+  addReminder: (when: string, text: string, sessionId: string | null) => {
+    if (isTauriRuntime()) {
+      return invoke<string>("add_reminder", { when, text, sessionId });
+    }
+    addPreviewReminder(text, 1800, when);
+    return Promise.resolve(`已设提醒：${when} · ${text}`);
+  },
+  listReminders: () =>
+    isTauriRuntime()
+      ? invoke<{ id: string; due_at: number; text: string }[]>("list_reminders")
+      : Promise.resolve(getPreviewReminders()),
+  cancelReminders: (id: string | null) =>
+    isTauriRuntime()
+      ? invoke<number>("cancel_reminders", { id })
+      : Promise.resolve(cancelPreviewReminder(id)),
   onReminder: (cb: (text: string) => void) =>
-    listen<{ text: string }>("glimpse://reminder", (e) => cb(e.payload.text)),
+    safeListen<{ text: string }>("glimpse://reminder", (p) => cb(p.text)),
   onReminderSet: (cb: (sessionId: string, text: string) => void) =>
-    listen<{ session_id: string; text: string }>("glimpse://reminder-set", (e) => cb(e.payload.session_id, e.payload.text)),
-  todayBrief: (force: boolean) => invoke<TodayBrief>("today_brief", { force }),
-  todayInsight: (force: boolean) => invoke<TodayInsight>("today_insight", { force }),
-  todayShouldOpen: () => invoke<boolean>("today_should_open"),
-  todaySettings: () => invoke<{ location: Place | null; today_on_open: boolean }>("today_settings"),
-  setTodayLocation: (place: Place | null) => invoke<void>("set_today_location", { place }),
-  setTodayOnOpen: (enabled: boolean) => invoke<void>("set_today_on_open", { enabled }),
-  searchPlaces: (query: string) => invoke<Place[]>("search_places", { query }),
+    safeListen<{ session_id: string; text: string }>("glimpse://reminder-set", (p) => cb(p.session_id, p.text)),
+  todayBrief: (force: boolean) =>
+    isTauriRuntime() ? invoke<TodayBrief>("today_brief", { force }) : Promise.resolve(PREVIEW_TODAY),
+  todayInsight: (force: boolean) =>
+    isTauriRuntime()
+      ? invoke<TodayInsight>("today_insight", { force })
+      : Promise.resolve(PREVIEW_TODAY.insight!),
+  todayShouldOpen: () =>
+    isTauriRuntime() ? invoke<boolean>("today_should_open") : Promise.resolve(false),
+  todaySettings: () =>
+    isTauriRuntime()
+      ? invoke<{ location: Place | null; today_on_open: boolean }>("today_settings")
+      : Promise.resolve({ location: null, today_on_open: true }),
+  setTodayLocation: (place: Place | null) =>
+    isTauriRuntime() ? invoke<void>("set_today_location", { place }) : Promise.resolve(),
+  setTodayOnOpen: (enabled: boolean) =>
+    isTauriRuntime() ? invoke<void>("set_today_on_open", { enabled }) : Promise.resolve(),
+  searchPlaces: (query: string) =>
+    isTauriRuntime() ? invoke<Place[]>("search_places", { query }) : Promise.resolve([]),
   detectPlace: () => invoke<PlaceInfo>("detect_place"),
   checkUpdate: () =>
-    invoke<{ current: string; latest: string; newer: boolean; page_url: string; notes: string; installer_url: string | null }>(
-      "check_update"
-    ),
-  installUpdate: (url: string) => invoke<void>("install_update", { url }),
+    isTauriRuntime()
+      ? invoke<{ current: string; latest: string; newer: boolean; page_url: string; notes: string; installer_url: string | null }>(
+          "check_update"
+        )
+      : Promise.resolve(getPreviewUpdate()),
+  installUpdate: (url: string) =>
+    isTauriRuntime() ? invoke<void>("install_update", { url }) : Promise.resolve(),
   detailAnswer: (sessionId: string) => invoke<string>("detail_answer", { sessionId }),
-  sessionAgent: (sessionId: string) => invoke<boolean>("session_agent", { sessionId }),
+  sessionAgent: (sessionId: string) =>
+    isTauriRuntime() ? invoke<boolean>("session_agent", { sessionId }) : Promise.resolve(false),
   getSessionMessages: (sessionId: string) =>
-    invoke<MessageItem[]>("get_session_messages_cmd", { sessionId }),
+    isTauriRuntime() ? invoke<MessageItem[]>("get_session_messages_cmd", { sessionId }) : Promise.resolve([]),
 
-  getConfig: () => invoke<ConfigView>("get_config"),
-  saveConfig: (input: SaveConfigInput) => invoke<ConfigView>("save_config", { input }),
+  getConfig: () =>
+    isTauriRuntime() ? invoke<ConfigView>("get_config") : Promise.resolve(getPreviewConfig()),
+  saveConfig: (input: SaveConfigInput) =>
+    isTauriRuntime() ? invoke<ConfigView>("save_config", { input }) : Promise.resolve(savePreviewConfig(input)),
 
   listSessions: (sceneTag?: string, query?: string, origin?: SessionOrigin) =>
-    invoke<SessionItem[]>("list_sessions_cmd", {
-      sceneTag: sceneTag ?? null,
-      query: query ?? null,
-      origin: origin ?? null,
-    }),
-  toggleSessionPin: (id: string) => invoke<boolean>("toggle_session_pin_cmd", { id }),
-  deleteSession: (id: string) => invoke<void>("delete_session_cmd", { id }),
+    isTauriRuntime()
+      ? invoke<SessionItem[]>("list_sessions_cmd", {
+          sceneTag: sceneTag ?? null,
+          query: query ?? null,
+          origin: origin ?? null,
+        })
+      : Promise.resolve(listPreviewSessions(sceneTag, query, origin)),
+  toggleSessionPin: (id: string) =>
+    isTauriRuntime()
+      ? invoke<boolean>("toggle_session_pin_cmd", { id })
+      : Promise.resolve(togglePreviewSessionPin(id)),
+  deleteSession: (id: string) =>
+    isTauriRuntime()
+      ? invoke<void>("delete_session_cmd", { id })
+      : Promise.resolve(deletePreviewSession(id)),
 
   listMemories: (category?: string) =>
-    invoke<MemoryItem[]>("list_memories_cmd", { category: category ?? null }),
+    isTauriRuntime()
+      ? invoke<MemoryItem[]>("list_memories_cmd", { category: category ?? null })
+      : Promise.resolve(listPreviewMemories(category)),
   upsertMemory: (input: { id?: string; category: string; scene: string; content: string }) =>
-    invoke<MemoryItem>("upsert_memory_cmd", {
-      input: {
-        id: input.id ?? null,
-        category: input.category,
-        scene: input.scene,
-        content: input.content,
-      },
-    }),
-  deleteMemory: (id: string) => invoke<void>("delete_memory_cmd", { id }),
-  getTodayUsage: () => invoke<UsageSummary>("get_today_usage_cmd"),
+    isTauriRuntime()
+      ? invoke<MemoryItem>("upsert_memory_cmd", {
+          input: {
+            id: input.id ?? null,
+            category: input.category,
+            scene: input.scene,
+            content: input.content,
+          },
+        })
+      : Promise.resolve(upsertPreviewMemory(input)),
+  deleteMemory: (id: string) =>
+    isTauriRuntime()
+      ? invoke<void>("delete_memory_cmd", { id })
+      : Promise.resolve(deletePreviewMemory(id)),
+  getTodayUsage: () =>
+    isTauriRuntime()
+      ? invoke<UsageSummary>("get_today_usage_cmd")
+      : Promise.resolve({
+          date: new Date().toISOString().slice(0, 10),
+          input_tokens: 12400,
+          output_tokens: 3180,
+          total_tokens: 15580,
+          vision_calls: 2,
+          cached_tokens: 8600,
+        }),
 
-  respondApproval: (id: string, approve: boolean) =>
-    invoke<string>("respond_approval", { id, approve }),
+  respondApproval: (id: string, approve: boolean) => invoke<string>("respond_approval", { id, approve }),
   previewApprovalProposal: () => invoke<StateSnapshot>("preview_approval_proposal"),
   dispatchAsyncDeepTask: (prompt: string, attachScreen: boolean) =>
     invoke<string>("dispatch_async_deep_task", { prompt, attachScreen }),
@@ -134,28 +249,69 @@ export const api = {
     invoke<void>("submit_negative_feedback", { scene, sourceApp, summary }),
 
   onState: (cb: (state: StateSnapshot) => void): Promise<UnlistenFn> =>
-    listen<StateSnapshot>("glimpse://state", (e) => cb(e.payload)),
+    isTauriRuntime()
+      ? safeListen<StateSnapshot>("glimpse://state", cb)
+      : Promise.resolve(onPreviewStateChange(cb)),
   onAltPassthrough: (cb: (active: boolean) => void): Promise<UnlistenFn> =>
-    listen<boolean>("glimpse://alt-passthrough", (e) => cb(e.payload)),
+    safeListen<boolean>("glimpse://alt-passthrough", cb),
   onPanelTab: (cb: (tab: PanelTab) => void): Promise<UnlistenFn> =>
-    listen<PanelTab>("glimpse://panel-tab", (e) => cb(e.payload)),
+    safeListen<PanelTab>("glimpse://panel-tab", cb),
   onPanelAnim: (cb: (kind: string) => void): Promise<UnlistenFn> =>
-    listen<string>("glimpse://panel-anim", (e) => cb(e.payload)),
+    safeListen<string>("glimpse://panel-anim", cb),
   onChatStream: (cb: (ev: ChatStreamEvent) => void): Promise<UnlistenFn> =>
-    listen<ChatStreamEvent>("glimpse://chat-stream", (e) => cb(e.payload)),
+    safeListen<ChatStreamEvent>("glimpse://chat-stream", cb),
   /** Files dragged over this window (registered natively in win/drop_target.rs). */
   onFileDrag: (cb: (ev: { kind: "enter" | "leave" | "drop"; paths: string[] }) => void): Promise<UnlistenFn> =>
-    listen<{ kind: "enter" | "leave" | "drop"; paths: string[] }>("glimpse://file-drag", (e) => cb(e.payload)),
+    safeListen<{ kind: "enter" | "leave" | "drop"; paths: string[] }>("glimpse://file-drag", cb),
   compactSession: (sessionId: string) => invoke<string>("compact_session", { sessionId }),
   exportSession: (sessionId: string) => invoke<string>("export_session", { sessionId }),
   onAgentEvent: (cb: (ev: AgentEvent) => void): Promise<UnlistenFn> =>
-    listen<AgentEvent>("glimpse://agent", (e) => cb(e.payload)),
+    safeListen<AgentEvent>("glimpse://agent", cb),
   onAgentRequest: (cb: (req: AgentRequest) => void): Promise<UnlistenFn> =>
-    listen<AgentRequest>("glimpse://agent-request", (e) => cb(e.payload)),
+    safeListen<AgentRequest>("glimpse://agent-request", cb),
   onOpenSession: (cb: (sessionId: string) => void): Promise<UnlistenFn> =>
-    listen<string>("glimpse://open-session", (e) => cb(e.payload)),
+    safeListen<string>("glimpse://open-session", cb),
   onScanError: (cb: (err: string) => void): Promise<UnlistenFn> =>
-    listen<string>("glimpse://scan-error", (e) => cb(e.payload)),
+    safeListen<string>("glimpse://scan-error", cb),
   onCaptureAttached: (cb: (ev: CaptureAttachedEvent) => void): Promise<UnlistenFn> =>
-    listen<CaptureAttachedEvent>("glimpse://capture-attached", (e) => cb(e.payload)),
+    safeListen<CaptureAttachedEvent>("glimpse://capture-attached", cb),
+
+  // 随手记 & 生活助手
+  getLifeOverview: (): Promise<LifeOverview> =>
+    isTauriRuntime() ? invoke<LifeOverview>("get_life_overview") : Promise.resolve(previewLifeOps.getOverview()),
+  addLifeNote: (content: string): Promise<LifeNote> =>
+    isTauriRuntime() ? invoke<LifeNote>("add_life_note", { content }) : Promise.resolve(previewLifeOps.addNote(content)),
+  toggleLifeNote: (id: string): Promise<LifeNote[]> =>
+    isTauriRuntime() ? invoke<LifeNote[]>("toggle_life_note", { id }) : Promise.resolve(previewLifeOps.toggleNote(id)),
+  clearDoneLifeNotes: (): Promise<void> =>
+    isTauriRuntime() ? invoke<void>("clear_done_life_notes") : Promise.resolve(previewLifeOps.clearDoneNotes()),
+  deleteLifeNote: (id: string): Promise<void> =>
+    isTauriRuntime() ? invoke<void>("delete_life_note", { id }) : Promise.resolve(previewLifeOps.deleteNote(id)),
+  convertNoteToReminder: async (id: string, text: string): Promise<string> => {
+    const slot = smartReminderSlot();
+    if (isTauriRuntime()) {
+      return invoke<string>("convert_note_to_reminder", { id, when: slot.when, text, label: slot.label });
+    }
+    return previewLifeOps.markNoteReminder(id);
+  },
+  addHabit: (title: string): Promise<HabitItem> =>
+    isTauriRuntime() ? invoke<HabitItem>("add_habit", { title }) : Promise.resolve(previewLifeOps.addHabit(title)),
+  toggleHabit: (id: string): Promise<HabitItem[]> =>
+    isTauriRuntime() ? invoke<HabitItem[]>("toggle_habit", { id }) : Promise.resolve(previewLifeOps.toggleHabit(id)),
+  deleteHabit: (id: string): Promise<void> =>
+    isTauriRuntime() ? invoke<void>("delete_habit", { id }) : Promise.resolve(previewLifeOps.deleteHabit(id)),
+  addCountdown: (title: string, targetDate: string): Promise<CountdownItem> =>
+    isTauriRuntime()
+      ? invoke<CountdownItem>("add_countdown", { title, targetDate })
+      : Promise.resolve(previewLifeOps.addCountdown(title, targetDate)),
+  deleteCountdown: (id: string): Promise<void> =>
+    isTauriRuntime() ? invoke<void>("delete_countdown", { id }) : Promise.resolve(previewLifeOps.deleteCountdown(id)),
+  generateEveningSummary: (): Promise<EveningSummary> =>
+    isTauriRuntime()
+      ? invoke<EveningSummary>("generate_evening_summary")
+      : Promise.resolve(previewLifeOps.generateSummary()),
+  dismissAutoCare: (id: string): Promise<void> =>
+    isTauriRuntime() ? invoke<void>("dismiss_auto_care", { id }) : Promise.resolve(previewLifeOps.dismissAutoCare(id)),
+  onLifeUpdated: (cb: () => void): Promise<UnlistenFn> =>
+    isTauriRuntime() ? safeListen<void>("glimpse://life-updated", () => cb()) : Promise.resolve(onPreviewLifeChange(cb)),
 };

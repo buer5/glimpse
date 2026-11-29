@@ -1,7 +1,26 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { composeImages } from "../shared/composeImages";
 import { api } from "../shared/ipc";
-import type { AgentMode, AgentRequest, DroppedPayload, FileChange, MessageItem, PanelTab, StateSnapshot, ToolCard } from "../shared/types";
+import { isTauriRuntime } from "../shared/lifePreview";
+import {
+  buildMockChatText,
+  buildMockEntryPlan,
+  executeAssistantPlan,
+  parseAssistantPlan,
+  streamMockReply,
+} from "../shared/mockModel";
+import type {
+  AgentMode,
+  AgentRequest,
+  AssistantEntryRequest,
+  DroppedPayload,
+  FileChange,
+  MessageItem,
+  PanelTab,
+  StateSnapshot,
+  ToolCard,
+  UpdateCheckInfo,
+} from "../shared/types";
 
 export interface UiMessage {
   id: string;
@@ -67,6 +86,9 @@ interface PanelContextValue {
   /** `/goal`: the condition the agent keeps working toward, sent with every agent turn. */
   goal: string | null;
   setGoal: (g: string | null) => void;
+  updateInfo: UpdateCheckInfo | null;
+  refreshUpdateCheck: () => Promise<void>;
+  submitAssistantEntry: (req: AssistantEntryRequest) => Promise<void>;
 }
 
 const AGENT_MODE_KEY = "glimpse.agentMode";
@@ -134,6 +156,18 @@ export function PanelProvider({ children }: { children: ReactNode }) {
   const streamingRef = useRef(false);
   const activeSessionIdRef = useRef<string | null>(null);
   activeSessionIdRef.current = activeSessionId;
+  const mockAbortRef = useRef<AbortController | null>(null);
+  const pendingEntryRef = useRef(false);
+  const [updateInfo, setUpdateInfo] = useState<UpdateCheckInfo | null>(null);
+
+  const refreshUpdateCheck = useCallback(async () => {
+    try {
+      const info = await api.checkUpdate();
+      setUpdateInfo(info);
+    } catch {
+      // ignore transient network check failures
+    }
+  }, []);
 
   const refreshConfigMeta = useCallback(() => {
     api
@@ -145,6 +179,10 @@ export function PanelProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     api.getState().then(setSnap).catch(() => {});
     refreshConfigMeta();
+    refreshUpdateCheck();
+    const updateTimer = window.setInterval(refreshUpdateCheck, 3600 * 1000);
+    const onPreviewUpdate = (e: Event) => setUpdateInfo((e as CustomEvent<UpdateCheckInfo>).detail);
+    window.addEventListener("glimpse:preview-update", onPreviewUpdate);
     const unState = api.onState(setSnap);
     const unTab = api.onPanelTab(setTab);
     const unSession = api.onOpenSession((sid) => {
@@ -201,11 +239,23 @@ export function PanelProvider({ children }: { children: ReactNode }) {
         });
       }
       if (ev.done) {
+        const finalText = streamBufRef.current;
         streamBufRef.current = "";
         streamingRef.current = false;
         setStreaming(false);
         if (ev.error) {
+          pendingEntryRef.current = false;
           setStreamError(ev.error);
+        } else if (pendingEntryRef.current) {
+          pendingEntryRef.current = false;
+          const plan = parseAssistantPlan(finalText);
+          if (plan) {
+            executeAssistantPlan(plan)
+              .then((summary) => {
+                setMessages((prev) => [...prev, { id: crypto.randomUUID(), role: "notice", content: summary }]);
+              })
+              .catch((err) => setStreamError(String(err)));
+          }
         }
       }
     });
@@ -262,6 +312,8 @@ export function PanelProvider({ children }: { children: ReactNode }) {
     });
 
     return () => {
+      window.clearInterval(updateTimer);
+      window.removeEventListener("glimpse:preview-update", onPreviewUpdate);
       unAgent.then((fn) => fn());
       unAgentReq.then((fn) => fn());
       unState.then((fn) => fn());
@@ -463,6 +515,36 @@ export function PanelProvider({ children }: { children: ReactNode }) {
       streamingRef.current = true;
       setStreaming(true);
 
+      if (!isTauriRuntime()) {
+        const ac = new AbortController();
+        mockAbortRef.current = ac;
+        const msgId = `mock-${Date.now()}`;
+        const reply = buildMockChatText(raw || finalPrompt);
+        try {
+          await streamMockReply(
+            reply,
+            (delta) => {
+              streamBufRef.current += delta;
+              const latest = streamBufRef.current;
+              setMessages((prev) => {
+                const last = prev[prev.length - 1];
+                if (last && last.role === "assistant" && last.id === msgId) {
+                  return [...prev.slice(0, -1), { ...last, content: latest }];
+                }
+                return [...prev, { id: msgId, role: "assistant", content: latest }];
+              });
+            },
+            ac.signal
+          );
+        } finally {
+          mockAbortRef.current = null;
+          streamBufRef.current = "";
+          streamingRef.current = false;
+          setStreaming(false);
+        }
+        return;
+      }
+
       try {
         const sid = await api.sendChatMessage({
           session_id: activeSessionId,
@@ -483,8 +565,110 @@ export function PanelProvider({ children }: { children: ReactNode }) {
     [draft, stagedDrop, attachScreen, activeSessionId, agentEnabled, agentMode, runAgent]
   );
 
+  const submitAssistantEntry = useCallback(async (req: AssistantEntryRequest) => {
+    if (streamingRef.current) return;
+    const targetName: Record<AssistantEntryRequest["target"], string> = {
+      auto: "自动归类",
+      note: "随手记",
+      habit: "习惯",
+      countdown: "日子",
+      reminder: "提醒",
+      memory: "记忆本",
+    };
+    const sourceLabel = req.source === "reminders" ? "提醒" : req.source === "memory" ? "记忆本" : "随手记";
+    const userDisplay = req.editId
+      ? `编辑${sourceLabel}：${req.rawText.trim()}`
+      : `添加到${sourceLabel}（${targetName[req.target]}）：${[req.whenHint, req.rawText.trim()].filter(Boolean).join(" ")}`;
+
+    setTab("chat");
+    setStreamError(null);
+    setMessages((prev) => [...prev, { id: crypto.randomUUID(), role: "user", content: userDisplay }]);
+
+    streamBufRef.current = "";
+    streamingRef.current = true;
+    setStreaming(true);
+
+    if (!isTauriRuntime()) {
+      const ac = new AbortController();
+      mockAbortRef.current = ac;
+      const msgId = `mock-entry-${Date.now()}`;
+      const { leadText, plan } = buildMockEntryPlan(req);
+      const fullReply = `${leadText}\n\n\`\`\`json\n${JSON.stringify(plan, null, 2)}\n\`\`\``;
+      try {
+        await streamMockReply(
+          fullReply,
+          (delta) => {
+            streamBufRef.current += delta;
+            const latest = streamBufRef.current;
+            setMessages((prev) => {
+              const last = prev[prev.length - 1];
+              if (last && last.role === "assistant" && last.id === msgId) {
+                return [...prev.slice(0, -1), { ...last, content: latest }];
+              }
+              return [...prev, { id: msgId, role: "assistant", content: latest }];
+            });
+          },
+          ac.signal
+        );
+        if (!ac.signal.aborted) {
+          const parsed = parseAssistantPlan(fullReply);
+          if (parsed) {
+            const summary = await executeAssistantPlan(parsed);
+            setMessages((prev) => [...prev, { id: crypto.randomUUID(), role: "notice", content: summary }]);
+          }
+        }
+      } catch (e) {
+        setStreamError(String(e));
+      } finally {
+        mockAbortRef.current = null;
+        streamBufRef.current = "";
+        streamingRef.current = false;
+        setStreaming(false);
+      }
+      return;
+    }
+
+    // Tauri 运行时：将结构化指令发往真实模型，流结束后由 unStream 解析 JSON 并执行
+    const modelPrompt = [
+      `请把以下来自「${sourceLabel}」的输入整理成 JSON 操作并简短确认：`,
+      `目标倾向：${req.target}`,
+      req.editId ? `操作：编辑（id=${req.editId}）` : "操作：添加",
+      req.category ? `分类参考：${req.category}` : "",
+      req.scene ? `场景参考：${req.scene}` : "",
+      req.whenHint ? `时间参考：${req.whenHint}` : "",
+      `内容：${req.rawText.trim()}`,
+      `请先写一句自然简短的确认，再附带一个 \`\`\`json 代码块：{"action":"add|edit","target":"note|habit|countdown|reminder|memory","detail_level":"concise|detailed","reason":"...","payload":{...}}。`,
+    ]
+      .filter(Boolean)
+      .join("\n");
+
+    pendingEntryRef.current = true;
+    try {
+      const sid = await api.sendChatMessage({
+        session_id: activeSessionIdRef.current,
+        text: modelPrompt,
+        attach_screen: false,
+        image_base64: null,
+        image_mime: null,
+      });
+      if (sid && sid !== activeSessionIdRef.current) {
+        setActiveSessionId(sid);
+      }
+    } catch (e) {
+      pendingEntryRef.current = false;
+      streamingRef.current = false;
+      setStreaming(false);
+      setStreamError(String(e));
+    }
+  }, []);
+
   const stopStream = useCallback(() => {
-    api.stopChatStream().catch(() => {});
+    mockAbortRef.current?.abort();
+    mockAbortRef.current = null;
+    pendingEntryRef.current = false;
+    if (isTauriRuntime()) {
+      api.stopChatStream().catch(() => {});
+    }
     streamingRef.current = false;
     streamBufRef.current = "";
     agentStepBufRef.current = {};
@@ -597,6 +781,9 @@ export function PanelProvider({ children }: { children: ReactNode }) {
         steerAgent,
         goal,
         setGoal,
+        updateInfo,
+        refreshUpdateCheck,
+        submitAssistantEntry,
       }}
     >
       {children}

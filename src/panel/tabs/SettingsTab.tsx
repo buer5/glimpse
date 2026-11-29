@@ -3,6 +3,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import { getVersion } from "@tauri-apps/api/app";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { api } from "../../shared/ipc";
+import { isTauriRuntime } from "../../shared/lifePreview";
 import type { ConfigView, Place, PlaceInfo, ProviderKind, UsageSummary, VisualState } from "../../shared/types";
 import { usePanelStore } from "../store";
 
@@ -270,14 +271,24 @@ const CHAT_RATE_OPTIONS = [
 ] as const;
 
 export function SettingsTab({ initialSection = "model" }: { initialSection?: SettingsSection }) {
-  const { snap, refreshConfigMeta } = usePanelStore();
+  const { snap, refreshConfigMeta, updateInfo, refreshUpdateCheck } = usePanelStore();
   const [section, setSection] = useState<SettingsSection>(initialSection);
   const [cfg, setCfg] = useState<ConfigView | null>(null);
   const [usage, setUsage] = useState<UsageSummary | null>(null);
-  const [version, setVersion] = useState("");
-  const [update, setUpdate] = useState<Awaited<ReturnType<typeof api.checkUpdate>> | null>(null);
-  const [updateMsg, setUpdateMsg] = useState("");
+  const [version, setVersion] = useState("1.2.0");
+  const [update, setUpdate] = useState<Awaited<ReturnType<typeof api.checkUpdate>> | null>(updateInfo);
+  const [updateMsg, setUpdateMsg] = useState(() =>
+    updateInfo?.newer ? `新版本 ${updateInfo.latest} 可以安装` : ""
+  );
   const [updateBusy, setUpdateBusy] = useState(false);
+  useEffect(() => {
+    if (updateInfo) {
+      setUpdate(updateInfo);
+      if (updateInfo.newer) {
+        setUpdateMsg(`新版本 ${updateInfo.latest} 可以安装`);
+      }
+    }
+  }, [updateInfo]);
   const checkUpdate = async () => {
     setUpdateBusy(true);
     setUpdateMsg("正在检查…");
@@ -285,6 +296,7 @@ export function SettingsTab({ initialSection = "model" }: { initialSection?: Set
       const info = await api.checkUpdate();
       setUpdate(info);
       setUpdateMsg(info.newer ? `新版本 ${info.latest} 可以安装` : `已是最新版本 ${info.current}`);
+      await refreshUpdateCheck();
     } catch (e) {
       setUpdateMsg(String(e));
     } finally {
@@ -293,6 +305,10 @@ export function SettingsTab({ initialSection = "model" }: { initialSection?: Set
   };
   const installUpdate = async () => {
     if (!update?.installer_url) return;
+    if (!isTauriRuntime()) {
+      setUpdateMsg(`预览模式：已模拟触发更新到 ${update.latest}`);
+      return;
+    }
     setUpdateBusy(true);
     setUpdateMsg("正在下载安装包，完成后 Glimpse 会关闭并打开安装程序…");
     try {
@@ -303,7 +319,9 @@ export function SettingsTab({ initialSection = "model" }: { initialSection?: Set
     }
   };
   useEffect(() => {
-    getVersion().then(setVersion).catch(() => {});
+    if (isTauriRuntime()) {
+      getVersion().then(setVersion).catch(() => {});
+    }
   }, []);
   const [apiKeyInput, setApiKeyInput] = useState("");
   const [procText, setProcText] = useState("");
@@ -774,14 +792,14 @@ export function SettingsTab({ initialSection = "model" }: { initialSection?: Set
               <Row title="版本" desc={updateMsg || undefined}>
                 <div className="flex items-center gap-2">
                   <span className="font-mono-num text-[12px] text-[var(--text-secondary)]">{version}</span>
-                  {update?.newer && update.installer_url ? (
+                  {update?.newer ? (
                     <button
                       type="button"
-                      disabled={updateBusy}
+                      disabled={updateBusy || !update.installer_url}
                       onClick={installUpdate}
                       className="h-7 px-3 rounded-[6px] bg-[var(--accent)] text-[var(--accent-fg)] text-[12px] cursor-pointer disabled:opacity-60"
                     >
-                      安装 {update.latest}
+                      更新到 {update.latest}
                     </button>
                   ) : (
                     <button

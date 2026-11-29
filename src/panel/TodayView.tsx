@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { api } from "../shared/ipc";
 import { CloseIcon, MapPinIcon, RefreshIcon, WeatherIcon } from "../shared/icons";
-import type { TodayBrief, TodayInsight, TodayWeather } from "../shared/types";
+import { daysUntil, formatDaysLeft } from "../shared/lifeParser";
+import type { LifeOverview, TodayBrief, TodayInsight, TodayWeather } from "../shared/types";
 import { useReminders } from "./tabs/RemindersTab";
 
 const WEEKDAY = ["星期日", "星期一", "星期二", "星期三", "星期四", "星期五", "星期六"];
@@ -150,13 +151,22 @@ function WeatherDrawer({ w }: { w: TodayWeather }) {
   );
 }
 
-export function TodayView({ onClose, onOpenSettings }: { onClose: () => void; onOpenSettings: () => void }) {
+export function TodayView({
+  onClose,
+  onOpenSettings,
+  onOpenLife,
+}: {
+  onClose: () => void;
+  onOpenSettings: () => void;
+  onOpenLife?: () => void;
+}) {
   const [brief, setBrief] = useState<TodayBrief | null>(null);
   const [insight, setInsight] = useState<TodayInsight | null>(null);
   const [insightBusy, setInsightBusy] = useState(false);
   const [loading, setLoading] = useState(false);
   const [drawer, setDrawer] = useState<DrawerKind | null>(null);
   const [now, setNow] = useState(() => new Date());
+  const [life, setLife] = useState<LifeOverview | null>(null);
   const { list: reminders } = useReminders();
 
   const loadInsight = useCallback(async (force: boolean) => {
@@ -190,6 +200,12 @@ export function TodayView({ onClose, onOpenSettings }: { onClose: () => void; on
 
   useEffect(() => {
     load(false);
+    const loadLife = () => api.getLifeOverview().then(setLife).catch(() => {});
+    loadLife();
+    const un = api.onLifeUpdated(loadLife);
+    return () => {
+      un.then((fn) => fn());
+    };
   }, [load]);
 
   useEffect(() => {
@@ -208,10 +224,27 @@ export function TodayView({ onClose, onOpenSettings }: { onClose: () => void; on
   const todays = reminders.filter((r) => r.due_at < endOfDay);
   const hm = (ts: number) =>
     new Date(ts * 1000).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit", hour12: false });
+  const nearCountdown =
+    life?.countdowns
+      .map((c) => ({ ...c, days: daysUntil(c.target_date, now) }))
+      .filter((c) => c.days >= 0)
+      .sort((a, b) => a.days - b.days)[0] ?? null;
   const plan: { key: string; lead: string; text: string }[] = [
     ...todays.map((r) => ({ key: r.id, lead: hm(r.due_at), text: r.text })),
+    ...(nearCountdown ? [{ key: `cd-${nearCountdown.id}`, lead: formatDaysLeft(nearCountdown.days), text: nearCountdown.title }] : []),
+    ...(life && life.habits.length > 0
+      ? [
+          {
+            key: "habits-progress",
+            lead: "习惯",
+            text: `已完成 ${life.habits.filter((h) => h.done_today).length}/${life.habits.length} 项`,
+          },
+        ]
+      : []),
     ...(insight?.tips ?? []).map((t) => ({ key: t, lead: "建议", text: t })),
   ];
+  const openingLine =
+    (now.getHours() >= 19 && life?.evening_summary?.line) || insight?.line || null;
   const news = brief?.news?.items ?? [];
   const history = brief?.history ?? [];
   const w = brief?.weather;
@@ -269,12 +302,16 @@ export function TodayView({ onClose, onOpenSettings }: { onClose: () => void; on
         </div>
 
         <p className="pb-3 text-[15px] leading-[1.7] line-clamp-2 min-h-[1.7em]" style={{ fontFamily: SERIF }}>
-          {insight?.line || (
+          {openingLine || (
             <span className="text-[12px] text-[var(--text-muted)]">{insightBusy ? "正在写今天的一句话…" : brief?.quote?.text ?? ""}</span>
           )}
         </p>
 
-        <Section title="今天" more={plan.length > SHEET_ROWS ? `全部 ${plan.length} 项` : undefined} onMore={() => setDrawer("today")}>
+        <Section
+          title="今天"
+          more={plan.length > SHEET_ROWS ? `全部 ${plan.length} 项` : onOpenLife ? "随手记" : undefined}
+          onMore={() => (plan.length > SHEET_ROWS ? setDrawer("today") : onOpenLife?.())}
+        >
           {plan.length === 0 ? (
             <p className="h-6 flex items-center text-[12px] text-[var(--text-muted)]">还没有安排，在对话里说「下午三点提醒我开会」就能加</p>
           ) : (
@@ -318,7 +355,7 @@ export function TodayView({ onClose, onOpenSettings }: { onClose: () => void; on
           </Section>
         )}
 
-        {brief?.quote && insight?.line && (
+        {brief?.quote && openingLine && (
           <div className="mt-auto pt-2.5 border-t border-[var(--border-hairline)] text-[12px] text-[var(--text-secondary)] truncate" style={{ fontFamily: SERIF }} title={`${brief.quote.text} ${brief.quote.from}`}>
             {brief.quote.text}
             {brief.quote.from && <span className="text-[var(--text-muted)]"> · {brief.quote.from}</span>}
@@ -335,6 +372,15 @@ export function TodayView({ onClose, onOpenSettings }: { onClose: () => void; on
               </Row>
             ))}
           </ul>
+          {onOpenLife && (
+            <button
+              type="button"
+              onClick={onOpenLife}
+              className="mt-3 text-[11.5px] text-[var(--accent)] hover:underline cursor-pointer"
+            >
+              去随手记整理 →
+            </button>
+          )}
         </Drawer>
       )}
       {drawer === "weather" && w && (

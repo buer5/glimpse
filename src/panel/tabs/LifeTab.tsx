@@ -1,0 +1,458 @@
+import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { api } from "../../shared/ipc";
+import { CheckIcon, ClockIcon, CloseIcon, RefreshIcon } from "../../shared/icons";
+import { daysUntil, formatDaysLeft, shortMonthDay } from "../../shared/lifeParser";
+import type { AutoCareItem, EntryTargetKind, LifeOverview } from "../../shared/types";
+import { usePanelStore } from "../store";
+
+const SERIF = '"Source Serif 4", "Source Han Serif SC", "Noto Serif SC", "SimSun", serif';
+
+function Section({
+  title,
+  right,
+  first = false,
+  children,
+}: {
+  title: string;
+  right?: ReactNode;
+  first?: boolean;
+  children: ReactNode;
+}) {
+  return (
+    <section className={`py-2.5 ${first ? "" : "border-t border-[var(--border-hairline)]"}`}>
+      <div className="h-[18px] mb-1.5 flex items-center justify-between gap-2">
+        <h3 className="text-[11px] font-semibold tracking-wide text-[var(--text-secondary)]">{title}</h3>
+        {right}
+      </div>
+      {children}
+    </section>
+  );
+}
+
+function AutoCareRow({
+  item,
+  onDismiss,
+  onApplyWorkspace,
+}: {
+  item: AutoCareItem;
+  onDismiss: (id: string) => void;
+  onApplyWorkspace: (item: AutoCareItem) => void;
+}) {
+  const [expanded, setExpanded] = useState(false);
+
+  return (
+    <li className="ui-list-item py-1.5 space-y-1">
+      <div className="flex items-start justify-between gap-2">
+        <div className="min-w-0 flex-1">
+          <div className="text-[12.5px] leading-snug text-[var(--text-primary)]">{item.title}</div>
+          {item.detail && (
+            <div className="mt-0.5 text-[11px] leading-relaxed text-[var(--text-muted)]">{item.detail}</div>
+          )}
+        </div>
+        <button
+          type="button"
+          title={item.kind === "workspace" ? "忽略这条改动" : "撤销"}
+          onClick={() => onDismiss(item.id)}
+          className="ui-icon-btn !w-6 !h-6 shrink-0"
+        >
+          <CloseIcon className="w-3.5 h-3.5" />
+        </button>
+      </div>
+
+      {item.kind === "workspace" ? (
+        <div className="flex items-center gap-3 text-[11px]">
+          {item.preview && (
+            <button
+              type="button"
+              onClick={() => setExpanded((v) => !v)}
+              className="text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
+            >
+              {expanded ? "收起改动" : "查看改动"}
+            </button>
+          )}
+          {item.apply_task && (
+            <button
+              type="button"
+              onClick={() => onApplyWorkspace(item)}
+              className="text-[var(--accent)] hover:underline cursor-pointer"
+            >
+              交给 Agent 应用
+            </button>
+          )}
+        </div>
+      ) : (
+        <div className="flex items-center gap-3 text-[11px]">
+          <button
+            type="button"
+            onClick={() => onDismiss(item.id)}
+            className="text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+          >
+            撤销
+          </button>
+        </div>
+      )}
+
+      {expanded && item.preview && (
+        <pre className="mt-1 p-2 rounded-[6px] border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[11px] leading-relaxed font-mono-num overflow-x-auto glass-scroll">
+          {item.preview.split("\n").map((line, idx) => {
+            const cls = line.startsWith("+")
+              ? "text-[var(--success)]"
+              : line.startsWith("-")
+                ? "text-[var(--danger)]"
+                : "text-[var(--text-secondary)]";
+            return (
+              <div key={idx} className={cls}>
+                {line}
+              </div>
+            );
+          })}
+        </pre>
+      )}
+    </li>
+  );
+}
+
+export function LifeTab() {
+  const { runAgentTask, setTab, addNotice, submitAssistantEntry } = usePanelStore();
+  const [overview, setOverview] = useState<LifeOverview | null>(null);
+  const [input, setInput] = useState("");
+  const [targetKind, setTargetKind] = useState<EntryTargetKind>("auto");
+  const [busySummary, setBusySummary] = useState(false);
+  const [statusTip, setStatusTip] = useState<string | null>(null);
+
+  const load = useCallback(() => {
+    api.getLifeOverview().then(setOverview).catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    load();
+    const un = api.onLifeUpdated(load);
+    return () => {
+      un.then((fn) => fn());
+    };
+  }, [load]);
+
+  const handleSubmit = async () => {
+    const raw = input.trim();
+    if (!raw) return;
+    setInput("");
+    await submitAssistantEntry({
+      source: "life",
+      target: targetKind,
+      rawText: raw,
+    });
+  };
+
+  const handleToggleHabit = async (id: string) => {
+    const habits = await api.toggleHabit(id);
+    setOverview((prev) => (prev ? { ...prev, habits } : prev));
+  };
+
+  const handleToggleNote = async (id: string) => {
+    const notes = await api.toggleLifeNote(id);
+    setOverview((prev) => (prev ? { ...prev, notes } : prev));
+  };
+
+  const handleNoteToReminder = async (id: string, text: string) => {
+    const label = await api.convertNoteToReminder(id, text);
+    setStatusTip(`已转为提醒 · ${label}`);
+    load();
+  };
+
+  const handleApplyWorkspace = (item: AutoCareItem) => {
+    if (!item.apply_task) return;
+    setTab("chat");
+    runAgentTask(item.apply_task);
+    addNotice(`正在应用工作区副本：${item.workspace_path ?? item.title}`);
+  };
+
+  const handleRefreshSummary = async () => {
+    setBusySummary(true);
+    try {
+      const summary = await api.generateEveningSummary();
+      setOverview((prev) => (prev ? { ...prev, evening_summary: summary } : prev));
+    } finally {
+      setBusySummary(false);
+    }
+  };
+
+  const autoCare = overview?.auto_care ?? [];
+  const habits = overview?.habits ?? [];
+  const countdowns = [...(overview?.countdowns ?? [])].sort(
+    (a, b) => daysUntil(a.target_date) - daysUntil(b.target_date)
+  );
+  const notes = overview?.notes ?? [];
+  const summary = overview?.evening_summary ?? null;
+  const doneHabits = habits.filter((h) => h.done_today).length;
+  const hasDoneNotes = notes.some((n) => n.done);
+
+  return (
+    <div className="h-full flex flex-col">
+      <div className="flex-1 min-h-0 overflow-y-auto glass-scroll px-5 py-2">
+        {autoCare.length > 0 && (
+          <Section
+            title="替你留心"
+            first
+            right={
+              <span className="text-[11px] font-mono-num text-[var(--text-muted)]">
+                {autoCare.length} 项
+              </span>
+            }
+          >
+            <ul className="divide-y divide-[var(--border-hairline)]">
+              {autoCare.map((item) => (
+                <AutoCareRow
+                  key={item.id}
+                  item={item}
+                  onDismiss={(id) => api.dismissAutoCare(id).then(load)}
+                  onApplyWorkspace={handleApplyWorkspace}
+                />
+              ))}
+            </ul>
+          </Section>
+        )}
+
+        <Section
+          title="习惯"
+          first={autoCare.length === 0}
+          right={
+            habits.length > 0 ? (
+              <span className="text-[11px] font-mono-num text-[var(--text-muted)]">
+                {doneHabits} / {habits.length}
+              </span>
+            ) : undefined
+          }
+        >
+          {habits.length === 0 ? (
+            <p className="py-1 text-[12px] text-[var(--text-muted)]">写一句「每天…」就会自动记到这里</p>
+          ) : (
+            <ul>
+              {habits.map((h) => (
+                <li key={h.id} className="ui-list-item h-7 flex items-center justify-between gap-2">
+                  <button
+                    type="button"
+                    onClick={() => handleToggleHabit(h.id)}
+                    className="flex items-center gap-2 min-w-0 flex-1 text-left cursor-pointer"
+                  >
+                    <span
+                      className={`w-3.5 h-3.5 rounded-[3px] border flex items-center justify-center shrink-0 transition-colors ${
+                        h.done_today
+                          ? "bg-[var(--accent)] border-[var(--accent)] text-white"
+                          : "border-[var(--border-hairline)]"
+                      }`}
+                    >
+                      {h.done_today && <CheckIcon className="w-2.5 h-2.5" />}
+                    </span>
+                    <span
+                      className={`text-[12.5px] truncate ${
+                        h.done_today ? "line-through text-[var(--text-muted)]" : "text-[var(--text-primary)]"
+                      }`}
+                    >
+                      {h.title}
+                    </span>
+                  </button>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <span className="text-[11px] font-mono-num text-[var(--text-muted)]">
+                      {h.streak > 0 ? `连续 ${h.streak} 天` : "今天起"}
+                    </span>
+                    <button
+                      type="button"
+                      title="删除习惯"
+                      onClick={() => api.deleteHabit(h.id).then(load)}
+                      className="ui-list-actions ui-icon-btn !w-5 !h-5"
+                    >
+                      <CloseIcon className="w-3 h-3" />
+                    </button>
+                  </div>
+                </li>
+              ))}
+            </ul>
+          )}
+        </Section>
+
+        <Section title="日子">
+          {countdowns.length === 0 ? (
+            <p className="py-1 text-[12px] text-[var(--text-muted)]">写上日期，比如「12月5日 交房租」</p>
+          ) : (
+            <ul>
+              {countdowns.map((c) => {
+                const days = daysUntil(c.target_date);
+                return (
+                  <li key={c.id} className="ui-list-item h-7 flex items-center justify-between gap-2 text-[12.5px]">
+                    <div className="min-w-0 flex items-center gap-2 truncate">
+                      <span className="text-[var(--text-primary)] truncate">{c.title}</span>
+                      <span className="text-[11px] font-mono-num text-[var(--text-muted)]">
+                        {shortMonthDay(c.target_date)}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <span
+                        className={`text-[11.5px] font-mono-num ${
+                          days >= 0 && days <= 3 ? "text-[var(--accent)] font-medium" : "text-[var(--text-muted)]"
+                        }`}
+                      >
+                        {formatDaysLeft(days)}
+                      </span>
+                      <button
+                        type="button"
+                        title="删除日子"
+                        onClick={() => api.deleteCountdown(c.id).then(load)}
+                        className="ui-list-actions ui-icon-btn !w-5 !h-5"
+                      >
+                        <CloseIcon className="w-3 h-3" />
+                      </button>
+                    </div>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </Section>
+
+        <Section
+          title="随手记"
+          right={
+            hasDoneNotes ? (
+              <button
+                type="button"
+                onClick={() => api.clearDoneLifeNotes().then(load)}
+                className="text-[11px] text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+              >
+                清理已勾
+              </button>
+            ) : undefined
+          }
+        >
+          {notes.length === 0 ? (
+            <p className="py-1 text-[12px] text-[var(--text-muted)]">想到什么随手记一句，不用分类</p>
+          ) : (
+            <ul>
+              {notes.map((n) => (
+                <li key={n.id} className="ui-list-item py-1 flex items-start justify-between gap-2">
+                  <button
+                    type="button"
+                    onClick={() => handleToggleNote(n.id)}
+                    className="flex items-start gap-2 min-w-0 flex-1 text-left cursor-pointer"
+                  >
+                    <span
+                      className={`mt-[3px] w-3.5 h-3.5 rounded-[3px] border flex items-center justify-center shrink-0 transition-colors ${
+                        n.done
+                          ? "bg-[var(--accent)] border-[var(--accent)] text-white"
+                          : "border-[var(--border-hairline)]"
+                      }`}
+                    >
+                      {n.done && <CheckIcon className="w-2.5 h-2.5" />}
+                    </span>
+                    <span
+                      className={`text-[12.5px] leading-snug break-words ${
+                        n.done ? "line-through text-[var(--text-muted)]" : "text-[var(--text-primary)]"
+                      }`}
+                    >
+                      {n.content}
+                      {n.reminder_label && (
+                        <span className="ml-1.5 text-[11px] text-[var(--text-muted)]">
+                          · 已设 {n.reminder_label} 提醒
+                        </span>
+                      )}
+                    </span>
+                  </button>
+                  <div className="ui-list-actions flex items-center gap-0.5 shrink-0">
+                    {!n.reminder_label && !n.done && (
+                      <button
+                        type="button"
+                        title="转为下一时段提醒"
+                        onClick={() => handleNoteToReminder(n.id, n.content)}
+                        className="ui-icon-btn !w-5 !h-5"
+                      >
+                        <ClockIcon className="w-3 h-3" />
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      title="删除"
+                      onClick={() => api.deleteLifeNote(n.id).then(load)}
+                      className="ui-icon-btn !w-5 !h-5"
+                    >
+                      <CloseIcon className="w-3 h-3" />
+                    </button>
+                  </div>
+                </li>
+              ))}
+            </ul>
+          )}
+        </Section>
+
+        <Section
+          title="今日小结"
+          right={
+            <button
+              type="button"
+              title="重写今日小结"
+              disabled={busySummary}
+              onClick={handleRefreshSummary}
+              className="ui-icon-btn !w-5 !h-5"
+            >
+              <RefreshIcon className={`w-3 h-3 ${busySummary ? "animate-spin" : ""}`} />
+            </button>
+          }
+        >
+          {summary ? (
+            <div className="space-y-1.5 pb-1">
+              <p className="text-[13.5px] leading-[1.7] text-[var(--text-primary)]" style={{ fontFamily: SERIF }}>
+                {summary.line}
+              </p>
+              {summary.highlights.length > 0 && (
+                <ul className="space-y-0.5 text-[11.5px] text-[var(--text-muted)]">
+                  {summary.highlights.map((line, i) => (
+                    <li key={i}>· {line}</li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          ) : (
+            <p className="py-1 text-[12px] text-[var(--text-muted)]">点右上角生成今天的收尾小结</p>
+          )}
+        </Section>
+      </div>
+
+      <div className="shrink-0 px-4 pb-3 pt-2 border-t border-[var(--border-hairline)] space-y-1.5">
+        {statusTip && (
+          <div className="px-0.5 text-[11px] text-[var(--text-muted)] truncate">{statusTip}</div>
+        )}
+        <div className="flex items-center gap-1.5">
+          <select
+            aria-label="添加到"
+            value={targetKind}
+            onChange={(e) => setTargetKind(e.target.value as EntryTargetKind)}
+            className="ui-input !w-auto !px-2 shrink-0 text-[11.5px] cursor-pointer"
+          >
+            <option value="auto">自动</option>
+            <option value="note">随手记</option>
+            <option value="habit">习惯</option>
+            <option value="countdown">日子</option>
+            <option value="reminder">提醒</option>
+          </select>
+          <input
+            type="text"
+            value={input}
+            onChange={(e) => setInput(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+              if (e.key === "Enter") handleSubmit();
+            }}
+            placeholder="记一句，交给 AI 整理并填入…"
+            className="ui-input flex-1 min-w-0"
+          />
+          <button
+            type="button"
+            onClick={handleSubmit}
+            disabled={!input.trim()}
+            className="ui-btn-primary shrink-0"
+          >
+            发送
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}

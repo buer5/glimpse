@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { api } from "../../shared/ipc";
 import { ClockIcon, CloseIcon } from "../../shared/icons";
+import { usePanelStore } from "../store";
 
 type Reminder = Awaited<ReturnType<typeof api.listReminders>>[number];
 
@@ -24,25 +25,32 @@ export function useReminders() {
   }, []);
   useEffect(() => {
     refresh();
-    const un = [api.onReminder(refresh), api.onReminderSet(refresh)];
+    const un = [api.onReminder(refresh), api.onReminderSet(refresh), api.onLifeUpdated(refresh)];
     return () => un.forEach((p) => p.then((fn) => fn()));
   }, [refresh]);
   return { list, refresh };
 }
 
 export function RemindersTab() {
+  const { submitAssistantEntry } = usePanelStore();
   const { list, refresh } = useReminders();
   const [when, setWhen] = useState("");
   const [text, setText] = useState("");
   const [msg, setMsg] = useState("");
 
   const add = async () => {
-    if (!when.trim() || !text.trim()) return;
+    if (!text.trim()) return;
     try {
-      setMsg(await api.addReminder(when.trim(), text.trim(), null));
+      const content = text.trim();
+      const whenHint = when.trim() || undefined;
       setWhen("");
       setText("");
-      refresh();
+      await submitAssistantEntry({
+        source: "reminders",
+        target: "reminder",
+        rawText: content,
+        whenHint,
+      });
     } catch (e) {
       setMsg(String(e));
     }
@@ -87,19 +95,19 @@ export function RemindersTab() {
             value={when}
             onChange={(e) => setWhen(e.target.value)}
             onKeyDown={(e) => e.key === "Enter" && add()}
-            placeholder="30m / 18:30"
-            title="30m、2h、18:30、明天 09:00 或 2026-12-01 09:00"
+            placeholder="时间（可选）"
+            title="30m、2h、18:30、明天 09:00 或留空让 AI 决定"
             className="ui-input font-mono-num"
           />
           <input
             value={text}
             onChange={(e) => setText(e.target.value)}
             onKeyDown={(e) => e.key === "Enter" && add()}
-            placeholder="提醒内容"
+            placeholder="提醒内容，交给 AI 解析…"
             className="ui-input"
           />
-          <button type="button" onClick={add} disabled={!when.trim() || !text.trim()} className="ui-btn-primary shrink-0">
-            添加
+          <button type="button" onClick={add} disabled={!text.trim()} className="ui-btn-primary shrink-0">
+            发送
           </button>
         </div>
         {msg && <p className="text-[11px] text-[var(--text-muted)]">{msg}</p>}

@@ -905,8 +905,16 @@ pub fn rewind_session(app: AppHandle, session_id: String) -> Result<Vec<String>,
 
 /// `/remind 30m 喝水`: returns the confirmation line.
 #[tauri::command]
-pub fn add_reminder(state: State<'_, AppState>, when: String, text: String, session_id: Option<String>) -> Result<String, String> {
-    crate::engine::reminders::add(&state.db.lock().unwrap(), &when, &text, session_id.as_deref())
+pub fn add_reminder(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    when: String,
+    text: String,
+    session_id: Option<String>,
+) -> Result<String, String> {
+    let out = crate::engine::reminders::add(&state.db.lock().unwrap(), &when, &text, session_id.as_deref())?;
+    let _ = app.emit("glimpse://life-updated", ());
+    Ok(out)
 }
 
 #[tauri::command]
@@ -1499,4 +1507,210 @@ pub fn submit_negative_feedback(
     let conn = state.db.lock().unwrap();
     record_feedback(&conn, &scene, &source_app, &summary)?;
     Ok(())
+}
+
+#[tauri::command]
+pub fn get_life_overview(state: State<'_, AppState>) -> Result<crate::storage::life::LifeOverview, String> {
+    crate::storage::life::get_life_overview(&state.db.lock().unwrap())
+}
+
+#[tauri::command]
+pub fn add_life_note(app: AppHandle, state: State<'_, AppState>, content: String) -> Result<crate::storage::life::LifeNote, String> {
+    let item = crate::storage::life::add_note(&state.db.lock().unwrap(), &content)?;
+    let _ = app.emit("glimpse://life-updated", ());
+    Ok(item)
+}
+
+#[tauri::command]
+pub fn toggle_life_note(app: AppHandle, state: State<'_, AppState>, id: String) -> Result<Vec<crate::storage::life::LifeNote>, String> {
+    let items = crate::storage::life::toggle_note(&state.db.lock().unwrap(), &id)?;
+    let _ = app.emit("glimpse://life-updated", ());
+    Ok(items)
+}
+
+#[tauri::command]
+pub fn clear_done_life_notes(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    crate::storage::life::clear_done_notes(&state.db.lock().unwrap())?;
+    let _ = app.emit("glimpse://life-updated", ());
+    Ok(())
+}
+
+#[tauri::command]
+pub fn delete_life_note(app: AppHandle, state: State<'_, AppState>, id: String) -> Result<(), String> {
+    crate::storage::life::delete_note(&state.db.lock().unwrap(), &id)?;
+    let _ = app.emit("glimpse://life-updated", ());
+    Ok(())
+}
+
+#[tauri::command]
+pub fn convert_note_to_reminder(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+    when: String,
+    text: String,
+    label: String,
+) -> Result<String, String> {
+    let conn = state.db.lock().unwrap();
+    crate::engine::reminders::add(&conn, &when, &text, None)?;
+    crate::storage::life::mark_note_reminder(&conn, &id, &label)?;
+    drop(conn);
+    let _ = app.emit("glimpse://life-updated", ());
+    Ok(label)
+}
+
+#[tauri::command]
+pub fn add_habit(app: AppHandle, state: State<'_, AppState>, title: String) -> Result<crate::storage::life::HabitItem, String> {
+    let item = crate::storage::life::add_habit(&state.db.lock().unwrap(), &title)?;
+    let _ = app.emit("glimpse://life-updated", ());
+    Ok(item)
+}
+
+#[tauri::command]
+pub fn toggle_habit(app: AppHandle, state: State<'_, AppState>, id: String) -> Result<Vec<crate::storage::life::HabitItem>, String> {
+    let items = crate::storage::life::toggle_habit(&state.db.lock().unwrap(), &id)?;
+    let _ = app.emit("glimpse://life-updated", ());
+    Ok(items)
+}
+
+#[tauri::command]
+pub fn delete_habit(app: AppHandle, state: State<'_, AppState>, id: String) -> Result<(), String> {
+    crate::storage::life::delete_habit(&state.db.lock().unwrap(), &id)?;
+    let _ = app.emit("glimpse://life-updated", ());
+    Ok(())
+}
+
+#[tauri::command]
+pub fn add_countdown(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    title: String,
+    target_date: String,
+) -> Result<crate::storage::life::CountdownItem, String> {
+    let item = crate::storage::life::add_countdown(&state.db.lock().unwrap(), &title, &target_date)?;
+    let _ = app.emit("glimpse://life-updated", ());
+    Ok(item)
+}
+
+#[tauri::command]
+pub fn delete_countdown(app: AppHandle, state: State<'_, AppState>, id: String) -> Result<(), String> {
+    crate::storage::life::delete_countdown(&state.db.lock().unwrap(), &id)?;
+    let _ = app.emit("glimpse://life-updated", ());
+    Ok(())
+}
+
+#[tauri::command]
+pub fn dismiss_auto_care(app: AppHandle, state: State<'_, AppState>, id: String) -> Result<(), String> {
+    crate::storage::life::dismiss_auto_care(&state.db.lock().unwrap(), &id)?;
+    let _ = app.emit("glimpse://life-updated", ());
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn generate_evening_summary(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<crate::storage::life::EveningSummary, String> {
+    let (ov, pending_reminders, today_titles) = {
+        let conn = state.db.lock().unwrap();
+        let ov = crate::storage::life::get_life_overview(&conn)?;
+        let reminders = crate::engine::reminders::pending(&conn).unwrap_or_default();
+        let start_of_day = chrono::Local::now()
+            .date_naive()
+            .and_hms_opt(0, 0, 0)
+            .and_then(|dt| dt.and_local_timezone(chrono::Local).single())
+            .map(|dt| dt.timestamp())
+            .unwrap_or(0);
+        let sessions = list_sessions(&conn, None, None, Some(ORIGIN_USER)).unwrap_or_default();
+        let titles: Vec<String> = sessions
+            .into_iter()
+            .filter(|s| s.updated_at >= start_of_day)
+            .take(5)
+            .map(|s| s.title)
+            .collect();
+        (ov, reminders.len(), titles)
+    };
+
+    let done_habits: Vec<String> = ov
+        .habits
+        .iter()
+        .filter(|h| h.done_today)
+        .map(|h| h.title.clone())
+        .collect();
+    let open_notes = ov.notes.iter().filter(|n| !n.done).count();
+
+    let mut fallback_highlights = Vec::new();
+    if !done_habits.is_empty() {
+        fallback_highlights.push(format!("今日已打卡：{}", done_habits.join("、")));
+    } else if !ov.habits.is_empty() {
+        fallback_highlights.push("今日习惯还未打卡，睡前挑一件轻松的完成吧".to_string());
+    }
+    if !ov.auto_care.is_empty() {
+        fallback_highlights.push(format!("后台替你留心了 {} 件事", ov.auto_care.len()));
+    } else if !today_titles.is_empty() {
+        fallback_highlights.push(format!("今天主要聊了：{}", today_titles.join("、")));
+    }
+    if pending_reminders > 0 {
+        fallback_highlights.push(format!("还有 {pending_reminders} 条待办提醒在排队"));
+    }
+
+    let fallback_line = if !done_habits.is_empty() {
+        format!("今天完成了 {} 项习惯，还有 {open_notes} 条随手记留着慢慢看。", done_habits.len())
+    } else {
+        format!("今天先收个尾吧，还有 {open_notes} 条随手记记在清单里，明天接着来。")
+    };
+
+    let (line, highlights) = match resolve_model_and_key(&state) {
+        Ok((cfg, _, api_key)) => {
+            let model = cfg.light_model.clone();
+            let material = format!(
+                "已打卡习惯：{}\n未完成随手记：{open_notes} 条\n今日对话主题：{}\n替你留心：{} 项\n待办提醒：{pending_reminders} 条",
+                if done_habits.is_empty() { "无".into() } else { done_habits.join("、") },
+                if today_titles.is_empty() { "无".into() } else { today_titles.join("、") },
+                ov.auto_care.len()
+            );
+            let sys = "你是 Glimpse，用一句温暖、平实的话做今日收尾（第一行 `LINE:<30字以内的一句话>`），再附 2 条极简事实要点（每行 `- <25字以内>`）。不要客套和说教。";
+            let msg = ChatMessageInput { role: "user".into(), content: material, image: None };
+            match stream_completion_thinking(
+                &state.http_client,
+                cfg.provider,
+                &cfg.base_url,
+                &api_key,
+                &model,
+                sys,
+                &[msg],
+                None,
+                |_| {},
+            )
+            .await
+            {
+                Ok((reply, usage)) => {
+                    let _ = record_usage(&state.db.lock().unwrap(), &usage, false);
+                    let parsed_line = reply
+                        .lines()
+                        .find_map(|l| l.trim().strip_prefix("LINE:").or_else(|| l.trim().strip_prefix("LINE：")))
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or_else(|| fallback_line.clone());
+                    let parsed_hl: Vec<String> = reply
+                        .lines()
+                        .filter_map(|l| l.trim().strip_prefix("- ").or_else(|| l.trim().strip_prefix("· ")))
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty())
+                        .take(3)
+                        .collect();
+                    (
+                        parsed_line,
+                        if parsed_hl.is_empty() { fallback_highlights } else { parsed_hl },
+                    )
+                }
+                Err(_) => (fallback_line, fallback_highlights),
+            }
+        }
+        Err(_) => (fallback_line, fallback_highlights),
+    };
+
+    let summary = crate::storage::life::save_evening_summary(&state.db.lock().unwrap(), &line, highlights)?;
+    let _ = app.emit("glimpse://life-updated", ());
+    Ok(summary)
 }

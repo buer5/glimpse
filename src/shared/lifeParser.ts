@@ -1,0 +1,201 @@
+export type ParsedQuickEntry =
+  | { kind: "habit"; title: string; hint: string }
+  | { kind: "countdown"; title: string; targetDate: string; hint: string }
+  | { kind: "reminder"; when: string; text: string; hint: string }
+  | { kind: "note"; content: string; hint: null };
+
+export function todayKey(now = new Date()): string {
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, "0");
+  const d = String(now.getDate()).padStart(2, "0");
+  return `${y}-${m}-${d}`;
+}
+
+export function addDaysKey(offset: number, now = new Date()): string {
+  const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() + offset);
+  return todayKey(d);
+}
+
+export function daysUntil(targetDate: string, now = new Date()): number {
+  const [y, m, d] = targetDate.split("-").map(Number);
+  if (!y || !m || !d) return 0;
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const target = new Date(y, m - 1, d).getTime();
+  return Math.round((target - today) / 86400000);
+}
+
+export function formatDaysLeft(days: number): string {
+  if (days === 0) return "今天";
+  if (days === 1) return "明天";
+  if (days === 2) return "后天";
+  if (days > 2) return `${days} 天后`;
+  return `已过 ${Math.abs(days)} 天`;
+}
+
+export function shortMonthDay(targetDate: string): string {
+  const parts = targetDate.split("-");
+  return parts.length === 3 ? `${parts[1]}-${parts[2]}` : targetDate;
+}
+
+/** Picks the next reasonable daytime slot so evening notes never schedule a past hour. */
+export function smartReminderSlot(now = new Date()): { when: string; label: string } {
+  const h = now.getHours();
+  if (h < 13) return { when: "14:00", label: "今天 14:00" };
+  if (h < 18) return { when: "19:00", label: "今天 19:00" };
+  if (h < 21) return { when: "21:30", label: "今天 21:30" };
+  return { when: "明天 09:30", label: "明天 09:30" };
+}
+
+const WEEKDAY_MAP: Record<string, number> = {
+  一: 1,
+  二: 2,
+  三: 3,
+  四: 4,
+  五: 5,
+  六: 6,
+  日: 0,
+  天: 0,
+};
+
+function resolveDateToken(token: string, now: Date): string | null {
+  let m = token.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/);
+  if (m) {
+    return `${m[1]}-${m[2].padStart(2, "0")}-${m[3].padStart(2, "0")}`;
+  }
+  m = token.match(/^(\d{1,2})月(\d{1,2})[日号]?$/);
+  if (m) {
+    const month = Number(m[1]);
+    const day = Number(m[2]);
+    if (month < 1 || month > 12 || day < 1 || day > 31) return null;
+    const year = now.getFullYear();
+    let cand = new Date(year, month - 1, day);
+    const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    if (cand.getTime() < today.getTime()) {
+      cand = new Date(year + 1, month - 1, day);
+    }
+    return todayKey(cand);
+  }
+  m = token.match(/^(本周|下周|周|星期)([一二三四五六日天])$/);
+  if (m) {
+    const targetDow = WEEKDAY_MAP[m[2]];
+    const currDow = now.getDay();
+    let diff = (targetDow - currDow + 7) % 7;
+    if (m[1] === "下周") {
+      diff = diff === 0 ? 7 : diff + (targetDow <= currDow ? 0 : 7);
+    } else if (diff === 0) {
+      diff = 7;
+    }
+    return addDaysKey(diff, now);
+  }
+  m = token.match(/^(\d{1,3})\s*天后$/);
+  if (m) {
+    return addDaysKey(Number(m[1]), now);
+  }
+  return null;
+}
+
+function normalizeHourMinute(
+  dayWord: string | undefined,
+  rawHour: string,
+  rawMin: string | undefined,
+  now: Date
+): { when: string; display: string } | null {
+  let h = Number(rawHour);
+  if (Number.isNaN(h) || h > 23) return null;
+  if (dayWord === "今晚" && h < 12) h += 12;
+  const min = rawMin === "半" ? 30 : rawMin ? Number(rawMin) : 0;
+  if (Number.isNaN(min) || min > 59) return null;
+  const hm = `${String(h).padStart(2, "0")}:${String(min).padStart(2, "0")}`;
+  if (dayWord === "明早" || dayWord === "明天") {
+    return { when: `明天 ${hm}`, display: `明天 ${hm}` };
+  }
+  if (dayWord === "今晚" || dayWord === "今天") {
+    return { when: hm, display: `今天 ${hm}` };
+  }
+  const cand = new Date(now.getFullYear(), now.getMonth(), now.getDate(), h, min);
+  if (cand.getTime() <= now.getTime()) {
+    return { when: `明天 ${hm}`, display: `明天 ${hm}` };
+  }
+  return { when: hm, display: `今天 ${hm}` };
+}
+
+export function parseQuickEntry(raw: string, now = new Date()): ParsedQuickEntry {
+  const input = raw.trim();
+  if (!input) return { kind: "note", content: "", hint: null };
+
+  // 1. 习惯：「每天…」「每日…」「坚持…」
+  const habitMatch = input.match(/^(?:每天|每日|坚持)\s*(.+)$/);
+  if (habitMatch) {
+    const title = habitMatch[1].trim();
+    if (title) {
+      return { kind: "habit", title, hint: `回车记入习惯 · ${title}` };
+    }
+  }
+
+  // 2. 相对时间提醒：「30分钟后拿快递」「2小时后提醒我开会」
+  const relMatch = input.match(/^(\d{1,3})\s*(分钟|分|m|小时|h)后?\s*(?:提醒我?)?\s*(.+)$/i);
+  if (relMatch) {
+    const num = Number(relMatch[1]);
+    const unit = relMatch[2].toLowerCase().startsWith("h") || relMatch[2].includes("小时") ? "h" : "m";
+    const text = relMatch[3].trim();
+    if (num > 0 && text) {
+      const when = `${num}${unit}`;
+      return {
+        kind: "reminder",
+        when,
+        text,
+        hint: `回车设为提醒 · ${num}${unit === "h" ? " 小时后" : " 分钟后"} ${text}`,
+      };
+    }
+  }
+
+  // 3. 明确钟点提醒：「明早9点带身份证」「18:30 开会」「今晚8点半提醒我吃药」
+  const clockMatch = input.match(/^(今晚|明早|明天|今天)?\s*(\d{1,2})\s*(?:[:：点](\d{1,2}|半)?)\s*(?:提醒我?)?\s*(.+)$/);
+  if (clockMatch) {
+    const text = clockMatch[4].trim();
+    const slot = normalizeHourMinute(clockMatch[1], clockMatch[2], clockMatch[3], now);
+    if (slot && text) {
+      return {
+        kind: "reminder",
+        when: slot.when,
+        text,
+        hint: `回车设为提醒 · ${slot.display} ${text}`,
+      };
+    }
+  }
+
+  // 4. 含「提醒我」但未写时间：默认下个合理时段
+  if (/提醒我/.test(input)) {
+    const text = input.replace(/提醒我/g, "").trim() || input;
+    const slot = smartReminderSlot(now);
+    return {
+      kind: "reminder",
+      when: slot.when,
+      text,
+      hint: `回车设为提醒 · ${slot.label} ${text}`,
+    };
+  }
+
+  // 5. 日期 → 倒数日（日期在前或在后均可）
+  const datePattern = /(\d{4}-\d{1,2}-\d{1,2}|\d{1,2}月\d{1,2}[日号]?|(?:本周|下周|周|星期)[一二三四五六日天]|\d{1,3}\s*天后)/;
+  const dm = input.match(datePattern);
+  if (dm && dm.index !== undefined) {
+    const targetDate = resolveDateToken(dm[1], now);
+    if (targetDate) {
+      const title = (input.slice(0, dm.index) + " " + input.slice(dm.index + dm[0].length))
+        .replace(/\s+/g, " ")
+        .trim();
+      if (title) {
+        const left = formatDaysLeft(daysUntil(targetDate, now));
+        return {
+          kind: "countdown",
+          title,
+          targetDate,
+          hint: `回车记入日子 · ${shortMonthDay(targetDate)} ${title}（${left}）`,
+        };
+      }
+    }
+  }
+
+  return { kind: "note", content: input, hint: null };
+}

@@ -36,9 +36,11 @@ pub fn parse_auto_memory_lines(text: &str) -> Vec<(String, String, String)> {
     out
 }
 
-/// Stores model-distilled memories as `source = "auto"`, skipping facts already in the notebook.
-fn save_auto_memories(conn: &rusqlite::Connection, lines: Vec<(String, String, String)>) {
+/// Stores model-distilled memories as `source = "auto"`, skipping facts already in the notebook,
+/// and records a matching item in `life_auto_care` so the user can review or undo it.
+fn save_auto_memories(conn: &rusqlite::Connection, lines: Vec<(String, String, String)>) -> usize {
     let existing = list_memories(conn, None).unwrap_or_default();
+    let mut added = 0;
     for (category, scene, content) in lines {
         if existing.iter().any(|m| m.content.trim() == content) {
             continue;
@@ -47,17 +49,33 @@ fn save_auto_memories(conn: &rusqlite::Connection, lines: Vec<(String, String, S
             conn,
             UpsertMemoryInput {
                 id: None,
-                category,
+                category: category.clone(),
                 scene,
-                content,
+                content: content.clone(),
             },
         ) {
             let _ = conn.execute(
                 "UPDATE memories SET source = 'auto' WHERE id = ?1",
                 rusqlite::params![item.id],
             );
+            let title = format!("记下了你的{category}");
+            let _ = crate::storage::life::add_auto_care(
+                conn,
+                crate::storage::life::NewAutoCare {
+                    kind: "memory",
+                    title: &title,
+                    detail: Some(&content),
+                    workspace_path: None,
+                    source_path: None,
+                    preview: None,
+                    apply_task: None,
+                    ref_id: Some(&item.id),
+                },
+            );
+            added += 1;
         }
     }
+    added
 }
 
 /// The notebook as a bullet list, so the distiller can skip facts it already holds.
@@ -113,9 +131,14 @@ pub fn spawn_desktop_memory_digest(app: AppHandle, trail: String) {
         else {
             return;
         };
-        let conn = st.db.lock().unwrap();
-        let _ = record_usage(&conn, &usage, false);
-        save_auto_memories(&conn, parse_auto_memory_lines(&res));
+        let added = {
+            let conn = st.db.lock().unwrap();
+            let _ = record_usage(&conn, &usage, false);
+            save_auto_memories(&conn, parse_auto_memory_lines(&res))
+        };
+        if added > 0 {
+            let _ = app_clone.emit("glimpse://life-updated", ());
+        }
     });
 }
 
@@ -322,9 +345,14 @@ pub fn spawn_auto_memory_extract(app: AppHandle, session_id: String) {
             return;
         };
 
-        let conn = st.db.lock().unwrap();
-        let _ = record_usage(&conn, &usage, false);
-        save_auto_memories(&conn, parse_auto_memory_lines(&res));
+        let added = {
+            let conn = st.db.lock().unwrap();
+            let _ = record_usage(&conn, &usage, false);
+            save_auto_memories(&conn, parse_auto_memory_lines(&res))
+        };
+        if added > 0 {
+            let _ = app_clone.emit("glimpse://life-updated", ());
+        }
     });
 }
 

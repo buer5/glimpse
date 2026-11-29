@@ -2,10 +2,12 @@ import { useCallback, useEffect, useState } from "react";
 import { api } from "../../shared/ipc";
 import { BookIcon, EditIcon, PlusIcon, TrashIcon } from "../../shared/icons";
 import type { MemoryItem } from "../../shared/types";
+import { usePanelStore } from "../store";
 
 const CATEGORIES = ["全部", "习惯", "进行中项目", "偏好", "待处理问题", "降噪"];
 
 export function MemoryTab() {
+  const { submitAssistantEntry } = usePanelStore();
   const [items, setItems] = useState<MemoryItem[]>([]);
   const [catFilter, setCatFilter] = useState("全部");
   const [editingId, setEditingId] = useState<string | undefined>(undefined);
@@ -19,6 +21,10 @@ export function MemoryTab() {
 
   useEffect(() => {
     load();
+    const un = api.onLifeUpdated(load);
+    return () => {
+      un.then((fn) => fn());
+    };
   }, [load]);
 
   const cancelEdit = () => {
@@ -27,20 +33,19 @@ export function MemoryTab() {
   };
 
   const handleSave = () => {
-    if (!content.trim()) return;
-    api
-      .upsertMemory({
-        id: editingId,
-        category,
-        scene: scene.trim() || "通用",
-        content: content.trim(),
-      })
-      .then(() => {
-        setEditingId(undefined);
-        setContent("");
-        load();
-      })
-      .catch(() => {});
+    const raw = content.trim();
+    if (!raw) return;
+    const id = editingId;
+    setEditingId(undefined);
+    setContent("");
+    void submitAssistantEntry({
+      source: "memory",
+      target: "memory",
+      rawText: raw,
+      editId: id,
+      category,
+      scene: scene.trim() || "通用",
+    });
   };
 
   return (
@@ -156,7 +161,7 @@ export function MemoryTab() {
               if (e.key === "Enter") handleSave();
               if (e.key === "Escape" && editingId) cancelEdit();
             }}
-            placeholder={editingId ? "修改这条记忆（Esc 取消）" : "记下一条习惯、偏好或进行中的项目"}
+            placeholder={editingId ? "描述如何修改这条记忆（Esc 取消）" : "描述想记住的习惯或偏好，交给 AI 整理…"}
             className="ui-input flex-1"
           />
           {editingId && (

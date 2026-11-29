@@ -7,6 +7,7 @@ import {
   BookOpen,
   Bot,
   CalendarDays,
+  NotebookPen,
   Cloud,
   CloudDrizzle,
   CloudFog,
@@ -118,6 +119,7 @@ export const BrainIcon = icon(Brain);
 export const TodayIcon = icon(CalendarDays);
 export const RefreshIcon = icon(RefreshCw);
 export const MapPinIcon = icon(MapPin);
+export const NoteIcon = icon(NotebookPen);
 
 /** The glyph for a WMO weather code, as Open-Meteo reports it. */
 export function WeatherIcon({ code, day = true, ...props }: LucideProps & { code: number; day?: boolean }) {

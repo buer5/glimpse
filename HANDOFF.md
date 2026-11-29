@@ -6,49 +6,41 @@
 
 - **项目路径**：`D:\project\247agent`
 - **远程仓库**：`https://github.com/buer5/glimpse.git`（分支 `main`）
-- **当前版本**：`1.1.1`（接手时已将本地领先的 `1.1.0` `fa3c940` 推送至 `origin/main`，随后完成本轮修复并发布 `1.1.1`）
+- **当前版本**：`1.2.0`（已完成前端重构、Rust 后端持久化与定时扫描联动、`pnpm tauri build` 安装包编译及 GitHub Release 发布）
 - **目录说明**：`video/` 为独立宣传视频工程，Git 对比与业务代码改动均排除该目录。
 
-## 2. 本轮已完成的问题修复（1.1.1）
+## 2. 1.2.0 新增功能与架构摘要
 
-> 严格遵守「不修改 UI 布局与视觉，仅修后端、提示词及必要的最小化前端交互」约束。
+1. **随手记 & 生活助手（SQLite 持久化）**
+   - 后端模块：`src-tauri/src/storage/life.rs`（在 `storage/db.rs` 初始化 `life_notes`、`life_habits`、`life_countdowns`、`life_summaries`、`life_auto_care` 五张表）。
+   - 前端页面：`src/panel/tabs/LifeTab.tsx`（单页流布局：`替你留心`、`习惯`、`日子`、`随手记`、`今日小结`），支持底部目标下拉框（自动 / 随手记 / 习惯 / 日子 / 提醒）。
+   - Tauri 命令：`get_life_overview`、`add_life_note`、`toggle_life_note`、`clear_done_life_notes`、`delete_life_note`、`convert_note_to_reminder`、`add_habit`、`toggle_habit`、`delete_habit`、`add_countdown`、`delete_countdown`、`dismiss_auto_care`、`generate_evening_summary`，并统一通过 `"glimpse://life-updated"` 事件驱动界面刷新。
+2. **AI 统一解析录入（随手记 / 提醒 / 记忆本 → Chat）**
+   - `src/panel/store.tsx` 新增 `submitAssistantEntry()`：从「随手记」「提醒」「记忆本」底部提交后跳转至 `Chat` 页交给模型，依据场景（详细/简略）输出结构化 `json` 块后自动落库执行（支持新建与编辑）。
+   - 浏览器非 Tauri 预览环境（`src/shared/lifePreview.ts`、`src/shared/mockModel.ts`）提供内置测试假模型与 `420 × 620` 竖向面板预览框，Tauri 桌面端完全走真实模型与 SQLite。
+   - 新增 `/note` 斜杠命令（`src/panel/tabs/slashCommands.ts`）。
+3. **首页一屏布局、左上角快捷入口与每小时检查更新**
+   - `src/panel/tabs/ChatTab.tsx`：空白首页合并为单一「今天」卡片，严格控制在一屏内不滚动。
+   - `src/panel/PanelApp.tsx`：历史会话入口移至 Chat/Agents 顶栏左上角，并从侧边抽屉移除；`PanelProvider` 启动及每 1 小时检查一次更新，发现新版时在左上角显示向上箭头，点击跳转「设置 → 外观与自测」并显示「更新到 `<版本>`」按钮（`src/panel/tabs/SettingsTab.tsx`）。
+4. **后台省心联动（替你留心）**
+   - `src-tauri/src/engine/async_tasks.rs`：自动提炼记忆同步写入 `life_auto_care`（`ref_id` 关联记忆 ID，点「撤销」可连带删除该记忆）。
+   - `src-tauri/src/engine/state_machine.rs`：`SCAN_FORMAT` 支持可选 `REMIND:` 自动写入提醒与 `life_auto_care`；扫描发现本地故障文件路径时通过 `note_scan_issue_stage_copy()` 将文件安全拷贝至 `<agent_workspace>/auto/`（不改原文件）供用户在「替你留心」确认并交给 Agent 应用。
 
-1. **识图回退与提示词修正**
-   - `src-tauri/src/llm/prompts.rs`：在 `PERSONA` 与 `SCAN_PERSONA` 中明确指示：当模型自身无法识图或未收到图片却需要看屏幕时，直接简短回复「无法查看图片」以触发系统抓取窗口文字，不再长篇解释或让用户手动复制。
-   - `src-tauri/src/llm/vision_fallback.rs`：扩充 `looks_like_vision_refusal` 拒绝短语覆盖面（识图、视觉、纯文本、看屏幕、no vision 等，检测阈值放宽至 600 字）；修复 `stream_screen_request` 在首段文本已 flush 后仍出现拒绝表述时不回退抓取窗口文字的 bug。
-2. **Today 天气读取与缓存修复**
-   - `src-tauri/src/engine/today.rs`：`weather()` 先用系统代理客户端请求 Open-Meteo，失败时自动回退直连客户端重试；`ip_place()` 在直连 IP 定位失败时增加代理客户端回退；`brief()` 不再将 `weather: None` 的残缺结果缓存 30 分钟，下次打开 Today 时会自动重试获取天气。
-3. **返回字数限制与防屏幕溢出**
-   - `src-tauri/src/llm/prompts.rs`：在 `PERSONA` `<style>` 与 `AGENT_PROMPT` `<final_report>` 中约束常规回答及 Agent 最终汇报控制在 300 字以内、精简步骤不刷屏（仍满足 `scan_prompts_stay_lean` 单测限制）。
-   - `src/shared/MarkdownView.tsx`、`src/panel/tabs/ChatTab.tsx`：为 Markdown 容器、行内 `code` 与链接补充 `min-w-0 max-w-full`、`[overflow-wrap:anywhere]`、`break-all`，并为消息列表补充 `overflow-x-hidden`，防止超长无空格文本/URL 撑出屏幕。
-4. **Agent 固定最低档思考等级**
-   - `src-tauri/src/engine/agent.rs`：`run_loop` 调用 `stream_completion_tools` 时固定传入 `Some(ThinkingLevel::Low)`（不改动任何模型 ID 字符串）。
-5. **Agent 撤销改动增加确认弹窗**
-   - `src/panel/tabs/agentUi.tsx`：`ChangesCard` 点击「撤销」时先通过 `@tauri-apps/plugin-dialog` 的 `confirm()` 弹窗二次确认，避免误触直接覆盖文件。
-6. **模型输出自动滚动抽风修复**
-   - `src/panel/tabs/ChatTab.tsx`：流式输出期间（`streaming === true`）且处于跟随状态时，直接同步贴底（`el.scrollTop = el.scrollHeight - el.clientHeight`），不再每个 token 都取消并重启 240ms `requestAnimationFrame` 动画；用户向上滚轮或触摸时立即停止跟随。
-7. **Agent / 系统触发会话被吞修复**
-   - `src-tauri/src/storage/history.rs`：新增 `sync_session_on_user_turn()`，当用户从系统定时扫描触发（`origin = 'auto'`）的会话继续对话或进入 Agent 模式时，自动将其 `origin` 升格为 `'user'`（使其出现在「历史会话 → 我发起的」中），并根据每轮用户输入调整 `title` 与 `scene_tag`。
-   - `src-tauri/src/engine/agent.rs`（`start_agent`）与 `src-tauri/src/commands.rs`（`send_chat_message`）均已接入该同步逻辑。
-8. **写入工具与命令工具转义冲突修复**
-   - `src-tauri/src/engine/agent_tools.rs`：
-     - `parse_tool_blocks` 新增 `find_tool_fence_end()`，查找闭合 ```` ``` ```` 时使用 `matching_brace` 跳过 JSON 字符串字面量内部，避免 `Write` / `Edit` 内容中包含 Markdown 代码块时提前截断。
-     - `spawn_shell` 改用 PowerShell `-EncodedCommand`（UTF-16LE Base64）传递命令，消除 Windows 命令行参数对双引号、`$`、反斜杠与换行符的二次转义冲突。
+## 3. 1.1.1 已保留修复
 
-9. **会话中「存入记忆本」支持再次点击取消删除**
-   - `src/panel/store.tsx`、`src/panel/tabs/ChatTab.tsx`：记录存入后返回的 `savedMemoryId`，移除按钮 `disabled={m.savedMemory}` 限制；再次点击调用 `api.deleteMemory(savedMemoryId)` 并恢复未存入状态。
-10. **历史预览过滤与复制内容清理**
-    - `src-tauri/src/storage/history.rs`：`list_sessions` 的预览子查询过滤 `m.role NOT IN ('tool', 'context')`，避免历史列表预览展示内部工具 JSON 或上下文标记。
-    - `src/panel/tabs/ChatTab.tsx`：复制助手消息时通过 `displayText(m.content)` 剔除内部 tool 代码块。
+- 识图回退引导与 `looks_like_vision_refusal` / `stream_screen_request` 修复；
+- Today Open-Meteo 天气代理/直连双通道回退及失败不缓存；
+- Agent 固定 `ThinkingLevel::Low` 最低思考等级；
+- 系统触发（`auto`）会话续聊自动升格为 `user` 并按轮更新场景与标题；
+- `parse_tool_blocks` 跳过 JSON 字符串内的闭合代码块 + PowerShell `-EncodedCommand` 无转义冲突执行；
+- Agent 撤销改动确认弹窗、流式滚动去抖与防溢出、存入记忆本可再次点击删除。
 
-## 3. 已验证项
+## 4. 已验证项
 
-- `cargo test --manifest-path src-tauri/Cargo.toml`：72 passed, 0 failed（3 ignored）。
-- `cargo test --manifest-path src-tauri/Cargo.toml live_sources -- --ignored --nocapture`：通过，实测 IP 定位与 Open-Meteo 天气/空气质量接口返回正常。
-- `pnpm run build`（`tsc --noEmit && vite build`）：编译与类型检查通过。
-- `pnpm tauri build`：通过，已生成安装包 `src-tauri/target/release/bundle/nsis/Glimpse_1.1.1_x64-setup.exe`（4.54 MiB）。
+- `cargo test --manifest-path src-tauri/Cargo.toml`：73 passed, 0 failed（3 ignored）。
+- `pnpm tauri build`（含 `tsc --noEmit && vite build`）：成功构建出 `Glimpse_1.2.0_x64-setup.exe`。
 
-## 4. 接手注意事项
+## 5. 接手注意事项
 
-- **Windows Git 权限提示**：若 `git` 报 `dubious ownership`，可使用 `git -c safe.directory=D:/project/247agent ...` 或配置 `safe.directory`。
+- **Windows Git 权限提示**：若 `git` 报 `dubious ownership`，使用 `git -c safe.directory=D:/project/247agent ...`。
 - **模型字符串约束**：请勿擅自修改配置文件或代码中的模型 ID 字符串。

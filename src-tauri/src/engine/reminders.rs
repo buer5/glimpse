@@ -75,8 +75,8 @@ pub fn parse_when(raw: &str, now: DateTime<Local>) -> Result<DateTime<Local>, St
     Ok(if today > now { today } else { local((now.date_naive() + Duration::days(1)).and_time(t))? })
 }
 
-/// Saves a reminder and returns the confirmation shown to the user.
-pub fn add(conn: &Connection, when: &str, text: &str, session_id: Option<&str>) -> Result<String, String> {
+/// Saves a reminder and returns `(id, confirmation_line)`.
+pub fn add_with_id(conn: &Connection, when: &str, text: &str, session_id: Option<&str>) -> Result<(String, String), String> {
     let text = text.trim();
     if text.is_empty() {
         return Err("提醒内容是空的".into());
@@ -86,12 +86,18 @@ pub fn add(conn: &Connection, when: &str, text: &str, session_id: Option<&str>) 
     if due <= now {
         return Err(format!("{} 已经过去了，换一个之后的时间", due.format("%m-%d %H:%M")));
     }
+    let id = Uuid::new_v4().to_string();
     conn.execute(
         "INSERT INTO reminders(id, due_at, text, session_id, done, created_at) VALUES (?1, ?2, ?3, ?4, 0, ?5)",
-        params![Uuid::new_v4().to_string(), due.timestamp(), text, session_id, now.timestamp()],
+        params![id, due.timestamp(), text, session_id, now.timestamp()],
     )
     .map_err(|e| format!("保存提醒失败：{e}"))?;
-    Ok(format!("已设提醒 · {} · {text}", describe(due, now)))
+    Ok((id, format!("已设提醒 · {} · {text}", describe(due, now))))
+}
+
+/// Saves a reminder and returns the confirmation shown to the user.
+pub fn add(conn: &Connection, when: &str, text: &str, session_id: Option<&str>) -> Result<String, String> {
+    add_with_id(conn, when, text, session_id).map(|(_, msg)| msg)
 }
 
 /// `今天 18:30`, `明天 09:00` or `12-01 09:00`.

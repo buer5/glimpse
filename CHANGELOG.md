@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.2.0
+
+-   **随手记 & 生活助手**：新增独立「随手记」页签（`life_notes`、`life_habits`、`life_countdowns`、`life_summaries`、`life_auto_care` SQLite 持久化），集成随手记清单、每日习惯打卡、重要日子倒数、今日小结与后台「替你留心」。
+-   **AI 统一解析录入**：随手记（带目标下拉框）、提醒、记忆本底部提交直接跳转 Chat 页交给模型根据场景详细/简略整理返回 JSON 后落库执行；新增 `/note` 命令。
+-   **首页一屏融合 & 顶栏快捷入口**：空白首页合并为单张「今天」卡片且一屏不滚动；历史会话入口移至 Chat/Agents 顶栏左上角（并从侧栏移除）；每小时自动检查更新并在左上角提示向上箭头直达「外观与自测」更新按钮。
+-   **后台省心联动**：自动提炼记忆、定时扫屏识别约定（`REMIND:`）与本地问题文件（自动拷入工作区副本待确认，不改原文件）同步汇入「替你留心」，支持查看或一键撤销。
+
 ## 1.1.1
 
 -   **Vision fallback & prompts**: guide text-only models to trigger window-text fallback reliably and keep replies concise.

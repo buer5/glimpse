@@ -833,6 +833,12 @@ pub fn session_agent(state: State<'_, AppState>, session_id: String) -> Result<b
     crate::storage::history::session_agent(&state.db.lock().unwrap(), &session_id)
 }
 
+/// The files the latest agent run in this session changed.
+#[tauri::command]
+pub fn last_run_changes(app: AppHandle, session_id: String) -> Vec<agent::FileChange> {
+    agent::last_run_changes(&app, &session_id)
+}
+
 /// `/diff`: files the agent changed in this session.
 #[tauri::command]
 pub fn session_changes(app: AppHandle, session_id: String) -> Vec<String> {

@@ -12,19 +12,23 @@ Built with Tauri 2 (Rust) and React. It works with any OpenAI-compatible API, Ge
 
 **Download:** [Releases](https://github.com/buer5/glimpse/releases)
 
-|  |  |  |
-| --- | --- | --- |
-| ![Agent run](docs/screenshots/agent.png) | ![Slash commands](docs/screenshots/commands.png) | ![Agents settings](docs/screenshots/settings.png) |
-| An agent run | Slash commands | Agents settings |
+|  |  |
+| --- | --- |
+| ![An agent run and the files it changed](docs/screenshots/agent.png) | ![Home with upcoming reminders](docs/screenshots/home.png) |
+| An agent run and the files it changed | Home, with what is next |
+| ![Reminders](docs/screenshots/reminders.png) | ![Slash commands](docs/screenshots/commands.png) |
+| Reminders | Slash commands |
 
 ## Features
 
 -   **Chat**: ask anything; attach the current screen, drop files on the orb, or paste a screenshot.
 -   **Screen glance**: double-click the corner orb to scan the screen. In normal scan mode it also takes a look when you pause, and speaks up only when something is worth it.
 -   **Agents**: Read / List / Glob / Search (regex) / Edit / Write / Command / WebFetch, read-only subagents for research, a task list, and native tool calling with a text-protocol fallback. Five permission modes: Plan, Read-only, Default, Auto, Turbo.
--   **Reminders**: say “remind me in 30 minutes”, or type `/remind 18:30 standup`. The orb shows it when it is due.
+-   **See the changes**: edits expand into red and green lines; after a run, the changed files are listed under the answer with an **Undo** button. A run bar shows what the agent is doing and for how long.
+-   **Reminders**: say “remind me in 30 minutes”, type `/remind 18:30 standup`, or use the Reminders page. The orb shows it when it is due, and the home screen lists what is next.
 -   **Memory**: habits, preferences and ongoing projects, used in later conversations.
--   **Sessions**: each conversation remembers whether it is a chat or an Agents session.
+-   **Sessions**: each conversation remembers whether it is a chat or an Agents session. Hover over your message to edit and resend it.
+-   **Updates**: Settings → 外观与自测 → 检查更新, or `/update`; one click installs the new version.
 -   **Commands**: type `/` for the list: `/goal`, `/plan`, `/detail`, `/btw`, `/rewind`, `/diff`, `/remind`, `/cost`, `/context`, `/compact`, `/export` and more.
 
 Agent replies stay short. `/detail` writes out the full version of the last answer, shown once and kept out of the context.
@@ -77,6 +81,8 @@ pnpm tauri dev                 # run in development
 pnpm tauri build               # installer in src-tauri/target/release/bundle/nsis/
 cd src-tauri; cargo test       # back-end tests
 ```
+
+See [CHANGELOG.md](CHANGELOG.md) for what changed in each version.
 
 ## License
 

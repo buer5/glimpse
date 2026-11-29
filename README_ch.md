@@ -12,19 +12,23 @@
 
 **下载：** [Releases](https://github.com/buer5/glimpse/releases)
 
-|  |  |  |
-| --- | --- | --- |
-| ![Agent 任务](docs/screenshots/agent.png) | ![斜杠命令](docs/screenshots/commands.png) | ![Agents 设置](docs/screenshots/settings.png) |
-| Agent 任务 | 斜杠命令 | Agents 设置 |
+|  |  |
+| --- | --- |
+| ![Agent 任务和改动的文件](docs/screenshots/agent.png) | ![首页和接下来的提醒](docs/screenshots/home.png) |
+| Agent 任务和改动的文件 | 首页：接下来的提醒 |
+| ![提醒](docs/screenshots/reminders.png) | ![斜杠命令](docs/screenshots/commands.png) |
+| 提醒 | 斜杠命令 |
 
 ## 功能
 
 -   **对话**：随时提问，可以附带当前屏幕、把文件拖到小球上，或者粘贴截图。
 -   **扫一眼**：双击角落小球扫屏；正常扫描模式下，你停下来时它也会看一眼，有值得说的才开口。
 -   **Agents**：Read / List / Glob / Search（正则）/ Edit / Write / Command / WebFetch，只读子代理做调研，任务清单，原生工具调用并以文本协议兜底。五档权限：Plan、只读、默认、Auto、Turbo。
--   **提醒**：说「半小时后提醒我」，或者输入 `/remind 18:30 开会`，到点由小球提醒。
+-   **看得见的改动**：展开修改记录就是红绿对照；每轮结束后，答复下方列出改过的文件，带「撤销」按钮。运行状态条显示 Agent 正在做什么、用了多久。
+-   **提醒**：说「半小时后提醒我」、输入 `/remind 18:30 开会`，或者在「提醒」页添加；到点由小球提醒，首页会列出接下来的提醒。
 -   **记忆本**：记住习惯、偏好和进行中的项目，之后的对话自动用上。
--   **会话**：每段对话记住自己是 Chat 还是 Agents。
+-   **会话**：每段对话记住自己是 Chat 还是 Agents；鼠标悬停在自己的消息上可以编辑重发。
+-   **更新**：设置 →「外观与自测」→ 检查更新，或者输入 `/update`，一键安装新版本。
 -   **命令**：输入 `/` 查看全部：`/goal`、`/plan`、`/detail`、`/btw`、`/rewind`、`/diff`、`/remind`、`/cost`、`/context`、`/compact`、`/export` 等。
 
 Agent 的答复保持简短；`/detail` 给出上一次答复的详细版，只显示这一次，不进上下文。
@@ -77,6 +81,8 @@ pnpm tauri dev                 # 开发运行
 pnpm tauri build               # 安装包在 src-tauri/target/release/bundle/nsis/
 cd src-tauri; cargo test       # 后端测试
 ```
+
+每个版本的变化见 [CHANGELOG.md](CHANGELOG.md)。
 
 ## 许可
 

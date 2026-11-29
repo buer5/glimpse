@@ -9,6 +9,7 @@ import {
   ClockIcon,
   CloseIcon,
   CopyIcon,
+  EditIcon,
   FileIcon,
   FolderIcon,
   ListIcon,
@@ -21,6 +22,7 @@ import { MarkdownView } from "../../shared/MarkdownView";
 import type { ToolCard } from "../../shared/types";
 import { AutoHeight } from "../../shared/Motion";
 import { Attachments } from "./Attachments";
+import { reminderTime, useReminders } from "./RemindersTab";
 import { matchSlash, parseSlash, type SlashCommand, type SlashContext } from "./slashCommands";
 import {
   AgentModeMenu,
@@ -28,6 +30,8 @@ import {
   SummaryDivider,
   ThinkingMenu,
   TodoDock,
+  ChangesCard,
+  RunBar,
   ToolActivity,
   displayText,
   todoItems,
@@ -49,6 +53,7 @@ type Turn =
   | { kind: "user"; message: UiMessage }
   | { kind: "summary"; message: UiMessage }
   | { kind: "notice"; message: UiMessage }
+  | { kind: "changes"; message: UiMessage }
   | { kind: "assistant"; key: string; parts: TurnPart[] };
 
 /** Everything the assistant produces between two user messages is one turn under one avatar. */
@@ -60,7 +65,7 @@ const FOLLOW_SCROLL_MS = 240;
 function groupTurns(messages: UiMessage[]): Turn[] {
   const turns: Turn[] = [];
   for (const m of messages) {
-    if (m.role === "user" || m.role === "summary" || m.role === "notice") {
+    if (m.role === "user" || m.role === "summary" || m.role === "notice" || m.role === "changes") {
       turns.push({ kind: m.role, message: m });
       continue;
     }
@@ -253,6 +258,7 @@ export function ChatTab() {
   const [expandedPreviewId, setExpandedPreviewId] = useState<string | null>(null);
   const listEndRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const { list: upcoming, refresh: refreshUpcoming } = useReminders();
   // `@` file picker: where the token starts in the draft and what follows the @.
   const [mention, setMention] = useState<{ start: number; query: string } | null>(null);
   // null while the first lookup for this token is in flight.
@@ -396,7 +402,8 @@ export function ChatTab() {
     if (lastRole === "user") followRef.current = true;
   }, [messages.length, lastRole]);
   useEffect(() => {
-    if (followRef.current) easeToBottom();
+    // The home screen (no messages yet) stays at the top.
+    if (followRef.current && messages.length > 0) easeToBottom();
   }, [messages.length, lastMsgLen, streaming]);
 
   useLayoutEffect(() => {
@@ -426,9 +433,20 @@ export function ChatTab() {
   const showTodoDock =
     streaming && latestTodo !== null && (todoItems(latestTodo) ?? []).some((t) => t.status !== "done");
   const agentWaiting = snap?.agent_status === "WaitingApproval";
+  // Tool calls of the run in progress: everything after the last user message.
+  const lastUserIdx = messages.map((m) => m.role).lastIndexOf("user");
+  const runCards = messages.slice(lastUserIdx + 1).flatMap((m) => (m.card ? [m.card] : []));
+  const [runStartedAt, setRunStartedAt] = useState<number | null>(null);
+  useEffect(() => {
+    setRunStartedAt(streaming ? Date.now() : null);
+  }, [streaming]);
   // Before the first token of a new turn; inside a running turn the dots sit under its tools.
   const waitingFirstToken = streaming && !agentWaiting && (!last || last.role === "user");
   const isEmpty = messages.length === 0 && !waitingFirstToken && !isScanning;
+  // Reminders added by command or on the Reminders page show up when the home screen returns.
+  useEffect(() => {
+    if (isEmpty) refreshUpcoming();
+  }, [isEmpty, refreshUpcoming]);
   // Seconds since the conversation last changed while a reply is pending; slow gateways can take
   // minutes before the first word, and a running count shows the request is still alive.
   const [idleSecs, setIdleSecs] = useState(0);
@@ -512,10 +530,25 @@ export function ChatTab() {
   const renderUser = (m: UiMessage) => {
     const { text, files } = splitFileRefs(m.content);
     return (
-    <div key={m.id} className="ui-pop flex flex-col items-end gap-1">
+    <div key={m.id} className="group ui-pop flex flex-col items-end gap-1">
       {text && (
-        <div className="max-w-[86%] px-3.5 py-2 rounded-[16px] rounded-br-[6px] bg-[var(--accent-soft)] text-[13px] leading-[1.7]">
-          <MarkdownView content={text} />
+        <div className="max-w-[86%] flex items-start gap-1">
+          {!streaming && (
+            <button
+              type="button"
+              title="放回输入框修改后重发"
+              onClick={() => {
+                setDraft(text);
+                textareaRef.current?.focus();
+              }}
+              className="mt-1.5 p-1 rounded-[6px] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-subtle)] opacity-0 group-hover:opacity-100 transition-opacity cursor-pointer"
+            >
+              <EditIcon className="w-3.5 h-3.5" />
+            </button>
+          )}
+          <div className="min-w-0 px-3.5 py-2 rounded-[16px] rounded-br-[6px] bg-[var(--accent-soft)] text-[13px] leading-[1.7]">
+            <MarkdownView content={text} />
+          </div>
         </div>
       )}
       {files.length > 0 && (
@@ -578,6 +611,25 @@ export function ChatTab() {
               <h1 className="mt-4 text-[22px] font-semibold tracking-tight">{greeting()}</h1>
               <p className="mt-1 text-[14px] text-[var(--text-secondary)]">有什么可以帮你？</p>
 
+              {upcoming.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setTab("reminders")}
+                  className="mt-5 w-full text-left rounded-[10px] border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3 py-2 cursor-pointer hover:border-[var(--accent)]"
+                >
+                  <div className="flex items-center gap-1.5 text-[11px] text-[var(--text-muted)]">
+                    <ClockIcon className="w-3 h-3" />
+                    接下来
+                  </div>
+                  {upcoming.slice(0, 3).map((r) => (
+                    <div key={r.id} className="mt-1 flex items-baseline gap-2 text-[12.5px]">
+                      <span className="shrink-0 font-mono-num text-[11.5px] text-[var(--text-secondary)]">{reminderTime(r.due_at)}</span>
+                      <span className="min-w-0 truncate">{r.text}</span>
+                    </div>
+                  ))}
+                </button>
+              )}
+
               {!hasApiKey && (
                 <div className="mt-5 flex items-center justify-between gap-3 px-3 py-2.5 rounded-[10px] border border-[var(--border-hairline)] bg-[var(--bg-surface)]">
                   <div className="min-w-0">
@@ -632,6 +684,12 @@ export function ChatTab() {
                 renderUser(t.message)
               ) : t.kind === "summary" ? (
                 <SummaryDivider key={t.message.id} text={t.message.content} />
+              ) : t.kind === "changes" ? (
+                <ChangesCard
+                  key={t.message.id}
+                  changes={t.message.changes ?? []}
+                  onUndo={() => api.rewindSession(activeSessionId ?? "")}
+                />
               ) : t.kind === "notice" ? (
                 <div key={t.message.id} className="ui-pop pl-[30px] text-[12px] leading-relaxed text-[var(--text-secondary)]">
                   <MarkdownView content={t.message.content} />
@@ -693,6 +751,9 @@ export function ChatTab() {
       </div>
 
       <div className="px-3 pb-2 pt-1 shrink-0">
+        {streaming && snap?.agent_status !== "Off" && snap?.agent_status !== undefined && runStartedAt !== null && (
+          <RunBar cards={runCards} startedAt={runStartedAt} waiting={agentWaiting} />
+        )}
         {showTodoDock && latestTodo && <TodoDock card={latestTodo} />}
 
         <div className="relative">

@@ -1,14 +1,16 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { composeImages } from "../shared/composeImages";
 import { api } from "../shared/ipc";
-import type { AgentMode, AgentRequest, DroppedPayload, MessageItem, PanelTab, StateSnapshot, ToolCard } from "../shared/types";
+import type { AgentMode, AgentRequest, DroppedPayload, FileChange, MessageItem, PanelTab, StateSnapshot, ToolCard } from "../shared/types";
 
 export interface UiMessage {
   id: string;
   /** "notice": a local line from a slash command, never sent to the model. */
-  role: "user" | "assistant" | "tool" | "summary" | "notice";
+  role: "user" | "assistant" | "tool" | "summary" | "notice" | "changes";
   content: string;
   card?: ToolCard;
+  /** role "changes": the files the agent run changed, shown with an undo button. */
+  changes?: FileChange[];
   savedMemory?: boolean;
   downvoted?: boolean;
   captureMeta?: {
@@ -244,6 +246,14 @@ export function PanelProvider({ children }: { children: ReactNode }) {
         streamingRef.current = false;
         setStreaming(false);
         if (ev.error) setStreamError(ev.error);
+        const sid = ev.session_id;
+        api
+          .lastRunChanges(sid)
+          .then((changes) => {
+            if (changes.length === 0 || sid !== activeSessionIdRef.current) return;
+            setMessages((prev) => [...prev, { id: crypto.randomUUID(), role: "changes", content: "", changes }]);
+          })
+          .catch(() => {});
       }
     });
     const unAgentReq = api.onAgentRequest((req) => {

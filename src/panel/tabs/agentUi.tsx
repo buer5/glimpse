@@ -20,7 +20,7 @@ import {
 } from "../../shared/icons";
 import { MarkdownView } from "../../shared/MarkdownView";
 import { Collapse } from "../../shared/Motion";
-import type { AgentMode, ThinkingLevel, TodoItem, ToolCard } from "../../shared/types";
+import type { AgentMode, FileChange, ThinkingLevel, TodoItem, ToolCard } from "../../shared/types";
 
 export const AGENT_MODES: {
   v: AgentMode;
@@ -119,9 +119,11 @@ const TONE = {
 function ToolLine({ card }: { card: ToolCard }) {
   const [open, setOpen] = useState(false);
   const todos = todoItems(card);
+  // Edits show what changed; the tool's own one-line result follows.
+  const diff = (card.tool === "Edit" || card.tool === "Write") && card.detail ? card.detail : null;
   const body = todos ? null : card.output;
   const status = lineStatus(card);
-  const expandable = Boolean(body || todos);
+  const expandable = Boolean(body || todos || diff);
   return (
     <div>
       <button
@@ -139,6 +141,11 @@ function ToolLine({ card }: { card: ToolCard }) {
           <ChevronRightIcon className={`w-3 h-3 shrink-0 text-[var(--text-muted)] transition-transform ${open ? "rotate-90" : ""}`} />
         )}
       </button>
+      {diff && (
+        <Collapse open={open}>
+          <DiffView text={diff} allAdded={card.tool === "Write"} />
+        </Collapse>
+      )}
       {body && (
         <Collapse open={open}>
           <pre className="ml-[18px] mt-0.5 mb-1 max-h-48 overflow-auto glass-scroll text-[10.5px] leading-relaxed font-mono-num whitespace-pre-wrap break-all text-[var(--text-muted)]">
@@ -153,6 +160,115 @@ function ToolLine({ card }: { card: ToolCard }) {
           </div>
         </Collapse>
       )}
+    </div>
+  );
+}
+
+/** An edit as removed (red) and added (green) lines; a Write is all additions. */
+function DiffView({ text, allAdded }: { text: string; allAdded: boolean }) {
+  const lines = text.split("\n");
+  return (
+    <div className="ml-[18px] mt-0.5 mb-1 max-h-56 overflow-auto glass-scroll rounded-[6px] border border-[var(--border-hairline)] font-mono-num text-[10.5px] leading-relaxed">
+      {lines.map((l, i) => {
+        const removed = !allAdded && l.startsWith("- ");
+        const added = allAdded || l.startsWith("+ ");
+        const body = allAdded ? l : l.slice(2);
+        return (
+          <div
+            key={i}
+            className={`px-2 whitespace-pre-wrap break-all ${
+              removed
+                ? "bg-[var(--danger-soft)] text-[var(--danger)]"
+                : added
+                  ? "bg-[var(--success-soft)] text-[var(--success)]"
+                  : "text-[var(--text-muted)]"
+            }`}
+          >
+            <span className="select-none opacity-60 mr-1.5">{removed ? "-" : added ? "+" : " "}</span>
+            {body}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+/** Above the composer while the agent works: what it is doing, how many steps, how long. */
+export function RunBar({ cards, startedAt, waiting }: { cards: ToolCard[]; startedAt: number; waiting: boolean }) {
+  const [now, setNow] = useState(Date.now());
+  useEffect(() => {
+    const id = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, []);
+  const running = cards.find((c) => c.status === "running");
+  const secs = Math.max(0, Math.floor((now - startedAt) / 1000));
+  const elapsed = secs >= 60 ? `${Math.floor(secs / 60)} 分 ${secs % 60} 秒` : `${secs} 秒`;
+  const doing = waiting
+    ? "等你同意"
+    : running
+      ? `正在${VERB[running.tool] ?? running.tool} ${running.summary}`
+      : "在想下一步";
+  return (
+    <div className="mb-1.5 px-2 h-6 flex items-center gap-2 text-[11.5px] text-[var(--text-muted)]">
+      <span className="w-1.5 h-1.5 shrink-0 rounded-full bg-[var(--accent)] animate-pulse" />
+      <span className="min-w-0 flex-1 truncate text-[var(--text-secondary)]">{doing}</span>
+      <span className="shrink-0 font-mono-num">
+        {cards.length} 个操作 · {elapsed}
+      </span>
+    </div>
+  );
+}
+
+/** Under an agent's answer: the files that run changed, and a way to put them back. */
+export function ChangesCard({ changes, onUndo }: { changes: FileChange[]; onUndo: () => Promise<string[]> }) {
+  const [undone, setUndone] = useState<string[] | null>(null);
+  const [busy, setBusy] = useState(false);
+  const name = (p: string) => p.split(/[\\/]/).pop() ?? p;
+  return (
+    <div className="ml-[30px] rounded-[10px] border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[12px]">
+      <div className="px-3 h-8 flex items-center justify-between border-b border-[var(--border-hairline)]">
+        <span className="text-[var(--text-secondary)]">
+          {undone ? "已撤销这一轮的改动" : `这一轮改动了 ${changes.length} 个文件`}
+        </span>
+        {!undone && (
+          <button
+            type="button"
+            disabled={busy}
+            onClick={async () => {
+              setBusy(true);
+              try {
+                setUndone(await onUndo());
+              } catch (e) {
+                setUndone([String(e)]);
+              } finally {
+                setBusy(false);
+              }
+            }}
+            className="h-6 px-2 rounded-[6px] text-[11.5px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-subtle)] cursor-pointer disabled:opacity-60"
+          >
+            撤销
+          </button>
+        )}
+      </div>
+      <div className="py-1">
+        {(undone ?? []).length > 0
+          ? undone!.map((line, i) => (
+              <div key={i} className="px-3 py-0.5 text-[11.5px] text-[var(--text-muted)] truncate" title={line}>
+                {line}
+              </div>
+            ))
+          : changes.map((c) => (
+              <div key={c.path} className="px-3 py-0.5 flex items-center gap-2" title={c.path}>
+                <span className="shrink-0 text-[11px] text-[var(--text-muted)]">{c.kind}</span>
+                <span className="min-w-0 flex-1 truncate font-mono-num text-[11.5px]">{name(c.path)}</span>
+                <span className="shrink-0 font-mono-num text-[11px]">
+                  {c.added > 0 && <span className="text-[var(--success)]">+{c.added}</span>}
+                  {c.added > 0 && c.removed > 0 && " "}
+                  {c.removed > 0 && <span className="text-[var(--danger)]">-{c.removed}</span>}
+                </span>
+              </div>
+            ))}
+      </div>
     </div>
   );
 }

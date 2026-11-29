@@ -225,4 +225,12 @@ export interface CaptureAttachedEvent {
   preview_data_url: string;
 }
 
-export type PanelTab = "chat" | "history" | "memory" | "settings";
+export type PanelTab = "chat" | "history" | "reminders" | "memory" | "settings";
+
+/** A file the agent changed in its latest run. */
+export interface FileChange {
+  kind: "新建" | "修改" | "删除";
+  path: string;
+  added: number;
+  removed: number;
+}

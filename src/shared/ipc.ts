@@ -22,6 +22,7 @@ import type {
   StateSnapshot,
   UsageSummary,
   VisualState,
+  FileChange,
 } from "./types";
 
 export const api = {
@@ -56,6 +57,7 @@ export const api = {
   steerAgent: (sessionId: string, text: string) => invoke<void>("steer_agent", { sessionId, text }),
   rewindSession: (sessionId: string) => invoke<string[]>("rewind_session", { sessionId }),
   sessionChanges: (sessionId: string) => invoke<string[]>("session_changes", { sessionId }),
+  lastRunChanges: (sessionId: string) => invoke<FileChange[]>("last_run_changes", { sessionId }),
   sideQuestion: (sessionId: string | null, question: string) => invoke<string>("side_question", { sessionId, question }),
   contextUsage: (sessionId: string | null, agent: boolean) =>
     invoke<{ system_chars: number; conversation_chars: number; tool_chars: number; messages: number; compact_at_chars: number }>(

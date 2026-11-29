@@ -297,6 +297,7 @@ fn main() {
             commands::export_session,
             commands::rewind_session,
             commands::session_changes,
+            commands::last_run_changes,
             commands::session_agent,
             commands::detail_answer,
             commands::check_update,

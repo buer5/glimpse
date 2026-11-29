@@ -613,12 +613,16 @@ button:active > .orb {
 :root {
   --danger: #c42b1c;
   --danger-soft: rgba(196, 43, 28, 0.1);
+  --success: #0f7b3f;
+  --success-soft: rgba(15, 123, 63, 0.1);
   --focus-ring: rgba(37, 99, 235, 0.55);
 }
 
 html.dark {
   --danger: #ff99a4;
   --danger-soft: rgba(255, 153, 164, 0.12);
+  --success: #6ccb8f;
+  --success-soft: rgba(108, 203, 143, 0.12);
   --focus-ring: rgba(59, 130, 246, 0.6);
 }
 

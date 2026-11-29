@@ -1117,21 +1117,56 @@ pub fn session_changes(app: &AppHandle, session_id: &str) -> Vec<String> {
         }
         firsts
     };
+    describe_changes(firsts)
+        .into_iter()
+        .map(|c| match c.kind {
+            "新建" => format!("新建 {} · {} 行", c.path, c.added),
+            "删除" => format!("删除 {}", c.path),
+            _ => format!("修改 {} · +{} -{}", c.path, c.added, c.removed),
+        })
+        .collect()
+}
+
+/// One file the agent changed, compared with how it was before.
+#[derive(Debug, Clone, Serialize)]
+pub struct FileChange {
+    /// 新建 · 修改 · 删除
+    pub kind: &'static str,
+    pub path: String,
+    pub added: usize,
+    pub removed: usize,
+}
+
+/// The files the session's latest run changed, shown under its answer with an undo button.
+pub fn last_run_changes(app: &AppHandle, session_id: &str) -> Vec<FileChange> {
+    let files: Vec<FileSnapshot> = {
+        let st = app.state::<AppState>();
+        let rt = st.runtime.lock().unwrap();
+        rt.agent_checkpoints
+            .get(session_id)
+            .and_then(|runs| runs.last())
+            .map(|run| run.files.iter().map(|f| FileSnapshot { path: f.path.clone(), before: f.before.clone() }).collect())
+            .unwrap_or_default()
+    };
+    describe_changes(files)
+}
+
+fn describe_changes(files: Vec<FileSnapshot>) -> Vec<FileChange> {
     let mut out = Vec::new();
-    for f in firsts {
-        let shown = f.path.display();
+    for f in files {
+        let path = f.path.display().to_string();
         let now = std::fs::read(&f.path).ok();
-        let line = match (&f.before, &now) {
+        let change = match (&f.before, &now) {
             (None, None) => continue,
             (Some(a), Some(b)) if a == b => continue,
-            (None, Some(b)) => format!("新建 {shown} · {} 行", String::from_utf8_lossy(b).lines().count()),
-            (Some(_), None) => format!("删除 {shown}"),
+            (None, Some(b)) => FileChange { kind: "新建", path, added: String::from_utf8_lossy(b).lines().count(), removed: 0 },
+            (Some(a), None) => FileChange { kind: "删除", path, added: 0, removed: String::from_utf8_lossy(a).lines().count() },
             (Some(a), Some(b)) => {
                 let (added, removed) = line_delta(&String::from_utf8_lossy(a), &String::from_utf8_lossy(b));
-                format!("修改 {shown} · +{added} -{removed}")
+                FileChange { kind: "修改", path, added, removed }
             }
         };
-        out.push(line);
+        out.push(change);
     }
     out
 }

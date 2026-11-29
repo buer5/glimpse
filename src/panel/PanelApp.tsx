@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { AssistantAvatar } from "../shared/AgentCloud";
 import { api } from "../shared/ipc";
 import {
+  ClockIcon,
   AgentIcon,
   BookIcon,
   ChatIcon,
@@ -21,11 +22,13 @@ import { PanelProvider, usePanelStore } from "./store";
 import { ChatTab } from "./tabs/ChatTab";
 import { HistoryTab } from "./tabs/HistoryTab";
 import { MemoryTab } from "./tabs/MemoryTab";
+import { RemindersTab } from "./tabs/RemindersTab";
 import { SettingsTab } from "./tabs/SettingsTab";
 
 const NAV: { id: PanelTab; label: string; icon: ReactNode }[] = [
   { id: "chat", label: "对话", icon: <ChatIcon className="w-4 h-4" /> },
   { id: "history", label: "历史会话", icon: <HistoryIcon className="w-4 h-4" /> },
+  { id: "reminders", label: "提醒", icon: <ClockIcon className="w-4 h-4" /> },
   { id: "memory", label: "记忆本", icon: <BookIcon className="w-4 h-4" /> },
   { id: "settings", label: "设置", icon: <SettingsIcon className="w-4 h-4" /> },
 ];
@@ -33,6 +36,7 @@ const NAV: { id: PanelTab; label: string; icon: ReactNode }[] = [
 const VIEW_TITLE: Record<PanelTab, string> = {
   chat: "Glimpse",
   history: "历史会话",
+  reminders: "提醒",
   memory: "记忆本",
   settings: "设置",
 };
@@ -155,6 +159,7 @@ function PanelShell() {
       <main className="flex-1 min-h-0 overflow-hidden">
         {tab === "chat" && <ChatTab />}
         {tab === "history" && <HistoryTab />}
+        {tab === "reminders" && <RemindersTab />}
         {tab === "memory" && <MemoryTab />}
         {tab === "settings" && <SettingsTab />}
       </main>

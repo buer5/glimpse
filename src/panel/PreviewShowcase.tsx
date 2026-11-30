@@ -1,8 +1,10 @@
 import { useEffect, useState, type ReactNode } from "react";
+import { computeContextBudget } from "../shared/contextBudget";
 import { ChevronRightIcon } from "../shared/icons";
 import { api } from "../shared/ipc";
 import { patchPreviewState, togglePreviewUpdate } from "../shared/lifePreview";
 import { buildDynamicMemoryXml, scoreMemoriesForContext } from "../shared/memoryRecall";
+import { buildMockClipboardPrompt } from "../shared/mockModel";
 import type { MemoryItem } from "../shared/types";
 import { usePanelStore } from "./store";
 
@@ -17,7 +19,35 @@ interface UpdateFeatureItem {
   actionLabel: string;
   run: () => void;
   hasMemoryDrawer?: boolean;
+  hasBudgetDrawer?: boolean;
 }
+
+const BUDGET_PRESETS = {
+  light: {
+    label: "轻量对话",
+    systemChars: 2400,
+    memoryChars: 580,
+    todayChars: 310,
+    conversationChars: 1650,
+    toolChars: 0,
+  },
+  tools: {
+    label: "多轮工具",
+    systemChars: 3800,
+    memoryChars: 640,
+    todayChars: 0,
+    conversationChars: 4200,
+    toolChars: 24500,
+  },
+  compact: {
+    label: "逼近压缩",
+    systemChars: 3800,
+    memoryChars: 640,
+    todayChars: 0,
+    conversationChars: 14200,
+    toolChars: 38400,
+  },
+} as const;
 
 export function PreviewShowcase({
   children,
@@ -34,18 +64,18 @@ export function PreviewShowcase({
     setTodayOpen,
     updateInfo,
     setPaletteOpen,
-    submitAssistantEntry,
     sendMessage,
     startFocus,
     setAgentEnabled,
     setAgentMode,
     runAgentTask,
-    exportChatMarkdown,
-    simulateRetryChat,
+    addNotice,
   } = usePanelStore();
   const [filter, setFilter] = useState<ShowcaseKind>("all");
   const [activeId, setActiveId] = useState<string | null>(null);
   const [memoryOpen, setMemoryOpen] = useState(false);
+  const [budgetOpen, setBudgetOpen] = useState(false);
+  const [budgetPreset, setBudgetPreset] = useState<keyof typeof BUDGET_PRESETS>("tools");
   const [recallScene, setRecallScene] = useState<"开发" | "阅读" | "生活">("开发");
   const [recallQuery, setRecallQuery] = useState("SQLite FTS5 搜索");
   const [memories, setMemories] = useState<MemoryItem[]>([]);
@@ -58,60 +88,21 @@ export function PreviewShowcase({
     {
       id: "01",
       kind: "visible",
-      area: "可见升级 · 快速面板重做",
-      title: "`Ctrl+K` 分组快搜面板（Tab 切类 · 命中高亮 · 直接提问/录入）",
-      desc: "重做快速面板 UI：按「会话 / 生活 / 记忆 / 动作」分组与 Tab 过滤，带 SVG 图标、关键词高亮、键盘滚屏，并支持直接发起对话或 AI 归类。",
-      actionLabel: "打开快速面板",
+      area: "可见修复 · 更新抽屉",
+      title: "设置页「更新详情」底部抽屉 + Markdown 渲染",
+      desc: "修复更新详情直接平铺的问题：默认只显示「详情」与「更新到 1.5.0」，点击详情以 Today 同款底部抽屉弹出并支持完整 Markdown 排版。",
+      actionLabel: "看更新抽屉",
       run: () => {
-        setTodayOpen(false);
-        setPaletteOpen(true);
+        if (!updateInfo?.newer) togglePreviewUpdate();
+        onOpenSettingsLab();
       },
     },
     {
       id: "02",
       kind: "visible",
-      area: "可见升级 · Today 闭环",
-      title: "Today 均衡排布 + 页内勾选习惯/提醒 + 一键安排今天",
-      desc: "主屏智能混排今日提醒、未打卡习惯与临近日子，支持页内直接勾选；抽屉内新增「让 Glimpse 帮我安排今天」。",
-      actionLabel: "打开 Today",
-      run: () => {
-        setTodayOpen(true);
-      },
-    },
-    {
-      id: "03",
-      kind: "visible",
-      area: "可见升级 · 周期提醒",
-      title: "周期循环提醒（每天 / 工作日 / 每周 / 每月）与自然时间解析",
-      desc: "支持「每天 09:30 站会」「半小时后」「今晚 8点」「周五 17:00」等表达，列表中可一键切换循环周期。",
-      actionLabel: "打开提醒",
-      run: () => {
-        setTodayOpen(false);
-        setTab("reminders");
-      },
-    },
-    {
-      id: "04",
-      kind: "visible",
-      area: "可见升级 · AI 录入",
-      title: "自然时间与周期语句直达 AI 录入流",
-      desc: "随手记输入「工作日 18:00 提醒我提交日报」即可自动识别 cycle=workdays 与时间，无需手填格式。",
-      actionLabel: "试录周期",
-      run: () => {
-        setTodayOpen(false);
-        void submitAssistantEntry({
-          source: "reminders",
-          target: "reminder",
-          rawText: "工作日 18:00 提交日报",
-        });
-      },
-    },
-    {
-      id: "05",
-      kind: "visible",
-      area: "可见升级 · 专注免打扰",
-      title: "真·专注免打扰联动（自动抑制闲聊与低优扫屏）",
-      desc: "开启 `/focus` 后状态栏切换为「专注免打扰」，倒计时归零自动通过角落小球轻响提示，结束期间保持静默。",
+      area: "可见升级 · 专注弹出",
+      title: "专注徽章弹出面板（+5 分钟延展 · 进度条 · 防误触结束）",
+      desc: "点击顶栏专注倒计时不再直接取消，而是展开紧凑弹出卡：展示进度条，支持一键 +5 分钟延展或确认结束。",
       actionLabel: "开启专注",
       run: () => {
         setTodayOpen(false);
@@ -120,51 +111,12 @@ export function PreviewShowcase({
       },
     },
     {
-      id: "06",
+      id: "03",
       kind: "visible",
-      area: "可见升级 · 代码块",
-      title: "代码块行数统计、窄面板一键换行与复制优化",
-      desc: "在 420px 窄面板中支持一键切换「换行 / 不换行」，并显示语言与行数方便核对。",
-      actionLabel: "看代码块",
-      run: () => {
-        setTodayOpen(false);
-        setAgentEnabled(false);
-        setTab("chat");
-        void sendMessage("给我看一段 SQLite FTS5 同步触发器和中文兜底 SQL", false);
-      },
-    },
-    {
-      id: "07",
-      kind: "visible",
-      area: "可见升级 · 原生导出",
-      title: "`/export` 原生另存为 Markdown 文件与剪贴板双通道",
-      desc: "执行 `/export` 时同时复制到剪贴板并弹出系统保存对话框（浏览器预览下直接触发 .md 下载）。",
-      actionLabel: "立即导出",
-      run: () => {
-        setTodayOpen(false);
-        setTab("chat");
-        void exportChatMarkdown();
-      },
-    },
-    {
-      id: "08",
-      kind: "visible",
-      area: "可见升级 · 中文检索与细节",
-      title: "历史标题/片段双高亮、习惯进度条、Chat 回到底部与 `Ctrl+N`",
-      desc: "历史搜索同时高亮标题与命中正文；随手记新增习惯进度条；长对话上滑浮现「回到底部」按钮，支持 `Ctrl+N` 新建对话。",
-      actionLabel: "去搜历史",
-      run: () => {
-        setTodayOpen(false);
-        setTab("history");
-      },
-    },
-    {
-      id: "09",
-      kind: "silent",
-      area: "后端 · 历史一致性",
-      title: "重生成 / 撤回重编同步截断 SQLite 历史",
-      desc: "悬停撤回用户消息或点击重生成时，同步调用 `truncate_session_messages_cmd` 裁掉后续旧消息，重开会话不残留重复记录。",
-      actionLabel: "实测重发",
+      area: "可见升级 · 对话效率",
+      title: "输入框 `↑ / ↓` 历史指令回溯 + AI 回复「引用追问」",
+      desc: "空输入框按 ↑/↓ 回溯本轮历史提问并暂存未发草稿；AI 回复工具栏新增引号按钮，一键引用摘要到输入框追问。",
+      actionLabel: "实测对话",
       run: () => {
         setTodayOpen(false);
         setAgentEnabled(false);
@@ -173,67 +125,126 @@ export function PreviewShowcase({
       },
     },
     {
+      id: "04",
+      kind: "visible",
+      area: "可见升级 · 审批视图",
+      title: "Agent 审批栏彩色 Diff 视图 + `Life`/`Task` 工具语义归类",
+      desc: "默认模式下请求改文件时，审批栏展开直接显示红绿增删 Diff；工具摘要与图标同步识别 Life 与 Task 子代理。",
+      actionLabel: "试跑默认",
+      run: () => {
+        setTodayOpen(false);
+        setTab("chat");
+        setAgentMode("Default");
+        runAgentTask("排查 sync.toml 超时并改为 5000", "Default");
+      },
+    },
+    {
+      id: "05",
+      kind: "visible",
+      area: "可见升级 · 随手记",
+      title: "习惯 7 日连续点阵 + 未完成筛选 + 一键问 Glimpse 拆步骤",
+      desc: "习惯右侧新增 7 日连续打卡点阵；随手记支持切换「仅未完成」，悬停可让 Glimpse 拆解可执行步骤。",
+      actionLabel: "打开随手记",
+      run: () => {
+        setTodayOpen(false);
+        setTab("life");
+      },
+    },
+    {
+      id: "06",
+      kind: "visible",
+      area: "可见升级 · 提醒分组",
+      title: "提醒按「今天 / 之后」分组 + 剩余时间倒数",
+      desc: "今日提醒与后续排期自动分组并统计数量，当天提醒额外附带 `45 分钟后` 等直观剩余时长。",
+      actionLabel: "打开提醒",
+      run: () => {
+        setTodayOpen(false);
+        setTab("reminders");
+      },
+    },
+    {
+      id: "07",
+      kind: "visible",
+      area: "可见升级 · 记忆本",
+      title: "记忆本来源筛选（自动 / 手动）+ 引用到对话 + 一键复制快照",
+      desc: "支持按自动提炼/手动录入筛选记忆、导出当前列表为 Markdown，或一键引用到对话背景中。",
+      actionLabel: "打开记忆本",
+      run: () => {
+        setTodayOpen(false);
+        setTab("memory");
+      },
+    },
+    {
+      id: "08",
+      kind: "visible",
+      area: "可见升级 · 快速面板与快捷键",
+      title: "`Ctrl+K` 分组快搜面板 + 设置页快捷键速查抽屉",
+      desc: "快搜面板按会话/生活/记忆/动作分组，支持 Tab 切类与直接发起提问；设置页新增快捷键速查底部抽屉。",
+      actionLabel: "打开 Ctrl+K",
+      run: () => {
+        setTodayOpen(false);
+        setPaletteOpen(true);
+      },
+    },
+    {
+      id: "09",
+      kind: "silent",
+      area: "静默 · 上下文预算",
+      title: "Prompt 缓存前缀保护与上下文分段预算守卫",
+      desc: "将稳定系统指令与动态记忆固定在前部，按 30k 自动裁剪旧工具输出、60k 自动摘要压缩并估算缓存命中率。",
+      actionLabel: "看预算模型",
+      hasBudgetDrawer: true,
+      run: () => {
+        setBudgetOpen(true);
+      },
+    },
+    {
       id: "10",
       kind: "silent",
-      area: "后端 · 流式平滑",
-      title: "联网续答两阶段 `StreamEvent.reset` 平滑替换",
-      desc: "触发 `INFO:` / `WEB:` 查询后前端收到 `reset: true` 信号清空探测过渡句，避免新旧两段流式文字拼接黏连。",
-      actionLabel: "实测联网",
+      area: "静默 · 剪贴板 v2",
+      title: "剪贴板 6 类意图识别（Git Diff / JSON-TOML / 报错 / 链接 / 英文 / 待办）",
+      desc: "`/clip` 升级结构化识别，面对 Git Diff 或配置文件直接发起对应 Review 与排坑建议。",
+      actionLabel: "试识别 Diff",
       run: () => {
+        const sample = [
+          "diff --git a/src/sync.toml b/src/sync.toml",
+          "@@ -2,4 +2,4 @@",
+          " retries = 2",
+          "-timeout_ms = 500",
+          "+timeout_ms = 5000",
+        ].join("\n");
+        const parsed = buildMockClipboardPrompt(sample);
         setTodayOpen(false);
         setAgentEnabled(false);
         setTab("chat");
-        void sendMessage("Tauri v2 最近发布了什么新特性，帮我查一下", false);
+        addNotice(`已识别剪贴板内容类型：${parsed.kindLabel}`);
+        void sendMessage(parsed.prompt, false);
       },
     },
     {
       id: "11",
       kind: "silent",
-      area: "提示词 · 记忆召回",
-      title: "动态场景 + 关键词记忆召回引擎",
-      desc: "不再固定截取前 12 条，而是按当前场景、问题关键词命中与近期活跃度评分动态筛选注入 `<user_memory>`。",
-      actionLabel: "展开评分",
-      hasMemoryDrawer: true,
-      run: () => {
-        setMemoryOpen(true);
-      },
-    },
-    {
-      id: "12",
-      kind: "silent",
-      area: "Agents · 容错与工具",
-      title: "Agent `Edit` 近似缩进容错 + `Life` 工具全量打通",
-      desc: "`Edit` 支持剥离行号及空白缩进差异匹配，多处命中时返回具体行号；`Life` 工具可直接写入循环提醒与记忆。",
+      area: "静默 · 安全脱敏",
+      title: "工具输出密钥自动脱敏 + `Life` 全量工具闭环",
+      desc: "在工具结果回传展示前自动掩码 `sk-` / `ghp_` / `Bearer` 等凭证，同时打通 Agent 写入循环提醒与记忆。",
       actionLabel: "试跑 Auto",
       run: () => {
         setTodayOpen(false);
         setTab("chat");
         setAgentMode("Auto");
-        runAgentTask("修复 sync.toml 超时并记录一条明日 09:30 复查提醒", "Auto");
+        runAgentTask("排查 sync.toml 超时并记录明日复查提醒", "Auto");
       },
     },
     {
-      id: "13",
+      id: "12",
       kind: "silent",
-      area: "后端 · 索引健壮",
-      title: "SQLite `messages_fts` 删改触发器同步防膨胀",
-      desc: "新增 `messages_ad` / `messages_au` 触发器，删除、截断或清理 3 天前旧会话时同步维护 FTS5 索引。",
-      actionLabel: "看版本说明",
+      area: "静默 · 记忆召回",
+      title: "动态场景 + 关键词记忆召回评分引擎",
+      desc: "按当前场景、问题关键词命中与近期活跃度评分动态筛选注入 `<user_memory>`，不浪费 Token。",
+      actionLabel: "看召回评分",
+      hasMemoryDrawer: true,
       run: () => {
-        if (!updateInfo?.newer) togglePreviewUpdate();
-        onOpenSettingsLab();
-      },
-    },
-    {
-      id: "14",
-      kind: "silent",
-      area: "后端 · 链路韧性",
-      title: "模型流式接口 `429 / 5xx` 指数退避自动重试",
-      desc: "请求在首字输出前遇到 429 限流或 5xx 网关抖动时自动退避重试最多 2 次，并发送温和提示。",
-      actionLabel: "模拟重试",
-      run: () => {
-        setTodayOpen(false);
-        void simulateRetryChat();
+        setMemoryOpen(true);
       },
     },
   ];
@@ -242,6 +253,7 @@ export function PreviewShowcase({
   const visibleCount = items.filter((i) => i.kind === "visible").length;
   const silentCount = items.filter((i) => i.kind === "silent").length;
   const scoredMemories = scoreMemoriesForContext(memories, recallScene, recallQuery, 5);
+  const budgetReport = computeContextBudget(BUDGET_PRESETS[budgetPreset]);
 
   return (
     <div
@@ -321,7 +333,7 @@ export function PreviewShowcase({
           <div className="h-12 px-4 shrink-0 border-b border-[var(--border-hairline)] flex items-center justify-between gap-2">
             <div className="min-w-0 flex items-baseline gap-2">
               <h2 className="text-[13.5px] font-semibold tracking-tight text-[var(--text-primary)] truncate">
-                Glimpse 1.4.0 更新项目
+                Glimpse 1.5.0 更新项目
               </h2>
               <span className="text-[11px] font-mono-num text-[var(--text-muted)] shrink-0">
                 {items.length} 项演进 · 内置假模型
@@ -365,6 +377,15 @@ export function PreviewShowcase({
                             {memoryOpen ? "收起评分" : "查看召回评分"}
                           </button>
                         )}
+                        {item.hasBudgetDrawer && (
+                          <button
+                            type="button"
+                            onClick={() => setBudgetOpen((v) => !v)}
+                            className="ml-1 text-[var(--accent)] hover:underline cursor-pointer"
+                          >
+                            {budgetOpen ? "收起预算" : "查看预算模型"}
+                          </button>
+                        )}
                       </div>
                       <div className="text-[13px] font-medium text-[var(--text-primary)] leading-snug">
                         {item.title}
@@ -372,6 +393,44 @@ export function PreviewShowcase({
                       <p className="text-[11.5px] leading-relaxed text-[var(--text-secondary)]">
                         {item.desc}
                       </p>
+                      {item.hasBudgetDrawer && budgetOpen && (
+                        <div className="mt-2 pt-2 border-t border-[var(--border-hairline)] space-y-2">
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="flex gap-1">
+                              {(Object.keys(BUDGET_PRESETS) as (keyof typeof BUDGET_PRESETS)[]).map((k) => (
+                                <button
+                                  key={k}
+                                  type="button"
+                                  data-active={budgetPreset === k}
+                                  onClick={() => setBudgetPreset(k)}
+                                  className="ui-chip text-[10.5px] h-6 px-2"
+                                >
+                                  {BUDGET_PRESETS[k].label}
+                                </button>
+                              ))}
+                            </div>
+                            <span className="font-mono-num text-[10.5px] text-[var(--accent)]">
+                              占用 {budgetReport.usagePct}% · 可缓存 {budgetReport.cacheablePct}%
+                            </span>
+                          </div>
+                          <div className="ui-meter" data-level={budgetReport.status === "compact" ? "danger" : budgetReport.status === "prune" ? "warn" : undefined}>
+                            <span style={{ width: `${budgetReport.usagePct}%` }} />
+                          </div>
+                          <div className="grid grid-cols-5 gap-1.5 text-[10.5px]">
+                            {budgetReport.segments.map((seg) => (
+                              <div key={seg.label} className="min-w-0">
+                                <div className="text-[var(--text-muted)] truncate">{seg.label}</div>
+                                <div className="font-mono-num text-[var(--text-primary)]">
+                                  {seg.chars} ({seg.pct}%)
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                          <div className="text-[10.5px] text-[var(--text-secondary)]">
+                            策略：{budgetReport.recommendation}
+                          </div>
+                        </div>
+                      )}
                       {item.hasMemoryDrawer && memoryOpen && (
                         <div className="mt-2 pt-2 border-t border-[var(--border-hairline)] space-y-2">
                           <div className="flex flex-wrap items-center gap-1.5">

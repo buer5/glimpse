@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { AssistantAvatar } from "../shared/AgentCloud";
 import { api } from "../shared/ipc";
 import { isTauriRuntime } from "../shared/lifePreview";
@@ -51,28 +51,89 @@ const VIEW_TITLE: Record<PanelTab, string> = {
   settings: "设置",
 };
 
-function FocusBadge({ timer, onStop }: { timer: FocusTimerState; onStop: () => void }) {
+function FocusBadge({
+  timer,
+  onExtend,
+  onStop,
+}: {
+  timer: FocusTimerState;
+  onExtend: (minutes: number) => void;
+  onStop: () => void;
+}) {
   const [now, setNow] = useState(() => Date.now());
+  const [open, setOpen] = useState(false);
+  const wrapRef = useRef<HTMLDivElement>(null);
+
   useEffect(() => {
     setNow(Date.now());
     const id = window.setInterval(() => setNow(Date.now()), 1000);
     return () => window.clearInterval(id);
   }, [timer.ends_at]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onDown = (e: MouseEvent) => {
+      if (!wrapRef.current?.contains(e.target as Node)) setOpen(false);
+    };
+    window.addEventListener("mousedown", onDown);
+    return () => window.removeEventListener("mousedown", onDown);
+  }, [open]);
+
   const secs = Math.max(0, Math.ceil((timer.ends_at - now) / 1000));
+  const totalSecs = Math.max(secs, timer.total_secs ?? 25 * 60);
+  const pct = Math.min(100, Math.max(0, Math.round(((totalSecs - secs) / totalSecs) * 100)));
   const mm = String(Math.floor(secs / 60)).padStart(2, "0");
   const ss = String(secs % 60).padStart(2, "0");
+
   return (
-    <button
-      type="button"
-      onClick={onStop}
-      title={`${timer.label} · 专注免打扰中（点击结束）`}
-      className="h-7 px-2 mr-0.5 rounded-full border border-[var(--border-hairline)] text-[11px] font-mono-num text-[var(--accent)] hover:bg-[var(--bg-subtle)] flex items-center gap-1 cursor-pointer shrink-0"
-    >
-      <ClockIcon className="w-3 h-3" />
-      <span>
-        {mm}:{ss}
-      </span>
-    </button>
+    <div ref={wrapRef} className="relative shrink-0">
+      <button
+        type="button"
+        onClick={() => setOpen((v) => !v)}
+        title={`${timer.label} · 专注免打扰中（点击管理）`}
+        className="h-7 px-2 mr-0.5 rounded-full border border-[var(--border-hairline)] text-[11px] font-mono-num text-[var(--accent)] hover:bg-[var(--bg-subtle)] flex items-center gap-1 cursor-pointer"
+      >
+        <ClockIcon className="w-3 h-3" />
+        <span>
+          {mm}:{ss}
+        </span>
+      </button>
+      {open && (
+        <div className="menu-pop absolute right-0 top-full mt-1.5 w-48 p-2.5 rounded-[8px] border border-[var(--border-hairline)] bg-[var(--bg-elevated)] shadow-[0_8px_24px_rgba(0,0,0,0.22)] z-30 space-y-2">
+          <div className="flex items-center justify-between gap-2 text-[11.5px]">
+            <span className="font-medium text-[var(--text-primary)] truncate">{timer.label}</span>
+            <span className="font-mono-num text-[var(--accent)] shrink-0">
+              {mm}:{ss}
+            </span>
+          </div>
+          <div className="ui-meter">
+            <span style={{ width: `${pct}%` }} />
+          </div>
+          <div className="flex items-center justify-between gap-1.5 pt-0.5">
+            <button
+              type="button"
+              onClick={() => {
+                onExtend(5);
+                setOpen(false);
+              }}
+              className="flex-1 h-6 rounded-[5px] border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[11px] text-[var(--text-primary)] hover:border-[var(--accent)] hover:text-[var(--accent)] cursor-pointer"
+            >
+              +5 分钟
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setOpen(false);
+                onStop();
+              }}
+              className="flex-1 h-6 rounded-[5px] border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[11px] text-[var(--text-secondary)] hover:text-[var(--danger)] cursor-pointer"
+            >
+              结束专注
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
   );
 }
 
@@ -91,6 +152,7 @@ function PanelShell() {
     setTodayOpen,
     todayBriefCache,
     focusTimer,
+    extendFocus,
     stopFocus,
     paletteOpen,
     setPaletteOpen,
@@ -230,7 +292,9 @@ function PanelShell() {
         </div>
 
         <div className="flex items-center gap-0.5 shrink-0">
-          {tab === "chat" && focusTimer && <FocusBadge timer={focusTimer} onStop={stopFocus} />}
+          {tab === "chat" && focusTimer && (
+            <FocusBadge timer={focusTimer} onExtend={extendFocus} onStop={stopFocus} />
+          )}
           {tab === "chat" &&
             (todayBriefCache?.weather ? (
               <button

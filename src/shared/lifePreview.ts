@@ -208,12 +208,21 @@ let previewSessions: SessionItem[] = [
 ];
 
 let previewUpdateInfo: UpdateCheckInfo = {
-  current: "1.3.0",
-  latest: "1.4.0",
+  current: "1.4.0",
+  latest: "1.5.0",
   newer: true,
   page_url: "https://github.com/buer5/glimpse/releases",
-  notes: "- 周期循环提醒（每天/工作日/每周/每月）与中文自然时间解析，Today 支持直接完成习惯与提醒\n- 全局 Ctrl+K 快速跳转、代码块行号与换行、/export 原生另存为\n- 动态场景关键词记忆召回、历史截断同步、中文全文检索高亮与 429 自动重试",
-  installer_url: "https://github.com/buer5/glimpse/releases/download/v1.4.0/Glimpse_1.4.0_x64-setup.exe",
+  notes: [
+    "### 核心更新",
+    "- **设置页更新详情抽屉**：点击 `详情` 以底部抽屉形式呈现完整 Markdown 更新日志，支持代码块与链接跳转",
+    "- **专注徽章延展与进度**：点击顶栏计时可一键 `+5 分钟` 或结束专注",
+    "- **对话效率增强**：输入栏支持 `↑ / ↓` 回溯历史提问，AI 回复支持一键「引用追问」",
+    "",
+    "### 生活与 Agent 体验",
+    "- **习惯 7 日连续点阵**与随手记未完成筛选，未完成条目可一键拆解步骤",
+    "- **提醒分组倒数**与 Agent 审批 `Diff` 高亮视图、工具输出密钥脱敏",
+  ].join("\n"),
+  installer_url: "https://github.com/buer5/glimpse/releases/download/v1.5.0/Glimpse_1.5.0_x64-setup.exe",
 };
 
 export function getPreviewUpdate(): UpdateCheckInfo {
@@ -225,7 +234,7 @@ export function togglePreviewUpdate(): UpdateCheckInfo {
   previewUpdateInfo = {
     ...previewUpdateInfo,
     newer: nextNewer,
-    latest: nextNewer ? "1.4.0" : "1.3.0",
+    latest: nextNewer ? "1.5.0" : "1.4.0",
   };
   if (typeof window !== "undefined") {
     window.dispatchEvent(new CustomEvent("glimpse:preview-update", { detail: previewUpdateInfo }));

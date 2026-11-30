@@ -36,13 +36,89 @@ pub fn parse_auto_memory_lines(text: &str) -> Vec<(String, String, String)> {
     out
 }
 
+fn memory_tokens(text: &str) -> std::collections::HashSet<String> {
+    let mut tokens = std::collections::HashSet::new();
+    let lower = text.trim().to_lowercase();
+    let mut ascii_buf = String::new();
+    let mut cjk_buf: Vec<char> = Vec::new();
+
+    let flush_ascii = |buf: &mut String, out: &mut std::collections::HashSet<String>| {
+        if buf.len() >= 2 {
+            out.insert(std::mem::take(buf));
+        } else {
+            buf.clear();
+        }
+    };
+    let flush_cjk = |buf: &mut Vec<char>, out: &mut std::collections::HashSet<String>| {
+        if buf.len() == 1 {
+            out.insert(buf[0].to_string());
+        } else {
+            for pair in buf.windows(2) {
+                out.insert(pair.iter().collect());
+            }
+        }
+        buf.clear();
+    };
+
+    for ch in lower.chars() {
+        if ch.is_ascii_alphanumeric() {
+            flush_cjk(&mut cjk_buf, &mut tokens);
+            ascii_buf.push(ch);
+        } else if !ch.is_ascii() && !ch.is_whitespace() && !ch.is_ascii_punctuation() {
+            flush_ascii(&mut ascii_buf, &mut tokens);
+            cjk_buf.push(ch);
+        } else {
+            flush_ascii(&mut ascii_buf, &mut tokens);
+            flush_cjk(&mut cjk_buf, &mut tokens);
+        }
+    }
+    flush_ascii(&mut ascii_buf, &mut tokens);
+    flush_cjk(&mut cjk_buf, &mut tokens);
+    tokens
+}
+
+fn is_near_duplicate_memory(a: &str, b: &str) -> bool {
+    let na = a.trim().to_lowercase();
+    let nb = b.trim().to_lowercase();
+    if na.is_empty() || nb.is_empty() {
+        return false;
+    }
+    if na == nb {
+        return true;
+    }
+
+    let (shorter, longer) = if na.chars().count() <= nb.chars().count() {
+        (&na, &nb)
+    } else {
+        (&nb, &na)
+    };
+    let short_len = shorter.chars().count();
+    let long_len = longer.chars().count();
+    if short_len >= 8 && longer.contains(shorter) && (short_len as f64 / long_len as f64) >= 0.70 {
+        return true;
+    }
+
+    let ta = memory_tokens(&na);
+    let tb = memory_tokens(&nb);
+    if ta.is_empty() || tb.is_empty() {
+        return false;
+    }
+    let inter = ta.intersection(&tb).count();
+    let union = ta.len() + tb.len() - inter;
+    union > 0 && (inter as f64 / union as f64) >= 0.72
+}
+
 /// Stores model-distilled memories as `source = "auto"`, skipping facts already in the notebook,
 /// and records a matching item in `life_auto_care` so the user can review or undo it.
 fn save_auto_memories(conn: &rusqlite::Connection, lines: Vec<(String, String, String)>) -> usize {
-    let existing = list_memories(conn, None).unwrap_or_default();
+    let mut seen: Vec<String> = list_memories(conn, None)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|m| m.content)
+        .collect();
     let mut added = 0;
     for (category, scene, content) in lines {
-        if existing.iter().any(|m| m.content.trim() == content) {
+        if seen.iter().any(|old| is_near_duplicate_memory(old, &content)) {
             continue;
         }
         if let Ok(item) = upsert_memory(
@@ -54,6 +130,7 @@ fn save_auto_memories(conn: &rusqlite::Connection, lines: Vec<(String, String, S
                 content: content.clone(),
             },
         ) {
+            seen.push(content.clone());
             let _ = conn.execute(
                 "UPDATE memories SET source = 'auto' WHERE id = ?1",
                 rusqlite::params![item.id],
@@ -372,5 +449,21 @@ mod tests {
         assert!(parsed[0].2.contains("Glimpse"));
         assert_eq!(parsed[1].1, "通用");
         assert!(parse_auto_memory_lines("MEMORY:性格|杂活|比较急躁").is_empty());
+    }
+
+    #[test]
+    fn dedups_near_duplicate_memories() {
+        assert!(is_near_duplicate_memory(
+            "正在使用 Rust 和 Tauri 开发 Glimpse 桌面伴侣",
+            "正在使用 Rust 和 Tauri 开发 Glimpse 桌面伴侣项目",
+        ));
+        assert!(is_near_duplicate_memory(
+            "习惯用 pnpm 进行前端构建",
+            "习惯用 pnpm 进行前端构建和检查",
+        ));
+        assert!(!is_near_duplicate_memory(
+            "正在使用 Rust 和 Tauri 开发 Glimpse 桌面伴侣",
+            "偏好深色主题与低打扰通知",
+        ));
     }
 }

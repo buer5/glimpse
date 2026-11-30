@@ -49,6 +49,7 @@ import {
   Pencil,
   Pin,
   Plus,
+  Quote,
   Repeat,
   Rocket,
   ScanEye,
@@ -101,6 +102,7 @@ export const ClipboardIcon = icon(ClipboardPaste);
 export const ClockIcon = icon(Clock);
 export const CopyIcon = icon(Copy);
 export const DownloadIcon = icon(Download);
+export const QuoteIcon = icon(Quote);
 export const RepeatIcon = icon(Repeat);
 export const MenuIcon = icon(Menu);
 export const ArrowUpIcon = icon(ArrowUp);

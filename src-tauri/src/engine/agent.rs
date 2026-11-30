@@ -1343,11 +1343,11 @@ async fn run_tool(ctx: &RunCtx<'_>, call: ToolCall) -> ToolCard {
     match result {
         Ok(out) => {
             card.status = "done".into();
-            card.output = Some(out);
+            card.output = Some(crate::storage::logs::redact_secrets(&out));
         }
         Err(out) => {
             card.status = "error".into();
-            card.output = Some(out);
+            card.output = Some(crate::storage::logs::redact_secrets(&out));
         }
     }
     show(&card);

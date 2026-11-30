@@ -54,11 +54,49 @@ fn redact(line: &str) -> String {
     out
 }
 
+/// Masks known secret token formats (`Bearer ...`, `sk-...`, `ghp_...`, etc.) in tool output
+/// without disturbing ordinary identifiers, paths, or git SHAs.
+pub fn redact_secrets(text: &str) -> String {
+    static BEARER_RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    static TOKEN_RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+
+    let bearer_re = BEARER_RE
+        .get_or_init(|| regex::Regex::new(r"(?i)\bBearer\s+[A-Za-z0-9._-]{16,}").expect("valid bearer regex"));
+    let token_re = TOKEN_RE.get_or_init(|| {
+        regex::Regex::new(
+            r"\b(sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9_]{16,}|github_pat_[A-Za-z0-9_]{20,}|AIza[0-9A-Za-z_-]{20,}|xox[baprs]-[0-9A-Za-z-]{16,})\b",
+        )
+        .expect("valid token regex")
+    });
+
+    let step1 = bearer_re.replace_all(text, "Bearer ***");
+    token_re
+        .replace_all(&step1, |caps: &regex::Captures| {
+            let tok = &caps[1];
+            let prefix: String = tok.chars().take(6).collect();
+            format!("{prefix}***")
+        })
+        .into_owned()
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
     fn redacts_key_like_runs() {
         let line = "401: Incorrect API key provided: sk-proj-abcdefghijklmnopqrstuvwx. step 3";
         assert_eq!(super::redact(line), "401: Incorrect API key provided: sk-p***. step 3");
+    }
+
+    #[test]
+    fn redacts_known_secret_tokens() {
+        let sample = "Authorization: Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9\n\
+                      OPENAI_API_KEY=sk-proj-1234567890abcdef1234567890\n\
+                      GH_TOKEN=ghp_1234567890abcdef1234567890\n\
+                      commit=b918d60a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e";
+        let out = super::redact_secrets(sample);
+        assert!(out.contains("Authorization: Bearer ***"));
+        assert!(out.contains("OPENAI_API_KEY=sk-pro***"));
+        assert!(out.contains("GH_TOKEN=ghp_12***"));
+        assert!(out.contains("commit=b918d60a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e"));
     }
 }

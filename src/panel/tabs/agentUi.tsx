@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type ComponentType, type ReactNode } from 
 import { confirm } from "@tauri-apps/plugin-dialog";
 import type { LucideProps } from "lucide-react";
 import {
+  AgentIcon,
   AutoModeIcon,
   BrainIcon,
   CheckIcon,
@@ -12,6 +13,7 @@ import {
   FolderIcon,
   GlobeIcon,
   ListIcon,
+  NoteIcon,
   PlanModeIcon,
   ReadOnlyModeIcon,
   SearchIcon,
@@ -83,6 +85,8 @@ const VERB: Record<string, string> = {
   WebSearch: "检索网页",
   WebFetch: "抓取网页",
   Info: "查资料",
+  Life: "记录生活",
+  Task: "子代理调研",
   Todo: "更新任务清单",
   Remind: "设提醒",
   Write: "写入",
@@ -95,6 +99,8 @@ export function toolIcon(tool: string, cls = "w-3.5 h-3.5 shrink-0") {
   if (tool === "List") return <FolderIcon className={cls} />;
   if (tool === "Search" || tool === "Glob") return <SearchIcon className={cls} />;
   if (tool === "WebSearch" || tool === "WebFetch" || tool === "Info") return <GlobeIcon className={cls} />;
+  if (tool === "Life") return <NoteIcon className={cls} />;
+  if (tool === "Task") return <AgentIcon className={cls} />;
   if (tool === "Todo") return <ListIcon className={cls} />;
   if (tool === "Write" || tool === "Edit") return <EditIcon className={cls} />;
   return <FileIcon className={cls} />;
@@ -110,12 +116,16 @@ function activitySummary(cards: ToolCard[]): string {
   const fetches = n((c) => c.tool === "WebFetch");
   const writes = n((c) => (c.tool === "Write" || c.tool === "Edit") && c.status === "done");
   const commands = n((c) => c.tool === "Command" && c.status === "done");
+  const lives = n((c) => c.tool === "Life" && c.status === "done");
+  const tasks = n((c) => c.tool === "Task");
   if (reads) parts.push(`读取了 ${reads} 个文件`);
   if (looks) parts.push(`查找了 ${looks} 次`);
   if (searches) parts.push(`检索了 ${searches} 次网页`);
   if (fetches) parts.push(`抓取了 ${fetches} 个网页`);
+  if (tasks) parts.push(`派发了 ${tasks} 个子代理`);
   if (writes) parts.push(`写入了 ${writes} 个文件`);
   if (commands) parts.push(`运行了 ${commands} 个命令`);
+  if (lives) parts.push(`记录了 ${lives} 条生活安排`);
   if (n((c) => c.tool === "Todo") && parts.length === 0) parts.push("更新了任务清单");
   return parts.join("，");
 }
@@ -528,9 +538,15 @@ export function ApprovalBar({
       </button>
       {detail && (
         <Collapse open={open}>
-          <pre className="mt-1 max-h-36 overflow-auto glass-scroll text-[10.5px] leading-relaxed font-mono-num whitespace-pre-wrap break-all text-[var(--text-muted)]">
-            {detail}
-          </pre>
+          {detail.split("\n").some((l) => l.startsWith("- ") || l.startsWith("+ ")) ? (
+            <div className="mt-1">
+              <DiffView text={detail} allAdded={false} />
+            </div>
+          ) : (
+            <pre className="mt-1 max-h-36 overflow-auto glass-scroll text-[10.5px] leading-relaxed font-mono-num whitespace-pre-wrap break-all text-[var(--text-muted)]">
+              {detail}
+            </pre>
+          )}
         </Collapse>
       )}
     </div>

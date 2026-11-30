@@ -15,6 +15,7 @@ import {
   FolderIcon,
   ListIcon,
   NoteIcon,
+  QuoteIcon,
   RefreshIcon,
   ScanIcon,
   StopIcon,
@@ -275,6 +276,8 @@ export function ChatTab() {
 
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [expandedPreviewId, setExpandedPreviewId] = useState<string | null>(null);
+  const [historyIdx, setHistoryIdx] = useState(-1);
+  const draftStashRef = useRef("");
   const listEndRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const { list: upcoming, refresh: refreshUpcoming } = useReminders();
@@ -471,6 +474,23 @@ export function ChatTab() {
     });
   };
 
+  const handleQuoteReply = (content: string) => {
+    const firstLine =
+      content
+        .split("\n")
+        .map((l) => l.trim())
+        .find((l) => l.length > 0 && !l.startsWith("```")) ?? "";
+    const snippet = firstLine.slice(0, 80);
+    if (!snippet) return;
+    setDraft(`> ${snippet}\n\n${draft}`);
+    requestAnimationFrame(() => textareaRef.current?.focus());
+  };
+
+  const userPrompts = messages
+    .filter((m) => m.role === "user")
+    .map((m) => splitFileRefs(m.content).text)
+    .filter(Boolean);
+
   const isScanning = snap?.visual_state === "Scanning";
   const canSend = agentEnabled
     ? Boolean(draft.trim() || stagedDrop?.files.length)
@@ -555,6 +575,14 @@ export function ChatTab() {
               ) : (
                 <CopyIcon className="w-3.5 h-3.5" />
               )}
+            </button>
+            <button
+              type="button"
+              title="引用追问"
+              onClick={() => handleQuoteReply(displayText(m.content))}
+              className="ui-icon-btn !w-6 !h-6"
+            >
+              <QuoteIcon className="w-3.5 h-3.5" />
             </button>
             <button
               type="button"
@@ -1053,6 +1081,7 @@ export function ChatTab() {
             rows={1}
             value={draft}
             onChange={(e) => {
+              setHistoryIdx(-1);
               setDraft(e.target.value);
               detectMention(e.target.value, e.target.selectionStart);
             }}
@@ -1093,8 +1122,27 @@ export function ChatTab() {
                   return;
                 }
               }
+              if (e.key === "ArrowUp" && userPrompts.length > 0 && !draft.includes("\n")) {
+                const caretAtStart = e.currentTarget.selectionStart === 0 && e.currentTarget.selectionEnd === 0;
+                if (caretAtStart || draft === "" || historyIdx >= 0) {
+                  e.preventDefault();
+                  if (historyIdx < 0) draftStashRef.current = draft;
+                  const nextIdx = Math.min(userPrompts.length - 1, historyIdx + 1);
+                  setHistoryIdx(nextIdx);
+                  setDraft(userPrompts[userPrompts.length - 1 - nextIdx]);
+                  return;
+                }
+              }
+              if (e.key === "ArrowDown" && historyIdx >= 0 && !draft.includes("\n")) {
+                e.preventDefault();
+                const nextIdx = historyIdx - 1;
+                setHistoryIdx(nextIdx);
+                setDraft(nextIdx < 0 ? draftStashRef.current : userPrompts[userPrompts.length - 1 - nextIdx]);
+                return;
+              }
               if (e.key === "Enter" && !e.shiftKey) {
                 e.preventDefault();
+                setHistoryIdx(-1);
                 if (trySlash()) return;
                 if (streaming && agentEnabled && draft.trim()) {
                   const text = draft.trim();

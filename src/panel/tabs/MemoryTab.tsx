@@ -1,15 +1,22 @@
 import { useCallback, useEffect, useState } from "react";
 import { api } from "../../shared/ipc";
-import { BookIcon, CloseIcon, EditIcon, PlusIcon, SearchIcon, TrashIcon } from "../../shared/icons";
+import { BookIcon, CheckIcon, CloseIcon, CopyIcon, EditIcon, PlusIcon, QuoteIcon, SearchIcon, TrashIcon } from "../../shared/icons";
 import type { MemoryItem } from "../../shared/types";
 import { usePanelStore } from "../store";
 
 const CATEGORIES = ["全部", "习惯", "进行中项目", "偏好", "待处理问题", "降噪"];
+const SOURCES = [
+  { id: "all", label: "全部来源" },
+  { id: "auto", label: "自动" },
+  { id: "manual", label: "手动" },
+] as const;
 
 export function MemoryTab() {
-  const { submitAssistantEntry } = usePanelStore();
+  const { submitAssistantEntry, setTab, draft, setDraft } = usePanelStore();
   const [items, setItems] = useState<MemoryItem[]>([]);
   const [catFilter, setCatFilter] = useState("全部");
+  const [sourceFilter, setSourceFilter] = useState<"all" | "auto" | "manual">("all");
+  const [copiedAll, setCopiedAll] = useState(false);
   const [editingId, setEditingId] = useState<string | undefined>(undefined);
   const [category, setCategory] = useState("习惯");
   const [scene, setScene] = useState("通用");
@@ -27,14 +34,24 @@ export function MemoryTab() {
   };
 
   const q = query.trim().toLowerCase();
-  const visibleItems = q
-    ? items.filter(
-        (m) =>
-          m.content.toLowerCase().includes(q) ||
-          m.scene.toLowerCase().includes(q) ||
-          m.category.toLowerCase().includes(q)
-      )
-    : items;
+  const visibleItems = items.filter((m) => {
+    if (sourceFilter !== "all" && m.source !== sourceFilter) return false;
+    if (!q) return true;
+    return (
+      m.content.toLowerCase().includes(q) ||
+      m.scene.toLowerCase().includes(q) ||
+      m.category.toLowerCase().includes(q)
+    );
+  });
+
+  const handleCopyAll = () => {
+    if (visibleItems.length === 0) return;
+    const text = visibleItems.map((m) => `- [${m.category} / ${m.scene}] ${m.content}`).join("\n");
+    navigator.clipboard?.writeText(text).then(() => {
+      setCopiedAll(true);
+      window.setTimeout(() => setCopiedAll(false), 1500);
+    }).catch(() => {});
+  };
 
   const load = useCallback(() => {
     api.listMemories(catFilter === "全部" ? undefined : catFilter).then(setItems).catch(() => {});
@@ -86,9 +103,32 @@ export function MemoryTab() {
               </button>
             ))}
           </div>
-          <span className="text-[10.5px] text-[var(--text-muted)] font-mono-num shrink-0">
-            {visibleItems.length} 条
-          </span>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() =>
+                setSourceFilter((s) => (s === "all" ? "auto" : s === "auto" ? "manual" : "all"))
+              }
+              title="按来源筛选（全部 / 自动 / 手动）"
+              className={`ui-chip !h-5 !px-1.5 text-[10.5px] ${
+                sourceFilter !== "all" ? "text-[var(--accent)]" : ""
+              }`}
+            >
+              {SOURCES.find((s) => s.id === sourceFilter)?.label}
+            </button>
+            <button
+              type="button"
+              onClick={handleCopyAll}
+              disabled={visibleItems.length === 0}
+              title="复制当前列表为 Markdown"
+              className="ui-icon-btn !w-6 !h-6 disabled:opacity-40"
+            >
+              {copiedAll ? <CheckIcon className="w-3 h-3 text-[var(--accent)]" /> : <CopyIcon className="w-3 h-3" />}
+            </button>
+            <span className="text-[10.5px] text-[var(--text-muted)] font-mono-num">
+              {visibleItems.length} 条
+            </span>
+          </div>
         </div>
         <div className="relative">
           <SearchIcon className="w-3.5 h-3.5 text-[var(--text-muted)] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
@@ -173,6 +213,17 @@ export function MemoryTab() {
                   </div>
                 </div>
                 <div className="ui-list-actions flex items-center -mr-1 shrink-0">
+                  <button
+                    type="button"
+                    title="引用到对话"
+                    onClick={() => {
+                      setDraft(`${draft ? `${draft}\n` : ""}参考我的背景（${item.content}）：`);
+                      setTab("chat");
+                    }}
+                    className="ui-icon-btn !w-6 !h-6"
+                  >
+                    <QuoteIcon className="w-3 h-3" />
+                  </button>
                   <button
                     type="button"
                     title="编辑"

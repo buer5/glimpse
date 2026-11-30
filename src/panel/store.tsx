@@ -95,6 +95,7 @@ interface PanelContextValue {
   refreshTodayCache: (force?: boolean) => Promise<void>;
   focusTimer: FocusTimerState | null;
   startFocus: (minutes?: number, label?: string) => void;
+  extendFocus: (addMinutes: number) => void;
   stopFocus: () => void;
   agentEnabled: boolean;
   setAgentEnabled: (v: boolean) => void;
@@ -229,6 +230,22 @@ export function PanelProvider({ children }: { children: ReactNode }) {
         { id: crypto.randomUUID(), role: "notice", content: `已结束「${cur.label}」计时` },
       ]);
       return null;
+    });
+  }, []);
+
+  const extendFocus = useCallback((addMinutes: number) => {
+    const deltaMins = Math.max(1, Math.min(60, Math.round(addMinutes)));
+    setFocusTimer((cur) => {
+      if (!cur) return null;
+      const nextEndsAt = Math.max(Date.now(), cur.ends_at) + deltaMins * 60 * 1000;
+      const totalSecs = (cur.total_secs ?? 25 * 60) + deltaMins * 60;
+      const remainingMins = Math.max(1, Math.ceil((nextEndsAt - Date.now()) / 60_000));
+      api.setFocusTimer(remainingMins, cur.label).catch(() => {});
+      setMessages((prev) => [
+        ...prev,
+        { id: crypto.randomUUID(), role: "notice", content: `已将「${cur.label}」延展 +${deltaMins} 分钟` },
+      ]);
+      return { ...cur, ends_at: nextEndsAt, total_secs: totalSecs };
     });
   }, []);
 
@@ -1305,6 +1322,7 @@ export function PanelProvider({ children }: { children: ReactNode }) {
         refreshTodayCache,
         focusTimer,
         startFocus,
+        extendFocus,
         stopFocus,
         agentEnabled,
         setAgentEnabled,

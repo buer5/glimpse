@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { api } from "../../shared/ipc";
-import { CheckIcon, ClockIcon, CloseIcon, EditIcon, RefreshIcon } from "../../shared/icons";
+import { ChatIcon, CheckIcon, ClockIcon, CloseIcon, EditIcon, RefreshIcon } from "../../shared/icons";
 import { daysUntil, formatDaysLeft, shortMonthDay } from "../../shared/lifeParser";
 import type { AutoCareItem, EntryTargetKind, LifeOverview } from "../../shared/types";
 import { usePanelStore } from "../store";
@@ -113,10 +113,11 @@ function AutoCareRow({
 }
 
 export function LifeTab() {
-  const { runAgentTask, setTab, addNotice, submitAssistantEntry } = usePanelStore();
+  const { runAgentTask, setTab, addNotice, submitAssistantEntry, sendMessage } = usePanelStore();
   const [overview, setOverview] = useState<LifeOverview | null>(null);
   const [input, setInput] = useState("");
   const [targetKind, setTargetKind] = useState<EntryTargetKind>("auto");
+  const [noteFilter, setNoteFilter] = useState<"all" | "open">("all");
   const [busySummary, setBusySummary] = useState(false);
   const [editingHabitId, setEditingHabitId] = useState<string | null>(null);
   const [editingHabitText, setEditingHabitText] = useState("");
@@ -215,6 +216,7 @@ export function LifeTab() {
     (a, b) => daysUntil(a.target_date) - daysUntil(b.target_date)
   );
   const notes = overview?.notes ?? [];
+  const visibleNotes = noteFilter === "open" ? notes.filter((n) => !n.done) : notes;
   const summary = overview?.evening_summary ?? null;
   const doneHabits = habits.filter((h) => h.done_today).length;
   const hasDoneNotes = notes.some((n) => n.done);
@@ -315,6 +317,19 @@ export function LifeTab() {
                     )}
                   </button>
                   <div className="flex items-center gap-1.5 shrink-0">
+                    <div className="flex items-center gap-0.5" title={`近 7 日连续 ${Math.min(7, h.streak)} 天`}>
+                      {Array.from({ length: 7 }, (_, i) => {
+                        const filled = i >= 7 - Math.min(7, h.streak);
+                        return (
+                          <span
+                            key={i}
+                            className={`w-1.5 h-1.5 rounded-full ${
+                              filled ? "bg-[var(--accent)]" : "bg-[var(--border-hairline)]"
+                            }`}
+                          />
+                        );
+                      })}
+                    </div>
                     <span className="text-[11px] font-mono-num text-[var(--text-muted)]">
                       {h.streak > 0 ? `连续 ${h.streak} 天` : "今天起"}
                     </span>
@@ -454,22 +469,37 @@ export function LifeTab() {
         <Section
           title="随手记"
           right={
-            hasDoneNotes ? (
-              <button
-                type="button"
-                onClick={() => api.clearDoneLifeNotes().then(load)}
-                className="text-[11px] text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
-              >
-                清理已勾
-              </button>
-            ) : undefined
+            <div className="flex items-center gap-2">
+              {notes.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setNoteFilter((v) => (v === "all" ? "open" : "all"))}
+                  className={`text-[11px] cursor-pointer ${
+                    noteFilter === "open" ? "text-[var(--accent)] font-medium" : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                  }`}
+                >
+                  {noteFilter === "open" ? "仅未完成" : "全部"}
+                </button>
+              )}
+              {hasDoneNotes && (
+                <button
+                  type="button"
+                  onClick={() => api.clearDoneLifeNotes().then(load)}
+                  className="text-[11px] text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+                >
+                  清理已勾
+                </button>
+              )}
+            </div>
           }
         >
-          {notes.length === 0 ? (
-            <p className="py-1 text-[12px] text-[var(--text-muted)]">想到什么随手记一句，不用分类</p>
+          {visibleNotes.length === 0 ? (
+            <p className="py-1 text-[12px] text-[var(--text-muted)]">
+              {noteFilter === "open" && notes.length > 0 ? "没有未完成的随手记" : "想到什么随手记一句，不用分类"}
+            </p>
           ) : (
             <ul>
-              {notes.map((n) => (
+              {visibleNotes.map((n) => (
                 <li key={n.id} className="ui-list-item py-1 flex items-start justify-between gap-2">
                   <button
                     type="button"
@@ -535,6 +565,19 @@ export function LifeTab() {
                     >
                       <EditIcon className="w-3 h-3" />
                     </button>
+                    {!n.done && (
+                      <button
+                        type="button"
+                        title="问 Glimpse 拆解步骤"
+                        onClick={() => {
+                          setTab("chat");
+                          void sendMessage(`帮我把这条随手记拆成 2-3 个可直接执行的步骤：「${n.content}」`, false);
+                        }}
+                        className="ui-icon-btn !w-5 !h-5"
+                      >
+                        <ChatIcon className="w-3 h-3" />
+                      </button>
+                    )}
                     {!n.reminder_label && !n.done && (
                       <button
                         type="button"

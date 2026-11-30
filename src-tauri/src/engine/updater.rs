@@ -57,7 +57,7 @@ pub async fn check(app: &AppHandle) -> Result<UpdateInfo, String> {
         current,
         latest,
         page_url: release["html_url"].as_str().unwrap_or_default().to_string(),
-        notes: release["body"].as_str().unwrap_or_default().chars().take(1200).collect(),
+        notes: release["body"].as_str().unwrap_or_default().chars().take(4000).collect(),
         installer_url,
     })
 }

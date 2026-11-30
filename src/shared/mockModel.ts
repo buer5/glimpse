@@ -212,6 +212,13 @@ export function buildMockWebSteps(userText: string, allowWeb: boolean): ChatWebS
   ];
 }
 
+export function redactSecrets(text: string): string {
+  return text
+    .replace(/\b(sk-[A-Za-z0-9_-]{8,})\b/g, (m) => `${m.slice(0, 5)}***${m.slice(-3)}`)
+    .replace(/\b(ghp_[A-Za-z0-9]{8,})\b/g, (m) => `${m.slice(0, 6)}***${m.slice(-3)}`)
+    .replace(/\b(Bearer\s+)[A-Za-z0-9._-]{10,}/gi, "$1***");
+}
+
 export function buildMockClipboardPrompt(clipText: string): { kindLabel: string; prompt: string; needWeb: boolean } {
   const clean = clipText.trim();
   if (/^https?:\/\/\S+$/i.test(clean)) {
@@ -219,6 +226,23 @@ export function buildMockClipboardPrompt(clipText: string): { kindLabel: string;
       kindLabel: "网页链接",
       prompt: `精读这个剪贴板链接并提炼核心结论：\n${clean}`,
       needWeb: true,
+    };
+  }
+  if (/^(?:diff --git|@@\s*-\d+|\+\+\+\s+\S+|---\s+\S+)/m.test(clean)) {
+    return {
+      kindLabel: "Git Diff",
+      prompt: `帮我快速 Review 这段 Git Diff，指出潜在风险、边界漏项与改进建议：\n\`\`\`diff\n${clean.slice(0, 1400)}\n\`\`\``,
+      needWeb: false,
+    };
+  }
+  if (
+    (/^\s*[\[{][\s\S]*[\]}]\s*$/.test(clean) && /"[\w-]+"\s*:/.test(clean)) ||
+    (/^\s*\[[\w.-]+\]/m.test(clean) && /^\s*[\w.-]+\s*=/m.test(clean))
+  ) {
+    return {
+      kindLabel: "结构化配置",
+      prompt: `检查这段配置的结构与关键参数，指出不合理或容易踩坑的字段：\n\`\`\`\n${clean.slice(0, 1400)}\n\`\`\``,
+      needWeb: false,
     };
   }
   if (/error|exception|panic|failed|traceback|timeout|报错|at\s+\S+:\d+/i.test(clean)) {
@@ -232,7 +256,7 @@ export function buildMockClipboardPrompt(clipText: string): { kindLabel: string;
   const cjk = (clean.match(/[\u4e00-\u9fff]/g) ?? []).length;
   if (letters > 24 && cjk * 3 < letters) {
     return {
-      kindLabel: "英文片段",
+      kindLabel: "英文文档",
       prompt: `把这段剪贴板内容翻译成自然流畅的中文，并提炼 2-3 个重点：\n${clean.slice(0, 1200)}`,
       needWeb: false,
     };
@@ -333,7 +357,9 @@ export function buildMockAgentRun(task: string, mode: AgentMode): MockAgentRunPl
       summary: "“timeout_ms” · src-tauri/src",
       detail: null,
       status: "done",
-      output: "  src-tauri/src/sync.toml:4: timeout_ms = 500\n  src-tauri/src/net.rs:28: req.timeout(cfg.timeout_ms)",
+      output: redactSecrets(
+        "  src-tauri/src/sync.toml:4: timeout_ms = 500\n  src-tauri/src/sync.toml:5: api_token = sk-live9988aabbcc1122\n  src-tauri/src/net.rs:28: req.timeout(cfg.timeout_ms)"
+      ),
       note: null,
     },
     {

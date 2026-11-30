@@ -2,8 +2,10 @@ import { formatM } from "../../shared/format";
 import { useEffect, useState, type ReactNode } from "react";
 import { getVersion } from "@tauri-apps/api/app";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
+import { CloseIcon } from "../../shared/icons";
 import { api } from "../../shared/ipc";
 import { isTauriRuntime } from "../../shared/lifePreview";
+import { MarkdownView } from "../../shared/MarkdownView";
 import type { ConfigView, Place, PlaceInfo, ProviderKind, UsageSummary, VisualState } from "../../shared/types";
 import { usePanelStore } from "../store";
 
@@ -275,12 +277,24 @@ export function SettingsTab({ initialSection = "model" }: { initialSection?: Set
   const [section, setSection] = useState<SettingsSection>(initialSection);
   const [cfg, setCfg] = useState<ConfigView | null>(null);
   const [usage, setUsage] = useState<UsageSummary | null>(null);
-  const [version, setVersion] = useState("1.4.0");
+  const [version, setVersion] = useState("1.5.0");
   const [update, setUpdate] = useState<Awaited<ReturnType<typeof api.checkUpdate>> | null>(updateInfo);
   const [updateMsg, setUpdateMsg] = useState(() =>
     updateInfo?.newer ? `新版本 ${updateInfo.latest} 可以安装` : ""
   );
   const [updateBusy, setUpdateBusy] = useState(false);
+  const [drawer, setDrawer] = useState<"update" | "shortcuts" | null>(null);
+  useEffect(() => {
+    if (!drawer) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      setDrawer(null);
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [drawer]);
   useEffect(() => {
     if (updateInfo) {
       setUpdate(updateInfo);
@@ -451,7 +465,7 @@ export function SettingsTab({ initialSection = "model" }: { initialSection?: Set
   const statusText = errMsg || savedMsg || (isDirty ? "有未保存的修改" : "所有设置已保存");
 
   return (
-    <div className="h-full flex flex-col text-xs">
+    <div className="relative h-full flex flex-col text-xs">
       <div className="px-3 py-2 border-b border-[var(--border-hairline)] shrink-0">
         <div className="ui-seg ui-seg-fill w-full">
           {SECTIONS.map((s) => (
@@ -790,17 +804,26 @@ export function SettingsTab({ initialSection = "model" }: { initialSection?: Set
                 </div>
               </Row>
               <Row title="版本" desc={updateMsg || undefined}>
-                <div className="flex items-center gap-2">
+                <div className="flex items-center gap-1.5">
                   <span className="font-mono-num text-[12px] text-[var(--text-secondary)]">{version}</span>
                   {update?.newer ? (
-                    <button
-                      type="button"
-                      disabled={updateBusy || !update.installer_url}
-                      onClick={installUpdate}
-                      className="h-7 px-3 rounded-[6px] bg-[var(--accent)] text-[var(--accent-fg)] text-[12px] cursor-pointer disabled:opacity-60"
-                    >
-                      更新到 {update.latest}
-                    </button>
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => setDrawer("update")}
+                        className="h-7 px-2.5 win-btn text-[12px] text-[var(--text-primary)] cursor-pointer"
+                      >
+                        详情
+                      </button>
+                      <button
+                        type="button"
+                        disabled={updateBusy || !update.installer_url}
+                        onClick={installUpdate}
+                        className="h-7 px-3 rounded-[6px] bg-[var(--accent)] text-[var(--accent-fg)] text-[12px] cursor-pointer disabled:opacity-60"
+                      >
+                        更新到 {update.latest}
+                      </button>
+                    </>
                   ) : (
                     <button
                       type="button"
@@ -813,17 +836,15 @@ export function SettingsTab({ initialSection = "model" }: { initialSection?: Set
                   )}
                 </div>
               </Row>
-              {update?.newer && update.notes && (
-                <div className="pb-2.5 text-[11.5px] leading-relaxed text-[var(--text-secondary)] space-y-0.5">
-                  {update.notes
-                    .split("\n")
-                    .map((line) => line.trim())
-                    .filter(Boolean)
-                    .map((line, i) => (
-                      <div key={i}>{line}</div>
-                    ))}
-                </div>
-              )}
+              <Row title="快捷键速查" desc="常用面板与全局操作键位">
+                <button
+                  type="button"
+                  onClick={() => setDrawer("shortcuts")}
+                  className="h-7 px-2.5 win-btn text-[12px] text-[var(--text-primary)] cursor-pointer"
+                >
+                  查看
+                </button>
+              </Row>
             </Group>
 
             <Group
@@ -878,6 +899,86 @@ export function SettingsTab({ initialSection = "model" }: { initialSection?: Set
           {saving ? "保存中…" : "保存"}
         </button>
       </div>
+
+      {drawer && (
+        <div className="absolute inset-0 z-20 flex flex-col justify-end">
+          <button
+            type="button"
+            aria-label="收起"
+            onClick={() => setDrawer(null)}
+            className="drawer-scrim flex-1 cursor-default"
+          />
+          <div className="today-drawer max-h-[78%] flex flex-col rounded-t-[10px] border-t border-[var(--border-hairline)]">
+            <div className="h-11 shrink-0 pl-5 pr-2 flex items-center justify-between border-b border-[var(--border-hairline)]">
+              <span className="text-[13px] font-semibold">
+                {drawer === "update" ? `Glimpse ${update?.latest ?? ""} 更新详情` : "快捷键速查"}
+              </span>
+              <button
+                type="button"
+                title="收起 (Esc)"
+                onClick={() => setDrawer(null)}
+                className="ui-icon-btn !w-8 !h-8"
+              >
+                <CloseIcon className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="flex-1 min-h-0 overflow-y-auto glass-scroll px-5 py-3">
+              {drawer === "update" && update ? (
+                <div className="space-y-3">
+                  <div className="font-mono-num text-[11px] text-[var(--text-muted)]">
+                    当前 v{version} · 最新 v{update.latest}
+                  </div>
+                  <div className="text-[12.5px] leading-relaxed text-[var(--text-primary)]">
+                    <MarkdownView content={update.notes || "暂无更新说明。"} />
+                  </div>
+                  <div className="pt-2.5 border-t border-[var(--border-hairline)] flex items-center justify-between gap-2">
+                    {update.page_url ? (
+                      <a
+                        href={update.page_url}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="text-[11.5px] text-[var(--accent)] hover:underline"
+                      >
+                        Release 页面
+                      </a>
+                    ) : (
+                      <span />
+                    )}
+                    <button
+                      type="button"
+                      disabled={updateBusy || !update.installer_url}
+                      onClick={() => {
+                        setDrawer(null);
+                        void installUpdate();
+                      }}
+                      className="ui-btn-primary shrink-0"
+                    >
+                      更新到 {update.latest}
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <ul className="divide-y divide-[var(--border-hairline)] text-[12px]">
+                  {[
+                    ["Ctrl+K", "打开全局快速搜索与指令面板"],
+                    ["Ctrl+N", "新建对话"],
+                    ["↑ / ↓", "空输入栏回溯历史提问"],
+                    ["Shift+Enter", "输入框内换行"],
+                    ["Esc", "逐层收起抽屉或面板"],
+                    [cfg.hotkey_summon, "全局唤起或收起 Glimpse"],
+                    [cfg.hotkey_stealth, "应急隐身切换"],
+                  ].map(([k, desc]) => (
+                    <li key={k} className="py-2 flex items-center justify-between gap-3">
+                      <span className="font-mono-num text-[11.5px] text-[var(--text-primary)]">{k}</span>
+                      <span className="text-[var(--text-secondary)] text-right">{desc}</span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

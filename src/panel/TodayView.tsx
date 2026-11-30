@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { api } from "../shared/ipc";
-import { CloseIcon, MapPinIcon, RefreshIcon, WeatherIcon } from "../shared/icons";
+import { CheckIcon, CloseIcon, MapPinIcon, RefreshIcon, WeatherIcon } from "../shared/icons";
 import { daysUntil, formatDaysLeft } from "../shared/lifeParser";
 import type { LifeOverview, TodayBrief, TodayInsight, TodayWeather } from "../shared/types";
 import { usePanelStore } from "./store";
@@ -68,16 +68,20 @@ function Row({
   wrap = false,
   onClick,
   title,
+  right,
 }: {
   lead: ReactNode;
   children: ReactNode;
   wrap?: boolean;
   onClick?: () => void;
   title?: string;
+  right?: ReactNode;
 }) {
   return (
     <li
-      className={`grid grid-cols-[40px_minmax(0,1fr)] gap-2 text-[12.5px] ${wrap ? "py-1.5 leading-relaxed" : "h-6 items-center"}`}
+      className={`grid grid-cols-[40px_minmax(0,1fr)_auto] items-center gap-2 text-[12.5px] ${
+        wrap ? "py-1.5 leading-relaxed items-start" : "h-6"
+      }`}
     >
       <span className={`tabular-nums text-[11.5px] text-[var(--text-muted)] ${wrap ? "pt-[1px]" : ""}`}>{lead}</span>
       {onClick ? (
@@ -92,6 +96,7 @@ function Row({
       ) : (
         <span className={wrap ? "" : "truncate"}>{children}</span>
       )}
+      {right ? <div className="shrink-0">{right}</div> : <span />}
     </li>
   );
 }
@@ -181,12 +186,14 @@ export function TodayView({
   onOpenLife,
   onOpenReminders,
   onAskNews,
+  onAskTodayPlan,
 }: {
   onClose: () => void;
   onOpenSettings: () => void;
   onOpenLife?: () => void;
   onOpenReminders?: () => void;
   onAskNews?: (headline: string) => void;
+  onAskTodayPlan?: (summary: string) => void;
 }) {
   const { todayBriefCache, todayInsightCache, refreshTodayCache } = usePanelStore();
   const [brief, setBrief] = useState<TodayBrief | null>(todayBriefCache);
@@ -196,7 +203,7 @@ export function TodayView({
   const [drawer, setDrawer] = useState<DrawerKind | null>(null);
   const [now, setNow] = useState(() => new Date());
   const [life, setLife] = useState<LifeOverview | null>(null);
-  const { list: reminders } = useReminders();
+  const { list: reminders, refresh: refreshReminders } = useReminders();
 
   useEffect(() => {
     if (todayBriefCache) setBrief(todayBriefCache);
@@ -270,44 +277,94 @@ export function TodayView({
       .map((c) => ({ ...c, days: daysUntil(c.target_date, now) }))
       .filter((c) => c.days >= 0)
       .sort((a, b) => a.days - b.days)[0] ?? null;
-  const plan: { key: string; lead: string; text: string; onClick?: () => void; title?: string }[] = [
-    ...todays.map((r) => ({
+  const handleToggleHabit = useCallback(async (id: string) => {
+    const habits = await api.toggleHabit(id);
+    setLife((prev) => (prev ? { ...prev, habits } : prev));
+  }, []);
+
+  const handleCompleteReminder = useCallback(
+    async (id: string) => {
+      await api.completeReminder(id);
+      refreshReminders();
+    },
+    [refreshReminders]
+  );
+
+  type PlanRow = {
+    key: string;
+    lead: string;
+    text: string;
+    onClick?: () => void;
+    title?: string;
+    right?: ReactNode;
+  };
+
+  const reminderRows: PlanRow[] =
+    todays.map((r) => ({
       key: r.id,
       lead: hm(r.due_at),
       text: r.text,
       onClick: onOpenReminders,
       title: "打开提醒列表",
-    })),
-    ...(nearCountdown
-      ? [
-          {
-            key: `cd-${nearCountdown.id}`,
-            lead: formatDaysLeft(nearCountdown.days),
-            text: nearCountdown.title,
-            onClick: onOpenLife,
-            title: "打开随手记管理日子",
-          },
-        ]
-      : []),
-    ...(life && life.habits.length > 0
-      ? [
-          {
-            key: "habits-progress",
-            lead: "习惯",
-            text: `已完成 ${life.habits.filter((h) => h.done_today).length}/${life.habits.length} 项`,
-            onClick: onOpenLife,
-            title: "打开习惯打卡",
-          },
-        ]
-      : []),
-    ...(insight?.tips ?? []).map((t) => ({
-      key: t,
-      lead: "建议",
-      text: t,
-      onClick: onOpenLife,
-      title: "打开随手记",
-    })),
-  ];
+      right: (
+        <button
+          type="button"
+          title={r.repeat ? "完成本次并顺延下一周期" : "完成提醒"}
+          onClick={() => void handleCompleteReminder(r.id)}
+          className="w-5 h-5 rounded-[4px] flex items-center justify-center text-[var(--text-muted)] hover:text-[var(--accent)] hover:bg-[var(--bg-subtle)] cursor-pointer"
+        >
+          <CheckIcon className="w-3 h-3" />
+        </button>
+      ),
+    }));
+
+  const habitRows: PlanRow[] =
+    (life?.habits ?? [])
+      .slice()
+      .sort((a, b) => Number(a.done_today) - Number(b.done_today))
+      .map((h) => ({
+        key: `habit-${h.id}`,
+        lead: h.done_today ? "已打卡" : "习惯",
+        text: h.title,
+        onClick: () => void handleToggleHabit(h.id),
+        title: h.done_today ? "点击撤销今日打卡" : "点击完成今日打卡",
+        right: (
+          <span className={`text-[10.5px] font-mono-num ${h.done_today ? "text-[var(--accent)]" : "text-[var(--text-muted)]"}`}>
+            {h.streak > 0 ? `${h.streak}天` : ""}
+          </span>
+        ),
+      }));
+
+  const countdownRows: PlanRow[] = nearCountdown
+    ? [
+        {
+          key: `cd-${nearCountdown.id}`,
+          lead: formatDaysLeft(nearCountdown.days),
+          text: nearCountdown.title,
+          onClick: onOpenLife,
+          title: "打开随手记管理日子",
+        },
+      ]
+    : [];
+
+  const tipRows: PlanRow[] = (insight?.tips ?? []).map((t) => ({
+    key: t,
+    lead: "建议",
+    text: t,
+    onClick: onOpenLife,
+    title: "打开随手记",
+  }));
+
+  // Main sheet shows up to 3 balanced items (at least 1 unfinished habit when present)
+  const plan: PlanRow[] = [...reminderRows, ...countdownRows, ...habitRows, ...tipRows];
+  const sheetPlan: PlanRow[] = [
+    ...reminderRows.slice(0, 1),
+    ...habitRows.slice(0, 1),
+    ...countdownRows.slice(0, 1),
+    ...reminderRows.slice(1),
+    ...habitRows.slice(1),
+    ...tipRows,
+  ].slice(0, SHEET_ROWS);
   const openingLine =
     (now.getHours() >= 19 && life?.evening_summary?.line) || insight?.line || null;
   const news = brief?.news?.items ?? [];
@@ -381,8 +438,8 @@ export function TodayView({
             <p className="h-6 flex items-center text-[12px] text-[var(--text-muted)]">还没有安排，在对话里说「下午三点提醒我开会」就能加</p>
           ) : (
             <ul>
-              {plan.slice(0, SHEET_ROWS).map((p) => (
-                <Row key={p.key} lead={p.lead} onClick={p.onClick} title={p.title}>
+              {sheetPlan.map((p) => (
+                <Row key={p.key} lead={p.lead} onClick={p.onClick} title={p.title} right={p.right}>
                   {p.text}
                 </Row>
               ))}
@@ -437,20 +494,34 @@ export function TodayView({
         <Drawer title="今天" onClose={() => setDrawer(null)}>
           <ul>
             {plan.map((p) => (
-              <Row key={p.key} lead={p.lead} wrap onClick={p.onClick} title={p.title}>
+              <Row key={p.key} lead={p.lead} wrap onClick={p.onClick} title={p.title} right={p.right}>
                 {p.text}
               </Row>
             ))}
           </ul>
-          {onOpenLife && (
-            <button
-              type="button"
-              onClick={onOpenLife}
-              className="mt-3 text-[11.5px] text-[var(--accent)] hover:underline cursor-pointer"
-            >
-              去随手记整理 →
-            </button>
-          )}
+          <div className="mt-3 flex items-center gap-4">
+            {onAskTodayPlan && (
+              <button
+                type="button"
+                onClick={() => {
+                  const summary = plan.slice(0, 6).map((p) => `${p.lead} ${p.text}`).join("；");
+                  onAskTodayPlan(summary || "帮我规划今天的节奏");
+                }}
+                className="text-[11.5px] text-[var(--accent)] hover:underline cursor-pointer"
+              >
+                让 Glimpse 帮我安排今天 →
+              </button>
+            )}
+            {onOpenLife && (
+              <button
+                type="button"
+                onClick={onOpenLife}
+                className="text-[11.5px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
+              >
+                去随手记整理 →
+              </button>
+            )}
+          </div>
         </Drawer>
       )}
       {drawer === "weather" && w && (

@@ -1,9 +1,9 @@
-import { useState, type ReactNode } from "react";
-import { AGENT_SCOPE_SPEC, buildAgentScopePrompt } from "../shared/agentScope";
+import { useEffect, useState, type ReactNode } from "react";
 import { ChevronRightIcon } from "../shared/icons";
 import { api } from "../shared/ipc";
-import { patchPreviewState, simulateScanCare, togglePreviewUpdate } from "../shared/lifePreview";
-import type { AgentMode } from "../shared/types";
+import { patchPreviewState, togglePreviewUpdate } from "../shared/lifePreview";
+import { buildDynamicMemoryXml, scoreMemoriesForContext } from "../shared/memoryRecall";
+import type { MemoryItem } from "../shared/types";
 import { usePanelStore } from "./store";
 
 type ShowcaseKind = "all" | "visible" | "silent";
@@ -16,7 +16,7 @@ interface UpdateFeatureItem {
   desc: string;
   actionLabel: string;
   run: () => void;
-  hasScopeDrawer?: boolean;
+  hasMemoryDrawer?: boolean;
 }
 
 export function PreviewShowcase({
@@ -33,40 +33,151 @@ export function PreviewShowcase({
     todayOpen,
     setTodayOpen,
     updateInfo,
-    refreshTodayCache,
+    setPaletteOpen,
     submitAssistantEntry,
     sendMessage,
     startFocus,
-    startNewChat,
     setAgentEnabled,
     setAgentMode,
     runAgentTask,
     exportChatMarkdown,
+    simulateRetryChat,
   } = usePanelStore();
   const [filter, setFilter] = useState<ShowcaseKind>("all");
   const [activeId, setActiveId] = useState<string | null>(null);
-  const [scopeOpen, setScopeOpen] = useState(false);
-  const [scopePreviewMode, setScopePreviewMode] = useState<AgentMode>("ReadOnly");
+  const [memoryOpen, setMemoryOpen] = useState(false);
+  const [recallScene, setRecallScene] = useState<"开发" | "阅读" | "生活">("开发");
+  const [recallQuery, setRecallQuery] = useState("SQLite FTS5 搜索");
+  const [memories, setMemories] = useState<MemoryItem[]>([]);
+
+  useEffect(() => {
+    api.listMemories().then(setMemories).catch(() => {});
+  }, []);
 
   const items: UpdateFeatureItem[] = [
     {
       id: "01",
       kind: "visible",
-      area: "可见升级 · Today 联动",
-      title: "Today 常驻顶栏实时气温 · 新闻与待办可点直达",
-      desc: "对话顶栏保留天气与实时气温，启动后台预热秒开；点任意新闻头条直接进对话联网解读。",
-      actionLabel: "打开 Today",
+      area: "可见升级 · 快速面板重做",
+      title: "`Ctrl+K` 分组快搜面板（Tab 切类 · 命中高亮 · 直接提问/录入）",
+      desc: "重做快速面板 UI：按「会话 / 生活 / 记忆 / 动作」分组与 Tab 过滤，带 SVG 图标、关键词高亮、键盘滚屏，并支持直接发起对话或 AI 归类。",
+      actionLabel: "打开快速面板",
       run: () => {
-        void refreshTodayCache(false);
-        setTodayOpen(true);
+        setTodayOpen(false);
+        setPaletteOpen(true);
       },
     },
     {
       id: "02",
       kind: "visible",
-      area: "可见升级 · 对话联网",
-      title: "Chat 默认自带 WebSearch + WebFetch 与溯源折叠",
-      desc: "普通对话默认开启联网能力，提问最新资料或粘贴链接自动检索抓取，回复顶部可展开核对来源。",
+      area: "可见升级 · Today 闭环",
+      title: "Today 均衡排布 + 页内勾选习惯/提醒 + 一键安排今天",
+      desc: "主屏智能混排今日提醒、未打卡习惯与临近日子，支持页内直接勾选；抽屉内新增「让 Glimpse 帮我安排今天」。",
+      actionLabel: "打开 Today",
+      run: () => {
+        setTodayOpen(true);
+      },
+    },
+    {
+      id: "03",
+      kind: "visible",
+      area: "可见升级 · 周期提醒",
+      title: "周期循环提醒（每天 / 工作日 / 每周 / 每月）与自然时间解析",
+      desc: "支持「每天 09:30 站会」「半小时后」「今晚 8点」「周五 17:00」等表达，列表中可一键切换循环周期。",
+      actionLabel: "打开提醒",
+      run: () => {
+        setTodayOpen(false);
+        setTab("reminders");
+      },
+    },
+    {
+      id: "04",
+      kind: "visible",
+      area: "可见升级 · AI 录入",
+      title: "自然时间与周期语句直达 AI 录入流",
+      desc: "随手记输入「工作日 18:00 提醒我提交日报」即可自动识别 cycle=workdays 与时间，无需手填格式。",
+      actionLabel: "试录周期",
+      run: () => {
+        setTodayOpen(false);
+        void submitAssistantEntry({
+          source: "reminders",
+          target: "reminder",
+          rawText: "工作日 18:00 提交日报",
+        });
+      },
+    },
+    {
+      id: "05",
+      kind: "visible",
+      area: "可见升级 · 专注免打扰",
+      title: "真·专注免打扰联动（自动抑制闲聊与低优扫屏）",
+      desc: "开启 `/focus` 后状态栏切换为「专注免打扰」，倒计时归零自动通过角落小球轻响提示，结束期间保持静默。",
+      actionLabel: "开启专注",
+      run: () => {
+        setTodayOpen(false);
+        setTab("chat");
+        startFocus(25, "深度编码");
+      },
+    },
+    {
+      id: "06",
+      kind: "visible",
+      area: "可见升级 · 代码块",
+      title: "代码块行数统计、窄面板一键换行与复制优化",
+      desc: "在 420px 窄面板中支持一键切换「换行 / 不换行」，并显示语言与行数方便核对。",
+      actionLabel: "看代码块",
+      run: () => {
+        setTodayOpen(false);
+        setAgentEnabled(false);
+        setTab("chat");
+        void sendMessage("给我看一段 SQLite FTS5 同步触发器和中文兜底 SQL", false);
+      },
+    },
+    {
+      id: "07",
+      kind: "visible",
+      area: "可见升级 · 原生导出",
+      title: "`/export` 原生另存为 Markdown 文件与剪贴板双通道",
+      desc: "执行 `/export` 时同时复制到剪贴板并弹出系统保存对话框（浏览器预览下直接触发 .md 下载）。",
+      actionLabel: "立即导出",
+      run: () => {
+        setTodayOpen(false);
+        setTab("chat");
+        void exportChatMarkdown();
+      },
+    },
+    {
+      id: "08",
+      kind: "visible",
+      area: "可见升级 · 中文检索与细节",
+      title: "历史标题/片段双高亮、习惯进度条、Chat 回到底部与 `Ctrl+N`",
+      desc: "历史搜索同时高亮标题与命中正文；随手记新增习惯进度条；长对话上滑浮现「回到底部」按钮，支持 `Ctrl+N` 新建对话。",
+      actionLabel: "去搜历史",
+      run: () => {
+        setTodayOpen(false);
+        setTab("history");
+      },
+    },
+    {
+      id: "09",
+      kind: "silent",
+      area: "后端 · 历史一致性",
+      title: "重生成 / 撤回重编同步截断 SQLite 历史",
+      desc: "悬停撤回用户消息或点击重生成时，同步调用 `truncate_session_messages_cmd` 裁掉后续旧消息，重开会话不残留重复记录。",
+      actionLabel: "实测重发",
+      run: () => {
+        setTodayOpen(false);
+        setAgentEnabled(false);
+        setTab("chat");
+        void sendMessage("总结一下今天，还差哪些没做", false);
+      },
+    },
+    {
+      id: "10",
+      kind: "silent",
+      area: "后端 · 流式平滑",
+      title: "联网续答两阶段 `StreamEvent.reset` 平滑替换",
+      desc: "触发 `INFO:` / `WEB:` 查询后前端收到 `reset: true` 信号清空探测过渡句，避免新旧两段流式文字拼接黏连。",
       actionLabel: "实测联网",
       run: () => {
         setTodayOpen(false);
@@ -76,269 +187,53 @@ export function PreviewShowcase({
       },
     },
     {
-      id: "03",
-      kind: "silent",
-      area: "提示词 · 权限边界",
-      title: "Agent 五档权限能力边界同步（防浪费）",
-      desc: "每轮向 <permission_scope> 注入当前模式的免批范围、拦截红线与省轮次铁律（只读零写调用、默认禁 Command 代读）。",
-      actionLabel: "试跑只读",
-      hasScopeDrawer: true,
-      run: () => {
-        setTodayOpen(false);
-        setTab("chat");
-        setAgentMode("ReadOnly");
-        runAgentTask("检查 sync.toml 超时原因并给出修复方案", "ReadOnly");
-      },
-    },
-    {
-      id: "04",
-      kind: "visible",
-      area: "可见升级 · 极简顶栏",
-      title: "顶栏收束 · Agents 下沉输入栏且空态隐藏新对话",
-      desc: "顶栏只留菜单、历史、（有更新时）升级箭头、Today 气温与固定/关闭；Agents 开关与输入工具对齐。",
-      actionLabel: "看清爽首页",
-      run: () => {
-        setTodayOpen(false);
-        setAgentEnabled(false);
-        startNewChat();
-        setTab("chat");
-      },
-    },
-    {
-      id: "05",
-      kind: "visible",
-      area: "可见升级 · 对话操控",
-      title: "消息原地重发重编辑 · 回复一键重新生成与收放",
-      desc: "用户消息悬停可收回输入框原地重编，末尾 AI 回复支持一键重试与随手记/记忆本切换收放。",
-      actionLabel: "实测对话",
-      run: () => {
-        setTodayOpen(false);
-        setAgentEnabled(false);
-        setTab("chat");
-        void sendMessage("总结一下今天，还差哪些没做", false);
-      },
-    },
-    {
-      id: "06",
-      kind: "visible",
-      area: "可见升级 · 提醒优化",
-      title: "提醒一键推迟（+15m / +1h / 明早）与双击改字",
-      desc: "悬停待办提醒可直接顺延 15 分钟、1 小时或明早 09:00，双击文案即可就地修改无需重录。",
-      actionLabel: "打开提醒",
-      run: () => {
-        setTodayOpen(false);
-        setTab("reminders");
-      },
-    },
-    {
-      id: "07",
-      kind: "visible",
-      area: "可见升级 · 记忆本",
-      title: "记忆本实时快搜 + 双击原地秒改（免跳页）",
-      desc: "顶部新增关键词快搜框，双击任意记忆文本即可就地修改并回车保存，保留底部 AI 整理输入框。",
-      actionLabel: "打开记忆本",
-      run: () => {
-        setTodayOpen(false);
-        setTab("memory");
-      },
-    },
-    {
-      id: "08",
-      kind: "visible",
-      area: "可见升级 · 重要日子",
-      title: "倒数日就地改期 + 周期账单「+1月」一键顺延",
-      desc: "房租、账单等每月固定日期点一下「+1月」直接推进到下个月同一天；双击可同时改名称与日期。",
-      actionLabel: "打开随手记",
-      run: () => {
-        setTodayOpen(false);
-        setTab("life");
-      },
-    },
-    {
-      id: "09",
-      kind: "visible",
-      area: "可见升级 · 就地编辑",
-      title: "历史会话、习惯与随手记全支持双击就地编辑",
-      desc: "会话标题、习惯条目与随手记悬停或双击即可原地改字，回车保存。",
-      actionLabel: "查看历史",
-      run: () => {
-        setTodayOpen(false);
-        setTab("history");
-      },
-    },
-    {
-      id: "10",
-      kind: "visible",
-      area: "可见升级 · 回执与追问",
-      title: "隐藏内部 JSON 块 · `[查看 ›]` 直达与句末追问",
-      desc: "自动录入时隐藏技术 JSON 结构并给出跳转链接；对话结尾附上最多 3 个低打扰追问建议。",
-      actionLabel: "试一次录入",
-      run: () => {
-        setTodayOpen(false);
-        void submitAssistantEntry({
-          source: "life",
-          target: "auto",
-          rawText: "下周五前整理完 1.3.0 更新日志并归档",
-        });
-      },
-    },
-    {
       id: "11",
-      kind: "visible",
-      area: "可见升级 · 命令与更新",
-      title: "`/focus` 专注计时、`/clip`、`/export` 与更新摘要",
-      desc: "顶栏安静等宽 MM:SS 倒计时；支持 `/clip` 剪贴板分析、`/export` 导出 Markdown 与新版更新摘要。",
-      actionLabel: "开启专注",
+      kind: "silent",
+      area: "提示词 · 记忆召回",
+      title: "动态场景 + 关键词记忆召回引擎",
+      desc: "不再固定截取前 12 条，而是按当前场景、问题关键词命中与近期活跃度评分动态筛选注入 `<user_memory>`。",
+      actionLabel: "展开评分",
+      hasMemoryDrawer: true,
       run: () => {
-        setTodayOpen(false);
-        setTab("chat");
-        startFocus(25, "专注开发");
+        setMemoryOpen(true);
       },
     },
     {
       id: "12",
       kind: "silent",
-      area: "后端 · 常驻预热",
-      title: "常驻后台 `spawn_today_loop` 与事件推送",
-      desc: "Rust 端启动后即预拉天气/简报并按时段自动刷新，通过 `glimpse://today-updated` 同步前端。",
-      actionLabel: "触发强刷",
+      area: "Agents · 容错与工具",
+      title: "Agent `Edit` 近似缩进容错 + `Life` 工具全量打通",
+      desc: "`Edit` 支持剥离行号及空白缩进差异匹配，多处命中时返回具体行号；`Life` 工具可直接写入循环提醒与记忆。",
+      actionLabel: "试跑 Auto",
       run: () => {
-        void refreshTodayCache(true);
-        setTodayOpen(true);
+        setTodayOpen(false);
+        setTab("chat");
+        setAgentMode("Auto");
+        runAgentTask("修复 sync.toml 超时并记录一条明日 09:30 复查提醒", "Auto");
       },
     },
     {
       id: "13",
       kind: "silent",
-      area: "后端 · 联网工具",
-      title: "Chat 后端 `WebSearch` / `WebFetch` 代理穿透与续答",
-      desc: "复用系统代理（Clash 等）完成关键词搜索与 HTML 正文清洗，流式回传溯源后生成完整回答。",
-      actionLabel: "直抓链接",
-      run: () => {
-        setTodayOpen(false);
-        setAgentEnabled(false);
-        setTab("chat");
-        void sendMessage("帮我读一下 https://v2.tauri.app/release/", false);
-      },
-    },
-    {
-      id: "14",
-      kind: "silent",
-      area: "Agents · 护栏",
-      title: "重复调用与连续报错熔断（Tool Loop Guard）",
-      desc: "同一参数连续重复执行或连续同错达到阈值自动拦截提醒换路，防止模型死循环空烧额度。",
-      actionLabel: "看更新摘要",
+      area: "后端 · 索引健壮",
+      title: "SQLite `messages_fts` 删改触发器同步防膨胀",
+      desc: "新增 `messages_ad` / `messages_au` 触发器，删除、截断或清理 3 天前旧会话时同步维护 FTS5 索引。",
+      actionLabel: "看版本说明",
       run: () => {
         if (!updateInfo?.newer) togglePreviewUpdate();
         onOpenSettingsLab();
       },
     },
     {
-      id: "15",
+      id: "14",
       kind: "silent",
-      area: "Agents · 子代理",
-      title: "`Task` 子代理继承只读联网边界与并发限流",
-      desc: "子代理通过 Semaphore(3) 控制并行数量上限并注入只读权限说明，多路调研不撞 API 限速。",
-      actionLabel: "试跑 Auto",
+      area: "后端 · 链路韧性",
+      title: "模型流式接口 `429 / 5xx` 指数退避自动重试",
+      desc: "请求在首字输出前遇到 429 限流或 5xx 网关抖动时自动退避重试最多 2 次，并发送温和提示。",
+      actionLabel: "模拟重试",
       run: () => {
         setTodayOpen(false);
-        setTab("chat");
-        setAgentMode("Auto");
-        runAgentTask("并行调研 sync.toml 并完成超时修复", "Auto");
-      },
-    },
-    {
-      id: "16",
-      kind: "silent",
-      area: "Agents · 并发工具",
-      title: "只读工具批次 `join_all` 并行执行",
-      desc: "同一回合内的 Read / Search / Glob / WebSearch / WebFetch 并发执行，显著缩短往返耗时。",
-      actionLabel: "试跑并行",
-      run: () => {
-        setTodayOpen(false);
-        setTab("chat");
-        setAgentMode("Auto");
-        runAgentTask("并行检查并更新 sync.toml 超时配置", "Auto");
-      },
-    },
-    {
-      id: "17",
-      kind: "silent",
-      area: "Agents · 审批体验",
-      title: "默认模式禁 `Command` 代读 · 写入单次精准审批",
-      desc: "查代码与目录一律走免批只读工具，仅在正式修改文件时弹出清晰 Diff 请求确认。",
-      actionLabel: "试跑默认",
-      run: () => {
-        setTodayOpen(false);
-        setTab("chat");
-        setAgentMode("Default");
-        runAgentTask("排查 sync.toml 超时并改为 5000", "Default");
-      },
-    },
-    {
-      id: "18",
-      kind: "silent",
-      area: "Agents · 原生工具",
-      title: "新增原生 `Life` 工具与 `Edit.old` 行号自剥离",
-      desc: "Agents 可直接读写随手记/习惯，且 `Edit.old` 误带 `123\\t` 行号前缀时自动剥离匹配。",
-      actionLabel: "模拟写入",
-      run: () => {
-        simulateScanCare();
-        setTodayOpen(false);
-        setTab("life");
-      },
-    },
-    {
-      id: "19",
-      kind: "silent",
-      area: "提示词 · 聊天感知",
-      title: "闲聊自然语言静默提炼 `LIFE:`",
-      desc: "日常对话提及待买、预约或习惯时，回复附带静默 `LIFE:` 指令自动写进随手记或提醒。",
-      actionLabel: "模拟闲聊",
-      run: () => {
-        setTodayOpen(false);
-        setAgentEnabled(false);
-        setTab("chat");
-        void sendMessage("对了，别忘了明天下午去楼下买咖啡豆", false);
-      },
-    },
-    {
-      id: "20",
-      kind: "silent",
-      area: "提示词 · 上下文",
-      title: "轻量化 `<today_context>` 日常状态注入",
-      desc: "常规对话轻量附带当日待完成习惯与临近日子摘要，不浪费 Token 却让回答更贴近今天。",
-      actionLabel: "立即导出",
-      run: () => {
-        setTodayOpen(false);
-        setTab("chat");
-        void exportChatMarkdown();
-      },
-    },
-    {
-      id: "21",
-      kind: "silent",
-      area: "提示词 · 会话整理",
-      title: "首轮对话结束后静默 `Auto-Title`",
-      desc: "空白对话首轮完成后后台异步提炼 10 字以内短标题，历史列表清爽易扫。",
-      actionLabel: "看历史标题",
-      run: () => {
-        setTodayOpen(false);
-        setTab("history");
-      },
-    },
-    {
-      id: "22",
-      kind: "silent",
-      area: "后端 · 收尾通知",
-      title: "20:30 晚间小结预生成 + 每小时静默更新推送",
-      desc: "傍晚提前生成当日习惯与随手记小结；更新检查转为事件推送，前端零多余轮询。",
-      actionLabel: "生成小结",
-      run: () => {
-        void api.generateEveningSummary().then(() => {
-          setTodayOpen(false);
-          setTab("life");
-        });
+        void simulateRetryChat();
       },
     },
   ];
@@ -346,6 +241,7 @@ export function PreviewShowcase({
   const visibleItems = items.filter((item) => filter === "all" || item.kind === filter);
   const visibleCount = items.filter((i) => i.kind === "visible").length;
   const silentCount = items.filter((i) => i.kind === "silent").length;
+  const scoredMemories = scoreMemoriesForContext(memories, recallScene, recallQuery, 5);
 
   return (
     <div
@@ -393,6 +289,13 @@ export function PreviewShowcase({
               </button>
               <button
                 type="button"
+                onClick={() => setPaletteOpen((v) => !v)}
+                className="hover:text-[var(--text-primary)] font-mono-num cursor-pointer"
+              >
+                Ctrl+K
+              </button>
+              <button
+                type="button"
                 onClick={() => togglePreviewUpdate()}
                 className={`hover:text-[var(--text-primary)] cursor-pointer ${
                   updateInfo?.newer ? "text-[var(--accent)]" : ""
@@ -418,7 +321,7 @@ export function PreviewShowcase({
           <div className="h-12 px-4 shrink-0 border-b border-[var(--border-hairline)] flex items-center justify-between gap-2">
             <div className="min-w-0 flex items-baseline gap-2">
               <h2 className="text-[13.5px] font-semibold tracking-tight text-[var(--text-primary)] truncate">
-                Glimpse 1.3.0 更新项目
+                Glimpse 1.4.0 更新项目
               </h2>
               <span className="text-[11px] font-mono-num text-[var(--text-muted)] shrink-0">
                 {items.length} 项演进 · 内置假模型
@@ -453,13 +356,13 @@ export function PreviewShowcase({
                         <span className="font-mono-num">{item.id}</span>
                         <span>·</span>
                         <span>{item.area}</span>
-                        {item.hasScopeDrawer && (
+                        {item.hasMemoryDrawer && (
                           <button
                             type="button"
-                            onClick={() => setScopeOpen((v) => !v)}
+                            onClick={() => setMemoryOpen((v) => !v)}
                             className="ml-1 text-[var(--accent)] hover:underline cursor-pointer"
                           >
-                            {scopeOpen ? "收起边界规则" : "查看五档注入规则"}
+                            {memoryOpen ? "收起评分" : "查看召回评分"}
                           </button>
                         )}
                       </div>
@@ -469,23 +372,42 @@ export function PreviewShowcase({
                       <p className="text-[11.5px] leading-relaxed text-[var(--text-secondary)]">
                         {item.desc}
                       </p>
-                      {item.hasScopeDrawer && scopeOpen && (
-                        <div className="mt-2 pt-2 border-t border-[var(--border-hairline)] space-y-1.5">
-                          <div className="flex flex-wrap gap-1">
-                            {(Object.keys(AGENT_SCOPE_SPEC) as AgentMode[]).map((m) => (
+                      {item.hasMemoryDrawer && memoryOpen && (
+                        <div className="mt-2 pt-2 border-t border-[var(--border-hairline)] space-y-2">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {(["开发", "阅读", "生活"] as const).map((sc) => (
                               <button
-                                key={m}
+                                key={sc}
                                 type="button"
-                                data-active={scopePreviewMode === m}
-                                onClick={() => setScopePreviewMode(m)}
+                                data-active={recallScene === sc}
+                                onClick={() => setRecallScene(sc)}
                                 className="ui-chip text-[10.5px] h-6 px-2"
                               >
-                                {AGENT_SCOPE_SPEC[m].label}
+                                {sc}
                               </button>
+                            ))}
+                            <input
+                              value={recallQuery}
+                              onChange={(e) => setRecallQuery(e.target.value)}
+                              placeholder="输入问题测试召回关键词…"
+                              className="ui-input !h-6 !text-[11px] flex-1 min-w-[140px]"
+                            />
+                          </div>
+                          <div className="space-y-1 text-[11px]">
+                            {scoredMemories.map((s) => (
+                              <div
+                                key={s.item.id}
+                                className="flex items-baseline justify-between gap-2 text-[var(--text-secondary)]"
+                              >
+                                <span className="truncate">{s.item.content}</span>
+                                <span className="shrink-0 font-mono-num text-[10.5px] text-[var(--accent)]">
+                                  {s.score} 分 · {s.reasons[0] ?? "基础"}
+                                </span>
+                              </div>
                             ))}
                           </div>
                           <pre className="p-2 rounded-[6px] border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[10.5px] leading-relaxed font-mono-num text-[var(--text-secondary)] whitespace-pre-wrap">
-                            {buildAgentScopePrompt(scopePreviewMode)}
+                            {buildDynamicMemoryXml(memories, recallScene, recallQuery)}
                           </pre>
                         </div>
                       )}

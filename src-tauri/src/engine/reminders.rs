@@ -1,7 +1,7 @@
 //! Reminders: set from chat (`REMIND:` line), the agent's Remind tool or `/remind`, delivered
 //! by the corner orb when they fall due.
 use crate::state::{emit_state, show_hook_phrase, AppState};
-use chrono::{DateTime, Duration, Local, NaiveDate, NaiveDateTime, NaiveTime, TimeZone};
+use chrono::{DateTime, Datelike, Duration, Local, NaiveDate, NaiveDateTime, NaiveTime, TimeZone, Weekday};
 use rusqlite::{params, Connection};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager};
@@ -15,6 +15,7 @@ pub struct Reminder {
     pub id: String,
     pub due_at: i64,
     pub text: String,
+    pub repeat: Option<String>,
     pub session_id: Option<String>,
 }
 
@@ -24,19 +25,118 @@ pub fn init_schema(conn: &Connection) -> Result<(), String> {
             id TEXT PRIMARY KEY,
             due_at INTEGER NOT NULL,
             text TEXT NOT NULL,
+            repeat TEXT,
             session_id TEXT,
             done INTEGER NOT NULL DEFAULT 0,
             created_at INTEGER NOT NULL
         );
         CREATE INDEX IF NOT EXISTS idx_reminders_due ON reminders(done, due_at);",
     )
-    .map_err(|e| format!("Failed to create reminders table: {e}"))
+    .map_err(|e| format!("Failed to create reminders table: {e}"))?;
+
+    let has_repeat = conn
+        .prepare("SELECT 1 FROM pragma_table_info('reminders') WHERE name = 'repeat'")
+        .and_then(|mut s| s.exists([]))
+        .map_err(|e| format!("Failed to inspect reminders schema: {e}"))?;
+    if !has_repeat {
+        conn.execute_batch("ALTER TABLE reminders ADD COLUMN repeat TEXT;")
+            .map_err(|e| format!("Failed to add reminders.repeat: {e}"))?;
+    }
+    Ok(())
 }
 
-/// When a reminder falls due: `+30m` / `30分钟` / `2h` / `1d`, `18:30` (today, or tomorrow once
-/// passed), `明天 9:00`, `后天 9:00`, or `2026-12-01 09:00`.
+fn normalize_cn_time(raw: &str, now: DateTime<Local>) -> Option<String> {
+    let s = raw.trim().replace('：', ":");
+    if s == "半小时后" || s == "半小时" {
+        return Some("30m".into());
+    }
+    if matches!(s.as_str(), "一个半小时后" | "1个半小时后" | "1.5小时后") {
+        return Some("90m".into());
+    }
+    if matches!(s.as_str(), "明早" | "明天早上" | "明日早") {
+        return Some("明天 09:00".into());
+    }
+    let parse_clock = |clock_raw: &str, period: &str| -> Option<String> {
+        let c = clock_raw.trim();
+        let (h_str, m_str) = if let Some((h, m)) = c.split_once(':') {
+            (h, m)
+        } else if let Some((h, m)) = c.split_once('点') {
+            (h, m.trim_end_matches('分'))
+        } else {
+            return None;
+        };
+        let mut h: u32 = h_str.trim().parse().ok()?;
+        let m: u32 = if m_str.trim().is_empty() {
+            0
+        } else if m_str.trim() == "半" {
+            30
+        } else {
+            m_str.trim().parse().ok()?
+        };
+        if (period == "下午" || period == "晚上" || period == "今晚" || period == "明晚") && h < 12 {
+            h += 12;
+        }
+        if period == "中午" && h < 11 {
+            h += 12;
+        }
+        if h > 23 || m > 59 {
+            return None;
+        }
+        Some(format!("{h:02}:{m:02}"))
+    };
+
+    for (prefix, days_offset) in [("今晚", 0), ("今天", 0), ("明早", 1), ("明晚", 1), ("明天", 1), ("明日", 1), ("后天", 2)] {
+        if let Some(rest) = s.strip_prefix(prefix) {
+            let rest = rest.trim();
+            if let Some(hm) = parse_clock(rest, prefix) {
+                let d = now.date_naive() + Duration::days(days_offset);
+                return Some(format!("{} {hm}", d.format("%Y-%m-%d")));
+            }
+        }
+    }
+
+    for (wd_prefix, next_week) in [("下周", true), ("本周", false), ("星期", false), ("周", false)] {
+        if let Some(rest) = s.strip_prefix(wd_prefix) {
+            let mut chars = rest.chars();
+            let wd_char = chars.next()?;
+            let target = match wd_char {
+                '一' => Weekday::Mon,
+                '二' => Weekday::Tue,
+                '三' => Weekday::Wed,
+                '四' => Weekday::Thu,
+                '五' => Weekday::Fri,
+                '六' => Weekday::Sat,
+                '日' | '天' => Weekday::Sun,
+                _ => return None,
+            };
+            let tail = chars.as_str().trim();
+            let (period, clock) = ["上午", "早上", "中午", "下午", "晚上"]
+                .iter()
+                .find_map(|p| tail.strip_prefix(p).map(|r| (*p, r.trim())))
+                .unwrap_or(("", tail));
+            let hm = parse_clock(clock, period).unwrap_or_else(|| "09:00".into());
+            let cur_num = now.date_naive().weekday().num_days_from_monday() as i64;
+            let tgt_num = target.num_days_from_monday() as i64;
+            let mut diff = (tgt_num - cur_num + 7) % 7;
+            if next_week {
+                diff = if diff == 0 { 7 } else if tgt_num <= cur_num { diff } else { diff + 7 };
+            } else if diff == 0 {
+                diff = 7;
+            }
+            let d = now.date_naive() + Duration::days(diff);
+            return Some(format!("{} {hm}", d.format("%Y-%m-%d")));
+        }
+    }
+
+    None
+}
+
+/// When a reminder falls due: `+30m` / `30分钟` / `半小时后` / `2h` / `1d`, `18:30` (today, or
+/// tomorrow once passed), `明天 9:00`, `今晚8点`, `周五 17:00`, or `2026-12-01 09:00`.
 pub fn parse_when(raw: &str, now: DateTime<Local>) -> Result<DateTime<Local>, String> {
-    let s = raw.trim().trim_start_matches('+').replace('：', ":");
+    let normalized = normalize_cn_time(raw, now);
+    let source = normalized.as_deref().unwrap_or(raw);
+    let s = source.trim().trim_start_matches('+').replace('：', ":");
     let usage = "时间写成 30m、2h、18:30、明天 9:00 或 2026-12-01 09:00 这样的格式";
     if s.is_empty() {
         return Err(usage.into());
@@ -75,8 +175,28 @@ pub fn parse_when(raw: &str, now: DateTime<Local>) -> Result<DateTime<Local>, St
     Ok(if today > now { today } else { local((now.date_naive() + Duration::days(1)).and_time(t))? })
 }
 
+pub fn normalize_repeat(raw: Option<&str>) -> Option<String> {
+    match raw?.trim().to_ascii_lowercase().as_str() {
+        "daily" | "每天" | "每日" => Some("daily".into()),
+        "workdays" | "workday" | "工作日" => Some("workdays".into()),
+        "weekly" | "每周" => Some("weekly".into()),
+        "monthly" | "每月" => Some("monthly".into()),
+        _ => None,
+    }
+}
+
 /// Saves a reminder and returns `(id, confirmation_line)`.
 pub fn add_with_id(conn: &Connection, when: &str, text: &str, session_id: Option<&str>) -> Result<(String, String), String> {
+    add_with_repeat(conn, when, text, session_id, None)
+}
+
+pub fn add_with_repeat(
+    conn: &Connection,
+    when: &str,
+    text: &str,
+    session_id: Option<&str>,
+    repeat: Option<&str>,
+) -> Result<(String, String), String> {
     let text = text.trim();
     if text.is_empty() {
         return Err("提醒内容是空的".into());
@@ -87,12 +207,20 @@ pub fn add_with_id(conn: &Connection, when: &str, text: &str, session_id: Option
         return Err(format!("{} 已经过去了，换一个之后的时间", due.format("%m-%d %H:%M")));
     }
     let id = Uuid::new_v4().to_string();
+    let rep = normalize_repeat(repeat);
     conn.execute(
-        "INSERT INTO reminders(id, due_at, text, session_id, done, created_at) VALUES (?1, ?2, ?3, ?4, 0, ?5)",
-        params![id, due.timestamp(), text, session_id, now.timestamp()],
+        "INSERT INTO reminders(id, due_at, text, repeat, session_id, done, created_at) VALUES (?1, ?2, ?3, ?4, ?5, 0, ?6)",
+        params![id, due.timestamp(), text, rep, session_id, now.timestamp()],
     )
     .map_err(|e| format!("保存提醒失败：{e}"))?;
-    Ok((id, format!("已设提醒 · {} · {text}", describe(due, now))))
+    let rep_label = match rep.as_deref() {
+        Some("daily") => "每天 · ",
+        Some("workdays") => "工作日 · ",
+        Some("weekly") => "每周 · ",
+        Some("monthly") => "每月 · ",
+        _ => "",
+    };
+    Ok((id, format!("已设提醒 · {rep_label}{} · {text}", describe(due, now))))
 }
 
 /// Saves a reminder and returns the confirmation shown to the user.
@@ -111,10 +239,18 @@ pub fn describe(due: DateTime<Local>, now: DateTime<Local>) -> String {
 
 pub fn pending(conn: &Connection) -> Result<Vec<Reminder>, String> {
     let mut stmt = conn
-        .prepare("SELECT id, due_at, text, session_id FROM reminders WHERE done = 0 ORDER BY due_at")
+        .prepare("SELECT id, due_at, text, repeat, session_id FROM reminders WHERE done = 0 ORDER BY due_at")
         .map_err(|e| e.to_string())?;
     let rows = stmt
-        .query_map([], |r| Ok(Reminder { id: r.get(0)?, due_at: r.get(1)?, text: r.get(2)?, session_id: r.get(3)? }))
+        .query_map([], |r| {
+            Ok(Reminder {
+                id: r.get(0)?,
+                due_at: r.get(1)?,
+                text: r.get(2)?,
+                repeat: r.get(3)?,
+                session_id: r.get(4)?,
+            })
+        })
         .map_err(|e| e.to_string())?;
     rows.collect::<Result<_, _>>().map_err(|e| e.to_string())
 }
@@ -149,11 +285,91 @@ pub fn update_text(conn: &Connection, id: &str, text: &str) -> Result<(), String
     Ok(())
 }
 
-/// Takes the reminders that are due (marking them done) and drops the long-missed ones.
+pub fn set_repeat(conn: &Connection, id: &str, repeat: Option<&str>) -> Result<(), String> {
+    let rep = normalize_repeat(repeat);
+    conn.execute("UPDATE reminders SET repeat = ?1 WHERE id = ?2 AND done = 0", params![rep, id])
+        .map_err(|e| format!("更新循环周期失败：{e}"))?;
+    Ok(())
+}
+
+fn next_repeat_due(due_at: i64, repeat: &str) -> i64 {
+    let dt = Local.timestamp_opt(due_at, 0).single().unwrap_or_else(Local::now);
+    let time = dt.time();
+    let mut d = dt.date_naive();
+    match repeat {
+        "daily" => d += Duration::days(1),
+        "workdays" => loop {
+            d += Duration::days(1);
+            if !matches!(d.weekday(), Weekday::Sat | Weekday::Sun) {
+                break;
+            }
+        },
+        "weekly" => d += Duration::days(7),
+        "monthly" => {
+            let (mut y, mut m) = (d.year(), d.month() + 1);
+            if m > 12 {
+                y += 1;
+                m = 1;
+            }
+            let day = d.day().min(days_in_month(y, m));
+            d = NaiveDate::from_ymd_opt(y, m, day).unwrap_or(d + Duration::days(30));
+        }
+        _ => d += Duration::days(1),
+    }
+    Local
+        .from_local_datetime(&d.and_time(time))
+        .earliest()
+        .map(|x| x.timestamp())
+        .unwrap_or(due_at + 86400)
+}
+
+fn days_in_month(year: i32, month: u32) -> u32 {
+    let (ny, nm) = if month == 12 { (year + 1, 1) } else { (year, month + 1) };
+    NaiveDate::from_ymd_opt(ny, nm, 1)
+        .and_then(|d| d.pred_opt())
+        .map(|d| d.day())
+        .unwrap_or(28)
+}
+
+pub fn complete(conn: &Connection, id: &str) -> Result<(bool, Option<i64>), String> {
+    let (due_at, repeat): (i64, Option<String>) = conn
+        .query_row(
+            "SELECT due_at, repeat FROM reminders WHERE id = ?1 AND done = 0",
+            params![id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .map_err(|e| format!("找不到待办提醒：{e}"))?;
+    if let Some(ref rep) = repeat {
+        let base = due_at.max(Local::now().timestamp());
+        let next_due = next_repeat_due(base, rep);
+        conn.execute(
+            "UPDATE reminders SET due_at = ?1 WHERE id = ?2 AND done = 0",
+            params![next_due, id],
+        )
+        .map_err(|e| format!("顺延循环提醒失败：{e}"))?;
+        return Ok((true, Some(next_due)));
+    }
+    conn.execute("UPDATE reminders SET done = 1 WHERE id = ?1", params![id])
+        .map_err(|e| format!("完成提醒失败：{e}"))?;
+    Ok((false, None))
+}
+
+/// Takes the reminders that are due (marking non-recurring done and rotating recurring ones)
+/// and drops the long-missed ones.
 fn take_due(conn: &Connection, now: i64) -> Result<Vec<Reminder>, String> {
     let due: Vec<Reminder> = pending(conn)?.into_iter().filter(|r| r.due_at <= now).collect();
     for r in &due {
-        conn.execute("UPDATE reminders SET done = 1 WHERE id = ?1", [&r.id]).map_err(|e| e.to_string())?;
+        if let Some(ref rep) = r.repeat {
+            let mut next_due = next_repeat_due(r.due_at, rep);
+            while next_due <= now {
+                next_due = next_repeat_due(next_due, rep);
+            }
+            conn.execute("UPDATE reminders SET due_at = ?1 WHERE id = ?2", params![next_due, r.id])
+                .map_err(|e| e.to_string())?;
+        } else {
+            conn.execute("UPDATE reminders SET done = 1 WHERE id = ?1", [&r.id])
+                .map_err(|e| e.to_string())?;
+        }
     }
     Ok(due.into_iter().filter(|r| now - r.due_at <= LATE_GRACE_SECS).collect())
 }
@@ -209,8 +425,23 @@ mod tests {
         assert_eq!(parse_when("09:00", now).unwrap(), at("2026-11-28 09:00"));
         assert_eq!(parse_when("明天 9:05", now).unwrap(), at("2026-11-28 09:05"));
         assert_eq!(parse_when("2026-12-01 08:00", now).unwrap(), at("2026-12-01 08:00"));
+        assert_eq!(parse_when("半小时后", now).unwrap(), at("2026-11-27 15:30"));
+        assert_eq!(parse_when("今晚8点半", now).unwrap(), at("2026-11-27 20:30"));
+        assert_eq!(parse_when("明早", now).unwrap(), at("2026-11-28 09:00"));
         assert!(parse_when("下周", now).is_err());
         assert_eq!(describe(at("2026-11-28 09:05"), now), "明天 09:05");
+    }
+
+    #[test]
+    fn recurring_reminder_rotates_on_complete() {
+        let conn = Connection::open_in_memory().unwrap();
+        init_schema(&conn).unwrap();
+        let (id, _) = add_with_repeat(&conn, "+1h", "站会", None, Some("daily")).unwrap();
+        let first_due = pending(&conn).unwrap()[0].due_at;
+        let (rotated, next_due) = complete(&conn, &id).unwrap();
+        assert!(rotated);
+        assert!(next_due.unwrap() > first_due);
+        assert_eq!(pending(&conn).unwrap().len(), 1);
     }
 
     #[test]

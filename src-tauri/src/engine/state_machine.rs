@@ -515,6 +515,9 @@ fn spawn_proactive_eval(
     let st = app.state::<AppState>();
     let (cfg, model, api_key) = {
         let rt = st.runtime.lock().unwrap();
+        if rt.focus_until.is_some_and(|u| u > Utc::now().timestamp()) {
+            return;
+        }
         let cfg = rt.config.clone();
         let model = cfg.light_model.clone();
         let Some(enc) = cfg.api_key_encrypted.as_deref().filter(|s| !s.is_empty()) else {

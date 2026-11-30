@@ -1425,8 +1425,91 @@ fn run_life_tool(app: &AppHandle, action: &str, content: Option<&str>, date: Opt
             let _ = app.emit("glimpse://life-updated", ());
             Ok(format!("已加入倒数日：{} · {}", item.target_date, item.title))
         }
+        "add_reminder" | "reminder" => {
+            let text = content.map(str::trim).filter(|s| !s.is_empty()).ok_or("缺少 content 参数（提醒内容）")?;
+            let raw_when = date.map(str::trim).filter(|s| !s.is_empty()).ok_or("缺少 date 参数（提醒时间，如 明天 09:30 或 每天 09:30）")?;
+            let (repeat, when) = if let Some(r) = raw_when.strip_prefix("每天").or_else(|| raw_when.strip_prefix("每日")) {
+                (Some("daily"), r.trim())
+            } else if let Some(r) = raw_when.strip_prefix("工作日") {
+                (Some("workdays"), r.trim())
+            } else if let Some(r) = raw_when.strip_prefix("每周") {
+                (Some("weekly"), r.trim())
+            } else if let Some(r) = raw_when.strip_prefix("每月") {
+                (Some("monthly"), r.trim())
+            } else {
+                (None, raw_when)
+            };
+            let (_, msg) = crate::engine::reminders::add_with_repeat(&conn, when, text, None, repeat)?;
+            drop(conn);
+            let _ = app.emit("glimpse://life-updated", ());
+            Ok(msg)
+        }
+        "list_reminders" => {
+            let list = crate::engine::reminders::pending(&conn)?;
+            if list.is_empty() {
+                return Ok("当前没有待办提醒。".into());
+            }
+            let now = chrono::Local::now();
+            let lines: Vec<String> = list
+                .iter()
+                .map(|r| {
+                    let due = chrono::DateTime::from_timestamp(r.due_at, 0)
+                        .map(|u| u.with_timezone(&chrono::Local))
+                        .map(|dt| crate::engine::reminders::describe(dt, now))
+                        .unwrap_or_default();
+                    let rep = r.repeat.as_deref().map(|s| format!("[{s}] ")).unwrap_or_default();
+                    format!("- {rep}{due} · {}（id: {}）", r.text, r.id)
+                })
+                .collect();
+            Ok(format!("待办提醒（{}）：\n{}", lines.len(), lines.join("\n")))
+        }
+        "complete_reminder" => {
+            let target = content.map(str::trim).filter(|s| !s.is_empty()).ok_or("缺少 content 参数（提醒关键词或 id）")?;
+            let list = crate::engine::reminders::pending(&conn)?;
+            let found = list
+                .iter()
+                .find(|r| r.id == target || r.text.contains(target))
+                .ok_or_else(|| format!("找不到匹配「{target}」的待办提醒"))?
+                .clone();
+            let (rotated, _) = crate::engine::reminders::complete(&conn, &found.id)?;
+            drop(conn);
+            let _ = app.emit("glimpse://life-updated", ());
+            Ok(if rotated {
+                format!("已完成本次「{}」并顺延到下一周期", found.text)
+            } else {
+                format!("已完成提醒「{}」", found.text)
+            })
+        }
+        "add_memory" | "memory" => {
+            let raw = content.map(str::trim).filter(|s| !s.is_empty()).ok_or("缺少 content 参数")?;
+            let parts: Vec<&str> = raw.splitn(3, '|').map(str::trim).collect();
+            let (category, scene, body) = if parts.len() == 3 {
+                (parts[0].to_string(), parts[1].to_string(), parts[2].to_string())
+            } else {
+                ("偏好".to_string(), "通用".to_string(), raw.to_string())
+            };
+            let item = crate::storage::memory::upsert_memory(
+                &conn,
+                crate::storage::memory::UpsertMemoryInput { id: None, category, scene, content: body },
+            )?;
+            drop(conn);
+            let _ = app.emit("glimpse://life-updated", ());
+            Ok(format!("已写入记忆本：[{} / {}] {}", item.category, item.scene, item.content))
+        }
+        "list_memories" => {
+            let list = list_memories(&conn, None)?;
+            if list.is_empty() {
+                return Ok("记忆本暂无记录。".into());
+            }
+            let lines: Vec<String> = list
+                .iter()
+                .take(20)
+                .map(|m| format!("- [{} / {}] {}", m.category, m.scene, m.content))
+                .collect();
+            Ok(format!("记忆本（前 {} 条）：\n{}", lines.len(), lines.join("\n")))
+        }
         other => Err(format!(
-            "未知 Life 操作 {other}，可用：overview / add_note / add_habit / toggle_habit / add_countdown"
+            "未知 Life 操作 {other}，可用：overview / add_note / add_habit / toggle_habit / add_countdown / add_reminder / list_reminders / complete_reminder / add_memory / list_memories"
         )),
     }
 }

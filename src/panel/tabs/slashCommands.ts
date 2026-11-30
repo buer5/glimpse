@@ -222,13 +222,6 @@ export const SLASH_COMMANDS: SlashCommand[] = [
     },
   },
   {
-    name: "today",
-    desc: "打开 Today：天气、新闻、今天的安排和建议",
-    run: () => {
-      window.dispatchEvent(new Event("glimpse:open-today"));
-    },
-  },
-  {
     name: "remind",
     args: "<时间> <内容> | clear",
     desc: "到点在角落提醒你，例如 /remind 30m 喝水、/remind 明天 09:00 开会",
@@ -386,18 +379,10 @@ export const SLASH_COMMANDS: SlashCommand[] = [
     },
   },
   {
-    name: "export",
-    desc: "把当前对话导出成 Markdown 文件",
-    run: async (ctx) => {
-      if (!ctx.activeSessionId) {
-        ctx.addNotice("开始对话后就能导出。");
-        return;
-      }
-      try {
-        ctx.addNotice(`已导出到 \`${await api.exportSession(ctx.activeSessionId)}\`。`);
-      } catch (e) {
-        ctx.addNotice(`导出没有完成：${String(e)}`);
-      }
+    name: "search",
+    desc: "打开全局快速搜索与跳转面板 (Ctrl+K)",
+    run: () => {
+      window.dispatchEvent(new Event("glimpse:open-palette"));
     },
   },
   {

@@ -1,13 +1,16 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { smartReminderSlot } from "./lifeParser";
 import {
   addPreviewReminder,
   cancelPreviewReminder,
+  completePreviewReminder,
   deletePreviewMemory,
   deletePreviewSession,
   getPreviewConfig,
   getPreviewReminders,
+  getPreviewSessionMessages,
   getPreviewState,
   getPreviewUpdate,
   isTauriRuntime,
@@ -20,8 +23,11 @@ import {
   previewLifeOps,
   renamePreviewSession,
   savePreviewConfig,
+  setPreviewFocus,
+  setPreviewReminderRepeat,
   snoozePreviewReminder,
   togglePreviewSessionPin,
+  truncatePreviewSessionFrom,
   updatePreviewReminder,
   upsertPreviewMemory,
 } from "./lifePreview";
@@ -45,6 +51,8 @@ import type {
   MessageItem,
   ModelTier,
   PanelTab,
+  ReminderItem,
+  ReminderRepeat,
   SaveConfigInput,
   SendChatInput,
   SessionItem,
@@ -154,16 +162,16 @@ export const api = {
     isTauriRuntime()
       ? invoke<StateSnapshot>("set_agent_enabled", { enabled, sessionId })
       : Promise.resolve(patchPreviewState({ agent_enabled: enabled })),
-  addReminder: (when: string, text: string, sessionId: string | null) => {
+  addReminder: (when: string, text: string, sessionId: string | null, repeat?: ReminderRepeat | null) => {
     if (isTauriRuntime()) {
-      return invoke<string>("add_reminder", { when, text, sessionId });
+      return invoke<string>("add_reminder", { when, text, sessionId, repeat: repeat ?? null });
     }
-    addPreviewReminder(text, 1800, when);
+    addPreviewReminder(text, 1800, when, repeat ?? null);
     return Promise.resolve(`已设提醒：${when} · ${text}`);
   },
   listReminders: () =>
     isTauriRuntime()
-      ? invoke<{ id: string; due_at: number; text: string }[]>("list_reminders")
+      ? invoke<ReminderItem[]>("list_reminders")
       : Promise.resolve(getPreviewReminders()),
   cancelReminders: (id: string | null) =>
     isTauriRuntime()
@@ -177,6 +185,14 @@ export const api = {
     isTauriRuntime()
       ? invoke<void>("update_reminder", { id, text })
       : Promise.resolve(void updatePreviewReminder(id, text)),
+  setReminderRepeat: (id: string, repeat: ReminderRepeat | null) =>
+    isTauriRuntime()
+      ? invoke<void>("set_reminder_repeat", { id, repeat })
+      : Promise.resolve(void setPreviewReminderRepeat(id, repeat)),
+  completeReminder: (id: string) =>
+    isTauriRuntime()
+      ? invoke<{ rotated: boolean; next_due_at: number | null }>("complete_reminder", { id })
+      : Promise.resolve(completePreviewReminder(id)),
   onReminder: (cb: (text: string) => void) =>
     safeListen<{ text: string }>("glimpse://reminder", (p) => cb(p.text)),
   onReminderSet: (cb: (sessionId: string, text: string) => void) =>
@@ -212,7 +228,40 @@ export const api = {
   sessionAgent: (sessionId: string) =>
     isTauriRuntime() ? invoke<boolean>("session_agent", { sessionId }) : Promise.resolve(false),
   getSessionMessages: (sessionId: string) =>
-    isTauriRuntime() ? invoke<MessageItem[]>("get_session_messages_cmd", { sessionId }) : Promise.resolve([]),
+    isTauriRuntime()
+      ? invoke<MessageItem[]>("get_session_messages_cmd", { sessionId })
+      : Promise.resolve(getPreviewSessionMessages(sessionId)),
+  truncateSessionFrom: (sessionId: string, keepCount: number) =>
+    isTauriRuntime()
+      ? invoke<void>("truncate_session_messages_cmd", { sessionId, keepCount })
+      : Promise.resolve(truncatePreviewSessionFrom(sessionId, keepCount)),
+  setFocusTimer: (minutes: number | null, label?: string) =>
+    isTauriRuntime()
+      ? invoke<StateSnapshot>("set_focus_timer", { minutes, label: label ?? null })
+      : Promise.resolve(setPreviewFocus(minutes, label)),
+  saveMarkdownExport: async (defaultName: string, content: string): Promise<string | null> => {
+    if (!isTauriRuntime()) {
+      try {
+        const blob = new Blob([content], { type: "text/markdown;charset=utf-8" });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = defaultName;
+        a.click();
+        URL.revokeObjectURL(url);
+      } catch {
+        // ignore download block in restricted headless browsers
+      }
+      return defaultName;
+    }
+    const targetPath = await saveDialog({
+      defaultPath: defaultName,
+      filters: [{ name: "Markdown", extensions: ["md"] }],
+    });
+    if (!targetPath) return null;
+    await invoke<void>("save_markdown_export", { path: targetPath, content });
+    return targetPath;
+  },
 
   getConfig: () =>
     isTauriRuntime() ? invoke<ConfigView>("get_config") : Promise.resolve(getPreviewConfig()),

@@ -15,6 +15,7 @@ import {
   NoteIcon,
   PinIcon,
   PlusIcon,
+  SearchIcon,
   SettingsIcon,
   SunIcon,
   TodayIcon,
@@ -22,6 +23,7 @@ import {
 } from "../shared/icons";
 import type { FocusTimerState, PanelTab } from "../shared/types";
 import { PreviewShowcase } from "./PreviewShowcase";
+import { QuickPalette } from "./QuickPalette";
 import { MODE_LABEL, NEXT_MODE, perceptionLabel } from "./status";
 import { PanelProvider, usePanelStore } from "./store";
 import { ChatTab } from "./tabs/ChatTab";
@@ -63,7 +65,7 @@ function FocusBadge({ timer, onStop }: { timer: FocusTimerState; onStop: () => v
     <button
       type="button"
       onClick={onStop}
-      title={`${timer.label} · 点击结束计时`}
+      title={`${timer.label} · 专注免打扰中（点击结束）`}
       className="h-7 px-2 mr-0.5 rounded-full border border-[var(--border-hairline)] text-[11px] font-mono-num text-[var(--accent)] hover:bg-[var(--bg-subtle)] flex items-center gap-1 cursor-pointer shrink-0"
     >
       <ClockIcon className="w-3 h-3" />
@@ -90,6 +92,8 @@ function PanelShell() {
     todayBriefCache,
     focusTimer,
     stopFocus,
+    paletteOpen,
+    setPaletteOpen,
   } = usePanelStore();
   const [animKey, setAnimKey] = useState(0);
   const [closing, setClosing] = useState(false);
@@ -106,12 +110,15 @@ function PanelShell() {
       api.todayShouldOpen().then((open) => open && setTodayOpen(true)).catch(() => {});
     });
     const openToday = () => setTodayOpen(true);
+    const openPalette = () => setPaletteOpen(true);
     window.addEventListener("glimpse:open-today", openToday);
+    window.addEventListener("glimpse:open-palette", openPalette);
     return () => {
       unAnim.then((fn) => fn());
       window.removeEventListener("glimpse:open-today", openToday);
+      window.removeEventListener("glimpse:open-palette", openPalette);
     };
-  }, [setTodayOpen]);
+  }, [setPaletteOpen, setTodayOpen]);
 
   const closeToday = useCallback(() => setTodayOpen(false), [setTodayOpen]);
   const todaySettings = useCallback(() => {
@@ -130,8 +137,24 @@ function PanelShell() {
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setPaletteOpen((v) => !v);
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "n") {
+        e.preventDefault();
+        setPaletteOpen(false);
+        setDrawerOpen(false);
+        setTodayOpen(false);
+        startNewChat();
+        setTab("chat");
+        return;
+      }
       if (e.key !== "Escape") return;
-      if (drawerOpen) {
+      if (paletteOpen) {
+        setPaletteOpen(false);
+      } else if (drawerOpen) {
         setDrawerOpen(false);
       } else if (!snap?.panel_pinned) {
         handleClose();
@@ -139,7 +162,7 @@ function PanelShell() {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [handleClose, drawerOpen, snap?.panel_pinned]);
+  }, [handleClose, drawerOpen, paletteOpen, setPaletteOpen, setTab, setTodayOpen, snap?.panel_pinned, startNewChat]);
 
   const toggleTheme = async () => {
     const cfg = await api.getConfig();
@@ -274,8 +297,15 @@ function PanelShell() {
             setTab("chat");
             void sendMessage(`帮我联网查一下这条新闻的来龙去脉与重点：「${headline}」`, false);
           }}
+          onAskTodayPlan={(summary) => {
+            setTodayOpen(false);
+            setTab("chat");
+            void sendMessage(`结合今天安排（${summary}），帮我排个省心的先后顺序`, false);
+          }}
         />
       )}
+
+      {paletteOpen && <QuickPalette onClose={() => setPaletteOpen(false)} />}
 
       {drawerOpen && (
         <div className="absolute inset-0 z-30 flex">
@@ -290,7 +320,7 @@ function PanelShell() {
               </button>
             </div>
 
-            <div className="px-3 pb-3">
+            <div className="px-3 pb-2 space-y-1.5">
               <button
                 type="button"
                 onClick={() => {
@@ -301,6 +331,20 @@ function PanelShell() {
               >
                 <PlusIcon className="w-3.5 h-3.5" />
                 <span>新对话</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setDrawerOpen(false);
+                  setPaletteOpen(true);
+                }}
+                className="drawer-item justify-between border border-[var(--border-hairline)]"
+              >
+                <span className="flex items-center gap-2">
+                  <SearchIcon className="w-3.5 h-3.5" />
+                  <span>快速跳转</span>
+                </span>
+                <span className="font-mono-num text-[10px] text-[var(--text-muted)]">Ctrl+K</span>
               </button>
             </div>
 

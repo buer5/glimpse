@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useState } from "react";
 import { api } from "../../shared/ipc";
-import { ClockIcon, CloseIcon, EditIcon } from "../../shared/icons";
+import { CheckIcon, ClockIcon, CloseIcon, EditIcon, RepeatIcon } from "../../shared/icons";
+import { REPEAT_CYCLE, REPEAT_LABEL } from "../../shared/lifeParser";
+import type { ReminderItem } from "../../shared/types";
 import { usePanelStore } from "../store";
-
-type Reminder = Awaited<ReturnType<typeof api.listReminders>>[number];
 
 /** `今天 18:30`, `明天 09:00` or `12-01 09:00`. */
 export function reminderTime(ts: number): string {
@@ -19,7 +19,7 @@ export function reminderTime(ts: number): string {
 }
 
 export function useReminders() {
-  const [list, setList] = useState<Reminder[]>([]);
+  const [list, setList] = useState<ReminderItem[]>([]);
   const refresh = useCallback(() => {
     api.listReminders().then(setList).catch(() => {});
   }, []);
@@ -40,7 +40,7 @@ export function RemindersTab() {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editingText, setEditingText] = useState("");
 
-  const commitEdit = async (r: Reminder) => {
+  const commitEdit = async (r: ReminderItem) => {
     const clean = editingText.trim();
     setEditingId(null);
     if (!clean || clean === r.text) return;
@@ -48,7 +48,22 @@ export function RemindersTab() {
     refresh();
   };
 
-  const snoozeToTomorrowMorning = async (r: Reminder) => {
+  const handleComplete = async (r: ReminderItem) => {
+    const res = await api.completeReminder(r.id).catch(() => null);
+    if (res?.rotated) {
+      setMsg(`「${r.text}」已顺延至下一周期`);
+    }
+    refresh();
+  };
+
+  const cycleRepeat = async (r: ReminderItem) => {
+    const idx = REPEAT_CYCLE.indexOf(r.repeat ?? null);
+    const next = REPEAT_CYCLE[(idx + 1) % REPEAT_CYCLE.length];
+    await api.setReminderRepeat(r.id, next).catch(() => {});
+    refresh();
+  };
+
+  const snoozeToTomorrowMorning = async (r: ReminderItem) => {
     const now = new Date();
     const tmr = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 9, 0, 0);
     const mins = Math.max(15, Math.round((tmr.getTime() - now.getTime()) / 60_000));
@@ -90,6 +105,14 @@ export function RemindersTab() {
           <div className="rounded-[10px] border border-[var(--border-hairline)] bg-[var(--bg-surface)]">
             {list.map((r) => (
               <div key={r.id} className="ui-row ui-list-item gap-2">
+                <button
+                  type="button"
+                  title={r.repeat ? "完成本次并顺延下一周期" : "完成这条提醒"}
+                  onClick={() => void handleComplete(r)}
+                  className="w-4 h-4 rounded-[4px] border border-[var(--border-strong)] hover:border-[var(--accent)] hover:text-[var(--accent)] flex items-center justify-center shrink-0 cursor-pointer transition-colors"
+                >
+                  <CheckIcon className="w-2.5 h-2.5 opacity-0 hover:opacity-100" />
+                </button>
                 <div className="min-w-0 flex-1">
                   {editingId === r.id ? (
                     <input
@@ -119,9 +142,23 @@ export function RemindersTab() {
                       {r.text}
                     </div>
                   )}
-                  <div className="text-[11px] font-mono-num text-[var(--text-muted)]">{reminderTime(r.due_at)}</div>
+                  <div className="text-[11px] font-mono-num text-[var(--text-muted)]">
+                    {r.repeat ? `${REPEAT_LABEL[r.repeat]} · ` : ""}
+                    {reminderTime(r.due_at)}
+                  </div>
                 </div>
                 <div className="ui-list-actions flex items-center gap-0.5 shrink-0">
+                  <button
+                    type="button"
+                    title="切换循环周期（单次 / 每天 / 工作日 / 每周 / 每月）"
+                    onClick={() => void cycleRepeat(r)}
+                    className={`h-5 px-1.5 rounded-[5px] text-[10.5px] flex items-center gap-0.5 cursor-pointer hover:bg-[var(--bg-subtle)] ${
+                      r.repeat ? "text-[var(--accent)]" : "text-[var(--text-muted)] hover:text-[var(--accent)]"
+                    }`}
+                  >
+                    <RepeatIcon className="w-2.5 h-2.5" />
+                    <span>{r.repeat ? REPEAT_LABEL[r.repeat] : "单次"}</span>
+                  </button>
                   <button
                     type="button"
                     title="推迟 15 分钟"
@@ -178,7 +215,7 @@ export function RemindersTab() {
             onChange={(e) => setWhen(e.target.value)}
             onKeyDown={(e) => e.key === "Enter" && add()}
             placeholder="时间（可选）"
-            title="30m、2h、18:30、明天 09:00 或留空让 AI 决定"
+            title="支持：半小时后、今晚 20:00、明早、每天 09:30、工作日 18:00"
             className="ui-input font-mono-num"
           />
           <input

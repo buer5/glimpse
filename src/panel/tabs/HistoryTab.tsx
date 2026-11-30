@@ -26,6 +26,20 @@ function formatWhen(unixSecs: number): string {
   return `${d.toLocaleDateString("zh-CN", { month: "2-digit", day: "2-digit" })} ${hm}`;
 }
 
+function highlightQuery(text: string, kw: string) {
+  const clean = kw.trim();
+  if (!clean) return text;
+  const idx = text.toLowerCase().indexOf(clean.toLowerCase());
+  if (idx < 0) return text;
+  return (
+    <>
+      {text.slice(0, idx)}
+      <span className="text-[var(--accent)] font-medium">{text.slice(idx, idx + clean.length)}</span>
+      {text.slice(idx + clean.length)}
+    </>
+  );
+}
+
 export function HistoryTab() {
   const { activeSessionId, openSession, deleteSession } = usePanelStore();
   const [items, setItems] = useState<SessionItem[]>([]);
@@ -177,7 +191,7 @@ export function HistoryTab() {
                         title="双击改名"
                         className="text-xs font-medium text-[var(--text-primary)] truncate"
                       >
-                        {item.title}
+                        {highlightQuery(item.title, debouncedQuery)}
                       </span>
                     )}
                   </div>
@@ -185,10 +199,17 @@ export function HistoryTab() {
                     {formatWhen(item.updated_at)}
                   </span>
                 </div>
-                {item.preview && (
+                {debouncedQuery && item.matched_snippet ? (
                   <p className="mt-0.5 text-[11px] leading-relaxed text-[var(--text-secondary)] line-clamp-2">
-                    {displayText(item.preview)}
+                    <span className="text-[var(--text-muted)]">命中 · </span>
+                    {highlightQuery(item.matched_snippet, debouncedQuery)}
                   </p>
+                ) : (
+                  item.preview && (
+                    <p className="mt-0.5 text-[11px] leading-relaxed text-[var(--text-secondary)] line-clamp-2">
+                      {displayText(item.preview)}
+                    </p>
+                  )
                 )}
                 <div className="mt-1 flex items-center justify-between gap-2">
                   <span className="text-[10.5px] text-[var(--text-muted)] truncate">

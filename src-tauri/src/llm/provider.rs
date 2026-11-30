@@ -39,6 +39,10 @@ pub struct StreamEventPayload {
     pub privacy_blocked: bool,
     pub hook_phrase: Option<String>,
     pub usage: Option<StreamUsage>,
+    #[serde(default)]
+    pub reset: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retry_notice: Option<String>,
 }
 
 /// The message of an error event sent inside the stream (`{"error": …}` or Claude's
@@ -291,8 +295,9 @@ where
     F: FnMut(&str),
 {
     let mut tools = tools.filter(|_| matches!(provider, ProviderKind::OpenAiCompatible));
+    let mut attempt: u8 = 0;
     let resp = loop {
-    let resp = match provider {
+    let send_res: Result<reqwest::Response, String> = match provider {
         ProviderKind::OpenAiCompatible => {
             let base = base_url.trim_end_matches('/');
             let url = if base.ends_with("/chat/completions") {
@@ -343,7 +348,7 @@ where
                 .json(&body)
                 .send()
                 .await
-                .map_err(|e| format!("请求失败: {e}"))?
+                .map_err(|e| format!("请求失败: {e}"))
         }
         ProviderKind::Gemini => {
             let base = if base_url.trim().is_empty() || base_url.contains("api.openai.com") {
@@ -386,7 +391,7 @@ where
                 .json(&body)
                 .send()
                 .await
-                .map_err(|e| format!("Gemini 请求失败: {e}"))?
+                .map_err(|e| format!("Gemini 请求失败: {e}"))
         }
         ProviderKind::Claude => {
             let base = if base_url.trim().is_empty() || base_url.contains("api.openai.com") {
@@ -446,15 +451,34 @@ where
                 .json(&body)
                 .send()
                 .await
-                .map_err(|e| format!("Claude 请求失败: {e}"))?
+                .map_err(|e| format!("Claude 请求失败: {e}"))
         }
     };
 
-    if tools.is_some() && matches!(resp.status().as_u16(), 400 | 422) {
-        tools = None;
-        continue;
+    match send_res {
+        Ok(resp) => {
+            if tools.is_some() && matches!(resp.status().as_u16(), 400 | 422) {
+                tools = None;
+                continue;
+            }
+            if matches!(resp.status().as_u16(), 429 | 502 | 503 | 504) && attempt < 2 {
+                attempt += 1;
+                let wait_ms = if attempt == 1 { 800 } else { 2000 };
+                tokio::time::sleep(std::time::Duration::from_millis(wait_ms)).await;
+                continue;
+            }
+            break resp;
+        }
+        Err(e) => {
+            if attempt < 2 {
+                attempt += 1;
+                let wait_ms = if attempt == 1 { 800 } else { 2000 };
+                tokio::time::sleep(std::time::Duration::from_millis(wait_ms)).await;
+                continue;
+            }
+            return Err(e);
+        }
     }
-    break resp;
     };
 
     if !resp.status().is_success() {

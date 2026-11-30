@@ -5,28 +5,50 @@ import { CheckIcon, CopyIcon } from "./icons";
 
 function CodeBlock({ lang, code }: { lang: string; code: string }) {
   const [copied, setCopied] = useState(false);
+  const [wrap, setWrap] = useState(false);
+  const lineCount = code ? code.split("\n").length : 1;
 
   const handleCopy = () => {
-    navigator.clipboard.writeText(code).then(() => {
+    const done = () => {
       setCopied(true);
       window.setTimeout(() => setCopied(false), 1500);
-    });
+    };
+    if (navigator.clipboard?.writeText) {
+      navigator.clipboard.writeText(code).then(done).catch(() => {});
+    } else {
+      done();
+    }
   };
 
   return (
     <div className="my-2 rounded-[6px] border border-[var(--border-hairline)] bg-[var(--bg-canvas)] overflow-hidden">
       <div className="h-6 px-2.5 border-b border-[var(--border-hairline)] bg-[var(--bg-subtle)] flex items-center justify-between text-[10px] text-[var(--text-muted)]">
-        <span className="font-mono-num uppercase">{lang || "code"}</span>
-        <button
-          type="button"
-          onClick={handleCopy}
-          className="flex items-center gap-1 hover:text-[var(--text-primary)] transition-colors cursor-pointer"
-        >
-          {copied ? <CheckIcon className="w-3 h-3 text-[var(--accent)]" /> : <CopyIcon className="w-3 h-3" />}
-          <span>{copied ? "已复制" : "复制"}</span>
-        </button>
+        <span className="font-mono-num uppercase">
+          {lang || "code"} · {lineCount} 行
+        </span>
+        <div className="flex items-center gap-2.5">
+          <button
+            type="button"
+            onClick={() => setWrap((v) => !v)}
+            className="hover:text-[var(--text-primary)] transition-colors cursor-pointer"
+          >
+            {wrap ? "不换行" : "换行"}
+          </button>
+          <button
+            type="button"
+            onClick={handleCopy}
+            className="flex items-center gap-1 hover:text-[var(--text-primary)] transition-colors cursor-pointer"
+          >
+            {copied ? <CheckIcon className="w-3 h-3 text-[var(--accent)]" /> : <CopyIcon className="w-3 h-3" />}
+            <span>{copied ? "已复制" : "复制"}</span>
+          </button>
+        </div>
       </div>
-      <pre className="p-2.5 overflow-x-auto glass-scroll text-[11px] leading-relaxed font-mono-num text-[var(--text-primary)]">
+      <pre
+        className={`p-2.5 text-[11px] leading-relaxed font-mono-num text-[var(--text-primary)] ${
+          wrap ? "whitespace-pre-wrap break-all" : "overflow-x-auto glass-scroll"
+        }`}
+      >
         <code>{code}</code>
       </pre>
     </div>

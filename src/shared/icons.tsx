@@ -26,6 +26,7 @@ import {
   ClipboardPaste,
   Clock,
   Copy,
+  Download,
   Eye,
   EyeOff,
   File as FileGeneric,
@@ -48,6 +49,7 @@ import {
   Pencil,
   Pin,
   Plus,
+  Repeat,
   Rocket,
   ScanEye,
   Search,
@@ -98,6 +100,8 @@ export const ThumbDownIcon = icon(ThumbsDown);
 export const ClipboardIcon = icon(ClipboardPaste);
 export const ClockIcon = icon(Clock);
 export const CopyIcon = icon(Copy);
+export const DownloadIcon = icon(Download);
+export const RepeatIcon = icon(Repeat);
 export const MenuIcon = icon(Menu);
 export const ArrowUpIcon = icon(ArrowUp);
 export const ChevronLeftIcon = icon(ChevronLeft);

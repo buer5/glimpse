@@ -66,6 +66,8 @@ pub struct StateSnapshot {
     pub agent_status: AgentStatus,
     pub agent_enabled: bool,
     pub thinking_level: Option<crate::llm::provider::ThinkingLevel>,
+    pub focus_until: Option<i64>,
+    pub focus_label: Option<String>,
 }
 
 pub struct RuntimeState {
@@ -88,6 +90,9 @@ pub struct RuntimeState {
     pub silent_startup_until: i64,
     pub hook_seq: u64,
     pub privacy_seq: u64,
+    pub focus_until: Option<i64>,
+    pub focus_label: Option<String>,
+    pub focus_seq: u64,
     pub active_session_id: Option<String>,
     /// The chat reply or screen scan being streamed; a new one replaces it.
     pub active_stream_task: Option<JoinHandle<()>>,
@@ -163,6 +168,9 @@ impl AppState {
                 silent_startup_until,
                 hook_seq: 0,
                 privacy_seq: 0,
+                focus_until: None,
+                focus_label: None,
+                focus_seq: 0,
                 active_session_id: None,
                 active_stream_task: None,
                 agent_task: None,
@@ -214,6 +222,8 @@ impl AppState {
             agent_status: rt.agent_status,
             agent_enabled: rt.agent_enabled,
             thinking_level: rt.config.thinking_level,
+            focus_until: rt.focus_until,
+            focus_label: rt.focus_label.clone(),
         }
     }
 }

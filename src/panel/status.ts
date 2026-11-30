@@ -13,6 +13,7 @@ export const NEXT_MODE: Record<AppMode, AppMode> = {
 };
 
 export function perceptionLabel(snap: StateSnapshot): string {
+  if (snap.focus_until && snap.focus_until * 1000 > Date.now()) return "专注免打扰";
   if (snap.auto_stealth_reason) return "录屏隐身";
   if (snap.game_suppressed) return "游戏抑制";
   if (snap.video_dimmed) return "视频低扰";

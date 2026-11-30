@@ -67,8 +67,22 @@ const SCAN_PERSONA: &str = "<role>
 /// builder puts the parts that never change first and what varies per request (the scene, the
 /// window trail, recent lines) at the very end.
 pub fn build_system_prompt(scene_tag: &str, memories: &[MemoryItem], is_proactive_scan: bool) -> String {
-    build_base_prompt(if is_proactive_scan { SCAN_PERSONA } else { PERSONA }, memories, is_proactive_scan)
-        + &scene_section(scene_tag)
+    build_system_prompt_for_query(scene_tag, memories, is_proactive_scan, "")
+}
+
+pub fn build_system_prompt_for_query(
+    scene_tag: &str,
+    memories: &[MemoryItem],
+    is_proactive_scan: bool,
+    user_query: &str,
+) -> String {
+    build_base_prompt_with_query(
+        if is_proactive_scan { SCAN_PERSONA } else { PERSONA },
+        memories,
+        is_proactive_scan,
+        scene_tag,
+        user_query,
+    ) + &scene_section(scene_tag)
 }
 
 fn scene_section(scene_tag: &str) -> String {
@@ -82,6 +96,16 @@ fn scene_section(scene_tag: &str) -> String {
 }
 
 fn build_base_prompt(persona: &str, memories: &[MemoryItem], is_proactive_scan: bool) -> String {
+    build_base_prompt_with_query(persona, memories, is_proactive_scan, "通用", "")
+}
+
+fn build_base_prompt_with_query(
+    persona: &str,
+    memories: &[MemoryItem],
+    is_proactive_scan: bool,
+    scene_tag: &str,
+    user_query: &str,
+) -> String {
     let mut prompt = format!(
         "{persona}\n\
          <privacy>\n\
@@ -92,18 +116,87 @@ fn build_base_prompt(persona: &str, memories: &[MemoryItem], is_proactive_scan: 
         prompt.push_str(SCAN_FORMAT);
         push_known_issues(&mut prompt, memories);
     }
-    push_memories(&mut prompt, memories);
+    push_memories_scored(&mut prompt, memories, scene_tag, user_query);
     prompt
 }
 
-/// The notebook minus the scan-tracked issues, which have their own section.
+fn query_tokens(query: &str) -> Vec<String> {
+    let mut tokens: Vec<String> = Vec::new();
+    let lower = query.to_lowercase();
+    for word in lower.split(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != '.' && c != '-') {
+        if word.len() >= 2 && !tokens.iter().any(|t| t == word) {
+            tokens.push(word.to_string());
+        }
+    }
+    let mut cjk_run: Vec<char> = Vec::new();
+    let flush_run = |run: &mut Vec<char>, out: &mut Vec<String>| {
+        if run.len() >= 2 {
+            for w in run.windows(2) {
+                let bg: String = w.iter().collect();
+                if !out.iter().any(|t| t == &bg) {
+                    out.push(bg);
+                }
+            }
+        }
+        run.clear();
+    };
+    for c in query.chars() {
+        if ('\u{4e00}'..='\u{9fff}').contains(&c) {
+            cjk_run.push(c);
+        } else {
+            flush_run(&mut cjk_run, &mut tokens);
+        }
+    }
+    flush_run(&mut cjk_run, &mut tokens);
+    tokens
+}
+
 fn push_memories(prompt: &mut String, memories: &[MemoryItem]) {
-    let facts: Vec<&MemoryItem> = memories.iter().filter(|m| m.category != ISSUE_CATEGORY).take(12).collect();
-    if facts.is_empty() {
+    push_memories_scored(prompt, memories, "通用", "");
+}
+
+/// The notebook minus the scan-tracked issues, dynamically scored by scene, keywords, and recency.
+fn push_memories_scored(prompt: &mut String, memories: &[MemoryItem], scene_tag: &str, user_query: &str) {
+    let mut candidates: Vec<&MemoryItem> = memories.iter().filter(|m| m.category != ISSUE_CATEGORY).collect();
+    if candidates.is_empty() {
         return;
     }
+    let tokens = query_tokens(user_query);
+    if !tokens.is_empty() || scene_tag != "通用" {
+        let max_u = candidates.iter().map(|m| m.updated_at).max().unwrap_or(1);
+        let min_u = candidates.iter().map(|m| m.updated_at).min().unwrap_or(max_u);
+        let span = (max_u - min_u).max(1);
+        candidates.sort_by_key(|m| {
+            let mut score: i64 = 0;
+            if m.scene == scene_tag {
+                score += 30;
+            } else if m.scene == "通用" {
+                score += 8;
+            }
+            if !tokens.is_empty() {
+                let hay = format!("{} {} {}", m.category, m.scene, m.content).to_lowercase();
+                let mut kw = 0;
+                for tk in &tokens {
+                    if hay.contains(tk) {
+                        kw += 18;
+                        if kw >= 54 {
+                            break;
+                        }
+                    }
+                }
+                score += kw;
+            }
+            if scene_tag == "开发" && m.category == "进行中项目" {
+                score += 10;
+            } else if m.category == "偏好" {
+                score += 6;
+            }
+            score += ((m.updated_at - min_u) * 8) / span;
+            std::cmp::Reverse((score, m.updated_at))
+        });
+    }
     prompt.push_str("\n<user_memory>\n用户确认过或自动整理的长期信息。让它们自然地体现在回答里，就像朋友本来就了解他。\n");
-    for m in facts {
+    for m in candidates.into_iter().take(12) {
         prompt.push_str(&format!("- [{} / {}] {}\n", m.category, m.scene, m.content));
     }
     prompt.push_str("</user_memory>\n");

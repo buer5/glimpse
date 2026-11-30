@@ -9,7 +9,10 @@ import type {
   LifeNote,
   LifeOverview,
   MemoryItem,
+  MessageItem,
   ModelTier,
+  ReminderItem,
+  ReminderRepeat,
   SaveConfigInput,
   SessionItem,
   SessionOrigin,
@@ -89,9 +92,10 @@ let previewConfig: ConfigView = {
   auto_agent_on_repeat: true,
 };
 
-let previewReminders: { id: string; due_at: number; text: string }[] = [
-  { id: "r1", due_at: Math.floor(Date.now() / 1000) + 2700, text: "下班前提交周报" },
-  { id: "r2", due_at: Math.floor(Date.now() / 1000) + 14400, text: "和设计组对一下首页" },
+let previewReminders: ReminderItem[] = [
+  { id: "r1", due_at: Math.floor(Date.now() / 1000) + 2700, text: "下班前提交周报", repeat: null },
+  { id: "r2", due_at: Math.floor(Date.now() / 1000) + 14400, text: "和设计组对一下首页", repeat: null },
+  { id: "r3", due_at: Math.floor(Date.now() / 1000) + 43200, text: "晨间站会过排期", repeat: "workdays" },
 ];
 
 let previewMemories: MemoryItem[] = [
@@ -108,12 +112,64 @@ let previewMemories: MemoryItem[] = [
     id: "m2",
     category: "进行中项目",
     scene: "开发",
-    content: "在开发 Glimpse 桌面伴侣（Tauri + React）",
+    content: "在开发 Glimpse 桌面伴侣（Tauri 2 + React + SQLite FTS5）",
+    source: "manual",
+    created_at: Math.floor(Date.now() / 1000) - 72000,
+    updated_at: Math.floor(Date.now() / 1000) - 3600,
+  },
+  {
+    id: "m3",
+    category: "偏好",
+    scene: "阅读",
+    content: "长文章先给 3 条核心观点再附原文细节",
     source: "manual",
     created_at: Math.floor(Date.now() / 1000) - 172800,
+    updated_at: Math.floor(Date.now() / 1000) - 64000,
+  },
+  {
+    id: "m4",
+    category: "习惯",
+    scene: "生活",
+    content: "周末上午去楼下买无糖乌龙茶和咖啡豆",
+    source: "auto",
+    created_at: Math.floor(Date.now() / 1000) - 259200,
+    updated_at: Math.floor(Date.now() / 1000) - 129600,
+  },
+  {
+    id: "m5",
+    category: "偏好",
+    scene: "通用",
+    content: "时间表述默认使用 24 小时制，代码与命令保留英文原样",
+    source: "manual",
+    created_at: Math.floor(Date.now() / 1000) - 432000,
     updated_at: Math.floor(Date.now() / 1000) - 172800,
   },
+  {
+    id: "m6",
+    category: "进行中项目",
+    scene: "开发",
+    content: "Rust 后端统一使用 cargo test 验证存储与 Agent 工具链路",
+    source: "auto",
+    created_at: Math.floor(Date.now() / 1000) - 96000,
+    updated_at: Math.floor(Date.now() / 1000) - 18000,
+  },
 ];
+
+const nowSec = Math.floor(Date.now() / 1000);
+let previewSessionMessages: Record<string, MessageItem[]> = {
+  s1: [
+    { id: "sm1", session_id: "s1", role: "user", content: "排查 sync.toml 超时报错", created_at: nowSec - 7200 },
+    { id: "sm2", session_id: "s1", role: "assistant", content: "已定位是 timeout_ms = 500 过小导致弱网超时，已调整为 5000。", created_at: nowSec - 7100 },
+  ],
+  s2: [
+    { id: "sm3", session_id: "s2", role: "user", content: "SQLite FTS5 搜索中文短词搜不到怎么办？", created_at: nowSec - 28800 },
+    { id: "sm4", session_id: "s2", role: "assistant", content: "unicode61 分词器按整段连续汉字切分，检索时需对 `messages.content` 补充 `LIKE` 子串兜底，并用 UPDATE/DELETE 触发器保持 FTS5 同步。", created_at: nowSec - 28700 },
+  ],
+  s3: [
+    { id: "sm5", session_id: "s3", role: "user", content: "帮我理一下周末露营要带的东西", created_at: nowSec - 86400 },
+    { id: "sm6", session_id: "s3", role: "assistant", content: "已整理天幕、防潮垫、保温壶和无糖乌龙茶清单，并放进随手记。", created_at: nowSec - 86300 },
+  ],
+};
 
 let previewSessions: SessionItem[] = [
   {
@@ -124,18 +180,40 @@ let previewSessions: SessionItem[] = [
     origin: "user",
     pinned: false,
     preview: "已将 timeout_ms 从 500 调整为 5000。",
-    created_at: Math.floor(Date.now() / 1000) - 7200,
-    updated_at: Math.floor(Date.now() / 1000) - 7000,
+    created_at: nowSec - 7200,
+    updated_at: nowSec - 7000,
+  },
+  {
+    id: "s2",
+    title: "SQLite FTS5 中文子串检索方案",
+    scene_tag: "开发",
+    source_app: "Code.exe",
+    origin: "user",
+    pinned: true,
+    preview: "使用 unicode61 搭配 LIKE 中文子串与 DELETE/UPDATE 触发器同步。",
+    created_at: nowSec - 28800,
+    updated_at: nowSec - 28700,
+  },
+  {
+    id: "s3",
+    title: "周末露营与随手记采购",
+    scene_tag: "杂活",
+    source_app: "Glimpse",
+    origin: "user",
+    pinned: false,
+    preview: "天幕、防潮垫、保温壶、无糖乌龙茶已归档。",
+    created_at: nowSec - 86400,
+    updated_at: nowSec - 86300,
   },
 ];
 
 let previewUpdateInfo: UpdateCheckInfo = {
-  current: "1.2.1",
-  latest: "1.3.0",
+  current: "1.3.0",
+  latest: "1.4.0",
   newer: true,
   page_url: "https://github.com/buer5/glimpse/releases",
-  notes: "- Chat 原生联网检索与网页抓取、顶栏减负及剪贴板智能吸取\n- Agents 五档权限能力边界同步，消除只读/默认模式无效调用\n- Today 启动即预热与实时气温，随手记、习惯、提醒、会话全就地编辑",
-  installer_url: "https://github.com/buer5/glimpse/releases/download/v1.3.0/Glimpse_1.3.0_x64-setup.exe",
+  notes: "- 周期循环提醒（每天/工作日/每周/每月）与中文自然时间解析，Today 支持直接完成习惯与提醒\n- 全局 Ctrl+K 快速跳转、代码块行号与换行、/export 原生另存为\n- 动态场景关键词记忆召回、历史截断同步、中文全文检索高亮与 429 自动重试",
+  installer_url: "https://github.com/buer5/glimpse/releases/download/v1.4.0/Glimpse_1.4.0_x64-setup.exe",
 };
 
 export function getPreviewUpdate(): UpdateCheckInfo {
@@ -147,7 +225,7 @@ export function togglePreviewUpdate(): UpdateCheckInfo {
   previewUpdateInfo = {
     ...previewUpdateInfo,
     newer: nextNewer,
-    latest: nextNewer ? "1.3.0" : "1.2.1",
+    latest: nextNewer ? "1.4.0" : "1.3.0",
   };
   if (typeof window !== "undefined") {
     window.dispatchEvent(new CustomEvent("glimpse:preview-update", { detail: previewUpdateInfo }));
@@ -236,13 +314,60 @@ function computeDueAtFromWhen(when?: string): number {
   return base + 3600;
 }
 
-export function addPreviewReminder(text: string, offsetSecs = 1800, whenStr?: string) {
+export function addPreviewReminder(
+  text: string,
+  offsetSecs = 1800,
+  whenStr?: string,
+  repeat: ReminderRepeat | null = null
+) {
   const dueAt = whenStr ? computeDueAtFromWhen(whenStr) : Math.floor(Date.now() / 1000) + offsetSecs;
   previewReminders = [
     ...previewReminders,
-    { id: `r-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`, due_at: dueAt, text },
-  ];
+    { id: `r-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`, due_at: dueAt, text, repeat },
+  ].sort((a, b) => a.due_at - b.due_at);
   notifyLifeChanged();
+}
+
+export function setPreviewReminderRepeat(id: string, repeat: ReminderRepeat | null): ReminderItem[] {
+  previewReminders = previewReminders.map((r) => (r.id === id ? { ...r, repeat } : r));
+  notifyLifeChanged();
+  return previewReminders;
+}
+
+function nextRepeatDueAt(dueAt: number, repeat: ReminderRepeat): number {
+  const d = new Date(dueAt * 1000);
+  if (repeat === "daily") {
+    d.setDate(d.getDate() + 1);
+  } else if (repeat === "workdays") {
+    do {
+      d.setDate(d.getDate() + 1);
+    } while (d.getDay() === 0 || d.getDay() === 6);
+  } else if (repeat === "weekly") {
+    d.setDate(d.getDate() + 7);
+  } else if (repeat === "monthly") {
+    const targetDay = d.getDate();
+    d.setDate(1);
+    d.setMonth(d.getMonth() + 1);
+    const maxDay = new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate();
+    d.setDate(Math.min(targetDay, maxDay));
+  }
+  return Math.floor(d.getTime() / 1000);
+}
+
+export function completePreviewReminder(id: string): { rotated: boolean; next_due_at: number | null } {
+  const target = previewReminders.find((r) => r.id === id);
+  if (!target) return { rotated: false, next_due_at: null };
+  if (target.repeat) {
+    const nextDue = nextRepeatDueAt(Math.max(target.due_at, Math.floor(Date.now() / 1000)), target.repeat);
+    previewReminders = previewReminders
+      .map((r) => (r.id === id ? { ...r, due_at: nextDue } : r))
+      .sort((a, b) => a.due_at - b.due_at);
+    notifyLifeChanged();
+    return { rotated: true, next_due_at: nextDue };
+  }
+  previewReminders = previewReminders.filter((r) => r.id !== id);
+  notifyLifeChanged();
+  return { rotated: false, next_due_at: null };
 }
 
 export function cancelPreviewReminder(id: string | null): number {
@@ -313,13 +438,77 @@ export function deletePreviewMemory(id: string) {
   notifyLifeChanged();
 }
 
+function buildMatchedSnippet(content: string, kw: string): string | null {
+  const idx = content.toLowerCase().indexOf(kw.toLowerCase());
+  if (idx < 0) return null;
+  const start = Math.max(0, idx - 12);
+  const end = Math.min(content.length, idx + kw.length + 28);
+  const prefix = start > 0 ? "…" : "";
+  const suffix = end < content.length ? "…" : "";
+  return `${prefix}${content.slice(start, end).replace(/\s+/g, " ")}${suffix}`;
+}
+
 export function listPreviewSessions(sceneTag?: string, query?: string, origin?: SessionOrigin): SessionItem[] {
-  return previewSessions.filter((s) => {
-    if (origin && s.origin !== origin) return false;
-    if (sceneTag && sceneTag !== "全部" && s.scene_tag !== sceneTag) return false;
-    if (query && !s.title.toLowerCase().includes(query.toLowerCase())) return false;
-    return true;
-  });
+  const kw = query?.trim().toLowerCase() ?? "";
+  return previewSessions
+    .filter((s) => {
+      if (origin && s.origin !== origin) return false;
+      if (sceneTag && sceneTag !== "全部" && s.scene_tag !== sceneTag) return false;
+      if (!kw) return true;
+      if (
+        s.title.toLowerCase().includes(kw) ||
+        s.source_app.toLowerCase().includes(kw) ||
+        s.preview.toLowerCase().includes(kw)
+      ) {
+        return true;
+      }
+      const msgs = previewSessionMessages[s.id] ?? [];
+      return msgs.some(
+        (m) => m.role !== "tool" && m.role !== "context" && m.content.toLowerCase().includes(kw)
+      );
+    })
+    .map((s) => {
+      if (!kw) return { ...s, matched_snippet: null };
+      const msgs = previewSessionMessages[s.id] ?? [];
+      const hitMsg = msgs.find(
+        (m) => m.role !== "tool" && m.role !== "context" && m.content.toLowerCase().includes(kw)
+      );
+      const snippet = hitMsg ? buildMatchedSnippet(hitMsg.content, kw) : buildMatchedSnippet(s.preview, kw);
+      return { ...s, matched_snippet: snippet };
+    });
+}
+
+export function getPreviewSessionMessages(sessionId: string): MessageItem[] {
+  return previewSessionMessages[sessionId] ?? [];
+}
+
+export function appendPreviewSessionMessage(sessionId: string, role: MessageItem["role"], content: string) {
+  const list = previewSessionMessages[sessionId] ?? [];
+  previewSessionMessages[sessionId] = [
+    ...list,
+    {
+      id: `pm-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      session_id: sessionId,
+      role,
+      content,
+      created_at: Math.floor(Date.now() / 1000),
+    },
+  ];
+}
+
+export function truncatePreviewSessionFrom(sessionId: string, keepCount: number) {
+  const list = previewSessionMessages[sessionId];
+  if (!list) return;
+  previewSessionMessages[sessionId] = list.slice(0, Math.max(0, keepCount));
+  notifyLifeChanged();
+}
+
+export function setPreviewFocus(minutes: number | null, label?: string): StateSnapshot {
+  if (!minutes || minutes <= 0) {
+    return patchPreviewState({ focus_until: null, focus_label: null });
+  }
+  const until = Math.floor(Date.now() / 1000) + Math.round(minutes) * 60;
+  return patchPreviewState({ focus_until: until, focus_label: label?.trim() || "专注" });
 }
 
 export function togglePreviewSessionPin(id: string): boolean {

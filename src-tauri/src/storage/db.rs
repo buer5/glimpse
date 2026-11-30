@@ -55,6 +55,15 @@ pub fn init_schema(conn: &Connection) -> Result<(), String> {
             INSERT INTO messages_fts(session_id, content) VALUES (new.session_id, new.content);
         END;
 
+        CREATE TRIGGER IF NOT EXISTS messages_ad AFTER DELETE ON messages BEGIN
+            DELETE FROM messages_fts WHERE session_id = old.session_id AND content = old.content;
+        END;
+
+        CREATE TRIGGER IF NOT EXISTS messages_au AFTER UPDATE OF content ON messages BEGIN
+            DELETE FROM messages_fts WHERE session_id = old.session_id AND content = old.content;
+            INSERT INTO messages_fts(session_id, content) VALUES (new.session_id, new.content);
+        END;
+
         CREATE TABLE IF NOT EXISTS memories (
             id TEXT PRIMARY KEY,
             category TEXT NOT NULL,

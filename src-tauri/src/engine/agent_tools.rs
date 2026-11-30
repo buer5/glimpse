@@ -196,7 +196,7 @@ pub fn native_tool_schema() -> Value {
         f("WebSearch", "搜索互联网获取最新文档、版本变更或资讯摘要", serde_json::json!({ "query": s("搜索关键词") }), &["query"]),
         f("WebFetch", "抓取网页为纯文本", serde_json::json!({ "url": s("http(s) 地址") }), &["url"]),
         f("Info", "查实时资料：天气、新闻、历史上的今天、名言、汇率、所在地", serde_json::json!({ "kind": s("weather / news / history / quote / rate / location / today"), "query": s("weather 写城市（留空为用户所在地），rate 写 USD/CNY") }), &["kind"]),
-        f("Life", "读取或记录用户的随手记、习惯与倒数日", serde_json::json!({ "action": s("overview / add_note / add_habit / toggle_habit / add_countdown"), "content": s("内容或标题"), "date": s("YYYY-MM-DD，仅 add_countdown 需要") }), &["action"]),
+        f("Life", "读取或记录用户的随手记、习惯、倒数日、提醒与记忆本", serde_json::json!({ "action": s("overview / add_note / add_habit / toggle_habit / add_countdown / add_reminder / list_reminders / complete_reminder / add_memory / list_memories"), "content": s("内容、标题或记忆（add_memory 可写 类别|场景|内容）"), "date": s("YYYY-MM-DD（倒数日）或提醒时间如 明天 09:30 / 每天 09:30") }), &["action"]),
         f("Todo", "更新任务清单，每次传完整清单", serde_json::json!({ "items": { "type": "array", "items": { "type": "object", "properties": { "content": s("任务"), "status": s("pending / in_progress / done") }, "required": ["content", "status"] } } }), &["items"]),
         f("Remind", "到点在屏幕角落提醒用户", serde_json::json!({ "at": s("30m、2h、18:30、明天 09:00"), "text": s("提醒内容") }), &["at", "text"]),
         f("Task", "把独立调研交给只读子代理", serde_json::json!({ "description": s("简短标题"), "prompt": s("完整的调研要求") }), &["prompt"]),
@@ -663,6 +663,9 @@ pub fn apply_edit(text: &str, old: &str, new: &str, all: bool) -> Result<String,
         if h.is_empty() {
             h = find_lines(&view, target);
         }
+        if h.is_empty() {
+            h = find_lines_trimmed(&view, target);
+        }
         h
     };
     let mut hits = match_hits(&old);
@@ -700,6 +703,34 @@ pub fn apply_edit(text: &str, old: &str, new: &str, all: bool) -> Result<String,
             Ok(if crlf { out.replace('\n', "\r\n") } else { out })
         }
     }
+}
+
+/// Indentation-tolerant line match: matches when each line's trimmed text matches `target`
+/// (with at least one non-empty line), returning the exact character span in `view`.
+fn find_lines_trimmed(view: &[char], target: &str) -> Vec<(usize, usize)> {
+    let want: Vec<&str> = target.split('\n').map(str::trim).collect();
+    if want.is_empty() || want.iter().all(|l| l.is_empty()) {
+        return Vec::new();
+    }
+    let text: String = view.iter().collect();
+    let mut line_spans: Vec<(usize, usize, String)> = Vec::new();
+    let mut char_pos = 0usize;
+    for raw_line in text.split('\n') {
+        let len = raw_line.chars().count();
+        line_spans.push((char_pos, char_pos + len, raw_line.trim().to_string()));
+        char_pos += len + 1;
+    }
+    let mut hits = Vec::new();
+    let mut i = 0;
+    while i + want.len() <= line_spans.len() {
+        if (0..want.len()).all(|k| line_spans[i + k].2 == want[k]) {
+            hits.push((line_spans[i].0, line_spans[i + want.len() - 1].1));
+            i += want.len();
+        } else {
+            i += 1;
+        }
+    }
+    hits
 }
 
 /// Explains a miss: the edit may already be applied, or these are the lines closest to `old`

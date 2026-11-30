@@ -1,6 +1,13 @@
 import { AGENT_SCOPE_SPEC } from "./agentScope";
 import { api } from "./ipc";
-import { addDaysKey, normalizeReminderWhen, parseQuickEntry, shortMonthDay, smartReminderSlot } from "./lifeParser";
+import {
+  addDaysKey,
+  extractReminderRepeat,
+  normalizeReminderWhen,
+  parseQuickEntry,
+  shortMonthDay,
+  smartReminderSlot,
+} from "./lifeParser";
 import { upsertPreviewSession } from "./lifePreview";
 import type {
   AgentMode,
@@ -74,11 +81,17 @@ export function buildMockEntryPlan(req: AssistantEntryRequest): { leadText: stri
   if (req.source === "reminders" || req.target === "reminder") {
     let when = req.whenHint?.trim() || "";
     let text = raw;
+    let repeat = parsed.kind === "reminder" ? parsed.repeat ?? null : null;
     if (parsed.kind === "reminder") {
       when = when || parsed.when;
       text = parsed.text;
-    } else if (!when) {
-      when = smartReminderSlot().when;
+    } else {
+      const rep = extractReminderRepeat(raw);
+      if (rep.repeat) {
+        repeat = rep.repeat;
+        text = rep.rest;
+      }
+      if (!when) when = smartReminderSlot().when;
     }
     const refined = refineContent(text, detailed, "reminders");
     const plan: AssistantEntryPlan = {
@@ -86,7 +99,7 @@ export function buildMockEntryPlan(req: AssistantEntryRequest): { leadText: stri
       target: "reminder",
       detail_level: detailed ? "detailed" : "concise",
       reason: req.whenHint ? "沿用你指定的时间并梳理提醒内容" : "未指定具体时间，自动匹配最近合适时段",
-      payload: { when, text: refined },
+      payload: { when, text: refined, repeat },
     };
     return {
       leadText: `好，设好了 ${when} 的提醒（${detailed ? "详细" : "简略"}）：「${refined}」`,
@@ -256,9 +269,10 @@ export function buildMockChatText(userText: string, webSteps: ChatWebStep[] = []
       "FOLLOWUP: 生成今日小结 | 看看明天提醒",
     ].join("\n");
   }
-  if (/error|exception|panic|timeout|报错|agent|并行|read|edit|重构|sync\.toml/i.test(lower)) {
+  if (/error|exception|panic|timeout|报错|agent|并行|read|edit|重构|sync\.toml|fts5|sqlite/i.test(lower)) {
     return [
-      "已定位根因：`sync.toml` 的 `timeout_ms = 500` 在弱网下过早触发超时。建议调至 `5000`，并用并行只读检查关联调用点，Edit 已兼容自动剔除 Read 行号前缀。",
+      "已定位根因：`sync.toml` 的 `timeout_ms = 500` 在弱网下过早触发超时。建议调至 `5000`，同时如果需要在 SQLite FTS5 中兜底中文子串检索，可以用触发器保持索引同步：",
+      "```sql\nCREATE TRIGGER IF NOT EXISTS messages_ad AFTER DELETE ON messages BEGIN\n  DELETE FROM messages_fts WHERE session_id = old.session_id AND content = old.content;\nEND;\nSELECT id, title FROM sessions WHERE title LIKE '%中文%' OR id IN (SELECT session_id FROM messages WHERE content LIKE '%中文%');\n```",
       "FOLLOWUP: 检查关联测试 | 记进随手记",
     ].join("\n");
   }
@@ -266,7 +280,7 @@ export function buildMockChatText(userText: string, webSteps: ChatWebStep[] = []
   if (parsed.kind === "reminder") {
     return [
       `没问题，已经顺手记下这件事，到时候会提前叫你。`,
-      `LIFE:reminder|${parsed.when}|${parsed.text}`,
+      `LIFE:reminder|${parsed.when}|${parsed.text}${parsed.repeat ? `|${parsed.repeat}` : ""}`,
       "FOLLOWUP: 查看待办提醒 | 再设一个时间",
     ].join("\n");
   }
@@ -293,8 +307,8 @@ export function buildMockChatText(userText: string, webSteps: ChatWebStep[] = []
     ].join("\n");
   }
   return [
-    `收到：「${clean.slice(0, 48)}」。现在点击输入栏「联网」可以直接搜索并抓取网页正文，或用 \`/clip\` 一键诊断剪贴板内容。`,
-    "FOLLOWUP: [联网] Tauri v2 最近更新了什么 | 别忘了明天买咖啡豆",
+    `收到：「${clean.slice(0, 48)}」。现在对话默认支持实时联网检索，也可直接按 \`Ctrl+K\` 快速跳到历史会话、记忆或提醒，或用 \`/clip\` 诊断剪贴板。`,
+    "FOLLOWUP: 联网查一下 Tauri v2 最近更新了什么 | 每天 09:30 提醒我站会",
   ].join("\n");
 }
 
@@ -412,8 +426,17 @@ export function buildMockAgentRun(task: string, mode: AgentMode): MockAgentRunPl
         summary: "sync.toml",
         detail: "- timeout_ms = 500\n+ timeout_ms = 5000",
         status: "done",
-        output: "已修改 src-tauri/src/sync.toml",
+        output: "已修改 src-tauri/src/sync.toml（自动容错缩进差异 · 第 4 行）",
         note: mode === "Auto" ? "工作区内自动通过" : null,
+      },
+      {
+        id: `mc-${baseId}-life`,
+        tool: "Life",
+        summary: "add_reminder · 明天 09:30 复查弱网超时",
+        detail: null,
+        status: "done",
+        output: "已写入提醒列表（支持 Agent 直接读写提醒与记忆本）",
+        note: null,
       },
       {
         id: `mc-${baseId}-cmd`,
@@ -435,6 +458,21 @@ export function simulateMockAutoTitle(sessionId: string, userText: string, reply
   const title = raw.length > 18 ? `${raw.slice(0, 18)}…` : raw || "新建对话";
   const preview = replyText.split("\n").find((l) => l.trim() && !/^(LIFE|FOLLOWUP):/.test(l.trim())) ?? "";
   upsertPreviewSession(sessionId, title, preview.slice(0, 48), inferScene(raw, "闲聊"));
+}
+
+export async function streamMockLookupReply(
+  preText: string,
+  finalReply: string,
+  onDelta: (chunk: string) => void,
+  onReset: () => void,
+  signal?: AbortSignal
+): Promise<void> {
+  await streamMockReply(preText, onDelta, signal);
+  if (signal?.aborted) return;
+  await new Promise((r) => setTimeout(r, 220));
+  if (signal?.aborted) return;
+  onReset();
+  await streamMockReply(finalReply, onDelta, signal);
 }
 
 export async function streamMockReply(
@@ -559,7 +597,7 @@ export async function executeAssistantPlan(
       const when = normalizeReminderWhen(p.when || smartReminderSlot().when);
       const text = p.text || p.content || p.title || "";
       if (!text.trim()) return { summary: "内容为空，未创建提醒", targetTab: "reminders" };
-      await api.addReminder(when, text.trim(), null);
+      await api.addReminder(when, text.trim(), null, p.repeat ?? null);
       return { summary: `已创建提醒（${levelLabel}）· ${when} ${text.trim()}`, targetTab: "reminders" };
     }
     case "memory": {
@@ -601,7 +639,12 @@ export async function extractAndRunSilentLife(replyText: string): Promise<EntryR
       receipts.push({ summary: `已顺手记入日子（${shortMonthDay(date)}）· ${parts[2]}`, targetTab: "life" });
     } else if (kind === "reminder" && parts[1] && parts[2]) {
       const when = normalizeReminderWhen(parts[1]);
-      await api.addReminder(when, parts[2], null);
+      const repRaw = parts[3]?.toLowerCase();
+      const repeat =
+        repRaw === "daily" || repRaw === "workdays" || repRaw === "weekly" || repRaw === "monthly"
+          ? repRaw
+          : null;
+      await api.addReminder(when, parts[2], null, repeat);
       receipts.push({ summary: `已顺手创建提醒 · ${when} ${parts[2]}`, targetTab: "reminders" });
     }
   }

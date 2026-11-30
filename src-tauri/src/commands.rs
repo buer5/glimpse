@@ -3,9 +3,9 @@ use crate::engine::async_tasks::{spawn_async_deep_task, spawn_auto_memory_extrac
 use crate::engine::agent::{self, to_llm_messages, AgentStatus};
 use crate::engine::agent_tools::AgentMode;
 use crate::llm::prompts::{
-    build_system_prompt, extract_agent_request, extract_hook_and_body, extract_web_lookups,
-    implied_agent_request, strip_silent_lines, AGENT_REQUEST_HINT, AUTO_TITLE_PROMPT,
-    PRIVACY_SENTINEL, SILENT_SENTINEL,
+    build_system_prompt, build_system_prompt_for_query, extract_agent_request, extract_hook_and_body,
+    extract_web_lookups, implied_agent_request, strip_silent_lines, AGENT_REQUEST_HINT,
+    AUTO_TITLE_PROMPT, PRIVACY_SENTINEL, SILENT_SENTINEL,
 };
 use crate::llm::provider::{
     stream_completion_thinking, ChatMessageInput, ImageInput, StreamEventPayload,
@@ -24,7 +24,8 @@ use crate::storage::db::{get_today_usage, UsageSummary};
 use crate::storage::feedback::record_feedback;
 use crate::storage::history::{
     append_message, create_session_with_message, delete_session, get_session_messages,
-    list_sessions, rename_session, toggle_session_pin, MessageItem, SessionItem, ORIGIN_USER,
+    list_sessions, rename_session, toggle_session_pin, truncate_session_messages, MessageItem,
+    SessionItem, ORIGIN_USER,
 };
 use crate::storage::memory::{
     delete_memory, list_memories, upsert_memory, MemoryItem, UpsertMemoryInput,
@@ -597,7 +598,10 @@ pub fn send_chat_message(
         match rt.agent_heads.get(&key) {
             Some((f, head)) if *f == fingerprint => head.clone(),
             _ => {
-                let head = format!("{}{AGENT_REQUEST_HINT}", build_system_prompt(&scene_tag, &memories, false));
+                let head = format!(
+                    "{}{AGENT_REQUEST_HINT}",
+                    build_system_prompt_for_query(&scene_tag, &memories, false, &asked_text)
+                );
                 rt.agent_heads.insert(key, (fingerprint, head.clone()));
                 head
             }
@@ -621,6 +625,8 @@ pub fn send_chat_message(
                     privacy_blocked: false,
                     hook_phrase: None,
                     usage: None,
+                    reset: false,
+                    retry_notice: None,
                 },
             );
         };
@@ -671,6 +677,8 @@ pub fn send_chat_message(
                             privacy_blocked: true,
                             hook_phrase: None,
                             usage: None,
+                            reset: false,
+                            retry_notice: None,
                         },
                     );
                     return;
@@ -724,6 +732,8 @@ pub fn send_chat_message(
                                     privacy_blocked: false,
                                     hook_phrase: None,
                                     usage: None,
+                                    reset: false,
+                                    retry_notice: None,
                                 },
                             );
                             return;
@@ -781,6 +791,8 @@ pub fn send_chat_message(
                         privacy_blocked: false,
                         hook_phrase: None,
                         usage: Some(usage.clone()),
+                        reset: false,
+                        retry_notice: None,
                     },
                 );
             }
@@ -796,6 +808,8 @@ pub fn send_chat_message(
                         privacy_blocked: false,
                         hook_phrase: None,
                         usage: None,
+                        reset: false,
+                        retry_notice: None,
                     },
                 );
             }
@@ -955,7 +969,23 @@ async fn answer_with_lookups(
         ),
         image: None,
     });
-    if !prose.trim().is_empty() {
+    if prose.trim().is_empty() {
+        let _ = app.emit(
+            "glimpse://chat-stream",
+            StreamEventPayload {
+                request_id: request_id.to_string(),
+                session_id: session_id.to_string(),
+                delta: String::new(),
+                done: false,
+                error: None,
+                privacy_blocked: false,
+                hook_phrase: None,
+                usage: None,
+                reset: true,
+                retry_notice: None,
+            },
+        );
+    } else {
         emit_delta("\n\n");
     }
     let (answer, usage) = stream_completion_thinking(
@@ -1084,10 +1114,46 @@ pub fn add_reminder(
     when: String,
     text: String,
     session_id: Option<String>,
+    repeat: Option<String>,
 ) -> Result<String, String> {
-    let out = crate::engine::reminders::add(&state.db.lock().unwrap(), &when, &text, session_id.as_deref())?;
+    let (_, out) = crate::engine::reminders::add_with_repeat(
+        &state.db.lock().unwrap(),
+        &when,
+        &text,
+        session_id.as_deref(),
+        repeat.as_deref(),
+    )?;
     let _ = app.emit("glimpse://life-updated", ());
     Ok(out)
+}
+
+#[tauri::command]
+pub fn set_reminder_repeat(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+    repeat: Option<String>,
+) -> Result<(), String> {
+    crate::engine::reminders::set_repeat(&state.db.lock().unwrap(), &id, repeat.as_deref())?;
+    let _ = app.emit("glimpse://life-updated", ());
+    Ok(())
+}
+
+#[derive(serde::Serialize)]
+pub struct CompleteReminderResult {
+    pub rotated: bool,
+    pub next_due_at: Option<i64>,
+}
+
+#[tauri::command]
+pub fn complete_reminder(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<CompleteReminderResult, String> {
+    let (rotated, next_due_at) = crate::engine::reminders::complete(&state.db.lock().unwrap(), &id)?;
+    let _ = app.emit("glimpse://life-updated", ());
+    Ok(CompleteReminderResult { rotated, next_due_at })
 }
 
 #[tauri::command]
@@ -1611,6 +1677,86 @@ pub fn rename_session_cmd(app: AppHandle, state: State<'_, AppState>, id: String
     drop(conn);
     let _ = app.emit("glimpse://life-updated", ());
     Ok(())
+}
+
+#[tauri::command]
+pub fn truncate_session_messages_cmd(
+    state: State<'_, AppState>,
+    session_id: String,
+    keep_count: usize,
+) -> Result<(), String> {
+    let conn = state.db.lock().unwrap();
+    truncate_session_messages(&conn, &session_id, keep_count)
+}
+
+#[tauri::command]
+pub fn set_focus_timer(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    minutes: Option<u32>,
+    label: Option<String>,
+) -> StateSnapshot {
+    let (seq, clean_label) = {
+        let mut rt = state.runtime.lock().unwrap();
+        rt.focus_seq += 1;
+        if let Some(mins) = minutes.filter(|&m| m > 0) {
+            let mins = mins.min(180);
+            let lbl = label
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("专注")
+                .to_string();
+            rt.focus_until = Some(Utc::now().timestamp() + (mins as i64) * 60);
+            rt.focus_label = Some(lbl.clone());
+            (Some((rt.focus_seq, mins)), lbl)
+        } else {
+            rt.focus_until = None;
+            rt.focus_label = None;
+            (None, String::new())
+        }
+    };
+    emit_state(&app);
+
+    if let Some((seq, mins)) = seq {
+        let app_clone = app.clone();
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_secs((mins as u64) * 60)).await;
+            let (should_notify, chime) = {
+                let st = app_clone.state::<AppState>();
+                let mut rt = st.runtime.lock().unwrap();
+                if rt.focus_seq == seq {
+                    rt.focus_until = None;
+                    rt.focus_label = None;
+                    let sound = rt.config.sound_enabled
+                        && !rt.stealth_hidden
+                        && rt.auto_stealth_reason.is_none()
+                        && !rt.game_suppressed;
+                    (true, sound)
+                } else {
+                    (false, false)
+                }
+            };
+            if should_notify {
+                show_hook_phrase(&app_clone, format!("{clean_label}结束 · 起来活动下"), 12);
+                if chime {
+                    crate::win::sound::play_soft_chime();
+                }
+                emit_state(&app_clone);
+            }
+        });
+    }
+
+    state.snapshot()
+}
+
+#[tauri::command]
+pub fn save_markdown_export(path: String, content: String) -> Result<(), String> {
+    let clean = path.trim();
+    if clean.is_empty() {
+        return Err("导出路径不能为空".into());
+    }
+    std::fs::write(clean, content).map_err(|e| format!("保存 Markdown 失败：{e}"))
 }
 
 #[tauri::command]

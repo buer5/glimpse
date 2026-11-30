@@ -250,9 +250,14 @@ export function LifeTab() {
           first={autoCare.length === 0}
           right={
             habits.length > 0 ? (
-              <span className="text-[11px] font-mono-num text-[var(--text-muted)]">
-                {doneHabits} / {habits.length}
-              </span>
+              <div className="flex items-center gap-2">
+                <div className="ui-meter w-14">
+                  <span style={{ width: `${Math.round((doneHabits / habits.length) * 100)}%` }} />
+                </div>
+                <span className="text-[11px] font-mono-num text-[var(--text-muted)]">
+                  {doneHabits}/{habits.length}
+                </span>
+              </div>
             ) : undefined
           }
         >

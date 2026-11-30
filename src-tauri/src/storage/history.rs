@@ -17,6 +17,7 @@ pub struct SessionItem {
     pub origin: String,
     pub pinned: bool,
     pub preview: String,
+    pub matched_snippet: Option<String>,
     pub created_at: i64,
     pub updated_at: i64,
 }
@@ -118,6 +119,24 @@ pub fn get_session_messages(conn: &Connection, session_id: &str) -> Result<Vec<M
     Ok(items)
 }
 
+fn build_matched_snippet(content: &str, kw: &str) -> Option<String> {
+    let lower_c = content.to_lowercase();
+    let lower_kw = kw.trim().to_lowercase();
+    if lower_kw.is_empty() {
+        return None;
+    }
+    let byte_idx = lower_c.find(&lower_kw)?;
+    let char_idx = lower_c[..byte_idx].chars().count();
+    let kw_chars = lower_kw.chars().count();
+    let chars: Vec<char> = content.chars().collect();
+    let start = char_idx.saturating_sub(12);
+    let end = (char_idx + kw_chars + 28).min(chars.len());
+    let prefix = if start > 0 { "…" } else { "" };
+    let suffix = if end < chars.len() { "…" } else { "" };
+    let body: String = chars[start..end].iter().collect::<String>().split_whitespace().collect::<Vec<_>>().join(" ");
+    Some(format!("{prefix}{body}{suffix}"))
+}
+
 pub fn list_sessions(
     conn: &Connection,
     scene_tag: Option<&str>,
@@ -146,13 +165,14 @@ pub fn list_sessions(
     }
     if let Some(kw) = q {
         sql.push_str(
-            " AND (s.title LIKE ? OR s.source_app LIKE ? OR s.id IN (SELECT session_id FROM messages_fts WHERE messages_fts MATCH ?))",
+            " AND (s.title LIKE ? OR s.source_app LIKE ? OR s.id IN (SELECT session_id FROM messages_fts WHERE messages_fts MATCH ?) OR EXISTS (SELECT 1 FROM messages m2 WHERE m2.session_id = s.id AND m2.role NOT IN ('tool', 'context') AND m2.content LIKE ?))",
         );
         let like = format!("%{kw}%");
         let fts = format!("\"{}\"*", kw.replace('"', ""));
         owned_params.push(like.clone());
-        owned_params.push(like);
+        owned_params.push(like.clone());
         owned_params.push(fts);
+        owned_params.push(like);
     }
 
     sql.push_str(" ORDER BY s.pinned DESC, s.updated_at DESC LIMIT 100");
@@ -172,6 +192,7 @@ pub fn list_sessions(
                 origin: r.get(8)?,
                 pinned: pinned_int != 0,
                 preview: r.get(5)?,
+                matched_snippet: None,
                 created_at: r.get(6)?,
                 updated_at: r.get(7)?,
             })
@@ -180,7 +201,18 @@ pub fn list_sessions(
 
     let mut items = Vec::new();
     for row in rows {
-        items.push(row.map_err(|e| format!("Failed to read session row: {e}"))?);
+        let mut item = row.map_err(|e| format!("Failed to read session row: {e}"))?;
+        if let Some(kw) = q {
+            if let Ok(msgs) = get_session_messages(conn, &item.id) {
+                item.matched_snippet = msgs
+                    .iter()
+                    .rev()
+                    .filter(|m| m.role != "tool" && m.role != "context")
+                    .find_map(|m| build_matched_snippet(&m.content, kw))
+                    .or_else(|| build_matched_snippet(&item.preview, kw));
+            }
+        }
+        items.push(item);
     }
     Ok(items)
 }
@@ -221,6 +253,26 @@ pub fn rename_session(conn: &Connection, session_id: &str, title: &str) -> Resul
         params![clean, now, session_id],
     )
     .map_err(|e| format!("重命名会话失败：{e}"))?;
+    Ok(())
+}
+
+pub fn truncate_session_messages(conn: &Connection, session_id: &str, keep_count: usize) -> Result<(), String> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT id FROM messages
+             WHERE session_id = ?1 AND role != 'context'
+             ORDER BY created_at ASC, rowid ASC",
+        )
+        .map_err(|e| format!("Failed to query messages for truncation: {e}"))?;
+    let ids: Vec<String> = stmt
+        .query_map(params![session_id], |r| r.get(0))
+        .map_err(|e| format!("Failed to read message ids: {e}"))?
+        .collect::<Result<_, _>>()
+        .map_err(|e| format!("Failed to collect message ids: {e}"))?;
+    for id in ids.into_iter().skip(keep_count) {
+        conn.execute("DELETE FROM messages WHERE id = ?1", params![id])
+            .map_err(|e| format!("Failed to delete truncated message: {e}"))?;
+    }
     Ok(())
 }
 

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { api } from "../../shared/ipc";
-import { BookIcon, EditIcon, PlusIcon, SearchIcon, TrashIcon } from "../../shared/icons";
+import { BookIcon, CloseIcon, EditIcon, PlusIcon, SearchIcon, TrashIcon } from "../../shared/icons";
 import type { MemoryItem } from "../../shared/types";
 import { usePanelStore } from "../store";
 
@@ -97,8 +97,18 @@ export function MemoryTab() {
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder="快搜记忆、场景或关键词…"
-            className="ui-input !h-7 !pl-8 text-[11.5px]"
+            className="ui-input !h-7 !pl-8 !pr-7 text-[11.5px]"
           />
+          {query && (
+            <button
+              type="button"
+              title="清除搜索"
+              onClick={() => setQuery("")}
+              className="ui-icon-btn !w-5 !h-5 absolute right-1 top-1/2 -translate-y-1/2"
+            >
+              <CloseIcon className="w-3 h-3" />
+            </button>
+          )}
         </div>
       </div>
 

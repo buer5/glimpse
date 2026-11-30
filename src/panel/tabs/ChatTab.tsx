@@ -6,6 +6,7 @@ import {
   ArrowUpIcon,
   BookIcon,
   CheckIcon,
+  ChevronDownIcon,
   ClockIcon,
   CloseIcon,
   CopyIcon,
@@ -396,11 +397,16 @@ export function ChatTab() {
   const scrollRef = useRef<HTMLDivElement>(null);
   const followRef = useRef(true);
   const animRef = useRef<number | null>(null);
+  const [showScrollBottom, setShowScrollBottom] = useState(false);
   const onListScroll = () => {
     // Positions passed through by our own eased scroll say nothing about where the user is.
     if (animRef.current !== null) return;
     const el = scrollRef.current;
-    if (el) followRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < FOLLOW_RANGE_PX;
+    if (el) {
+      const dist = el.scrollHeight - el.scrollTop - el.clientHeight;
+      followRef.current = dist < FOLLOW_RANGE_PX;
+      setShowScrollBottom(dist > 140 && messages.length > 0);
+    }
   };
   // A wheel turn or a drag on the list hands scrolling back to the user at once.
   const stopFollowAnim = () => {
@@ -755,10 +761,11 @@ export function ChatTab() {
                         const next = await api.toggleHabit(nextHabit.id);
                         setLife((prev) => (prev ? { ...prev, habits: next } : prev));
                       }}
-                      className="w-full grid grid-cols-[62px_minmax(0,1fr)] items-baseline gap-2 text-left text-[12px] cursor-pointer hover:text-[var(--accent)]"
+                      className="w-full grid grid-cols-[62px_minmax(0,1fr)_auto] items-center gap-2 text-left text-[12px] cursor-pointer hover:text-[var(--accent)]"
                     >
                       <span className="text-[11px] text-[var(--text-muted)]">打卡</span>
                       <span className="min-w-0 truncate text-[var(--text-secondary)]">{nextHabit.title}</span>
+                      <CheckIcon className="w-3 h-3 text-[var(--text-muted)] shrink-0" />
                     </button>
                   );
                 }
@@ -917,7 +924,22 @@ export function ChatTab() {
         )}
       </div>
 
-      <div className="px-3 pb-2 pt-1 shrink-0">
+      <div className="relative px-3 pb-2 pt-1 shrink-0">
+        {showScrollBottom && !isEmpty && (
+          <button
+            type="button"
+            title="回到底部"
+            onClick={() => {
+              followRef.current = true;
+              setShowScrollBottom(false);
+              easeToBottom();
+            }}
+            className="absolute left-1/2 -translate-x-1/2 -top-8 z-10 h-6 px-2.5 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-[11px] text-[var(--text-secondary)] hover:text-[var(--accent)] flex items-center gap-1 cursor-pointer"
+          >
+            <ChevronDownIcon className="w-3 h-3" />
+            <span>回到底部</span>
+          </button>
+        )}
         {streaming && snap?.agent_status !== "Off" && snap?.agent_status !== undefined && runStartedAt !== null && (
           <RunBar cards={runCards} startedAt={runStartedAt} waiting={agentWaiting} />
         )}

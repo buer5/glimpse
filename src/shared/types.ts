@@ -55,6 +55,8 @@ export interface ChatStreamEvent {
   privacy_blocked: boolean;
   hook_phrase: string | null;
   usage: { input_tokens: number; output_tokens: number } | null;
+  reset?: boolean;
+  retry_notice?: string | null;
 }
 
 export interface ActionProposal {
@@ -89,6 +91,8 @@ export interface StateSnapshot {
   agent_enabled: boolean;
   /** Thinking depth for chat and agent replies; null leaves the model's default. */
   thinking_level: ThinkingLevel | null;
+  focus_until?: number | null;
+  focus_label?: string | null;
 }
 
 export type ThinkingLevel = "low" | "medium" | "high";
@@ -194,6 +198,7 @@ export interface SessionItem {
   origin: SessionOrigin;
   pinned: boolean;
   preview: string;
+  matched_snippet?: string | null;
   created_at: number;
   updated_at: number;
 }
@@ -301,6 +306,16 @@ export interface AssistantEntryRequest {
   whenHint?: string;
 }
 
+export type ReminderRepeat = "daily" | "workdays" | "weekly" | "monthly";
+
+export interface ReminderItem {
+  id: string;
+  due_at: number;
+  text: string;
+  repeat?: ReminderRepeat | null;
+  session_id?: string | null;
+}
+
 export interface AssistantEntryPlan {
   action: "add" | "edit";
   target: "note" | "habit" | "countdown" | "reminder" | "memory";
@@ -313,6 +328,7 @@ export interface AssistantEntryPlan {
     target_date?: string;
     when?: string;
     text?: string;
+    repeat?: ReminderRepeat | null;
     category?: string;
     scene?: string;
   };
@@ -377,6 +393,8 @@ export interface FileChange {
 export interface FocusTimerState {
   label: string;
   ends_at: number;
+  total_secs?: number;
+  dnd?: boolean;
 }
 
 export interface EntryReceipt {

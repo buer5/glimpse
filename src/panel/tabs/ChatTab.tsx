@@ -44,6 +44,8 @@ import {
   todoItems,
   toolIcon,
 } from "./agentUi";
+import { startMicRecorder, type MicRecorderHandle } from "../../shared/audioCapture";
+import { isTauriRuntime } from "../../shared/lifePreview";
 import { MODE_LABEL, NEXT_MODE, perceptionLabel } from "../status";
 import {
   DICTATION_PRESETS,
@@ -530,15 +532,51 @@ export function ChatTab() {
   const [idleSecs, setIdleSecs] = useState(0);
   const [voice, setVoice] = useState<VoiceDemoState>(getVoiceState);
   const [dictating, setDictating] = useState(false);
+  const [dictationBusy, setDictationBusy] = useState(false);
+  const [dictationBars, setDictationBars] = useState<number[]>([0.25, 0.5, 0.35]);
+  const [dictationErr, setDictationErr] = useState("");
   const [dictationPresetIdx, setDictationPresetIdx] = useState(0);
   const dictationTimerRef = useRef<number | null>(null);
+  const dictationRecorderRef = useRef<MicRecorderHandle | null>(null);
   const dictationBaseRef = useRef("");
   useEffect(() => subscribeVoiceState(() => setVoice(getVoiceState())), []);
 
-  const stopDictation = (keepText = true) => {
+  const stopDictation = async (keepText = true) => {
     if (dictationTimerRef.current) {
       window.clearInterval(dictationTimerRef.current);
       dictationTimerRef.current = null;
+    }
+    const rec = dictationRecorderRef.current;
+    if (rec) {
+      dictationRecorderRef.current = null;
+      if (!keepText) {
+        rec.cancel();
+        setDictating(false);
+        api.setVoiceVisualState("idle", null).catch(() => {});
+        resetVoiceLiveState();
+        setDraft(dictationBaseRef.current);
+        textareaRef.current?.focus();
+        return;
+      }
+      setDictationBusy(true);
+      api.setVoiceVisualState("transcribing", "正在转写语音…").catch(() => {});
+      try {
+        const wav = await rec.stop();
+        const text = (await api.transcribeVoiceWav(wav)).trim();
+        if (text) {
+          const base = dictationBaseRef.current;
+          setDraft(base ? `${base} ${text}` : text);
+        }
+      } catch (e) {
+        setDictationErr(String(e));
+      } finally {
+        setDictationBusy(false);
+        setDictating(false);
+        api.setVoiceVisualState("idle", null).catch(() => {});
+        resetVoiceLiveState();
+        textareaRef.current?.focus();
+      }
+      return;
     }
     setDictating(false);
     api.setVoiceVisualState("idle", null).catch(() => {});
@@ -552,12 +590,13 @@ export function ChatTab() {
       window.clearInterval(dictationTimerRef.current);
       dictationTimerRef.current = null;
     }
+    dictationRecorderRef.current?.cancel();
+    dictationRecorderRef.current = null;
+    setDictationErr("");
     const base = baseOverride !== undefined ? baseOverride : draft.trim();
     dictationBaseRef.current = base;
     setDictationPresetIdx(presetIndex);
     setDictating(true);
-    const sample = DICTATION_PRESETS[presetIndex]?.text ?? DICTATION_PRESETS[0].text;
-    let pos = 0;
     api.setVoiceVisualState("listening", "正在听写到输入框…").catch(() => {});
     setVoiceLiveState({
       phase: "dictating",
@@ -566,6 +605,26 @@ export function ChatTab() {
       routeLabel: "听写到输入框",
       autoSendPct: 0,
     });
+
+    if (isTauriRuntime()) {
+      startMicRecorder({
+        autoStopOnSilence: false,
+        onLevels: (bars) => setDictationBars(bars.slice(0, 3)),
+      })
+        .then((handle) => {
+          dictationRecorderRef.current = handle;
+        })
+        .catch((e) => {
+          setDictationErr(String(e));
+          setDictating(false);
+          api.setVoiceVisualState("idle", null).catch(() => {});
+          resetVoiceLiveState();
+        });
+      return;
+    }
+
+    const sample = DICTATION_PRESETS[presetIndex]?.text ?? DICTATION_PRESETS[0].text;
+    let pos = 0;
     dictationTimerRef.current = window.setInterval(() => {
       pos = Math.min(sample.length, pos + 4);
       const piece = sample.slice(0, pos);
@@ -602,6 +661,7 @@ export function ChatTab() {
     return () => {
       window.removeEventListener("glimpse:start-dictation", onStartDictation);
       if (dictationTimerRef.current) window.clearInterval(dictationTimerRef.current);
+      dictationRecorderRef.current?.cancel();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -1163,36 +1223,67 @@ export function ChatTab() {
             </div>
           )}
           {stagedDrop && <Attachments drop={stagedDrop} onClear={() => setStagedDrop(null)} />}
-          {dictating && (
+          {(dictating || dictationErr) && (
             <div className="px-3.5 pt-2.5 pb-1 flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-hairline)] text-[11px]">
-              <div className="flex items-center gap-2 text-[var(--accent)] min-w-0">
-                <span className="inline-flex items-end gap-0.5 h-3" aria-hidden="true">
-                  <span className="w-0.5 h-2 rounded-full bg-[var(--accent)] animate-pulse" />
-                  <span className="w-0.5 h-3 rounded-full bg-[var(--accent)] animate-pulse" />
-                  <span className="w-0.5 h-1.5 rounded-full bg-[var(--accent)] animate-pulse" />
-                </span>
-                <span className="truncate">正在听写到输入框 · 完成后可修改再发送</span>
-              </div>
-              <div className="flex items-center gap-1 shrink-0">
-                {DICTATION_PRESETS.map((p, idx) => (
+              {dictationErr ? (
+                <>
+                  <span className="text-[var(--danger)] truncate flex-1">{dictationErr}</span>
                   <button
-                    key={p.label}
                     type="button"
-                    data-active={dictationPresetIdx === idx}
-                    onClick={() => startDictation(idx, dictationBaseRef.current)}
-                    className="ui-chip text-[10px] h-5 px-1.5"
+                    onClick={() => setDictationErr("")}
+                    className="text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer shrink-0"
                   >
-                    {p.label}
+                    关闭
                   </button>
-                ))}
-                <button
-                  type="button"
-                  onClick={() => stopDictation(true)}
-                  className="text-[var(--text-secondary)] hover:text-[var(--text-primary)] ml-1 cursor-pointer"
-                >
-                  完成
-                </button>
-              </div>
+                </>
+              ) : (
+                <>
+                  <div className="flex items-center gap-2 text-[var(--accent)] min-w-0">
+                    <span className="inline-flex items-end gap-0.5 h-3" aria-hidden="true">
+                      {dictationBars.map((h, i) => (
+                        <span
+                          key={i}
+                          className="w-0.5 rounded-full bg-[var(--accent)] transition-all duration-100"
+                          style={{ height: `${Math.max(4, Math.round(h * 12))}px` }}
+                        />
+                      ))}
+                    </span>
+                    <span className="truncate">
+                      {dictationBusy ? "正在转写语音到输入框…" : "正在听写到输入框 · 完成后可编辑再发送"}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    {!isTauriRuntime() &&
+                      DICTATION_PRESETS.map((p, idx) => (
+                        <button
+                          key={p.label}
+                          type="button"
+                          data-active={dictationPresetIdx === idx}
+                          onClick={() => startDictation(idx, dictationBaseRef.current)}
+                          className="ui-chip text-[10px] h-5 px-1.5"
+                        >
+                          {p.label}
+                        </button>
+                      ))}
+                    <button
+                      type="button"
+                      disabled={dictationBusy}
+                      onClick={() => void stopDictation(true)}
+                      className="text-[var(--accent)] font-medium hover:underline cursor-pointer disabled:opacity-50"
+                    >
+                      完成
+                    </button>
+                    <button
+                      type="button"
+                      disabled={dictationBusy}
+                      onClick={() => void stopDictation(false)}
+                      className="text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer disabled:opacity-50"
+                    >
+                      取消
+                    </button>
+                  </div>
+                </>
+              )}
             </div>
           )}
           <textarea
@@ -1332,10 +1423,10 @@ export function ChatTab() {
             {agentEnabled && <AgentModeMenu mode={agentMode} disabled={streaming} onChange={setAgentMode} />}
             <button
               type="button"
-              disabled={streaming}
+              disabled={streaming || dictationBusy}
               aria-pressed={dictating}
               title={dictating ? "完成听写" : "语音输入到输入框（先编辑再发送）"}
-              onClick={() => (dictating ? stopDictation(true) : startDictation(dictationPresetIdx))}
+              onClick={() => (dictating ? void stopDictation(true) : startDictation(dictationPresetIdx))}
               className={`ui-icon-btn !w-7 !h-7 !rounded-full disabled:opacity-40 ${
                 dictating ? "bg-[var(--accent-soft)] text-[var(--accent)]" : ""
               }`}
@@ -1396,7 +1487,7 @@ export function ChatTab() {
                   <span aria-hidden="true">·</span>
                   <button
                     type="button"
-                    title="点击模拟离线语音唤醒"
+                    title="语音输入 (Alt+V)"
                     onClick={() => window.dispatchEvent(new CustomEvent("glimpse:trigger-voice", { detail: { mode: "wake" } }))}
                     className={`shrink-0 hover:text-[var(--text-primary)] cursor-pointer ${
                       voice.meetingPausedSim && voice.autoPauseInMeeting ? "text-[var(--text-muted)]" : "text-[var(--accent)]"

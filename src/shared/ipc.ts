@@ -447,6 +447,7 @@ export const api = {
         active_asr_id: v.activeAsrId,
       },
       installed_ids: v.installedIds,
+      runtime_ready: true,
       free_mb: getDriveFreeMb(v.modelDir),
       temp_dir: `${trimmed}\\.downloads`,
       meeting_paused: v.meetingPausedSim,
@@ -481,6 +482,8 @@ export const api = {
     isTauriRuntime()
       ? invoke<StateSnapshot>("set_voice_visual_state", { phase, caption })
       : Promise.resolve(getPreviewState()),
+  transcribeVoiceWav: (wavBase64: string): Promise<string> =>
+    invoke<string>("transcribe_voice_wav", { wavBase64 }),
   onVoiceDownload: (cb: (ev: VoiceDownloadEvent) => void): Promise<UnlistenFn> =>
     isTauriRuntime() ? safeListen<VoiceDownloadEvent>("glimpse://voice-download", cb) : Promise.resolve(() => {}),
   onVoiceTrigger: (cb: (mode: string) => void): Promise<UnlistenFn> =>

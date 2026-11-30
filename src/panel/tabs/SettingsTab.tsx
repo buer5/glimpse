@@ -291,7 +291,7 @@ export function SettingsTab({ initialSection = "model" }: { initialSection?: Set
   const [section, setSection] = useState<SettingsSection>(initialSection);
   const [cfg, setCfg] = useState<ConfigView | null>(null);
   const [usage, setUsage] = useState<UsageSummary | null>(null);
-  const [version, setVersion] = useState("1.6.0");
+  const [version, setVersion] = useState("1.6.1");
   const [update, setUpdate] = useState<Awaited<ReturnType<typeof api.checkUpdate>> | null>(updateInfo);
   const [updateMsg, setUpdateMsg] = useState(() =>
     updateInfo?.newer ? `新版本 ${updateInfo.latest} 可以安装` : ""
@@ -300,6 +300,7 @@ export function SettingsTab({ initialSection = "model" }: { initialSection?: Set
   const [drawer, setDrawer] = useState<"update" | "shortcuts" | null>(null);
   const [voice, setVoice] = useState<VoiceDemoState>(getVoiceState);
   const [nativeFreeMb, setNativeFreeMb] = useState<number | null>(null);
+  const [runtimeReady, setRuntimeReady] = useState(false);
   const [downloading, setDownloading] = useState<Record<string, number>>({});
   const [voiceFeedback, setVoiceFeedback] = useState("");
   useEffect(() => subscribeVoiceState(() => setVoice(getVoiceState())), []);
@@ -309,6 +310,7 @@ export function SettingsTab({ initialSection = "model" }: { initialSection?: Set
     const applyView = (view: Awaited<ReturnType<typeof api.getVoiceStatus>>) => {
       if (!active) return;
       setNativeFreeMb(view.free_mb);
+      setRuntimeReady(view.runtime_ready);
       patchVoiceState({
         wakeEnabled: view.config.wake_enabled,
         wakePhrases: view.config.wake_phrases,
@@ -1034,19 +1036,21 @@ export function SettingsTab({ initialSection = "model" }: { initialSection?: Set
                       <span>选择目录</span>
                     </button>
                   </div>
-                  <div className="flex flex-wrap gap-1">
-                    {DRIVE_PRESETS.map((p) => (
-                      <button
-                        key={p.dir}
-                        type="button"
-                        data-active={voice.modelDir === p.dir}
-                        onClick={() => updateVoice({ modelDir: p.dir })}
-                        className="ui-chip text-[10.5px] h-6 px-2 font-mono-num"
-                      >
-                        {p.label} ({formatMb(p.freeMb)})
-                      </button>
-                    ))}
-                  </div>
+                  {!isTauriRuntime() && (
+                    <div className="flex flex-wrap gap-1">
+                      {DRIVE_PRESETS.map((p) => (
+                        <button
+                          key={p.dir}
+                          type="button"
+                          data-active={voice.modelDir === p.dir}
+                          onClick={() => updateVoice({ modelDir: p.dir })}
+                          className="ui-chip text-[10.5px] h-6 px-2 font-mono-num"
+                        >
+                          {p.label} ({formatMb(p.freeMb)})
+                        </button>
+                      ))}
+                    </div>
+                  )}
                   <div className="space-y-1">
                     <div className="flex items-center justify-between text-[11px]">
                       <span className="text-[var(--text-secondary)] flex items-center gap-1">
@@ -1104,7 +1108,11 @@ export function SettingsTab({ initialSection = "model" }: { initialSection?: Set
 
               <Group
                 title="本地唤醒词模型（KWS · 3 档）"
-                aside={<span className="font-mono-num text-[10.5px] text-[var(--text-muted)]">含 22 MB 共享运行时</span>}
+                aside={
+                  <span className="font-mono-num text-[10.5px] text-[var(--text-muted)]">
+                    {isTauriRuntime() ? (runtimeReady ? "sherpa-onnx 已就绪" : "下载模型时自动安装运行时") : "含 22 MB 共享运行时"}
+                  </span>
+                }
               >
                 {KWS_MODELS.map((m) => {
                   const installed = voice.installedIds.includes(m.id);

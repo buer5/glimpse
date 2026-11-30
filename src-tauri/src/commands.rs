@@ -2200,3 +2200,8 @@ pub fn set_voice_visual_state(
     emit_state(&app);
     state.snapshot()
 }
+
+#[tauri::command]
+pub async fn transcribe_voice_wav(app: AppHandle, wav_base64: String) -> Result<String, String> {
+    crate::engine::voice::transcribe_wav(app, wav_base64).await
+}

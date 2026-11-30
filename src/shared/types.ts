@@ -28,6 +28,7 @@ export interface VoiceConfigPayload {
 export interface VoiceStatusView {
   config: VoiceConfigPayload;
   installed_ids: string[];
+  runtime_ready: boolean;
   free_mb: number;
   temp_dir: string;
   meeting_paused: boolean;

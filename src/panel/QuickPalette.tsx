@@ -269,7 +269,7 @@ export function QuickPalette({ onClose }: { onClose: () => void }) {
           group: "快捷指令",
           scope: "actions",
           icon: <MicIcon className="w-3.5 h-3.5" />,
-          title: "模拟离线语音唤醒 / 按住说话",
+          title: "语音输入 / 按住说话",
           hint: "Alt+V",
           run: () => {
             onClose();

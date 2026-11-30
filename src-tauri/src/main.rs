@@ -396,6 +396,7 @@ fn main() {
             commands::migrate_voice_models,
             commands::open_voice_model_dir,
             commands::set_voice_visual_state,
+            commands::transcribe_voice_wav,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Glimpse");

@@ -152,6 +152,7 @@ export function MorphOrb({
   dragOver = false,
   eyesClosed = false,
   eyesLook = false,
+  voiceWave = false,
   before,
   after,
 }: {
@@ -161,6 +162,7 @@ export function MorphOrb({
   dragOver?: boolean;
   eyesClosed?: boolean;
   eyesLook?: boolean;
+  voiceWave?: boolean;
   before?: ReactNode;
   after?: ReactNode;
 }) {
@@ -178,21 +180,37 @@ export function MorphOrb({
     return () => window.clearTimeout(t);
   }, [on]);
 
-  const { face, spin } = useCloudIdleLife(agent === "idle");
+  const { face, spin } = useCloudIdleLife(agent === "idle" && !voiceWave);
 
   return (
-    <span className="orb" data-mood={mood} data-drag={dragOver} data-agent={phase}>
+    <span className="orb" data-mood={voiceWave ? "listen" : mood} data-drag={dragOver} data-agent={phase}>
+      {voiceWave && (
+        <>
+          <span className="orb-voice-ripple" aria-hidden="true" />
+          <span className="orb-voice-ripple delay" aria-hidden="true" />
+        </>
+      )}
       <svg className="orb-morph" data-state={agent ?? "idle"} data-spin={spin} viewBox="0 0 34 34" aria-hidden="true">
         <path className="orb-morph-body" />
-        <g className="orb-prompt">
-          <PromptFace key={face} face={face} />
-        </g>
+        {!voiceWave && (
+          <g className="orb-prompt">
+            <PromptFace key={face} face={face} />
+          </g>
+        )}
       </svg>
       {before}
-      <span className={`orb-eyes ${eyesLook ? "orb-eyes-look" : ""}`} data-closed={eyesClosed}>
-        <span className="orb-eye" />
-        <span className="orb-eye" />
-      </span>
+      {voiceWave ? (
+        <span className="orb-voice-bars" aria-hidden="true">
+          <i />
+          <i />
+          <i />
+        </span>
+      ) : (
+        <span className={`orb-eyes ${eyesLook ? "orb-eyes-look" : ""}`} data-closed={eyesClosed}>
+          <span className="orb-eye" />
+          <span className="orb-eye" />
+        </span>
+      )}
       {after}
     </span>
   );

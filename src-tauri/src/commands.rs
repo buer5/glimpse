@@ -2103,3 +2103,100 @@ pub async fn generate_evening_summary(
 ) -> Result<crate::storage::life::EveningSummary, String> {
     generate_evening_summary_inner(&app, &state).await
 }
+
+#[tauri::command]
+pub fn get_voice_status(state: State<'_, AppState>) -> crate::engine::voice::VoiceStatusView {
+    crate::engine::voice::build_status_view(&state)
+}
+
+#[tauri::command]
+pub fn save_voice_config(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    voice: crate::storage::config::VoiceConfig,
+) -> Result<crate::engine::voice::VoiceStatusView, String> {
+    let (old_ptt_enabled, old_ptt_hk, summon_hk, stealth_hk) = {
+        let mut rt = state.runtime.lock().unwrap();
+        let old_enabled = rt.config.voice.ptt_enabled;
+        let old_hk = rt.config.voice.ptt_hotkey.clone();
+        rt.config.voice = voice.clone();
+        save_config_to_disk(&rt.config)?;
+        (
+            old_enabled,
+            old_hk,
+            rt.config.hotkey_summon.clone(),
+            rt.config.hotkey_stealth.clone(),
+        )
+    };
+    if old_ptt_enabled != voice.ptt_enabled || old_ptt_hk != voice.ptt_hotkey {
+        let gs = app.global_shortcut();
+        let _ = gs.unregister_all();
+        if !summon_hk.is_empty() {
+            let _ = gs.register(summon_hk.as_str());
+        }
+        if !stealth_hk.is_empty() {
+            let _ = gs.register(stealth_hk.as_str());
+        }
+        if voice.ptt_enabled && voice.ptt_hotkey.contains('+') {
+            let _ = gs.register(voice.ptt_hotkey.as_str());
+        }
+    }
+    Ok(crate::engine::voice::build_status_view(&state))
+}
+
+#[tauri::command]
+pub async fn download_voice_model(
+    app: AppHandle,
+    model_id: String,
+) -> Result<crate::engine::voice::VoiceStatusView, String> {
+    crate::engine::voice::download_model(app, model_id).await
+}
+
+#[tauri::command]
+pub fn uninstall_voice_model(
+    state: State<'_, AppState>,
+    model_id: String,
+) -> Result<crate::engine::voice::VoiceStatusView, String> {
+    crate::engine::voice::uninstall_model(&state, &model_id)
+}
+
+#[tauri::command]
+pub fn migrate_voice_models(
+    state: State<'_, AppState>,
+    target_dir: String,
+) -> Result<crate::engine::voice::VoiceStatusView, String> {
+    crate::engine::voice::migrate_models(&state, &target_dir)
+}
+
+#[tauri::command]
+pub fn open_voice_model_dir(state: State<'_, AppState>) -> Result<(), String> {
+    crate::engine::voice::open_model_dir(&state)
+}
+
+#[tauri::command]
+pub fn set_voice_visual_state(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    phase: String,
+    caption: Option<String>,
+) -> StateSnapshot {
+    {
+        let mut rt = state.runtime.lock().unwrap();
+        match phase.as_str() {
+            "listening" | "dictating" | "sending" => {
+                rt.visual_state = VisualState::Listening;
+                rt.hook_phrase = caption;
+            }
+            "transcribing" => {
+                rt.visual_state = VisualState::Transcribing;
+                rt.hook_phrase = caption;
+            }
+            _ => {
+                rt.visual_state = derive_visual_state(rt.config.mode, rt.temp_privacy_until);
+                rt.hook_phrase = caption;
+            }
+        }
+    }
+    emit_state(&app);
+    state.snapshot()
+}

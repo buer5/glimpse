@@ -8,10 +8,12 @@ import {
   ClockIcon,
   CloseIcon,
   DownloadIcon,
+  MicIcon,
   MoonIcon,
   NoteIcon,
   PlusIcon,
   SearchIcon,
+  SettingsIcon,
   SunIcon,
   TodayIcon,
 } from "../shared/icons";
@@ -260,6 +262,29 @@ export function QuickPalette({ onClose }: { onClose: () => void }) {
           run: () => {
             onClose();
             void exportChatMarkdown();
+          },
+        },
+        {
+          id: "act-voice-wake",
+          group: "快捷指令",
+          scope: "actions",
+          icon: <MicIcon className="w-3.5 h-3.5" />,
+          title: "模拟离线语音唤醒 / 按住说话",
+          hint: "Alt+V",
+          run: () => {
+            onClose();
+            window.dispatchEvent(new CustomEvent("glimpse:trigger-voice", { detail: { mode: "wake" } }));
+          },
+        },
+        {
+          id: "act-voice-settings",
+          group: "快捷指令",
+          scope: "actions",
+          icon: <SettingsIcon className="w-3.5 h-3.5" />,
+          title: "打开语音唤醒与本地模型设置",
+          run: () => {
+            onClose();
+            window.dispatchEvent(new CustomEvent("glimpse:open-voice-settings"));
           },
         },
         {

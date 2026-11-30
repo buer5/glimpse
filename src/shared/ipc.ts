@@ -67,7 +67,11 @@ import type {
   TodayBrief,
   TodayInsight,
   UpdateCheckInfo,
+  VoiceConfigPayload,
+  VoiceDownloadEvent,
+  VoiceStatusView,
 } from "./types";
+import { getDriveFreeMb, getVoiceState, patchVoiceState } from "./voiceCatalog";
 
 const noopUnlisten: UnlistenFn = () => {};
 
@@ -423,4 +427,62 @@ export const api = {
     isTauriRuntime() ? safeListen<TodayBrief>("glimpse://today-updated", cb) : Promise.resolve(() => {}),
   onUpdateAvailable: (cb: (info: UpdateCheckInfo) => void): Promise<UnlistenFn> =>
     isTauriRuntime() ? safeListen<UpdateCheckInfo>("glimpse://update-available", cb) : Promise.resolve(() => {}),
+
+  getVoiceStatus: (): Promise<VoiceStatusView> => {
+    if (isTauriRuntime()) return invoke<VoiceStatusView>("get_voice_status");
+    const v = getVoiceState();
+    const trimmed = v.modelDir.trim().replace(/[\\/]+$/, "") || "D:\\GlimpseModels";
+    return Promise.resolve({
+      config: {
+        wake_enabled: v.wakeEnabled,
+        wake_phrases: v.wakePhrases,
+        sensitivity: v.sensitivity,
+        ptt_enabled: v.pttEnabled,
+        ptt_hotkey: v.pttHotkey,
+        asr_idle_unload: v.asrIdleUnload,
+        auto_pause_in_meeting: v.autoPauseInMeeting,
+        voice_safe_guard: v.voiceSafeGuard,
+        model_dir: v.modelDir,
+        active_kws_id: v.activeKwsId,
+        active_asr_id: v.activeAsrId,
+      },
+      installed_ids: v.installedIds,
+      free_mb: getDriveFreeMb(v.modelDir),
+      temp_dir: `${trimmed}\\.downloads`,
+      meeting_paused: v.meetingPausedSim,
+    });
+  },
+  saveVoiceConfig: (voice: VoiceConfigPayload): Promise<VoiceStatusView> => {
+    if (isTauriRuntime()) return invoke<VoiceStatusView>("save_voice_config", { voice });
+    patchVoiceState({
+      wakeEnabled: voice.wake_enabled,
+      wakePhrases: voice.wake_phrases,
+      sensitivity: voice.sensitivity as "strict" | "balanced" | "sensitive",
+      pttEnabled: voice.ptt_enabled,
+      pttHotkey: voice.ptt_hotkey as "Alt+V" | "RightAlt" | "Mouse4",
+      asrIdleUnload: voice.asr_idle_unload,
+      autoPauseInMeeting: voice.auto_pause_in_meeting,
+      voiceSafeGuard: voice.voice_safe_guard,
+      modelDir: voice.model_dir,
+      activeKwsId: voice.active_kws_id,
+      activeAsrId: voice.active_asr_id,
+    });
+    return api.getVoiceStatus();
+  },
+  downloadVoiceModel: (modelId: string): Promise<VoiceStatusView> =>
+    invoke<VoiceStatusView>("download_voice_model", { modelId }),
+  uninstallVoiceModel: (modelId: string): Promise<VoiceStatusView> =>
+    invoke<VoiceStatusView>("uninstall_voice_model", { modelId }),
+  migrateVoiceModels: (targetDir: string): Promise<VoiceStatusView> =>
+    invoke<VoiceStatusView>("migrate_voice_models", { targetDir }),
+  openVoiceModelDir: (): Promise<void> =>
+    isTauriRuntime() ? invoke<void>("open_voice_model_dir") : Promise.resolve(),
+  setVoiceVisualState: (phase: string, caption: string | null): Promise<StateSnapshot> =>
+    isTauriRuntime()
+      ? invoke<StateSnapshot>("set_voice_visual_state", { phase, caption })
+      : Promise.resolve(getPreviewState()),
+  onVoiceDownload: (cb: (ev: VoiceDownloadEvent) => void): Promise<UnlistenFn> =>
+    isTauriRuntime() ? safeListen<VoiceDownloadEvent>("glimpse://voice-download", cb) : Promise.resolve(() => {}),
+  onVoiceTrigger: (cb: (mode: string) => void): Promise<UnlistenFn> =>
+    isTauriRuntime() ? safeListen<string>("glimpse://voice-trigger", cb) : Promise.resolve(() => {}),
 };

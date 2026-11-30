@@ -44,7 +44,7 @@ const SIDE_WIDTH = 320;
 const DOCK_SIZE: [number, number] = [14, 72];
 
 type ArcStage = "rest" | "opening" | "open" | "closing";
-type OrbMood = "idle" | "scan" | "unread" | "chat" | "closed" | "sleep";
+type OrbMood = "idle" | "scan" | "unread" | "chat" | "listen" | "transcribe" | "closed" | "sleep";
 
 interface Layout {
   w: number;
@@ -91,6 +91,10 @@ function moodOf(snap: StateSnapshot): OrbMood {
       return "unread";
     case "Chatting":
       return "chat";
+    case "Listening":
+      return "listen";
+    case "Transcribing":
+      return "transcribe";
     case "PrivacyClosed":
       return "closed";
     case "Sleep":
@@ -111,16 +115,19 @@ function Orb({
   badge: number | "dot" | null;
   agent: AgentStatus | null;
 }) {
+  const isListen = mood === "listen";
   const cloudState = agent === null ? null : agent === "Running" ? "run" : agent === "WaitingApproval" ? "wait" : "idle";
   return (
     <MorphOrb
-      agent={cloudState}
+      agent={isListen ? null : cloudState}
       mood={mood}
       dragOver={dragOver}
       eyesClosed={mood === "closed" || mood === "sleep"}
       eyesLook={mood === "scan"}
+      voiceWave={isListen}
       before={
-        (mood === "scan" || dragOver) &&
+        (mood === "scan" || mood === "transcribe" || dragOver) &&
+        !isListen &&
         cloudState === null && (
           <svg className="orb-ring" viewBox="0 0 46 46" aria-hidden="true">
             <circle cx="23" cy="23" r="21" />

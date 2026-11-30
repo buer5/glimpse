@@ -7,7 +7,40 @@ export type VisualState =
   | "PrivacyClosed"
   | "UnreadResult"
   | "Chatting"
+  | "Listening"
+  | "Transcribing"
   | "Sleep";
+
+export interface VoiceConfigPayload {
+  wake_enabled: boolean;
+  wake_phrases: string;
+  sensitivity: string;
+  ptt_enabled: boolean;
+  ptt_hotkey: string;
+  asr_idle_unload: boolean;
+  auto_pause_in_meeting: boolean;
+  voice_safe_guard: boolean;
+  model_dir: string;
+  active_kws_id: string;
+  active_asr_id: string;
+}
+
+export interface VoiceStatusView {
+  config: VoiceConfigPayload;
+  installed_ids: string[];
+  free_mb: number;
+  temp_dir: string;
+  meeting_paused: boolean;
+}
+
+export interface VoiceDownloadEvent {
+  model_id: string;
+  pct: number;
+  downloaded_bytes: number;
+  total_bytes: number;
+  done: boolean;
+  error: string | null;
+}
 
 export interface LogicalRect {
   x: number;

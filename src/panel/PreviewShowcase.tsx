@@ -1,11 +1,21 @@
 import { useEffect, useState, type ReactNode } from "react";
-import { computeContextBudget } from "../shared/contextBudget";
 import { ChevronRightIcon } from "../shared/icons";
-import { api } from "../shared/ipc";
 import { patchPreviewState, togglePreviewUpdate } from "../shared/lifePreview";
-import { buildDynamicMemoryXml, scoreMemoriesForContext } from "../shared/memoryRecall";
-import { buildMockClipboardPrompt } from "../shared/mockModel";
-import type { MemoryItem } from "../shared/types";
+import {
+  ASR_MODELS,
+  DRIVE_PRESETS,
+  KWS_MODELS,
+  computeVoiceFootprint,
+  evaluateWakeScenario,
+  formatMb,
+  getVoiceState,
+  patchVoiceState,
+  subscribeVoiceState,
+  type NoiseEnv,
+  type VoiceDemoState,
+  type WakeSensitivity,
+} from "../shared/voiceCatalog";
+import { CapsuleDemoDock } from "./CapsuleDemoDock";
 import { usePanelStore } from "./store";
 
 type ShowcaseKind = "all" | "visible" | "silent";
@@ -18,43 +28,23 @@ interface UpdateFeatureItem {
   desc: string;
   actionLabel: string;
   run: () => void;
-  hasMemoryDrawer?: boolean;
-  hasBudgetDrawer?: boolean;
+  inspector?: {
+    openLabel: string;
+    closedLabel: string;
+    render: () => ReactNode;
+  };
 }
-
-const BUDGET_PRESETS = {
-  light: {
-    label: "轻量对话",
-    systemChars: 2400,
-    memoryChars: 580,
-    todayChars: 310,
-    conversationChars: 1650,
-    toolChars: 0,
-  },
-  tools: {
-    label: "多轮工具",
-    systemChars: 3800,
-    memoryChars: 640,
-    todayChars: 0,
-    conversationChars: 4200,
-    toolChars: 24500,
-  },
-  compact: {
-    label: "逼近压缩",
-    systemChars: 3800,
-    memoryChars: 640,
-    todayChars: 0,
-    conversationChars: 14200,
-    toolChars: 38400,
-  },
-} as const;
 
 export function PreviewShowcase({
   children,
   onOpenSettingsLab,
+  onOpenSettingsVoice,
+  onTriggerVoice,
 }: {
   children: ReactNode;
   onOpenSettingsLab: () => void;
+  onOpenSettingsVoice: () => void;
+  onTriggerVoice: (mode: "wake" | "ptt", preset?: number) => void;
 }) {
   const {
     isDark,
@@ -64,187 +54,360 @@ export function PreviewShowcase({
     setTodayOpen,
     updateInfo,
     setPaletteOpen,
-    sendMessage,
-    startFocus,
     setAgentEnabled,
-    setAgentMode,
-    runAgentTask,
     addNotice,
   } = usePanelStore();
+
   const [filter, setFilter] = useState<ShowcaseKind>("all");
   const [activeId, setActiveId] = useState<string | null>(null);
-  const [memoryOpen, setMemoryOpen] = useState(false);
-  const [budgetOpen, setBudgetOpen] = useState(false);
-  const [budgetPreset, setBudgetPreset] = useState<keyof typeof BUDGET_PRESETS>("tools");
-  const [recallScene, setRecallScene] = useState<"开发" | "阅读" | "生活">("开发");
-  const [recallQuery, setRecallQuery] = useState("SQLite FTS5 搜索");
-  const [memories, setMemories] = useState<MemoryItem[]>([]);
+  const [openDrawers, setOpenDrawers] = useState<Record<string, boolean>>({});
+  const [voice, setVoice] = useState<VoiceDemoState>(getVoiceState);
 
-  useEffect(() => {
-    api.listMemories().then(setMemories).catch(() => {});
-  }, []);
+  const [simKwsId, setSimKwsId] = useState(voice.activeKwsId);
+  const [simAsrId, setSimAsrId] = useState(voice.activeAsrId);
+  const [simUnload, setSimUnload] = useState(voice.asrIdleUnload);
+  const [simDir, setSimDir] = useState(voice.modelDir);
+  const [simEnv, setSimEnv] = useState<NoiseEnv>("keyboard");
+  const [simSens, setSimSens] = useState<WakeSensitivity>(voice.sensitivity);
+  const [simPhrase, setSimPhrase] = useState("嗨闪念");
+
+  useEffect(() => subscribeVoiceState(() => setVoice(getVoiceState())), []);
+
+  const toggleDrawer = (id: string) =>
+    setOpenDrawers((prev) => ({ ...prev, [id]: !prev[id] }));
+
+  const triggerComposerDictation = (preset = 0) => {
+    setTodayOpen(false);
+    setAgentEnabled(false);
+    setTab("chat");
+    window.setTimeout(() => {
+      window.dispatchEvent(new CustomEvent("glimpse:start-dictation", { detail: { preset } }));
+    }, 30);
+  };
+
+  const footprint = computeVoiceFootprint({
+    activeKwsId: simKwsId,
+    activeAsrId: simAsrId,
+    installedIds: Array.from(new Set([...voice.installedIds, simKwsId, simAsrId])),
+    asrIdleUnload: simUnload,
+    modelDir: simDir,
+  });
+
+  const wakeEval = evaluateWakeScenario({
+    phrase: simPhrase,
+    kwsId: simKwsId,
+    sensitivity: simSens,
+    noiseEnv: simEnv,
+  });
 
   const items: UpdateFeatureItem[] = [
     {
       id: "01",
       kind: "visible",
-      area: "可见修复 · 更新抽屉",
-      title: "设置页「更新详情」底部抽屉 + Markdown 渲染",
-      desc: "修复更新详情直接平铺的问题：默认只显示「详情」与「更新到 1.5.0」，点击详情以 Today 同款底部抽屉弹出并支持完整 Markdown 排版。",
-      actionLabel: "看更新抽屉",
-      run: () => {
-        if (!updateInfo?.newer) togglePreviewUpdate();
-        onOpenSettingsLab();
-      },
+      area: "可见升级 · 唤醒直发",
+      title: "离线唤醒词 / 全局 PTT → 说完静音自动直发",
+      desc: "语音唤醒或全局快捷键说话后，静音检测结束直接自动发送执行（仅保留取消按钮），无需手动再点发送。",
+      actionLabel: "模拟唤醒直发",
+      run: () => onTriggerVoice("wake", 0),
     },
     {
       id: "02",
       kind: "visible",
-      area: "可见升级 · 专注弹出",
-      title: "专注徽章弹出面板（+5 分钟延展 · 进度条 · 防误触结束）",
-      desc: "点击顶栏专注倒计时不再直接取消，而是展开紧凑弹出卡：展示进度条，支持一键 +5 分钟延展或确认结束。",
-      actionLabel: "开启专注",
-      run: () => {
-        setTodayOpen(false);
-        setTab("chat");
-        startFocus(25, "深度编码");
-      },
+      area: "可见升级 · 输入框听写",
+      title: "输入框语音键 → 先听写进草稿，编辑后再手动发送",
+      desc: "点击输入栏麦克风键，语音实时流式写入输入框并保留已有草稿，可随时改字补全后再按 Enter 发送。",
+      actionLabel: "试输入框听写",
+      run: () => triggerComposerDictation(0),
     },
     {
       id: "03",
       kind: "visible",
-      area: "可见升级 · 对话效率",
-      title: "输入框 `↑ / ↓` 历史指令回溯 + AI 回复「引用追问」",
-      desc: "空输入框按 ↑/↓ 回溯本轮历史提问并暂存未发草稿；AI 回复工具栏新增引号按钮，一键引用摘要到输入框追问。",
-      actionLabel: "实测对话",
-      run: () => {
-        setTodayOpen(false);
-        setAgentEnabled(false);
-        setTab("chat");
-        void sendMessage("总结一下今天，还差哪些没做", false);
-      },
+      area: "可见升级 · 悬浮球联动",
+      title: "左下角悬浮球语音态（三柱声波 + 声纹环 + 侧边字幕）",
+      desc: "无论语音唤醒还是输入框听写，左下角悬浮球同步切为白色三柱动态声波并扩散声纹环，侧边气泡实时滚动字幕。",
+      actionLabel: "切球体聆听态",
+      run: () => onTriggerVoice("ptt", 1),
     },
     {
       id: "04",
       kind: "visible",
-      area: "可见升级 · 审批视图",
-      title: "Agent 审批栏彩色 Diff 视图 + `Life`/`Task` 工具语义归类",
-      desc: "默认模式下请求改文件时，审批栏展开直接显示红绿增删 Diff；工具摘要与图标同步识别 Life 与 Task 子代理。",
-      actionLabel: "试跑默认",
-      run: () => {
-        setTodayOpen(false);
-        setTab("chat");
-        setAgentMode("Default");
-        runAgentTask("排查 sync.toml 超时并改为 5000", "Default");
+      area: "可见升级 · 多档模型",
+      title: "3 档 KWS 唤醒词 + 4 档本地 ASR 模型中心",
+      desc: "支持轻量中文、中英均衡、抗噪 Pro 与 Paraformer / SenseVoice / Whisper 多档按需下载与即时切换。",
+      actionLabel: "打开模型中心",
+      run: () => onOpenSettingsVoice(),
+      inspector: {
+        openLabel: "收起测算",
+        closedLabel: "查看体积与性能",
+        render: () => {
+          const ramPct = Math.min(100, Math.round((footprint.peakRamMb / 1400) * 100));
+          return (
+            <>
+              <div className="space-y-1.5">
+                <div className="flex flex-wrap gap-1">
+                  {KWS_MODELS.map((k) => (
+                    <button
+                      key={k.id}
+                      type="button"
+                      data-active={simKwsId === k.id}
+                      onClick={() => setSimKwsId(k.id)}
+                      className="ui-chip text-[10.5px] h-6 px-2"
+                    >
+                      {k.tier} ({k.sizeMb}MB)
+                    </button>
+                  ))}
+                </div>
+                <div className="flex flex-wrap items-center gap-1">
+                  {ASR_MODELS.map((a) => (
+                    <button
+                      key={a.id}
+                      type="button"
+                      data-active={simAsrId === a.id}
+                      onClick={() => setSimAsrId(a.id)}
+                      className="ui-chip text-[10.5px] h-6 px-2"
+                    >
+                      {a.tier} ({a.sizeMb}MB)
+                    </button>
+                  ))}
+                  <button
+                    type="button"
+                    data-active={simUnload}
+                    onClick={() => setSimUnload((v) => !v)}
+                    className="ui-chip text-[10.5px] h-6 px-2"
+                  >
+                    {simUnload ? "空闲卸载 ASR：开" : "常驻 ASR：开"}
+                  </button>
+                </div>
+              </div>
+              <div className="ui-meter" data-level={footprint.peakRamMb > 900 ? "warn" : undefined}>
+                <span style={{ width: `${ramPct}%` }} />
+              </div>
+              <div className="grid grid-cols-4 gap-1.5 text-[10.5px]">
+                <div>
+                  <div className="text-[var(--text-muted)]">磁盘占用</div>
+                  <div className="font-mono-num text-[var(--text-primary)]">{formatMb(footprint.totalDiskMb)}</div>
+                </div>
+                <div>
+                  <div className="text-[var(--text-muted)]">待机内存</div>
+                  <div className="font-mono-num text-[var(--text-primary)]">{footprint.standbyRamMb} MB</div>
+                </div>
+                <div>
+                  <div className="text-[var(--text-muted)]">转写峰值</div>
+                  <div className="font-mono-num text-[var(--text-primary)]">{footprint.peakRamMb} MB</div>
+                </div>
+                <div>
+                  <div className="text-[var(--text-muted)]">5s 延迟</div>
+                  <div className="font-mono-num text-[var(--accent)]">{footprint.latency5sMs} ms</div>
+                </div>
+              </div>
+              <pre className="p-2 rounded-[6px] border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[10.5px] leading-relaxed font-mono-num text-[var(--text-secondary)] whitespace-pre-wrap">
+                {JSON.stringify(
+                  {
+                    kws: footprint.kws.name,
+                    asr: footprint.asr.name,
+                    idle_cpu: `${footprint.idleCpuPct}%`,
+                    active_cpu: `${footprint.activeCpuPct}%`,
+                    standby_ram_mb: footprint.standbyRamMb,
+                  },
+                  null,
+                  2,
+                )}
+              </pre>
+            </>
+          );
+        },
       },
     },
     {
       id: "05",
       kind: "visible",
-      area: "可见升级 · 随手记",
-      title: "习惯 7 日连续点阵 + 未完成筛选 + 一键问 Glimpse 拆步骤",
-      desc: "习惯右侧新增 7 日连续打卡点阵；随手记支持切换「仅未完成」，悬停可让 Glimpse 拆解可执行步骤。",
-      actionLabel: "打开随手记",
-      run: () => {
-        setTodayOpen(false);
-        setTab("life");
+      area: "可见升级 · 路径管理",
+      title: "自定义模型安装目录 + 零 C 盘临时缓存保护",
+      desc: "允许指定 D:/E: 任意目录存放模型与下载缓存，下载前校验剩余空间并拦截低容量盘符，支持一键迁移。",
+      actionLabel: "看路径设置",
+      run: () => onOpenSettingsVoice(),
+      inspector: {
+        openLabel: "收起路径",
+        closedLabel: "查看路径策略",
+        render: () => {
+          const low = footprint.freeMb < 500;
+          const usedPct = Math.min(100, Math.max(6, Math.round((footprint.totalDiskMb / Math.max(footprint.freeMb, 100)) * 100)));
+          return (
+            <>
+              <div className="flex flex-wrap gap-1">
+                {DRIVE_PRESETS.map((d) => (
+                  <button
+                    key={d.dir}
+                    type="button"
+                    data-active={simDir === d.dir}
+                    onClick={() => setSimDir(d.dir)}
+                    className="ui-chip text-[10.5px] h-6 px-2 font-mono-num"
+                  >
+                    {d.label} ({formatMb(d.freeMb)})
+                  </button>
+                ))}
+              </div>
+              <div className="ui-meter" data-level={low ? "danger" : undefined}>
+                <span style={{ width: `${usedPct}%` }} />
+              </div>
+              <div className="grid grid-cols-3 gap-1.5 text-[10.5px]">
+                <div>
+                  <div className="text-[var(--text-muted)]">目标盘可用</div>
+                  <div className={`font-mono-num ${low ? "text-[var(--danger)]" : "text-[var(--text-primary)]"}`}>
+                    {formatMb(footprint.freeMb)}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[var(--text-muted)]">所需总空间</div>
+                  <div className="font-mono-num text-[var(--text-primary)]">{formatMb(footprint.totalDiskMb)}</div>
+                </div>
+                <div>
+                  <div className="text-[var(--text-muted)]">下载校验</div>
+                  <div className={`font-mono-num ${low ? "text-[var(--danger)]" : "text-[var(--accent)]"}`}>
+                    {low ? "拦截保护" : "允许落盘"}
+                  </div>
+                </div>
+              </div>
+              <pre className="p-2 rounded-[6px] border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[10.5px] leading-relaxed font-mono-num text-[var(--text-secondary)] whitespace-pre-wrap">
+                {`model_dir = "${simDir}"\ntemp_cache = "${footprint.tempDir}"\nstatus    = ${low ? "blocked (free < 1.3x model size)" : "ready"}`}
+              </pre>
+            </>
+          );
+        },
       },
     },
     {
       id: "06",
-      kind: "visible",
-      area: "可见升级 · 提醒分组",
-      title: "提醒按「今天 / 之后」分组 + 剩余时间倒数",
-      desc: "今日提醒与后续排期自动分组并统计数量，当天提醒额外附带 `45 分钟后` 等直观剩余时长。",
-      actionLabel: "打开提醒",
-      run: () => {
-        setTodayOpen(false);
-        setTab("reminders");
+      kind: "silent",
+      area: "静默增强 · 静音门控",
+      title: "Silero VAD 静音门控 + KWS 抗噪灵敏度评分",
+      desc: "无人声时不运行 KWS 推理（CPU < 0.5%）；支持按「低误触 / 均衡 / 灵敏」三档动态调节唤醒阈值。",
+      actionLabel: "调灵敏度",
+      run: () => onOpenSettingsVoice(),
+      inspector: {
+        openLabel: "收起评分",
+        closedLabel: "查看唤醒评分",
+        render: () => (
+          <>
+            <div className="flex flex-wrap items-center gap-1">
+              {(
+                [
+                  { id: "quiet", label: "安静书房" },
+                  { id: "keyboard", label: "机械键盘" },
+                  { id: "chatter", label: "背景人声" },
+                  { id: "meeting", label: "会议进程" },
+                ] as { id: NoiseEnv; label: string }[]
+              ).map((env) => (
+                <button
+                  key={env.id}
+                  type="button"
+                  data-active={simEnv === env.id}
+                  onClick={() => setSimEnv(env.id)}
+                  className="ui-chip text-[10.5px] h-6 px-2"
+                >
+                  {env.label}
+                </button>
+              ))}
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5">
+              {(
+                [
+                  { id: "strict", label: "低误触 0.72" },
+                  { id: "balanced", label: "均衡 0.60" },
+                  { id: "sensitive", label: "灵敏 0.48" },
+                ] as { id: WakeSensitivity; label: string }[]
+              ).map((s) => (
+                <button
+                  key={s.id}
+                  type="button"
+                  data-active={simSens === s.id}
+                  onClick={() => setSimSens(s.id)}
+                  className="ui-chip text-[10.5px] h-6 px-2 font-mono-num"
+                >
+                  {s.label}
+                </button>
+              ))}
+              <input
+                value={simPhrase}
+                onChange={(e) => setSimPhrase(e.target.value)}
+                placeholder="唤醒词…"
+                className="ui-input !h-6 !text-[11px] flex-1 min-w-[110px]"
+              />
+            </div>
+            <div className="ui-meter" data-level={!wakeEval.triggered ? "warn" : undefined}>
+              <span style={{ width: `${Math.round(wakeEval.confidence * 100)}%` }} />
+            </div>
+            <div className="flex items-center justify-between gap-2 text-[10.5px]">
+              <span className="text-[var(--text-secondary)] truncate">{wakeEval.verdict}</span>
+              <span className="font-mono-num text-[var(--accent)] shrink-0">
+                误唤醒风险：{wakeEval.falseWakeRisk}
+              </span>
+            </div>
+            <pre className="p-2 rounded-[6px] border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[10.5px] leading-relaxed font-mono-num text-[var(--text-secondary)] whitespace-pre-wrap">
+              {wakeEval.telemetryJson}
+            </pre>
+          </>
+        ),
       },
     },
     {
       id: "07",
-      kind: "visible",
-      area: "可见升级 · 记忆本",
-      title: "记忆本来源筛选（自动 / 手动）+ 引用到对话 + 一键复制快照",
-      desc: "支持按自动提炼/手动录入筛选记忆、导出当前列表为 Markdown，或一键引用到对话背景中。",
-      actionLabel: "打开记忆本",
+      kind: "silent",
+      area: "静默增强 · 内存回收",
+      title: "ASR 懒加载与空闲 5 分钟自动卸载",
+      desc: "大体积转写模型仅在唤醒瞬间加载；空闲 5 分钟自动释放回 32–78 MB 待机内存，兼顾低占用与隐私。",
+      actionLabel: "切换卸载策略",
       run: () => {
+        const next = !voice.asrIdleUnload;
+        patchVoiceState({ asrIdleUnload: next });
+        setSimUnload(next);
         setTodayOpen(false);
-        setTab("memory");
+        setTab("chat");
+        addNotice(
+          next
+            ? "已开启 ASR 空闲 5 分钟自动卸载：待机仅保留 VAD + KWS。"
+            : "已切换为 ASR 常驻内存：唤醒零冷启动延迟。",
+        );
       },
     },
     {
       id: "08",
-      kind: "visible",
-      area: "可见升级 · 快速面板与快捷键",
-      title: "`Ctrl+K` 分组快搜面板 + 设置页快捷键速查抽屉",
-      desc: "快搜面板按会话/生活/记忆/动作分组，支持 Tab 切类与直接发起提问；设置页新增快捷键速查底部抽屉。",
-      actionLabel: "打开 Ctrl+K",
+      kind: "silent",
+      area: "静默增强 · 防打扰联动",
+      title: "隐私闭眼 / 全屏游戏 / 会议软件自动暂停拾音",
+      desc: "检测到黑名单窗口或会议通话时自动挂起麦克风与 VAD，左下角悬浮球与状态栏同步显示「会议暂停」。",
+      actionLabel: voice.meetingPausedSim ? "恢复待命" : "模拟会议暂停",
       run: () => {
+        const next = !voice.meetingPausedSim;
+        patchVoiceState({ wakeEnabled: true, autoPauseInMeeting: true, meetingPausedSim: next });
         setTodayOpen(false);
-        setPaletteOpen(true);
+        setTab("chat");
+        addNotice(
+          next
+            ? "模拟检测到会议进程：语音唤醒已自动挂起（悬浮球与底部状态同步暂停）。"
+            : "会议结束：已自动恢复离线语音待命。",
+        );
       },
     },
     {
       id: "09",
       kind: "silent",
-      area: "静默 · 上下文预算",
-      title: "Prompt 缓存前缀保护与上下文分段预算守卫",
-      desc: "将稳定系统指令与动态记忆固定在前部，按 30k 自动裁剪旧工具输出、60k 自动摘要压缩并估算缓存命中率。",
-      actionLabel: "看预算模型",
-      hasBudgetDrawer: true,
-      run: () => {
-        setBudgetOpen(true);
-      },
+      area: "静默增强 · 语音护栏",
+      title: "语音触发文件修改强制经过审批 Diff",
+      desc: "口述指令要求改文件或执行命令时，即使自动发送仍经默认审批栏展示红绿 Diff 后才落地。",
+      actionLabel: "试语音改代码",
+      run: () => onTriggerVoice("wake", 2),
     },
     {
       id: "10",
-      kind: "silent",
-      area: "静默 · 剪贴板 v2",
-      title: "剪贴板 6 类意图识别（Git Diff / JSON-TOML / 报错 / 链接 / 英文 / 待办）",
-      desc: "`/clip` 升级结构化识别，面对 Git Diff 或配置文件直接发起对应 Review 与排坑建议。",
-      actionLabel: "试识别 Diff",
+      kind: "visible",
+      area: "可见保留 · 更新抽屉",
+      title: "设置页「更新详情」底部抽屉 + Markdown 完整排版",
+      desc: "版本行保持简洁，点击「详情」以不透明底部抽屉弹出完整 Markdown 更新日志并支持 Esc 收起。",
+      actionLabel: "看更新抽屉",
       run: () => {
-        const sample = [
-          "diff --git a/src/sync.toml b/src/sync.toml",
-          "@@ -2,4 +2,4 @@",
-          " retries = 2",
-          "-timeout_ms = 500",
-          "+timeout_ms = 5000",
-        ].join("\n");
-        const parsed = buildMockClipboardPrompt(sample);
-        setTodayOpen(false);
-        setAgentEnabled(false);
-        setTab("chat");
-        addNotice(`已识别剪贴板内容类型：${parsed.kindLabel}`);
-        void sendMessage(parsed.prompt, false);
-      },
-    },
-    {
-      id: "11",
-      kind: "silent",
-      area: "静默 · 安全脱敏",
-      title: "工具输出密钥自动脱敏 + `Life` 全量工具闭环",
-      desc: "在工具结果回传展示前自动掩码 `sk-` / `ghp_` / `Bearer` 等凭证，同时打通 Agent 写入循环提醒与记忆。",
-      actionLabel: "试跑 Auto",
-      run: () => {
-        setTodayOpen(false);
-        setTab("chat");
-        setAgentMode("Auto");
-        runAgentTask("排查 sync.toml 超时并记录明日复查提醒", "Auto");
-      },
-    },
-    {
-      id: "12",
-      kind: "silent",
-      area: "静默 · 记忆召回",
-      title: "动态场景 + 关键词记忆召回评分引擎",
-      desc: "按当前场景、问题关键词命中与近期活跃度评分动态筛选注入 `<user_memory>`，不浪费 Token。",
-      actionLabel: "看召回评分",
-      hasMemoryDrawer: true,
-      run: () => {
-        setMemoryOpen(true);
+        if (!updateInfo?.newer) togglePreviewUpdate();
+        onOpenSettingsLab();
       },
     },
   ];
@@ -252,8 +415,6 @@ export function PreviewShowcase({
   const visibleItems = items.filter((item) => filter === "all" || item.kind === filter);
   const visibleCount = items.filter((i) => i.kind === "visible").length;
   const silentCount = items.filter((i) => i.kind === "silent").length;
-  const scoredMemories = scoreMemoriesForContext(memories, recallScene, recallQuery, 5);
-  const budgetReport = computeContextBudget(BUDGET_PRESETS[budgetPreset]);
 
   return (
     <div
@@ -261,7 +422,12 @@ export function PreviewShowcase({
         isDark ? "bg-[#09090b] text-[#f4f4f5]" : "bg-[#e9e9e7] text-[#18181b]"
       }`}
     >
-      <div className="w-full max-w-[1040px] grid grid-cols-1 lg:grid-cols-[420px_minmax(0,1fr)] gap-6 items-start justify-items-center lg:justify-items-stretch">
+      <div className="w-full max-w-[1320px] grid grid-cols-1 xl:grid-cols-[268px_420px_minmax(0,1fr)] gap-5 items-start justify-items-center xl:justify-items-stretch">
+        <CapsuleDemoDock
+          onTriggerWake={() => onTriggerVoice("wake", 0)}
+          onTriggerDictation={() => triggerComposerDictation(0)}
+        />
+
         <div className="w-[420px] flex flex-col">
           <div className="h-[27px] pb-1.5 flex items-center justify-between gap-2 text-[11px] text-[var(--text-muted)]">
             <span className="font-mono-num">420 × 620 面板预览</span>
@@ -280,24 +446,26 @@ export function PreviewShowcase({
               </button>
               <button
                 type="button"
-                onClick={() => {
-                  setTodayOpen(false);
-                  setTab("life");
-                }}
+                onClick={onOpenSettingsVoice}
                 className={`hover:text-[var(--text-primary)] cursor-pointer ${
-                  !todayOpen && tab === "life" ? "text-[var(--accent)] font-medium" : ""
+                  !todayOpen && tab === "settings" ? "text-[var(--accent)] font-medium" : ""
                 }`}
               >
-                随手记
+                语音模型
               </button>
               <button
                 type="button"
-                onClick={() => setTodayOpen(true)}
-                className={`hover:text-[var(--text-primary)] cursor-pointer ${
-                  todayOpen ? "text-[var(--accent)] font-medium" : ""
-                }`}
+                onClick={() => onTriggerVoice("wake", 0)}
+                className="text-[var(--accent)] hover:underline cursor-pointer"
               >
-                Today
+                唤醒直发
+              </button>
+              <button
+                type="button"
+                onClick={() => triggerComposerDictation(0)}
+                className="hover:text-[var(--text-primary)] cursor-pointer"
+              >
+                框内听写
               </button>
               <button
                 type="button"
@@ -305,15 +473,6 @@ export function PreviewShowcase({
                 className="hover:text-[var(--text-primary)] font-mono-num cursor-pointer"
               >
                 Ctrl+K
-              </button>
-              <button
-                type="button"
-                onClick={() => togglePreviewUpdate()}
-                className={`hover:text-[var(--text-primary)] cursor-pointer ${
-                  updateInfo?.newer ? "text-[var(--accent)]" : ""
-                }`}
-              >
-                {updateInfo?.newer ? "有更新" : "已最新"}
               </button>
               <button
                 type="button"
@@ -329,14 +488,14 @@ export function PreviewShowcase({
           </div>
         </div>
 
-        <aside className="w-full max-w-[420px] lg:max-w-none lg:mt-[27px] h-[540px] lg:h-[620px] rounded-[12px] border border-[var(--border-hairline)] bg-[var(--bg-elevated)] flex flex-col overflow-hidden">
+        <aside className="w-full max-w-[420px] xl:max-w-none xl:mt-[27px] h-[540px] xl:h-[620px] rounded-[12px] border border-[var(--border-hairline)] bg-[var(--bg-elevated)] flex flex-col overflow-hidden">
           <div className="h-12 px-4 shrink-0 border-b border-[var(--border-hairline)] flex items-center justify-between gap-2">
             <div className="min-w-0 flex items-baseline gap-2">
               <h2 className="text-[13.5px] font-semibold tracking-tight text-[var(--text-primary)] truncate">
-                Glimpse 1.5.0 更新项目
+                Glimpse 1.6.0 语音唤醒预览
               </h2>
               <span className="text-[11px] font-mono-num text-[var(--text-muted)] shrink-0">
-                {items.length} 项演进 · 内置假模型
+                {items.length} 项演进 · 全本地多档模型
               </span>
             </div>
             <div className="ui-seg shrink-0">
@@ -355,6 +514,7 @@ export function PreviewShowcase({
           <ul className="flex-1 min-h-0 overflow-y-auto glass-scroll divide-y divide-[var(--border-hairline)]">
             {visibleItems.map((item) => {
               const active = activeId === item.id;
+              const open = Boolean(openDrawers[item.id]);
               return (
                 <li
                   key={item.id}
@@ -368,22 +528,13 @@ export function PreviewShowcase({
                         <span className="font-mono-num">{item.id}</span>
                         <span>·</span>
                         <span>{item.area}</span>
-                        {item.hasMemoryDrawer && (
+                        {item.inspector && (
                           <button
                             type="button"
-                            onClick={() => setMemoryOpen((v) => !v)}
+                            onClick={() => toggleDrawer(item.id)}
                             className="ml-1 text-[var(--accent)] hover:underline cursor-pointer"
                           >
-                            {memoryOpen ? "收起评分" : "查看召回评分"}
-                          </button>
-                        )}
-                        {item.hasBudgetDrawer && (
-                          <button
-                            type="button"
-                            onClick={() => setBudgetOpen((v) => !v)}
-                            className="ml-1 text-[var(--accent)] hover:underline cursor-pointer"
-                          >
-                            {budgetOpen ? "收起预算" : "查看预算模型"}
+                            {open ? item.inspector.openLabel : item.inspector.closedLabel}
                           </button>
                         )}
                       </div>
@@ -393,81 +544,9 @@ export function PreviewShowcase({
                       <p className="text-[11.5px] leading-relaxed text-[var(--text-secondary)]">
                         {item.desc}
                       </p>
-                      {item.hasBudgetDrawer && budgetOpen && (
+                      {item.inspector && open && (
                         <div className="mt-2 pt-2 border-t border-[var(--border-hairline)] space-y-2">
-                          <div className="flex items-center justify-between gap-2">
-                            <div className="flex gap-1">
-                              {(Object.keys(BUDGET_PRESETS) as (keyof typeof BUDGET_PRESETS)[]).map((k) => (
-                                <button
-                                  key={k}
-                                  type="button"
-                                  data-active={budgetPreset === k}
-                                  onClick={() => setBudgetPreset(k)}
-                                  className="ui-chip text-[10.5px] h-6 px-2"
-                                >
-                                  {BUDGET_PRESETS[k].label}
-                                </button>
-                              ))}
-                            </div>
-                            <span className="font-mono-num text-[10.5px] text-[var(--accent)]">
-                              占用 {budgetReport.usagePct}% · 可缓存 {budgetReport.cacheablePct}%
-                            </span>
-                          </div>
-                          <div className="ui-meter" data-level={budgetReport.status === "compact" ? "danger" : budgetReport.status === "prune" ? "warn" : undefined}>
-                            <span style={{ width: `${budgetReport.usagePct}%` }} />
-                          </div>
-                          <div className="grid grid-cols-5 gap-1.5 text-[10.5px]">
-                            {budgetReport.segments.map((seg) => (
-                              <div key={seg.label} className="min-w-0">
-                                <div className="text-[var(--text-muted)] truncate">{seg.label}</div>
-                                <div className="font-mono-num text-[var(--text-primary)]">
-                                  {seg.chars} ({seg.pct}%)
-                                </div>
-                              </div>
-                            ))}
-                          </div>
-                          <div className="text-[10.5px] text-[var(--text-secondary)]">
-                            策略：{budgetReport.recommendation}
-                          </div>
-                        </div>
-                      )}
-                      {item.hasMemoryDrawer && memoryOpen && (
-                        <div className="mt-2 pt-2 border-t border-[var(--border-hairline)] space-y-2">
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            {(["开发", "阅读", "生活"] as const).map((sc) => (
-                              <button
-                                key={sc}
-                                type="button"
-                                data-active={recallScene === sc}
-                                onClick={() => setRecallScene(sc)}
-                                className="ui-chip text-[10.5px] h-6 px-2"
-                              >
-                                {sc}
-                              </button>
-                            ))}
-                            <input
-                              value={recallQuery}
-                              onChange={(e) => setRecallQuery(e.target.value)}
-                              placeholder="输入问题测试召回关键词…"
-                              className="ui-input !h-6 !text-[11px] flex-1 min-w-[140px]"
-                            />
-                          </div>
-                          <div className="space-y-1 text-[11px]">
-                            {scoredMemories.map((s) => (
-                              <div
-                                key={s.item.id}
-                                className="flex items-baseline justify-between gap-2 text-[var(--text-secondary)]"
-                              >
-                                <span className="truncate">{s.item.content}</span>
-                                <span className="shrink-0 font-mono-num text-[10.5px] text-[var(--accent)]">
-                                  {s.score} 分 · {s.reasons[0] ?? "基础"}
-                                </span>
-                              </div>
-                            ))}
-                          </div>
-                          <pre className="p-2 rounded-[6px] border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[10.5px] leading-relaxed font-mono-num text-[var(--text-secondary)] whitespace-pre-wrap">
-                            {buildDynamicMemoryXml(memories, recallScene, recallQuery)}
-                          </pre>
+                          {item.inspector.render()}
                         </div>
                       )}
                     </div>

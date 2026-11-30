@@ -34,6 +34,78 @@ pub struct Place {
     pub lon: f64,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct VoiceConfig {
+    #[serde(default)]
+    pub wake_enabled: bool,
+    #[serde(default = "default_wake_phrases")]
+    pub wake_phrases: String,
+    #[serde(default = "default_voice_sensitivity")]
+    pub sensitivity: String,
+    #[serde(default = "default_true")]
+    pub ptt_enabled: bool,
+    #[serde(default = "default_ptt_hotkey")]
+    pub ptt_hotkey: String,
+    #[serde(default = "default_true")]
+    pub asr_idle_unload: bool,
+    #[serde(default = "default_true")]
+    pub auto_pause_in_meeting: bool,
+    #[serde(default = "default_true")]
+    pub voice_safe_guard: bool,
+    #[serde(default = "default_voice_model_dir")]
+    pub model_dir: String,
+    #[serde(default = "default_active_kws_id")]
+    pub active_kws_id: String,
+    #[serde(default = "default_active_asr_id")]
+    pub active_asr_id: String,
+}
+
+fn default_wake_phrases() -> String {
+    "嗨闪念, Hey Glimpse".to_string()
+}
+
+fn default_voice_sensitivity() -> String {
+    "balanced".to_string()
+}
+
+fn default_ptt_hotkey() -> String {
+    "Alt+V".to_string()
+}
+
+pub fn default_voice_model_dir() -> String {
+    if std::path::Path::new("D:\\").exists() {
+        "D:\\GlimpseModels".to_string()
+    } else {
+        app_data_dir().join("models").to_string_lossy().to_string()
+    }
+}
+
+fn default_active_kws_id() -> String {
+    "kws-bilingual-std".to_string()
+}
+
+fn default_active_asr_id() -> String {
+    "asr-sensevoice-small".to_string()
+}
+
+impl Default for VoiceConfig {
+    fn default() -> Self {
+        Self {
+            wake_enabled: false,
+            wake_phrases: default_wake_phrases(),
+            sensitivity: default_voice_sensitivity(),
+            ptt_enabled: true,
+            ptt_hotkey: default_ptt_hotkey(),
+            asr_idle_unload: true,
+            auto_pause_in_meeting: true,
+            voice_safe_guard: true,
+            model_dir: default_voice_model_dir(),
+            active_kws_id: default_active_kws_id(),
+            active_asr_id: default_active_asr_id(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppConfig {
     pub mode: AppMode,
@@ -86,6 +158,9 @@ pub struct AppConfig {
     /// Local date (YYYY-MM-DD) Today last opened by itself.
     #[serde(default)]
     pub today_shown_on: Option<String>,
+    /// Offline voice wake-up, PTT, and custom local model storage settings.
+    #[serde(default)]
+    pub voice: VoiceConfig,
 }
 
 /// Today's local date as stored in `quota_paused_on`.
@@ -160,6 +235,7 @@ impl Default for AppConfig {
             location: None,
             today_on_open: true,
             today_shown_on: None,
+            voice: VoiceConfig::default(),
         }
     }
 }

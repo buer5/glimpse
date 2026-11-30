@@ -24,6 +24,8 @@ pub enum VisualState {
     UnreadResult,
     /// Small talk is on screen; unlike `UnreadResult` it fades back once the line expires.
     Chatting,
+    Listening,
+    Transcribing,
     Sleep,
 }
 

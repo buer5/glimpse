@@ -8,3 +8,4 @@ pub mod reminders;
 pub mod today;
 pub mod updater;
 pub mod state_machine;
+pub mod voice;

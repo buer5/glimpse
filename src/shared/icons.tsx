@@ -38,12 +38,16 @@ import {
   FileText,
   FileVideo,
   Folder,
+  FolderOpen,
   Globe,
+  HardDrive,
   History,
   List,
   ListChecks,
   Menu,
   MessageCircle,
+  Mic,
+  MicOff,
   Moon,
   PanelBottom,
   Pencil,
@@ -64,6 +68,7 @@ import {
   Trash2,
   TriangleAlert,
   Upload,
+  Volume2,
   X,
   Zap,
   type LucideIcon,
@@ -128,6 +133,11 @@ export const TodayIcon = icon(CalendarDays);
 export const RefreshIcon = icon(RefreshCw);
 export const MapPinIcon = icon(MapPin);
 export const NoteIcon = icon(NotebookPen);
+export const MicIcon = icon(Mic);
+export const MicOffIcon = icon(MicOff);
+export const HardDriveIcon = icon(HardDrive);
+export const FolderOpenIcon = icon(FolderOpen);
+export const VolumeIcon = icon(Volume2);
 
 /** The glyph for a WMO weather code, as Open-Meteo reports it. */
 export function WeatherIcon({ code, day = true, ...props }: LucideProps & { code: number; day?: boolean }) {

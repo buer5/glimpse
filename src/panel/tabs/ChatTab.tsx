@@ -14,6 +14,7 @@ import {
   FileIcon,
   FolderIcon,
   ListIcon,
+  MicIcon,
   NoteIcon,
   QuoteIcon,
   RefreshIcon,
@@ -44,6 +45,14 @@ import {
   toolIcon,
 } from "./agentUi";
 import { MODE_LABEL, NEXT_MODE, perceptionLabel } from "../status";
+import {
+  DICTATION_PRESETS,
+  getVoiceState,
+  resetVoiceLiveState,
+  setVoiceLiveState,
+  subscribeVoiceState,
+  type VoiceDemoState,
+} from "../../shared/voiceCatalog";
 import { ATTACHMENT_MARKER, usePanelStore, type UiMessage } from "../store";
 
 const APPROVAL_TITLE: Record<string, string> = {
@@ -519,6 +528,84 @@ export function ChatTab() {
   // Seconds since the conversation last changed while a reply is pending; slow gateways can take
   // minutes before the first word, and a running count shows the request is still alive.
   const [idleSecs, setIdleSecs] = useState(0);
+  const [voice, setVoice] = useState<VoiceDemoState>(getVoiceState);
+  const [dictating, setDictating] = useState(false);
+  const [dictationPresetIdx, setDictationPresetIdx] = useState(0);
+  const dictationTimerRef = useRef<number | null>(null);
+  const dictationBaseRef = useRef("");
+  useEffect(() => subscribeVoiceState(() => setVoice(getVoiceState())), []);
+
+  const stopDictation = (keepText = true) => {
+    if (dictationTimerRef.current) {
+      window.clearInterval(dictationTimerRef.current);
+      dictationTimerRef.current = null;
+    }
+    setDictating(false);
+    api.setVoiceVisualState("idle", null).catch(() => {});
+    resetVoiceLiveState();
+    if (!keepText) setDraft(dictationBaseRef.current);
+    textareaRef.current?.focus();
+  };
+
+  const startDictation = (presetIndex = dictationPresetIdx, baseOverride?: string) => {
+    if (dictationTimerRef.current) {
+      window.clearInterval(dictationTimerRef.current);
+      dictationTimerRef.current = null;
+    }
+    const base = baseOverride !== undefined ? baseOverride : draft.trim();
+    dictationBaseRef.current = base;
+    setDictationPresetIdx(presetIndex);
+    setDictating(true);
+    const sample = DICTATION_PRESETS[presetIndex]?.text ?? DICTATION_PRESETS[0].text;
+    let pos = 0;
+    api.setVoiceVisualState("listening", "正在听写到输入框…").catch(() => {});
+    setVoiceLiveState({
+      phase: "dictating",
+      source: "composer",
+      transcript: "",
+      routeLabel: "听写到输入框",
+      autoSendPct: 0,
+    });
+    dictationTimerRef.current = window.setInterval(() => {
+      pos = Math.min(sample.length, pos + 4);
+      const piece = sample.slice(0, pos);
+      const nextDraft = base ? `${base} ${piece}` : piece;
+      setDraft(nextDraft);
+      setVoiceLiveState({
+        phase: "dictating",
+        source: "composer",
+        transcript: piece,
+        routeLabel: "听写到输入框（可编辑后发送）",
+        autoSendPct: 0,
+      });
+      if (pos >= sample.length) {
+        if (dictationTimerRef.current) {
+          window.clearInterval(dictationTimerRef.current);
+          dictationTimerRef.current = null;
+        }
+        window.setTimeout(() => {
+          setDictating(false);
+          api.setVoiceVisualState("idle", null).catch(() => {});
+          resetVoiceLiveState();
+          textareaRef.current?.focus();
+        }, 420);
+      }
+    }, 36);
+  };
+
+  useEffect(() => {
+    const onStartDictation = (e: Event) => {
+      const idx = (e as CustomEvent<{ preset?: number }>).detail?.preset ?? 0;
+      startDictation(idx, "");
+    };
+    window.addEventListener("glimpse:start-dictation", onStartDictation);
+    return () => {
+      window.removeEventListener("glimpse:start-dictation", onStartDictation);
+      if (dictationTimerRef.current) window.clearInterval(dictationTimerRef.current);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   useEffect(() => {
     setIdleSecs(0);
     if (!streaming) return;
@@ -1076,6 +1163,38 @@ export function ChatTab() {
             </div>
           )}
           {stagedDrop && <Attachments drop={stagedDrop} onClear={() => setStagedDrop(null)} />}
+          {dictating && (
+            <div className="px-3.5 pt-2.5 pb-1 flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-hairline)] text-[11px]">
+              <div className="flex items-center gap-2 text-[var(--accent)] min-w-0">
+                <span className="inline-flex items-end gap-0.5 h-3" aria-hidden="true">
+                  <span className="w-0.5 h-2 rounded-full bg-[var(--accent)] animate-pulse" />
+                  <span className="w-0.5 h-3 rounded-full bg-[var(--accent)] animate-pulse" />
+                  <span className="w-0.5 h-1.5 rounded-full bg-[var(--accent)] animate-pulse" />
+                </span>
+                <span className="truncate">正在听写到输入框 · 完成后可修改再发送</span>
+              </div>
+              <div className="flex items-center gap-1 shrink-0">
+                {DICTATION_PRESETS.map((p, idx) => (
+                  <button
+                    key={p.label}
+                    type="button"
+                    data-active={dictationPresetIdx === idx}
+                    onClick={() => startDictation(idx, dictationBaseRef.current)}
+                    className="ui-chip text-[10px] h-5 px-1.5"
+                  >
+                    {p.label}
+                  </button>
+                ))}
+                <button
+                  type="button"
+                  onClick={() => stopDictation(true)}
+                  className="text-[var(--text-secondary)] hover:text-[var(--text-primary)] ml-1 cursor-pointer"
+                >
+                  完成
+                </button>
+              </div>
+            </div>
+          )}
           <textarea
             ref={textareaRef}
             rows={1}
@@ -1211,6 +1330,18 @@ export function ChatTab() {
               onChange={(l) => api.setThinkingLevel(l).catch(() => {})}
             />
             {agentEnabled && <AgentModeMenu mode={agentMode} disabled={streaming} onChange={setAgentMode} />}
+            <button
+              type="button"
+              disabled={streaming}
+              aria-pressed={dictating}
+              title={dictating ? "完成听写" : "语音输入到输入框（先编辑再发送）"}
+              onClick={() => (dictating ? stopDictation(true) : startDictation(dictationPresetIdx))}
+              className={`ui-icon-btn !w-7 !h-7 !rounded-full disabled:opacity-40 ${
+                dictating ? "bg-[var(--accent-soft)] text-[var(--accent)]" : ""
+              }`}
+            >
+              <MicIcon className="w-3.5 h-3.5" />
+            </button>
             {streaming ? (
               <button type="button" title="停止生成" onClick={stopStream} className="send-btn">
                 <StopIcon className="w-3.5 h-3.5" />
@@ -1260,6 +1391,21 @@ export function ChatTab() {
               <span className="truncate">
                 {perceptionLabel(snap)}
               </span>
+              {voice.wakeEnabled && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <button
+                    type="button"
+                    title="点击模拟离线语音唤醒"
+                    onClick={() => window.dispatchEvent(new CustomEvent("glimpse:trigger-voice", { detail: { mode: "wake" } }))}
+                    className={`shrink-0 hover:text-[var(--text-primary)] cursor-pointer ${
+                      voice.meetingPausedSim && voice.autoPauseInMeeting ? "text-[var(--text-muted)]" : "text-[var(--accent)]"
+                    }`}
+                  >
+                    {voice.meetingPausedSim && voice.autoPauseInMeeting ? "会议暂停" : "语音待命"}
+                  </button>
+                </>
+              )}
             </div>
             <span className="shrink-0">Shift+Enter 换行</span>
           </div>

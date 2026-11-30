@@ -4,7 +4,8 @@
 //! calling a tool.
 
 use crate::engine::agent_tools::{
-    decide, execute, parse_tool_blocks, resolve_path, walk_files, web_fetch, AgentMode, Decision, ToolCall,
+    decide, execute, format_search_hits, parse_tool_blocks, resolve_path, walk_files, web_fetch, web_search,
+    AgentMode, Decision, ToolCall, ToolClass,
 };
 use crate::llm::prompts::{
     agent_session_update, build_agent_prompt, build_subagent_prompt, AgentContext, SkillInfo, COMPACT_PROMPT,
@@ -510,6 +511,7 @@ struct LoopGuard {
     /// Read calls whose full result is still in the conversation, with the file's mtime and size.
     reads: std::collections::HashMap<String, (std::time::SystemTime, u64)>,
     repeats: std::collections::HashMap<String, u32>,
+    consecutive_errors: std::collections::HashMap<String, u32>,
     /// Files the agent has read or written this run, stamped as it last saw them.
     seen: std::collections::HashMap<String, (std::time::SystemTime, u64)>,
 }
@@ -523,6 +525,10 @@ impl LoopGuard {
     /// An answer for `call` without running it, when running it would only repeat itself.
     /// `Ok` stands in for a successful result, `Err` explains why the call was not run.
     fn shortcut(&mut self, ctx: &RunCtx<'_>, call: &ToolCall) -> Option<Result<String, String>> {
+        let err_key = format!("{}:{}", call.name(), call.summary());
+        if self.consecutive_errors.get(&err_key).copied().unwrap_or(0) >= 2 {
+            return Some(Err("该操作已连续失败 2 次，请先核对前提或换方案，不要原样重试。".into()));
+        }
         if let ToolCall::Write { path, .. } | ToolCall::Edit { path, .. } = call {
             if let Some(now) = Self::file_stamp(ctx, path) {
                 match self.seen.get(&Self::key(ctx, path)) {
@@ -546,9 +552,15 @@ impl LoopGuard {
     }
 
     fn record(&mut self, ctx: &RunCtx<'_>, call: &ToolCall, card: &ToolCard) {
+        let err_key = format!("{}:{}", call.name(), call.summary());
+        if card.status == "error" {
+            *self.consecutive_errors.entry(err_key).or_default() += 1;
+            return;
+        }
         if card.status != "done" {
             return;
         }
+        self.consecutive_errors.remove(&err_key);
         match call {
             ToolCall::Read { path, .. } => {
                 if let Some(stamp) = Self::file_stamp(ctx, path) {
@@ -559,6 +571,7 @@ impl LoopGuard {
             // A change in the workspace makes earlier calls worth repeating.
             ToolCall::Write { path, .. } | ToolCall::Edit { path, .. } => {
                 self.repeats.clear();
+                self.consecutive_errors.clear();
                 if let Some(stamp) = Self::file_stamp(ctx, path) {
                     self.seen.insert(Self::key(ctx, path), stamp);
                 }
@@ -805,9 +818,49 @@ async fn run_loop(
         let calls: Vec<_> = calls.into_iter().filter(|c| !matches!(c, Ok(ToolCall::Finish { .. }))).collect();
 
         convo.push(ChatMessageInput { role: "assistant".into(), content: reply, image: None });
-        // Subagent jobs sent together run side by side; everything else runs in order.
-        let cards: Vec<ToolCard> = if calls.iter().all(|c| matches!(c, Ok(ToolCall::Task { .. }))) {
-            futures_util::future::join_all(calls.into_iter().map(|c| run_tool(ctx, c.expect("all Task")))).await
+        // Pure read-only batches (Read/List/Glob/Search/WebSearch/WebFetch/Info/Task/Life) run
+        // concurrently (with concurrency capped via Semaphore for heavy subagent/web calls).
+        let all_reads = calls.len() > 1 && calls.iter().all(|c| matches!(c, Ok(call) if call.class() == ToolClass::Read));
+        let cards: Vec<ToolCard> = if all_reads {
+            let mut out: Vec<Option<ToolCard>> = vec![None; calls.len()];
+            let mut pending: Vec<(usize, ToolCall)> = Vec::new();
+            for (idx, item) in calls.into_iter().enumerate() {
+                let call = item.expect("all_reads verified Ok");
+                if let Some(answer) = guard.shortcut(ctx, &call) {
+                    let card = ToolCard {
+                        id: Uuid::new_v4().to_string(),
+                        tool: call.name().into(),
+                        summary: call.summary(),
+                        detail: call.detail(),
+                        status: if answer.is_ok() { "done" } else { "error" }.into(),
+                        note: Some(if answer.is_ok() { "沿用上次读取" } else { "已拦下" }.into()),
+                        output: Some(answer.unwrap_or_else(|e| e)),
+                    };
+                    emit(app, AgentEvent::Tool { session_id: session_id.to_string(), card: card.clone() });
+                    out[idx] = Some(card);
+                } else {
+                    pending.push((idx, call));
+                }
+            }
+            let sem = std::sync::Arc::new(tokio::sync::Semaphore::new(3));
+            let ran = futures_util::future::join_all(pending.into_iter().map(|(idx, call)| {
+                let sem = sem.clone();
+                async move {
+                    let needs_permit = matches!(
+                        call,
+                        ToolCall::Task { .. } | ToolCall::WebSearch { .. } | ToolCall::WebFetch { .. }
+                    );
+                    let _permit = if needs_permit { sem.acquire_owned().await.ok() } else { None };
+                    let card = run_tool(ctx, call.clone()).await;
+                    (idx, call, card)
+                }
+            }))
+            .await;
+            for (idx, call, card) in ran {
+                guard.record(ctx, &call, &card);
+                out[idx] = Some(card);
+            }
+            out.into_iter().flatten().collect()
         } else {
             let mut cards = Vec::new();
             for call in calls {
@@ -1030,6 +1083,10 @@ async fn run_subagent(ctx: &RunCtx<'_>, prompt: &str) -> Result<String, String> 
         let mut results = Vec::new();
         for call in calls {
             let text = match call {
+                Ok(ToolCall::WebSearch { query }) => match web_search(&crate::engine::agent_tools::fetch_client(), &query).await {
+                    Ok(hits) => format!("[工具结果] WebSearch {query} · 成功\n{}", format_search_hits(&query, &hits)),
+                    Err(e) => format!("[工具结果] WebSearch {query} · 失败\n{e}"),
+                },
                 Ok(ToolCall::WebFetch { url }) => match web_fetch(&crate::engine::agent_tools::fetch_client(), &url).await {
                     Ok(out) => format!("[工具结果] WebFetch {url} · 成功\n{out}"),
                     Err(e) => format!("[工具结果] WebFetch {url} · 失败\n{e}"),
@@ -1261,12 +1318,16 @@ async fn run_tool(ctx: &RunCtx<'_>, call: ToolCall) -> ToolCard {
         snapshot_before_write(ctx, &resolve_path(workspace, path));
     }
     let result = match &call {
+        ToolCall::WebSearch { query } => web_search(&crate::engine::agent_tools::fetch_client(), query)
+            .await
+            .map(|hits| format_search_hits(query, &hits)),
         ToolCall::WebFetch { url } => web_fetch(&crate::engine::agent_tools::fetch_client(), url).await,
         ToolCall::Task { prompt, .. } => run_subagent(ctx, prompt).await,
         ToolCall::Info { kind, query } => {
             let manual = app.state::<AppState>().runtime.lock().unwrap().config.location.clone();
             crate::engine::today::lookup(kind, query, manual).await
         }
+        ToolCall::Life { action, content, date } => run_life_tool(app, action, content.as_deref(), date.as_deref()),
         ToolCall::Remind { at, text } => {
             let st = app.state::<AppState>();
             let conn = st.db.lock().unwrap();
@@ -1291,6 +1352,83 @@ async fn run_tool(ctx: &RunCtx<'_>, call: ToolCall) -> ToolCard {
     }
     show(&card);
     card
+}
+
+/// Native Life tool implementation backed directly by Glimpse's SQLite tables.
+fn run_life_tool(app: &AppHandle, action: &str, content: Option<&str>, date: Option<&str>) -> Result<String, String> {
+    let st = app.state::<AppState>();
+    let conn = st.db.lock().unwrap();
+    let act = action.trim().to_ascii_lowercase();
+    match act.as_str() {
+        "overview" | "list" | "" => {
+            let ov = crate::storage::life::get_life_overview(&conn)?;
+            let notes: Vec<String> = ov
+                .notes
+                .iter()
+                .take(15)
+                .map(|n| format!("{} {}", if n.done { "[x]" } else { "[ ]" }, n.content))
+                .collect();
+            let habits: Vec<String> = ov
+                .habits
+                .iter()
+                .map(|h| format!("{} {}（连续 {} 天）", if h.done_today { "[x]" } else { "[ ]" }, h.title, h.streak))
+                .collect();
+            let cds: Vec<String> = ov
+                .countdowns
+                .iter()
+                .map(|c| format!("{} · {}", c.target_date, c.title))
+                .collect();
+            Ok(format!(
+                "习惯（{}）：\n{}\n\n日子（{}）：\n{}\n\n随手记（{}）：\n{}",
+                habits.len(),
+                if habits.is_empty() { "无".into() } else { habits.join("\n") },
+                cds.len(),
+                if cds.is_empty() { "无".into() } else { cds.join("\n") },
+                notes.len(),
+                if notes.is_empty() { "无".into() } else { notes.join("\n") },
+            ))
+        }
+        "add_note" | "note" => {
+            let text = content.map(str::trim).filter(|s| !s.is_empty()).ok_or("缺少 content 参数")?;
+            let item = crate::storage::life::add_note(&conn, text)?;
+            drop(conn);
+            let _ = app.emit("glimpse://life-updated", ());
+            Ok(format!("已添加到随手记：{}", item.content))
+        }
+        "add_habit" | "habit" => {
+            let title = content.map(str::trim).filter(|s| !s.is_empty()).ok_or("缺少 content 参数")?;
+            let item = crate::storage::life::add_habit(&conn, title)?;
+            drop(conn);
+            let _ = app.emit("glimpse://life-updated", ());
+            Ok(format!("已加入习惯：{}", item.title))
+        }
+        "toggle_habit" => {
+            let title = content.map(str::trim).filter(|s| !s.is_empty()).ok_or("缺少 content 参数（习惯名或 id）")?;
+            let list = crate::storage::life::list_habits(&conn)?;
+            let target = list
+                .iter()
+                .find(|h| h.id == title || h.title.contains(title))
+                .ok_or_else(|| format!("找不到匹配「{title}」的习惯"))?
+                .id
+                .clone();
+            let updated = crate::storage::life::toggle_habit(&conn, &target)?;
+            let now_done = updated.iter().find(|h| h.id == target).is_some_and(|h| h.done_today);
+            drop(conn);
+            let _ = app.emit("glimpse://life-updated", ());
+            Ok(format!("已更新习惯状态（{}）", if now_done { "今日已完成" } else { "取消今日完成" }))
+        }
+        "add_countdown" | "countdown" => {
+            let title = content.map(str::trim).filter(|s| !s.is_empty()).ok_or("缺少 content 参数")?;
+            let target_date = date.map(str::trim).filter(|s| !s.is_empty()).ok_or("缺少 date 参数（YYYY-MM-DD）")?;
+            let item = crate::storage::life::add_countdown(&conn, title, target_date)?;
+            drop(conn);
+            let _ = app.emit("glimpse://life-updated", ());
+            Ok(format!("已加入倒数日：{} · {}", item.target_date, item.title))
+        }
+        other => Err(format!(
+            "未知 Life 操作 {other}，可用：overview / add_note / add_habit / toggle_habit / add_countdown"
+        )),
+    }
 }
 
 /// Resolves a pending approval; `false` when it already expired (run stopped or answered).

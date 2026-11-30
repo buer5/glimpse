@@ -1,4 +1,4 @@
-use chrono::{Local, NaiveDate, Utc};
+use chrono::{Datelike, Local, NaiveDate, Utc};
 use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -180,6 +180,16 @@ pub fn delete_note(conn: &Connection, id: &str) -> Result<(), String> {
     Ok(())
 }
 
+pub fn update_note(conn: &Connection, id: &str, content: &str) -> Result<Vec<LifeNote>, String> {
+    let clean = content.trim();
+    if clean.is_empty() {
+        return Err("随手记内容不能为空".to_string());
+    }
+    conn.execute("UPDATE life_notes SET content = ?1 WHERE id = ?2", params![clean, id])
+        .map_err(|e| format!("Failed to update note: {e}"))?;
+    list_notes(conn)
+}
+
 pub fn mark_note_reminder(conn: &Connection, id: &str, label: &str) -> Result<(), String> {
     conn.execute("UPDATE life_notes SET reminder_label = ?1 WHERE id = ?2", params![label, id])
         .map_err(|e| format!("Failed to update note reminder: {e}"))?;
@@ -273,6 +283,16 @@ pub fn delete_habit(conn: &Connection, id: &str) -> Result<(), String> {
     Ok(())
 }
 
+pub fn update_habit(conn: &Connection, id: &str, title: &str) -> Result<Vec<HabitItem>, String> {
+    let clean = title.trim();
+    if clean.is_empty() {
+        return Err("习惯名称不能为空".to_string());
+    }
+    conn.execute("UPDATE life_habits SET title = ?1 WHERE id = ?2", params![clean, id])
+        .map_err(|e| format!("Failed to update habit: {e}"))?;
+    list_habits(conn)
+}
+
 pub fn list_countdowns(conn: &Connection) -> Result<Vec<CountdownItem>, String> {
     let mut stmt = conn
         .prepare("SELECT id, title, target_date FROM life_countdowns ORDER BY target_date ASC, created_at ASC")
@@ -314,6 +334,44 @@ pub fn delete_countdown(conn: &Connection, id: &str) -> Result<(), String> {
     conn.execute("DELETE FROM life_countdowns WHERE id = ?1", params![id])
         .map_err(|e| format!("Failed to delete countdown: {e}"))?;
     Ok(())
+}
+
+pub fn update_countdown(conn: &Connection, id: &str, title: &str, target_date: &str) -> Result<Vec<CountdownItem>, String> {
+    let clean = title.trim();
+    if clean.is_empty() {
+        return Err("日子名称不能为空".to_string());
+    }
+    let date_clean = target_date.trim();
+    NaiveDate::parse_from_str(date_clean, "%Y-%m-%d").map_err(|_| "日期格式需要 YYYY-MM-DD".to_string())?;
+    conn.execute(
+        "UPDATE life_countdowns SET title = ?1, target_date = ?2 WHERE id = ?3",
+        params![clean, date_clean, id],
+    )
+    .map_err(|e| format!("Failed to update countdown: {e}"))?;
+    list_countdowns(conn)
+}
+
+fn advance_one_month(d: NaiveDate) -> NaiveDate {
+    let (y, m) = if d.month() == 12 { (d.year() + 1, 1) } else { (d.year(), d.month() + 1) };
+    let mut day = d.day();
+    while day > 28 {
+        if let Some(next) = NaiveDate::from_ymd_opt(y, m, day) {
+            return next;
+        }
+        day -= 1;
+    }
+    NaiveDate::from_ymd_opt(y, m, day).expect("valid day <= 28")
+}
+
+pub fn roll_countdown_next_month(conn: &Connection, id: &str) -> Result<Vec<CountdownItem>, String> {
+    let raw: String = conn
+        .query_row("SELECT target_date FROM life_countdowns WHERE id = ?1", params![id], |r| r.get(0))
+        .map_err(|e| format!("找不到该倒数日：{e}"))?;
+    let parsed = NaiveDate::parse_from_str(raw.trim(), "%Y-%m-%d").map_err(|_| "日期格式无效".to_string())?;
+    let next = advance_one_month(parsed).format("%Y-%m-%d").to_string();
+    conn.execute("UPDATE life_countdowns SET target_date = ?1 WHERE id = ?2", params![next, id])
+        .map_err(|e| format!("Failed to roll countdown: {e}"))?;
+    list_countdowns(conn)
 }
 
 pub fn get_today_summary(conn: &Connection) -> Result<Option<EveningSummary>, String> {
@@ -461,6 +519,40 @@ pub fn get_life_overview(conn: &Connection) -> Result<LifeOverview, String> {
     })
 }
 
+/// Compact 1-4 line context injected into normal Chat turns so replies naturally know today's
+/// pending habits, nearby countdowns and note count without cluttering tokens.
+pub fn today_context_summary(conn: &Connection) -> String {
+    let today = Local::now().date_naive();
+    let mut parts = Vec::new();
+    if let Ok(habits) = list_habits(conn) {
+        let pending: Vec<String> = habits.into_iter().filter(|h| !h.done_today).map(|h| h.title).take(4).collect();
+        if !pending.is_empty() {
+            parts.push(format!("今日未打卡习惯：{}", pending.join("、")));
+        }
+    }
+    if let Ok(cds) = list_countdowns(conn) {
+        let near: Vec<String> = cds
+            .into_iter()
+            .filter_map(|c| {
+                let d = NaiveDate::parse_from_str(&c.target_date, "%Y-%m-%d").ok()?;
+                let diff = (d - today).num_days();
+                (0..=7).contains(&diff).then(|| format!("{}（{}）", c.title, if diff == 0 { "今天".into() } else { format!("{diff}天后") }))
+            })
+            .take(3)
+            .collect();
+        if !near.is_empty() {
+            parts.push(format!("近期日子：{}", near.join("、")));
+        }
+    }
+    if let Ok(notes) = list_notes(conn) {
+        let open_count = notes.iter().filter(|n| !n.done).count();
+        if open_count > 0 {
+            parts.push(format!("未完成随手记：{open_count} 条"));
+        }
+    }
+    parts.join("\n")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -526,5 +618,26 @@ mod tests {
         dismiss_auto_care(&conn, &care.id).unwrap();
         assert!(list_auto_care(&conn).unwrap().is_empty());
         assert!(crate::storage::memory::list_memories(&conn, None).unwrap().is_empty());
+    }
+
+    #[test]
+    fn inline_updates_and_monthly_roll_work() {
+        let conn = Connection::open_in_memory().unwrap();
+        init_all(&conn).unwrap();
+
+        let n = add_note(&conn, "旧随手记").unwrap();
+        let notes = update_note(&conn, &n.id, "新随手记").unwrap();
+        assert_eq!(notes[0].content, "新随手记");
+
+        let h = add_habit(&conn, "旧习惯").unwrap();
+        let habits = update_habit(&conn, &h.id, "早睡").unwrap();
+        assert_eq!(habits[0].title, "早睡");
+
+        let c = add_countdown(&conn, "交房租", "2026-01-31").unwrap();
+        let rolled = roll_countdown_next_month(&conn, &c.id).unwrap();
+        assert_eq!(rolled[0].target_date, "2026-02-28");
+        let updated = update_countdown(&conn, &c.id, "水电费", "2026-03-15").unwrap();
+        assert_eq!(updated[0].title, "水电费");
+        assert_eq!(updated[0].target_date, "2026-03-15");
     }
 }

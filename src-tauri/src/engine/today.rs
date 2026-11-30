@@ -3,11 +3,12 @@
 //! history), Hitokoto (a line to read), ExchangeRate-API (rates) and ipwho.is (where the user
 //! is). The same lookups back the agent's `Info` tool and chat's `INFO:` line.
 use crate::storage::config::{app_data_dir, local_day, Place};
-use chrono::{Local, Utc};
+use chrono::{Local, Timelike, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::sync::Mutex;
 use std::time::Duration;
+use tauri::{AppHandle, Emitter, Manager};
 
 const UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Glimpse";
 /// A brief younger than this is shown as is; Today's refresh button fetches a new one.
@@ -741,6 +742,41 @@ pub async fn lookup(kind: &str, query: &str, manual: Option<Place>) -> Result<St
         "today" => Ok(brief_text(&brief(manual, false).await)),
         _ => unreachable!("normalize_kind only returns the kinds matched above"),
     }
+}
+
+/// Pre-warms Today brief right after startup and refreshes periodically in the background so
+/// opening Today is instant and the header temperature stays current. Also pre-generates the
+/// evening summary after 20:30 when not yet created.
+pub fn spawn_today_loop(app: AppHandle) {
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        loop {
+            let st = app.state::<crate::state::AppState>();
+            let manual = st.runtime.lock().unwrap().config.location.clone();
+            let mut b = brief(manual, false).await;
+            let _ = app.emit("glimpse://today-updated", &b);
+
+            if b.insight.is_none() {
+                if let Ok(ins) = crate::commands::refresh_today_insight_inner(&st, false).await {
+                    b.insight = Some(ins);
+                    let _ = app.emit("glimpse://today-updated", &b);
+                }
+            }
+
+            let now = Local::now();
+            if now.hour() > 20 || (now.hour() == 20 && now.minute() >= 30) {
+                let missing_summary = {
+                    let conn = st.db.lock().unwrap();
+                    matches!(crate::storage::life::get_today_summary(&conn), Ok(None))
+                };
+                if missing_summary {
+                    let _ = crate::commands::generate_evening_summary_inner(&app, &st).await;
+                }
+            }
+
+            tokio::time::sleep(Duration::from_secs(25 * 60)).await;
+        }
+    });
 }
 
 #[cfg(test)]

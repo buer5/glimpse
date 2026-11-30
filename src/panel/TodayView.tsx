@@ -3,6 +3,7 @@ import { api } from "../shared/ipc";
 import { CloseIcon, MapPinIcon, RefreshIcon, WeatherIcon } from "../shared/icons";
 import { daysUntil, formatDaysLeft } from "../shared/lifeParser";
 import type { LifeOverview, TodayBrief, TodayInsight, TodayWeather } from "../shared/types";
+import { usePanelStore } from "./store";
 import { useReminders } from "./tabs/RemindersTab";
 
 const WEEKDAY = ["星期日", "星期一", "星期二", "星期三", "星期四", "星期五", "星期六"];
@@ -61,13 +62,36 @@ function Section({ title, more, onMore, children }: { title: string; more?: stri
 }
 
 /** A list row with a fixed-width lead column, so every list lines up. `wrap` shows the whole text. */
-function Row({ lead, children, wrap = false }: { lead: ReactNode; children: ReactNode; wrap?: boolean }) {
+function Row({
+  lead,
+  children,
+  wrap = false,
+  onClick,
+  title,
+}: {
+  lead: ReactNode;
+  children: ReactNode;
+  wrap?: boolean;
+  onClick?: () => void;
+  title?: string;
+}) {
   return (
     <li
       className={`grid grid-cols-[40px_minmax(0,1fr)] gap-2 text-[12.5px] ${wrap ? "py-1.5 leading-relaxed" : "h-6 items-center"}`}
     >
       <span className={`tabular-nums text-[11.5px] text-[var(--text-muted)] ${wrap ? "pt-[1px]" : ""}`}>{lead}</span>
-      <span className={wrap ? "" : "truncate"}>{children}</span>
+      {onClick ? (
+        <button
+          type="button"
+          onClick={onClick}
+          title={title}
+          className={`text-left hover:text-[var(--accent)] transition-colors cursor-pointer ${wrap ? "" : "truncate"}`}
+        >
+          {children}
+        </button>
+      ) : (
+        <span className={wrap ? "" : "truncate"}>{children}</span>
+      )}
     </li>
   );
 }
@@ -155,19 +179,32 @@ export function TodayView({
   onClose,
   onOpenSettings,
   onOpenLife,
+  onOpenReminders,
+  onAskNews,
 }: {
   onClose: () => void;
   onOpenSettings: () => void;
   onOpenLife?: () => void;
+  onOpenReminders?: () => void;
+  onAskNews?: (headline: string) => void;
 }) {
-  const [brief, setBrief] = useState<TodayBrief | null>(null);
-  const [insight, setInsight] = useState<TodayInsight | null>(null);
+  const { todayBriefCache, todayInsightCache, refreshTodayCache } = usePanelStore();
+  const [brief, setBrief] = useState<TodayBrief | null>(todayBriefCache);
+  const [insight, setInsight] = useState<TodayInsight | null>(todayInsightCache ?? todayBriefCache?.insight ?? null);
   const [insightBusy, setInsightBusy] = useState(false);
   const [loading, setLoading] = useState(false);
   const [drawer, setDrawer] = useState<DrawerKind | null>(null);
   const [now, setNow] = useState(() => new Date());
   const [life, setLife] = useState<LifeOverview | null>(null);
   const { list: reminders } = useReminders();
+
+  useEffect(() => {
+    if (todayBriefCache) setBrief(todayBriefCache);
+  }, [todayBriefCache]);
+
+  useEffect(() => {
+    if (todayInsightCache) setInsight(todayInsightCache);
+  }, [todayInsightCache]);
 
   const loadInsight = useCallback(async (force: boolean) => {
     const cfg = await api.getConfig().catch(() => null);
@@ -184,18 +221,22 @@ export function TodayView({
 
   const load = useCallback(
     async (force: boolean) => {
-      setLoading(true);
+      if (force || !todayBriefCache) setLoading(true);
       setNow(new Date());
       try {
-        const b = await api.todayBrief(force);
-        setBrief(b);
-        if (b.insight && !force) setInsight(b.insight);
-        else loadInsight(force);
+        if (force) {
+          await refreshTodayCache(true);
+        } else if (!todayBriefCache) {
+          const b = await api.todayBrief(false);
+          setBrief(b);
+          if (b.insight) setInsight(b.insight);
+          else loadInsight(false);
+        }
       } finally {
         setLoading(false);
       }
     },
-    [loadInsight]
+    [loadInsight, refreshTodayCache, todayBriefCache]
   );
 
   useEffect(() => {
@@ -229,19 +270,43 @@ export function TodayView({
       .map((c) => ({ ...c, days: daysUntil(c.target_date, now) }))
       .filter((c) => c.days >= 0)
       .sort((a, b) => a.days - b.days)[0] ?? null;
-  const plan: { key: string; lead: string; text: string }[] = [
-    ...todays.map((r) => ({ key: r.id, lead: hm(r.due_at), text: r.text })),
-    ...(nearCountdown ? [{ key: `cd-${nearCountdown.id}`, lead: formatDaysLeft(nearCountdown.days), text: nearCountdown.title }] : []),
+  const plan: { key: string; lead: string; text: string; onClick?: () => void; title?: string }[] = [
+    ...todays.map((r) => ({
+      key: r.id,
+      lead: hm(r.due_at),
+      text: r.text,
+      onClick: onOpenReminders,
+      title: "打开提醒列表",
+    })),
+    ...(nearCountdown
+      ? [
+          {
+            key: `cd-${nearCountdown.id}`,
+            lead: formatDaysLeft(nearCountdown.days),
+            text: nearCountdown.title,
+            onClick: onOpenLife,
+            title: "打开随手记管理日子",
+          },
+        ]
+      : []),
     ...(life && life.habits.length > 0
       ? [
           {
             key: "habits-progress",
             lead: "习惯",
             text: `已完成 ${life.habits.filter((h) => h.done_today).length}/${life.habits.length} 项`,
+            onClick: onOpenLife,
+            title: "打开习惯打卡",
           },
         ]
       : []),
-    ...(insight?.tips ?? []).map((t) => ({ key: t, lead: "建议", text: t })),
+    ...(insight?.tips ?? []).map((t) => ({
+      key: t,
+      lead: "建议",
+      text: t,
+      onClick: onOpenLife,
+      title: "打开随手记",
+    })),
   ];
   const openingLine =
     (now.getHours() >= 19 && life?.evening_summary?.line) || insight?.line || null;
@@ -317,7 +382,7 @@ export function TodayView({
           ) : (
             <ul>
               {plan.slice(0, SHEET_ROWS).map((p) => (
-                <Row key={p.key} lead={p.lead}>
+                <Row key={p.key} lead={p.lead} onClick={p.onClick} title={p.title}>
                   {p.text}
                 </Row>
               ))}
@@ -339,7 +404,12 @@ export function TodayView({
           <Section title="新闻" more={`全部 ${news.length} 条`} onMore={() => setDrawer("news")}>
             <ul>
               {news.slice(0, SHEET_ROWS).map((n, i) => (
-                <Row key={n} lead={String(i + 1).padStart(2, "0")}>
+                <Row
+                  key={n}
+                  lead={String(i + 1).padStart(2, "0")}
+                  onClick={onAskNews ? () => onAskNews(n) : undefined}
+                  title={onAskNews ? "点击在对话中联网解读" : undefined}
+                >
                   {n}
                 </Row>
               ))}
@@ -367,7 +437,7 @@ export function TodayView({
         <Drawer title="今天" onClose={() => setDrawer(null)}>
           <ul>
             {plan.map((p) => (
-              <Row key={p.key} lead={p.lead} wrap>
+              <Row key={p.key} lead={p.lead} wrap onClick={p.onClick} title={p.title}>
                 {p.text}
               </Row>
             ))}
@@ -392,7 +462,13 @@ export function TodayView({
         <Drawer title="新闻" onClose={() => setDrawer(null)}>
           <ul>
             {news.map((n, i) => (
-              <Row key={n} lead={String(i + 1).padStart(2, "0")} wrap>
+              <Row
+                key={n}
+                lead={String(i + 1).padStart(2, "0")}
+                wrap
+                onClick={onAskNews ? () => onAskNews(n) : undefined}
+                title={onAskNews ? "点击在对话中联网解读" : undefined}
+              >
                 {n}
               </Row>
             ))}

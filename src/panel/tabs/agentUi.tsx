@@ -19,9 +19,10 @@ import {
   TurboModeIcon,
   EditIcon,
 } from "../../shared/icons";
+import { AGENT_SCOPE_SPEC } from "../../shared/agentScope";
 import { MarkdownView } from "../../shared/MarkdownView";
 import { Collapse } from "../../shared/Motion";
-import type { AgentMode, FileChange, ThinkingLevel, TodoItem, ToolCard } from "../../shared/types";
+import type { AgentMode, ChatWebStep, FileChange, ThinkingLevel, TodoItem, ToolCard } from "../../shared/types";
 
 export const AGENT_MODES: {
   v: AgentMode;
@@ -37,17 +38,37 @@ export const AGENT_MODES: {
   { v: "Turbo", label: "Turbo", desc: "所有操作直接执行", color: "#f97316", Icon: TurboModeIcon },
 ];
 
-/** Hides the agent protocol from the reader: tool blocks (even half-streamed) and AGENT lines. */
+/** Hides the agent protocol from the reader: tool blocks, structured JSON entry plans, and inline protocol lines. */
 export function displayText(content: string): string {
   return content
     .replace(/```tool[\s\S]*?```/g, "")
     .replace(/```tool[\s\S]*$/, "")
+    .replace(/```json\s*\{[\s\S]*?"action"\s*:\s*"(?:add|edit)"[\s\S]*?```/g, "")
+    .replace(/```json\s*\{[\s\S]*?"action"\s*:\s*"(?:add|edit)"[\s\S]*$/, "")
     // Native call formats some models fall back to (`<|…|>Tool<|…|>{…}`), parsed by the backend.
     .replace(/<\|[\s\S]*$/, "")
     .split("\n")
-    .filter((l) => !/^(AGENT|REMIND|INFO):/.test(l.trim().replace(/^`+/, "")))
+    .filter((l) => !/^(AGENT|REMIND|INFO|WEB|LIFE|FOLLOWUP):/.test(l.trim().replace(/^`+/, "")))
     .join("\n")
     .trim();
+}
+
+/** Extracts silent follow-up suggestion chips from `FOLLOWUP: a | b` lines. */
+export function extractFollowups(content: string): string[] {
+  const out: string[] = [];
+  for (const raw of content.split("\n")) {
+    const clean = raw.trim().replace(/^`+|`+$/g, "");
+    if (!clean.startsWith("FOLLOWUP:")) continue;
+    const parts = clean
+      .slice("FOLLOWUP:".length)
+      .split(/[|｜]/)
+      .map((s) => s.trim())
+      .filter((s) => s.length > 0 && s.length <= 24);
+    for (const p of parts) {
+      if (!out.includes(p)) out.push(p);
+    }
+  }
+  return out.slice(0, 3);
 }
 
 export function todoItems(card: ToolCard): TodoItem[] | null {
@@ -59,6 +80,7 @@ const VERB: Record<string, string> = {
   List: "查看目录",
   Glob: "查找文件",
   Search: "搜索",
+  WebSearch: "检索网页",
   WebFetch: "抓取网页",
   Info: "查资料",
   Todo: "更新任务清单",
@@ -72,7 +94,7 @@ export function toolIcon(tool: string, cls = "w-3.5 h-3.5 shrink-0") {
   if (tool === "Command") return <TerminalIcon className={cls} />;
   if (tool === "List") return <FolderIcon className={cls} />;
   if (tool === "Search" || tool === "Glob") return <SearchIcon className={cls} />;
-  if (tool === "WebFetch" || tool === "Info") return <GlobeIcon className={cls} />;
+  if (tool === "WebSearch" || tool === "WebFetch" || tool === "Info") return <GlobeIcon className={cls} />;
   if (tool === "Todo") return <ListIcon className={cls} />;
   if (tool === "Write" || tool === "Edit") return <EditIcon className={cls} />;
   return <FileIcon className={cls} />;
@@ -84,11 +106,13 @@ function activitySummary(cards: ToolCard[]): string {
   const parts: string[] = [];
   const reads = n((c) => c.tool === "Read");
   const looks = n((c) => c.tool === "List" || c.tool === "Glob" || c.tool === "Search");
+  const searches = n((c) => c.tool === "WebSearch");
   const fetches = n((c) => c.tool === "WebFetch");
   const writes = n((c) => (c.tool === "Write" || c.tool === "Edit") && c.status === "done");
   const commands = n((c) => c.tool === "Command" && c.status === "done");
   if (reads) parts.push(`读取了 ${reads} 个文件`);
   if (looks) parts.push(`查找了 ${looks} 次`);
+  if (searches) parts.push(`检索了 ${searches} 次网页`);
   if (fetches) parts.push(`抓取了 ${fetches} 个网页`);
   if (writes) parts.push(`写入了 ${writes} 个文件`);
   if (commands) parts.push(`运行了 ${commands} 个命令`);
@@ -276,6 +300,61 @@ export function ChangesCard({ changes, onUndo }: { changes: FileChange[]; onUndo
               </div>
             ))}
       </div>
+    </div>
+  );
+}
+
+/** Collapsible live web retrieval trace for normal Chat turns (`WebSearch` / `WebFetch`). */
+export function ChatWebTrace({ steps, live }: { steps: ChatWebStep[]; live?: boolean }) {
+  const [open, setOpen] = useState(false);
+  const searches = steps.filter((s) => s.kind === "search").length;
+  const fetches = steps.filter((s) => s.kind === "fetch").length;
+  const parts: string[] = [];
+  if (searches > 0) parts.push(`联网检索 ${searches} 次`);
+  if (fetches > 0) parts.push(`读取 ${fetches} 个网页`);
+  const headline = live
+    ? steps[steps.length - 1]?.kind === "fetch"
+      ? `正在读取网页 · ${steps[steps.length - 1]?.target}`
+      : `正在联网检索 · ${steps[steps.length - 1]?.target}`
+    : parts.join(" · ") || "联网查阅";
+
+  return (
+    <div className="mb-1">
+      <button
+        type="button"
+        onClick={() => setOpen((v) => !v)}
+        className="max-w-full flex items-center gap-1.5 text-[11.5px] text-[var(--text-muted)] hover:text-[var(--text-secondary)] cursor-pointer"
+      >
+        <GlobeIcon className={`w-3 h-3 shrink-0 ${live ? "text-[var(--accent)] animate-pulse" : ""}`} />
+        <span className="min-w-0 truncate">{headline}</span>
+        <ChevronRightIcon className={`w-3 h-3 shrink-0 transition-transform ${open ? "rotate-90" : ""}`} />
+      </button>
+      <Collapse open={open}>
+        <div className="mt-1 ml-4 space-y-1 border-l border-[var(--border-hairline)] pl-2.5 text-[11px]">
+          {steps.map((s, idx) => (
+            <div key={`${s.kind}-${idx}`} className="space-y-0.5">
+              <div className="flex items-baseline gap-1.5 min-w-0">
+                <span className="shrink-0 text-[10px] font-mono-num text-[var(--text-muted)]">
+                  {s.kind === "search" ? "SEARCH" : "FETCH"}
+                </span>
+                {s.url ? (
+                  <a
+                    href={s.url}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="min-w-0 truncate text-[var(--accent)] hover:underline"
+                  >
+                    {s.title || s.url}
+                  </a>
+                ) : (
+                  <span className="min-w-0 truncate text-[var(--text-primary)]">{s.title || s.target}</span>
+                )}
+              </div>
+              {s.snippet && <p className="text-[var(--text-muted)] leading-snug">{s.snippet}</p>}
+            </div>
+          ))}
+        </div>
+      </Collapse>
     </div>
   );
 }
@@ -507,7 +586,7 @@ export function AgentModeMenu({
       {open && (
         <div
           role="menu"
-          className="menu-pop absolute right-0 bottom-full mb-1.5 w-[236px] p-1 rounded-[12px] border border-[var(--border-hairline)] bg-[var(--bg-elevated)] shadow-[0_8px_24px_rgba(0,0,0,0.18)] z-20"
+          className="menu-pop absolute right-0 bottom-full mb-1.5 w-[264px] p-1 rounded-[12px] border border-[var(--border-hairline)] bg-[var(--bg-elevated)] shadow-[0_8px_24px_rgba(0,0,0,0.18)] z-20"
         >
           {confirmTurbo ? (
             <div className="p-2">
@@ -561,11 +640,18 @@ export function AgentModeMenu({
                 <o.Icon className="w-4 h-4 shrink-0" style={{ color: o.color }} />
                 <span className="min-w-0 flex-1">
                   <span className="block text-[12px] font-medium">{o.label}</span>
-                  <span className="block text-[10.5px] leading-snug text-[var(--text-muted)]">{o.desc}</span>
+                  <span className="block text-[10.5px] leading-snug text-[var(--text-muted)]">
+                    {AGENT_SCOPE_SPEC[o.v].shortAuto} · {AGENT_SCOPE_SPEC[o.v].shortGate}
+                  </span>
                 </span>
                 {mode === o.v && <CheckIcon className="w-3.5 h-3.5 shrink-0 text-[var(--text-secondary)]" />}
               </button>
             ))
+          )}
+          {!confirmTurbo && (
+            <div className="mt-1 px-2 pt-1.5 pb-1 border-t border-[var(--border-hairline)] text-[10px] text-[var(--text-muted)]">
+              已同步当前模式能力边界，避免无效调用
+            </div>
           )}
         </div>
       )}

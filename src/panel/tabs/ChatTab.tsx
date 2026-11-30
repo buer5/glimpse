@@ -13,6 +13,8 @@ import {
   FileIcon,
   FolderIcon,
   ListIcon,
+  NoteIcon,
+  RefreshIcon,
   ScanIcon,
   StopIcon,
   ThumbDownIcon,
@@ -28,6 +30,7 @@ import { matchSlash, parseSlash, type SlashCommand, type SlashContext } from "./
 import {
   AgentModeMenu,
   ApprovalBar,
+  ChatWebTrace,
   SummaryDivider,
   ThinkingMenu,
   TodoDock,
@@ -79,7 +82,7 @@ function groupTurns(messages: UiMessage[]): Turn[] {
       const prev = turn.parts[turn.parts.length - 1];
       if (prev && prev.kind === "tools") prev.cards.push(m.card);
       else turn.parts.push({ kind: "tools", cards: [m.card], key: m.id });
-    } else if (displayText(m.content)) {
+    } else if (displayText(m.content) || (m.webSteps && m.webSteps.length > 0)) {
       // A step that restates the previous step's text (a retry after a reply that carried no
       // tool call) replaces it, so each sentence shows once.
       const prev = turn.parts[turn.parts.length - 1];
@@ -184,10 +187,16 @@ export function ChatTab() {
     stagedDrop,
     setStagedDrop,
     sendMessage,
+    regenerateLastReply,
+    editUserMessage,
     stopStream,
     dispatchAsyncDeep,
+    smartPasteClipboard,
+    exportChatMarkdown,
     saveMessageToMemory,
+    saveMessageToNote,
     downvoteMessage,
+    setTodayOpen,
     agentEnabled,
     agentMode,
     setAgentMode,
@@ -203,6 +212,8 @@ export function ChatTab() {
     steerAgent,
     goal,
     setGoal,
+    startFocus,
+    stopFocus,
   } = usePanelStore();
 
   // Slash commands: the menu while typing "/name", and running one instead of sending it.
@@ -231,6 +242,12 @@ export function ChatTab() {
       })(),
       lastUserText: [...messages].reverse().find((m) => m.role === "user")?.content ?? null,
       resend: (text: string) => (agentEnabled ? runAgentTask(text) : void sendMessage(text, false)),
+      startFocus,
+      stopFocus,
+      runWebQuery: (query: string) => void sendMessage(query, false),
+      smartPasteClipboard,
+      exportChatMarkdown,
+      openToday: () => setTodayOpen(true),
     };
   };
   const runSlashCommand = (cmd: SlashCommand, arg: string) => {
@@ -500,8 +517,15 @@ export function ChatTab() {
           p.kind === "tools" ? (
             <ToolActivity key={p.key} cards={p.cards} />
           ) : (
-            <div key={p.message.id} className="text-[13px] leading-[1.75] text-[var(--text-primary)]">
-              <MarkdownView content={displayText(p.message.content)} />
+            <div key={p.message.id} className="space-y-1">
+              {p.message.webSteps && p.message.webSteps.length > 0 && (
+                <ChatWebTrace steps={p.message.webSteps} live={live && !displayText(p.message.content)} />
+              )}
+              {displayText(p.message.content) && (
+                <div className="text-[13px] leading-[1.75] text-[var(--text-primary)]">
+                  <MarkdownView content={displayText(p.message.content)} />
+                </div>
+              )}
             </div>
           )
         )}
@@ -545,6 +569,39 @@ export function ChatTab() {
             >
               <BookIcon className="w-3.5 h-3.5" />
             </button>
+            <button
+              type="button"
+              title={m.savedNoteId ? "点击从随手记移除" : "存入随手记"}
+              data-active={!!m.savedNoteId}
+              onClick={() => saveMessageToNote(m)}
+              className="ui-icon-btn !w-6 !h-6"
+            >
+              <NoteIcon className="w-3.5 h-3.5" />
+            </button>
+            {isLast && (
+              <button
+                type="button"
+                title="重新生成"
+                onClick={() => void regenerateLastReply()}
+                className="ui-icon-btn !w-6 !h-6"
+              >
+                <RefreshIcon className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
+        )}
+        {isLast && !streaming && m?.followups && m.followups.length > 0 && (
+          <div className="pt-1 flex flex-wrap gap-1.5">
+            {m.followups.map((q) => (
+              <button
+                key={q}
+                type="button"
+                onClick={() => void sendMessage(q, false)}
+                className="ui-chip h-6 px-2.5 text-[11px] cursor-pointer"
+              >
+                {q}
+              </button>
+            ))}
           </div>
         )}
       </div>
@@ -561,9 +618,9 @@ export function ChatTab() {
           {!streaming && (
             <button
               type="button"
-              title="放回输入框修改后重发"
+              title="放回输入框修改并重发"
               onClick={() => {
-                setDraft(text);
+                editUserMessage(m.id);
                 textareaRef.current?.focus();
               }}
               className="mt-1.5 p-1 rounded-[6px] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-subtle)] opacity-0 group-hover:opacity-100 transition-opacity cursor-pointer"
@@ -787,8 +844,22 @@ export function ChatTab() {
                   onUndo={() => api.rewindSession(activeSessionId ?? "")}
                 />
               ) : t.kind === "notice" ? (
-                <div key={t.message.id} className="ui-pop pl-[30px] text-[12px] leading-relaxed text-[var(--text-secondary)]">
-                  <MarkdownView content={t.message.content} />
+                <div
+                  key={t.message.id}
+                  className="ui-pop pl-[30px] flex items-baseline justify-between gap-2 text-[12px] leading-relaxed text-[var(--text-secondary)]"
+                >
+                  <div className="min-w-0 flex-1">
+                    <MarkdownView content={t.message.content} />
+                  </div>
+                  {t.message.receiptTab && (
+                    <button
+                      type="button"
+                      onClick={() => setTab(t.message.receiptTab!)}
+                      className="shrink-0 text-[11px] text-[var(--accent)] hover:underline cursor-pointer"
+                    >
+                      查看 ›
+                    </button>
+                  )}
                 </div>
               ) : (
                 renderAssistantTurn(t, i === all.length - 1)
@@ -1020,38 +1091,47 @@ export function ChatTab() {
           />
           <div className="flex items-center justify-between gap-2 px-2 pb-2">
             <div className="flex items-center gap-1">
-              {!agentEnabled && (
               <button
                 type="button"
-                aria-pressed={attachScreen}
-                title="发送时附带当前屏幕画面"
-                onClick={() => setAttachScreen((v) => !v)}
-                className={`h-7 px-2.5 rounded-full flex items-center gap-1.5 text-[11.5px] transition-colors cursor-pointer ${
-                  attachScreen
-                    ? "bg-[var(--accent-soft)] text-[var(--accent)] font-medium"
+                aria-pressed={agentEnabled}
+                disabled={streaming}
+                title={agentEnabled ? "退出 Agents 模式" : "Agents 模式：读写文件、运行命令并遵循对应权限边界"}
+                onClick={() => setAgentEnabled(!agentEnabled)}
+                className={`h-7 px-2.5 rounded-full flex items-center gap-1 text-[11.5px] transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-default ${
+                  agentEnabled
+                    ? "bg-[var(--accent)] text-white font-medium"
                     : "text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]"
                 }`}
               >
-                <ScanIcon className="w-3.5 h-3.5" />
-                <span>附带屏幕</span>
+                <AgentIcon className="w-3.5 h-3.5" />
+                <span>Agents</span>
               </button>
+              {!agentEnabled && (
+                <button
+                  type="button"
+                  aria-pressed={attachScreen}
+                  title="发送时附带当前屏幕画面"
+                  onClick={() => setAttachScreen((v) => !v)}
+                  className={`h-7 px-2.5 rounded-full flex items-center gap-1.5 text-[11.5px] transition-colors cursor-pointer ${
+                    attachScreen
+                      ? "bg-[var(--accent-soft)] text-[var(--accent)] font-medium"
+                      : "text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]"
+                  }`}
+                >
+                  <ScanIcon className="w-3.5 h-3.5" />
+                  <span>附带屏幕</span>
+                </button>
               )}
               {!agentEnabled && (
-              <button
-                type="button"
-                disabled={!canAsyncDeep || streaming}
-                title="交给后台深度分析，完成后通知你"
-                onClick={dispatchAsyncDeep}
-                className="ui-icon-btn !w-7 !h-7 !rounded-full disabled:opacity-40 disabled:pointer-events-none"
-              >
-                <ClockIcon className="w-3.5 h-3.5" />
-              </button>
-              )}
-              {agentEnabled && (
-                <span className="px-1.5 flex items-center gap-1 text-[11px] text-[var(--accent)] font-medium">
-                  <AgentIcon className="w-3.5 h-3.5" />
-                  Agents
-                </span>
+                <button
+                  type="button"
+                  disabled={!canAsyncDeep || streaming}
+                  title="交给后台深度分析，完成后通知你"
+                  onClick={dispatchAsyncDeep}
+                  className="ui-icon-btn !w-7 !h-7 !rounded-full disabled:opacity-40 disabled:pointer-events-none"
+                >
+                  <ClockIcon className="w-3.5 h-3.5" />
+                </button>
               )}
             </div>
             <div className="flex items-center gap-0.5">

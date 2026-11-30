@@ -130,12 +130,12 @@ let previewSessions: SessionItem[] = [
 ];
 
 let previewUpdateInfo: UpdateCheckInfo = {
-  current: "1.1.1",
-  latest: "1.2.0",
+  current: "1.2.1",
+  latest: "1.3.0",
   newer: true,
   page_url: "https://github.com/buer5/glimpse/releases",
-  notes: "网页预览模拟更新：包含随手记 AI 联动与体验优化",
-  installer_url: "https://github.com/buer5/glimpse/releases/download/v1.2.0/Glimpse_1.2.0_x64-setup.exe",
+  notes: "- Chat 原生联网检索与网页抓取、顶栏减负及剪贴板智能吸取\n- Agents 五档权限能力边界同步，消除只读/默认模式无效调用\n- Today 启动即预热与实时气温，随手记、习惯、提醒、会话全就地编辑",
+  installer_url: "https://github.com/buer5/glimpse/releases/download/v1.3.0/Glimpse_1.3.0_x64-setup.exe",
 };
 
 export function getPreviewUpdate(): UpdateCheckInfo {
@@ -147,7 +147,7 @@ export function togglePreviewUpdate(): UpdateCheckInfo {
   previewUpdateInfo = {
     ...previewUpdateInfo,
     newer: nextNewer,
-    latest: nextNewer ? "1.2.0" : "1.1.1",
+    latest: nextNewer ? "1.3.0" : "1.2.1",
   };
   if (typeof window !== "undefined") {
     window.dispatchEvent(new CustomEvent("glimpse:preview-update", { detail: previewUpdateInfo }));
@@ -258,6 +258,23 @@ export function cancelPreviewReminder(id: string | null): number {
   return before - previewReminders.length;
 }
 
+export function snoozePreviewReminder(id: string, addSeconds: number, nextDueAt?: number) {
+  const now = Math.floor(Date.now() / 1000);
+  previewReminders = previewReminders
+    .map((r) => (r.id === id ? { ...r, due_at: nextDueAt ?? Math.max(now, r.due_at) + addSeconds } : r))
+    .sort((a, b) => a.due_at - b.due_at);
+  notifyLifeChanged();
+  return previewReminders;
+}
+
+export function updatePreviewReminder(id: string, text: string) {
+  const clean = text.trim();
+  if (!clean) return previewReminders;
+  previewReminders = previewReminders.map((r) => (r.id === id ? { ...r, text: clean } : r));
+  notifyLifeChanged();
+  return previewReminders;
+}
+
 export function listPreviewMemories(category?: string): MemoryItem[] {
   if (!category || category === "全部") return previewMemories;
   return previewMemories.filter((m) => m.category === category);
@@ -317,6 +334,43 @@ export function togglePreviewSessionPin(id: string): boolean {
 
 export function deletePreviewSession(id: string) {
   previewSessions = previewSessions.filter((s) => s.id !== id);
+  notifyLifeChanged();
+}
+
+export function renamePreviewSession(id: string, title: string) {
+  const clean = title.trim();
+  if (!clean) return;
+  const now = Math.floor(Date.now() / 1000);
+  previewSessions = previewSessions.map((s) =>
+    s.id === id ? { ...s, title: clean, updated_at: now } : s
+  );
+  notifyLifeChanged();
+}
+
+export function upsertPreviewSession(id: string, title: string, preview: string, sceneTag = "闲聊") {
+  const now = Math.floor(Date.now() / 1000);
+  const existing = previewSessions.find((s) => s.id === id);
+  if (existing) {
+    previewSessions = previewSessions.map((s) =>
+      s.id === id ? { ...s, title, preview, scene_tag: sceneTag, updated_at: now } : s
+    );
+  } else {
+    previewSessions = [
+      {
+        id,
+        title,
+        scene_tag: sceneTag,
+        source_app: "Glimpse 预览",
+        origin: "user",
+        pinned: false,
+        preview,
+        created_at: now,
+        updated_at: now,
+      },
+      ...previewSessions,
+    ];
+  }
+  notifyLifeChanged();
 }
 
 function defaultOverview(): LifeOverview {
@@ -436,6 +490,14 @@ export const previewLifeOps = {
     ov.notes = ov.notes.filter((n) => n.id !== id);
     saveLifePreview(ov);
   },
+  updateNote: (id: string, content: string): LifeNote[] => {
+    const clean = content.trim();
+    const ov = loadLifePreview();
+    if (!clean) return ov.notes;
+    ov.notes = ov.notes.map((n) => (n.id === id ? { ...n, content: clean } : n));
+    saveLifePreview(ov);
+    return ov.notes;
+  },
   markNoteReminder: (id: string): string => {
     const ov = loadLifePreview();
     const slot = smartReminderSlot();
@@ -481,6 +543,14 @@ export const previewLifeOps = {
     ov.habits = ov.habits.filter((h) => h.id !== id);
     saveLifePreview(ov);
   },
+  updateHabit: (id: string, title: string): HabitItem[] => {
+    const clean = title.trim();
+    const ov = loadLifePreview();
+    if (!clean) return ov.habits;
+    ov.habits = ov.habits.map((h) => (h.id === id ? { ...h, title: clean } : h));
+    saveLifePreview(ov);
+    return ov.habits;
+  },
   addCountdown: (title: string, target_date: string): CountdownItem => {
     const ov = loadLifePreview();
     const item: CountdownItem = { id: crypto.randomUUID(), title: title.trim(), target_date };
@@ -492,6 +562,36 @@ export const previewLifeOps = {
     const ov = loadLifePreview();
     ov.countdowns = ov.countdowns.filter((c) => c.id !== id);
     saveLifePreview(ov);
+  },
+  updateCountdown: (id: string, title: string, target_date: string): CountdownItem[] => {
+    const clean = title.trim();
+    const ov = loadLifePreview();
+    if (!clean || !/^\d{4}-\d{2}-\d{2}$/.test(target_date.trim())) return ov.countdowns;
+    ov.countdowns = ov.countdowns.map((c) =>
+      c.id === id ? { ...c, title: clean, target_date: target_date.trim() } : c
+    );
+    saveLifePreview(ov);
+    return ov.countdowns;
+  },
+  rollCountdownNextMonth: (id: string): CountdownItem[] => {
+    const ov = loadLifePreview();
+    ov.countdowns = ov.countdowns.map((c) => {
+      if (c.id !== id) return c;
+      const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(c.target_date);
+      if (!m) return c;
+      const year = Number(m[1]);
+      const monthIndex = Number(m[2]) - 1;
+      const day = Number(m[3]);
+      const nextMonthFirst = new Date(year, monthIndex + 1, 1);
+      const maxDay = new Date(nextMonthFirst.getFullYear(), nextMonthFirst.getMonth() + 1, 0).getDate();
+      const target = new Date(nextMonthFirst.getFullYear(), nextMonthFirst.getMonth(), Math.min(day, maxDay));
+      const nextDate = `${target.getFullYear()}-${String(target.getMonth() + 1).padStart(2, "0")}-${String(
+        target.getDate()
+      ).padStart(2, "0")}`;
+      return { ...c, target_date: nextDate };
+    });
+    saveLifePreview(ov);
+    return ov.countdowns;
   },
   generateSummary: (): EveningSummary => {
     const ov = loadLifePreview();

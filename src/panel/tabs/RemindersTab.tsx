@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { api } from "../../shared/ipc";
-import { ClockIcon, CloseIcon } from "../../shared/icons";
+import { ClockIcon, CloseIcon, EditIcon } from "../../shared/icons";
 import { usePanelStore } from "../store";
 
 type Reminder = Awaited<ReturnType<typeof api.listReminders>>[number];
@@ -37,6 +37,24 @@ export function RemindersTab() {
   const [when, setWhen] = useState("");
   const [text, setText] = useState("");
   const [msg, setMsg] = useState("");
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [editingText, setEditingText] = useState("");
+
+  const commitEdit = async (r: Reminder) => {
+    const clean = editingText.trim();
+    setEditingId(null);
+    if (!clean || clean === r.text) return;
+    await api.updateReminder(r.id, clean).catch(() => {});
+    refresh();
+  };
+
+  const snoozeToTomorrowMorning = async (r: Reminder) => {
+    const now = new Date();
+    const tmr = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 9, 0, 0);
+    const mins = Math.max(15, Math.round((tmr.getTime() - now.getTime()) / 60_000));
+    await api.snoozeReminder(r.id, mins).catch(() => {});
+    refresh();
+  };
 
   const add = async () => {
     if (!text.trim()) return;
@@ -71,19 +89,83 @@ export function RemindersTab() {
         ) : (
           <div className="rounded-[10px] border border-[var(--border-hairline)] bg-[var(--bg-surface)]">
             {list.map((r) => (
-              <div key={r.id} className="ui-row">
-                <div className="min-w-0">
-                  <div className="text-[13px] truncate">{r.text}</div>
+              <div key={r.id} className="ui-row ui-list-item gap-2">
+                <div className="min-w-0 flex-1">
+                  {editingId === r.id ? (
+                    <input
+                      autoFocus
+                      value={editingText}
+                      onChange={(e) => setEditingText(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") {
+                          e.preventDefault();
+                          void commitEdit(r);
+                        } else if (e.key === "Escape") {
+                          setEditingId(null);
+                        }
+                      }}
+                      onBlur={() => void commitEdit(r)}
+                      className="ui-input !h-6 px-1.5 text-[13px] w-full"
+                    />
+                  ) : (
+                    <div
+                      onDoubleClick={() => {
+                        setEditingId(r.id);
+                        setEditingText(r.text);
+                      }}
+                      title="双击编辑内容"
+                      className="text-[13px] truncate"
+                    >
+                      {r.text}
+                    </div>
+                  )}
                   <div className="text-[11px] font-mono-num text-[var(--text-muted)]">{reminderTime(r.due_at)}</div>
                 </div>
-                <button
-                  type="button"
-                  title="取消这条提醒"
-                  onClick={() => api.cancelReminders(r.id).then(refresh)}
-                  className="p-1 rounded-[6px] text-[var(--text-muted)] hover:text-[var(--danger)] hover:bg-[var(--bg-subtle)] cursor-pointer"
-                >
-                  <CloseIcon className="w-3.5 h-3.5" />
-                </button>
+                <div className="ui-list-actions flex items-center gap-0.5 shrink-0">
+                  <button
+                    type="button"
+                    title="推迟 15 分钟"
+                    onClick={() => api.snoozeReminder(r.id, 15).then(refresh)}
+                    className="h-5 px-1.5 rounded-[5px] text-[10.5px] font-mono-num text-[var(--text-muted)] hover:text-[var(--accent)] hover:bg-[var(--bg-subtle)] cursor-pointer"
+                  >
+                    +15m
+                  </button>
+                  <button
+                    type="button"
+                    title="推迟 1 小时"
+                    onClick={() => api.snoozeReminder(r.id, 60).then(refresh)}
+                    className="h-5 px-1.5 rounded-[5px] text-[10.5px] font-mono-num text-[var(--text-muted)] hover:text-[var(--accent)] hover:bg-[var(--bg-subtle)] cursor-pointer"
+                  >
+                    +1h
+                  </button>
+                  <button
+                    type="button"
+                    title="顺延至明早 09:00"
+                    onClick={() => void snoozeToTomorrowMorning(r)}
+                    className="h-5 px-1.5 rounded-[5px] text-[10.5px] text-[var(--text-muted)] hover:text-[var(--accent)] hover:bg-[var(--bg-subtle)] cursor-pointer"
+                  >
+                    明早
+                  </button>
+                  <button
+                    type="button"
+                    title="编辑"
+                    onClick={() => {
+                      setEditingId(r.id);
+                      setEditingText(r.text);
+                    }}
+                    className="ui-icon-btn !w-6 !h-6"
+                  >
+                    <EditIcon className="w-3 h-3" />
+                  </button>
+                  <button
+                    type="button"
+                    title="取消这条提醒"
+                    onClick={() => api.cancelReminders(r.id).then(refresh)}
+                    className="ui-icon-btn !w-6 !h-6 hover:!text-[var(--danger)]"
+                  >
+                    <CloseIcon className="w-3.5 h-3.5" />
+                  </button>
+                </div>
               </div>
             ))}
           </div>

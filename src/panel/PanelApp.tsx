@@ -1,16 +1,10 @@
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { AssistantAvatar } from "../shared/AgentCloud";
 import { api } from "../shared/ipc";
-import {
-  isTauriRuntime,
-  patchPreviewState,
-  simulateScanCare,
-  togglePreviewUpdate,
-} from "../shared/lifePreview";
+import { isTauriRuntime } from "../shared/lifePreview";
 import {
   ArrowUpIcon,
   ClockIcon,
-  AgentIcon,
   BookIcon,
   ChatIcon,
   ChevronLeftIcon,
@@ -24,8 +18,10 @@ import {
   SettingsIcon,
   SunIcon,
   TodayIcon,
+  WeatherIcon,
 } from "../shared/icons";
-import type { PanelTab } from "../shared/types";
+import type { FocusTimerState, PanelTab } from "../shared/types";
+import { PreviewShowcase } from "./PreviewShowcase";
 import { MODE_LABEL, NEXT_MODE, perceptionLabel } from "./status";
 import { PanelProvider, usePanelStore } from "./store";
 import { ChatTab } from "./tabs/ChatTab";
@@ -53,13 +49,51 @@ const VIEW_TITLE: Record<PanelTab, string> = {
   settings: "设置",
 };
 
+function FocusBadge({ timer, onStop }: { timer: FocusTimerState; onStop: () => void }) {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    setNow(Date.now());
+    const id = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, [timer.ends_at]);
+  const secs = Math.max(0, Math.ceil((timer.ends_at - now) / 1000));
+  const mm = String(Math.floor(secs / 60)).padStart(2, "0");
+  const ss = String(secs % 60).padStart(2, "0");
+  return (
+    <button
+      type="button"
+      onClick={onStop}
+      title={`${timer.label} · 点击结束计时`}
+      className="h-7 px-2 mr-0.5 rounded-full border border-[var(--border-hairline)] text-[11px] font-mono-num text-[var(--accent)] hover:bg-[var(--bg-subtle)] flex items-center gap-1 cursor-pointer shrink-0"
+    >
+      <ClockIcon className="w-3 h-3" />
+      <span>
+        {mm}:{ss}
+      </span>
+    </button>
+  );
+}
+
 function PanelShell() {
-  const { snap, isDark, tab, setTab, startNewChat, agentEnabled, setAgentEnabled, streaming, updateInfo } =
-    usePanelStore();
+  const {
+    snap,
+    isDark,
+    tab,
+    setTab,
+    messages,
+    startNewChat,
+    sendMessage,
+    agentEnabled,
+    updateInfo,
+    todayOpen,
+    setTodayOpen,
+    todayBriefCache,
+    focusTimer,
+    stopFocus,
+  } = usePanelStore();
   const [animKey, setAnimKey] = useState(0);
   const [closing, setClosing] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
-  const [todayOpen, setTodayOpen] = useState(false);
   const [settingsSection, setSettingsSection] = useState<SettingsSection>("model");
   const inTauri = isTauriRuntime();
 
@@ -77,14 +111,14 @@ function PanelShell() {
       unAnim.then((fn) => fn());
       window.removeEventListener("glimpse:open-today", openToday);
     };
-  }, []);
+  }, [setTodayOpen]);
 
-  const closeToday = useCallback(() => setTodayOpen(false), []);
+  const closeToday = useCallback(() => setTodayOpen(false), [setTodayOpen]);
   const todaySettings = useCallback(() => {
     setTodayOpen(false);
     setSettingsSection("privacy");
     setTab("settings");
-  }, [setTab]);
+  }, [setTab, setTodayOpen]);
 
   const handleClose = useCallback(() => {
     setClosing(true);
@@ -165,35 +199,36 @@ function PanelShell() {
               <ChevronLeftIcon className="w-4 h-4" />
             </button>
           )}
-          <span data-tauri-drag-region className="ml-0.5 text-[14px] font-semibold tracking-tight truncate">
-            {VIEW_TITLE[tab]}
-          </span>
+          {tab !== "chat" && (
+            <span data-tauri-drag-region className="ml-0.5 text-[14px] font-semibold tracking-tight truncate">
+              {VIEW_TITLE[tab]}
+            </span>
+          )}
         </div>
 
         <div className="flex items-center gap-0.5 shrink-0">
-          {tab === "chat" && (
-            <button
-              type="button"
-              aria-pressed={agentEnabled}
-              disabled={streaming}
-              title={agentEnabled ? "退出 Agents 模式" : "Agents 模式：让 Glimpse 读写文件、执行命令"}
-              onClick={() => setAgentEnabled(!agentEnabled)}
-              className={`h-7 px-2.5 mr-1 rounded-full flex items-center gap-1.5 text-[12px] transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-default ${
-                agentEnabled
-                  ? "bg-[var(--accent)] text-white font-medium"
-                  : "text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]"
-              }`}
-            >
-              <AgentIcon className="w-3.5 h-3.5" />
-              <span>Agents</span>
-            </button>
-          )}
-          {tab === "chat" && (
-            <button type="button" title="Today" onClick={() => setTodayOpen(true)} className="ui-icon-btn !w-8 !h-8">
-              <TodayIcon className="w-4 h-4" />
-            </button>
-          )}
-          {tab === "chat" && (
+          {tab === "chat" && focusTimer && <FocusBadge timer={focusTimer} onStop={stopFocus} />}
+          {tab === "chat" &&
+            (todayBriefCache?.weather ? (
+              <button
+                type="button"
+                title={`Today · ${todayBriefCache.weather.text} ${Math.round(todayBriefCache.weather.temp)}°`}
+                onClick={() => setTodayOpen(true)}
+                className="h-7 px-2 rounded-full flex items-center gap-1 text-[12px] font-mono-num text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)] transition-colors cursor-pointer"
+              >
+                <WeatherIcon
+                  code={todayBriefCache.weather.code}
+                  day={todayBriefCache.weather.is_day}
+                  className="w-3.5 h-3.5 text-[var(--accent)]"
+                />
+                <span>{Math.round(todayBriefCache.weather.temp)}°</span>
+              </button>
+            ) : (
+              <button type="button" title="Today" onClick={() => setTodayOpen(true)} className="ui-icon-btn !w-8 !h-8">
+                <TodayIcon className="w-4 h-4" />
+              </button>
+            ))}
+          {tab === "chat" && messages.length > 0 && (
             <button type="button" title="新对话" onClick={startNewChat} className="ui-icon-btn !w-8 !h-8">
               <PlusIcon className="w-4 h-4" />
             </button>
@@ -229,6 +264,15 @@ function PanelShell() {
           onOpenLife={() => {
             setTodayOpen(false);
             setTab("life");
+          }}
+          onOpenReminders={() => {
+            setTodayOpen(false);
+            setTab("reminders");
+          }}
+          onAskNews={(headline) => {
+            setTodayOpen(false);
+            setTab("chat");
+            void sendMessage(`帮我联网查一下这条新闻的来龙去脉与重点：「${headline}」`, false);
           }}
         />
       )}
@@ -317,72 +361,15 @@ function PanelShell() {
   if (inTauri) return panelBody;
 
   return (
-    <div
-      className={`min-h-screen w-full flex flex-col items-center justify-center px-4 py-6 ${
-        isDark ? "bg-[#09090b] text-[#f4f4f5]" : "bg-[#e9e9e7] text-[#18181b]"
-      }`}
+    <PreviewShowcase
+      onOpenSettingsLab={() => {
+        setTodayOpen(false);
+        setSettingsSection("lab");
+        setTab("settings");
+      }}
     >
-      <div className="w-[420px] mb-2.5 flex items-center justify-between gap-2 text-[11px] text-[var(--text-muted)]">
-        <span className="font-mono-num">420 × 620 面板预览</span>
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={() => {
-              setTodayOpen(false);
-              setTab("chat");
-            }}
-            className={`hover:text-[var(--text-primary)] cursor-pointer ${!todayOpen && tab === "chat" ? "text-[var(--accent)] font-medium" : ""}`}
-          >
-            对话首页
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setTodayOpen(false);
-              setTab("life");
-            }}
-            className={`hover:text-[var(--text-primary)] cursor-pointer ${!todayOpen && tab === "life" ? "text-[var(--accent)] font-medium" : ""}`}
-          >
-            随手记
-          </button>
-          <button
-            type="button"
-            onClick={() => setTodayOpen(true)}
-            className={`hover:text-[var(--text-primary)] cursor-pointer ${todayOpen ? "text-[var(--accent)] font-medium" : ""}`}
-          >
-            Today
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              simulateScanCare();
-              setTodayOpen(false);
-              setTab("life");
-            }}
-            className="hover:text-[var(--text-primary)] cursor-pointer"
-          >
-            + 模拟扫屏代办
-          </button>
-          <button
-            type="button"
-            onClick={() => togglePreviewUpdate()}
-            className={`hover:text-[var(--text-primary)] cursor-pointer ${updateInfo?.newer ? "text-[var(--accent)]" : ""}`}
-          >
-            {updateInfo?.newer ? "关闭模拟更新" : "模拟更新"}
-          </button>
-          <button
-            type="button"
-            onClick={() => patchPreviewState({ theme: isDark ? "light" : "dark" })}
-            className="hover:text-[var(--text-primary)] cursor-pointer"
-          >
-            {isDark ? "浅色" : "深色"}
-          </button>
-        </div>
-      </div>
-      <div className="relative w-[420px] h-[620px] rounded-[12px] border border-[var(--border-hairline)] shadow-[0_24px_64px_rgba(0,0,0,0.48)] overflow-hidden">
-        {panelBody}
-      </div>
-    </div>
+      {panelBody}
+    </PreviewShowcase>
   );
 }
 

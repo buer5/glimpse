@@ -43,6 +43,7 @@ export interface SendChatInput {
   image_mime: string | null;
   display_text?: string | null;
   suppress_auto_side_effects?: boolean;
+  allow_web?: boolean;
 }
 
 export interface ChatStreamEvent {
@@ -371,4 +372,28 @@ export interface FileChange {
   path: string;
   added: number;
   removed: number;
+}
+
+export interface FocusTimerState {
+  label: string;
+  ends_at: number;
+}
+
+export interface EntryReceipt {
+  summary: string;
+  targetTab: PanelTab;
+}
+
+export interface ChatWebStep {
+  kind: "search" | "fetch";
+  target: string;
+  title?: string;
+  url?: string;
+  snippet?: string;
+}
+
+export interface ChatWebEvent {
+  request_id: string;
+  session_id: string;
+  step: ChatWebStep;
 }

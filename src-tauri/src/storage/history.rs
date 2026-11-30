@@ -210,6 +210,20 @@ pub fn delete_session(conn: &Connection, id: &str) -> Result<(), String> {
     Ok(())
 }
 
+pub fn rename_session(conn: &Connection, session_id: &str, title: &str) -> Result<(), String> {
+    let clean = title.trim();
+    if clean.is_empty() {
+        return Err("会话标题不能为空".to_string());
+    }
+    let now = Utc::now().timestamp();
+    conn.execute(
+        "UPDATE sessions SET title = ?1, updated_at = ?2 WHERE id = ?3",
+        params![clean, now, session_id],
+    )
+    .map_err(|e| format!("重命名会话失败：{e}"))?;
+    Ok(())
+}
+
 /// Whether the session is an Agents conversation; it reopens in the mode it was last used in.
 pub fn session_agent(conn: &Connection, session_id: &str) -> Result<bool, String> {
     conn.query_row("SELECT agent FROM sessions WHERE id = ?1", [session_id], |r| r.get::<_, i64>(0))

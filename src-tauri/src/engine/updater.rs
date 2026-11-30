@@ -3,7 +3,7 @@
 use crate::state::show_hook_phrase;
 use serde::Serialize;
 use serde_json::Value;
-use tauri::AppHandle;
+use tauri::{AppHandle, Emitter};
 
 const RELEASES_API: &str = "https://api.github.com/repos/buer5/glimpse/releases/latest";
 /// Installers are only taken from this repository's release downloads.
@@ -92,14 +92,23 @@ pub async fn install(app: &AppHandle, url: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Startup check, a little after launch: when a newer release exists, the orb says so once.
+/// Startup + hourly background update check: pushes `glimpse://update-available` to the panel
+/// and announces each newer version on the orb once.
 pub fn spawn_startup_check(app: AppHandle) {
     tauri::async_runtime::spawn(async move {
         tokio::time::sleep(std::time::Duration::from_secs(20)).await;
-        if let Ok(info) = check(&app).await {
-            if info.newer {
-                show_hook_phrase(&app, format!("Glimpse {} 可以更新了 · 设置里一键安装", info.latest), 20);
+        let mut last_notified: Option<String> = None;
+        loop {
+            if let Ok(info) = check(&app).await {
+                if info.newer {
+                    let _ = app.emit("glimpse://update-available", &info);
+                    if last_notified.as_deref() != Some(info.latest.as_str()) {
+                        show_hook_phrase(&app, format!("Glimpse {} 可以更新了 · 设置里一键安装", info.latest), 20);
+                        last_notified = Some(info.latest);
+                    }
+                }
             }
+            tokio::time::sleep(std::time::Duration::from_secs(3600)).await;
         }
     });
 }

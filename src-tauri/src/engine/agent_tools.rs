@@ -63,9 +63,11 @@ pub enum ToolCall {
     /// `timeout` in seconds, for builds and test suites that outlast the default.
     Command { command: String, cwd: Option<String>, timeout: Option<u64> },
     Glob { path: String, pattern: String },
+    WebSearch { query: String },
     WebFetch { url: String },
     /// Live data from Today's sources: weather, news, rates … (`engine::today::lookup`).
     Info { kind: String, query: String },
+    Life { action: String, content: Option<String>, date: Option<String> },
     Todo { items: Vec<TodoItem> },
     /// Shows `text` on the corner orb at `at` (`30m`, `18:30`, `明天 09:00` …).
     Remind { at: String, text: String },
@@ -95,8 +97,10 @@ impl ToolCall {
             ToolCall::Edit { .. } => "Edit",
             ToolCall::Command { .. } => "Command",
             ToolCall::Glob { .. } => "Glob",
+            ToolCall::WebSearch { .. } => "WebSearch",
             ToolCall::WebFetch { .. } => "WebFetch",
             ToolCall::Info { .. } => "Info",
+            ToolCall::Life { .. } => "Life",
             ToolCall::Todo { .. } => "Todo",
             ToolCall::Remind { .. } => "Remind",
             ToolCall::Finish { .. } => "Finish",
@@ -110,8 +114,10 @@ impl ToolCall {
             | ToolCall::List { .. }
             | ToolCall::Search { .. }
             | ToolCall::Glob { .. }
+            | ToolCall::WebSearch { .. }
             | ToolCall::WebFetch { .. }
             | ToolCall::Info { .. }
+            | ToolCall::Life { .. }
             | ToolCall::Todo { .. }
             | ToolCall::Remind { .. }
             | ToolCall::Finish { .. }
@@ -133,9 +139,14 @@ impl ToolCall {
             ToolCall::Edit { path, .. } => path.clone(),
             ToolCall::Command { command, .. } => command.clone(),
             ToolCall::Glob { path, pattern } => format!("{pattern} · {path}"),
+            ToolCall::WebSearch { query } => query.clone(),
             ToolCall::WebFetch { url } => url.clone(),
             ToolCall::Info { kind, query } if query.is_empty() => kind.clone(),
             ToolCall::Info { kind, query } => format!("{kind} · {query}"),
+            ToolCall::Life { action, content, .. } => match content.as_deref().filter(|s| !s.is_empty()) {
+                Some(c) => format!("{action} · {c}"),
+                None => action.clone(),
+            },
             ToolCall::Todo { items } => {
                 format!("{}/{} 已完成", items.iter().filter(|i| i.status == "done").count(), items.len())
             }
@@ -182,8 +193,10 @@ pub fn native_tool_schema() -> Value {
         f("List", "列出目录内容", serde_json::json!({ "path": s("目录，默认工作区") }), &[]),
         f("Glob", "按文件名模式找文件", serde_json::json!({ "pattern": s("如 **/*.log"), "path": s("起始目录") }), &["pattern"]),
         f("Search", "按正则（忽略大小写）查找文件内容", serde_json::json!({ "pattern": s("正则，如 foo|bar"), "path": s("目录或文件"), "glob": s("只搜匹配的文件，如 *.rs") }), &["pattern"]),
+        f("WebSearch", "搜索互联网获取最新文档、版本变更或资讯摘要", serde_json::json!({ "query": s("搜索关键词") }), &["query"]),
         f("WebFetch", "抓取网页为纯文本", serde_json::json!({ "url": s("http(s) 地址") }), &["url"]),
         f("Info", "查实时资料：天气、新闻、历史上的今天、名言、汇率、所在地", serde_json::json!({ "kind": s("weather / news / history / quote / rate / location / today"), "query": s("weather 写城市（留空为用户所在地），rate 写 USD/CNY") }), &["kind"]),
+        f("Life", "读取或记录用户的随手记、习惯与倒数日", serde_json::json!({ "action": s("overview / add_note / add_habit / toggle_habit / add_countdown"), "content": s("内容或标题"), "date": s("YYYY-MM-DD，仅 add_countdown 需要") }), &["action"]),
         f("Todo", "更新任务清单，每次传完整清单", serde_json::json!({ "items": { "type": "array", "items": { "type": "object", "properties": { "content": s("任务"), "status": s("pending / in_progress / done") }, "required": ["content", "status"] } } }), &["items"]),
         f("Remind", "到点在屏幕角落提醒用户", serde_json::json!({ "at": s("30m、2h、18:30、明天 09:00"), "text": s("提醒内容") }), &["at", "text"]),
         f("Task", "把独立调研交给只读子代理", serde_json::json!({ "description": s("简短标题"), "prompt": s("完整的调研要求") }), &["prompt"]),
@@ -244,7 +257,7 @@ fn find_tool_fence_end(after: &str) -> Option<usize> {
     None
 }
 
-const TOOL_NAMES: [&str; 13] = ["Read", "List", "Search", "Glob", "WebFetch", "Info", "Todo", "Remind", "Task", "Write", "Edit", "Command", "Finish"];
+const TOOL_NAMES: [&str; 15] = ["Read", "List", "Search", "Glob", "WebSearch", "WebFetch", "Info", "Life", "Todo", "Remind", "Task", "Write", "Edit", "Command", "Finish"];
 
 /// Some models behind OpenAI-compatible gateways skip the ```tool convention and write their
 /// native call format instead (`<|…|>Glob<|…|>{"name":"Glob","args":{…}}<|end…|>`, a ```json
@@ -370,6 +383,7 @@ fn parse_call(json: &str) -> Result<ToolCall, String> {
             timeout: v.get("timeout").and_then(Value::as_u64).map(|t| t.clamp(1, MAX_COMMAND_TIMEOUT_SECS)),
         }),
         Some("Glob") => Ok(ToolCall::Glob { path: s("path").unwrap_or_else(|| ".".into()), pattern: need("pattern")? }),
+        Some("WebSearch") => Ok(ToolCall::WebSearch { query: need("query")? }),
         Some("WebFetch") => {
             let url = need("url")?;
             if !(url.starts_with("http://") || url.starts_with("https://")) {
@@ -383,6 +397,11 @@ fn parse_call(json: &str) -> Result<ToolCall, String> {
                 .ok_or_else(|| format!("Info 没有 {raw} 这种资料，可用：{}", crate::engine::today::LOOKUP_KINDS))?;
             Ok(ToolCall::Info { kind: kind.into(), query: s("query").unwrap_or_default().trim().to_string() })
         }
+        Some("Life") => Ok(ToolCall::Life {
+            action: s("action").unwrap_or_else(|| "overview".into()),
+            content: s("content"),
+            date: s("date"),
+        }),
         Some("Todo") => {
             let raw = v.get("items").and_then(Value::as_array).ok_or("缺少参数 items（数组）")?;
             let mut items = Vec::new();
@@ -410,7 +429,7 @@ fn parse_call(json: &str) -> Result<ToolCall, String> {
             prompt: need("prompt")?,
         }),
         Some(other) => Err(format!(
-            "未知工具 {other}，可用：Read / List / Search / Glob / WebFetch / Info / Todo / Remind / Task / Write / Edit / Command / Finish"
+            "未知工具 {other}，可用：Read / List / Search / Glob / WebSearch / WebFetch / Info / Life / Todo / Remind / Task / Write / Edit / Command / Finish"
         )),
         None => Err("缺少 tool 字段".to_string()),
     }
@@ -459,8 +478,10 @@ impl ToolCall {
             | ToolCall::Write { path, .. }
             | ToolCall::Edit { path, .. }
             | ToolCall::Glob { path, .. } => is_inside(workspace, &resolve_path(workspace, path)),
-            ToolCall::WebFetch { .. }
+            ToolCall::WebSearch { .. }
+            | ToolCall::WebFetch { .. }
             | ToolCall::Info { .. }
+            | ToolCall::Life { .. }
             | ToolCall::Todo { .. }
             | ToolCall::Remind { .. }
             | ToolCall::Finish { .. }
@@ -604,6 +625,25 @@ fn find_lines(view: &[char], old: &str) -> Vec<(usize, usize)> {
     out
 }
 
+fn strip_read_line_numbers(s: &str) -> Option<String> {
+    let mut saw = false;
+    let mut out = Vec::new();
+    for line in s.split('\n') {
+        if line.is_empty() {
+            out.push("");
+            continue;
+        }
+        let trimmed = line.trim_start_matches(' ');
+        let digits = trimmed.bytes().take_while(|b| b.is_ascii_digit()).count();
+        if digits == 0 || trimmed.as_bytes().get(digits) != Some(&b'\t') {
+            return None;
+        }
+        saw = true;
+        out.push(&trimmed[digits + 1..]);
+    }
+    saw.then(|| out.join("\n"))
+}
+
 /// Replaces the one occurrence of `old`. Tries an exact match, then one that ignores look-alike
 /// quotes, dashes and spaces, then a line match that ignores trailing whitespace; line endings
 /// (`\r\n` or `\n`) follow the file. A miss reports the closest lines so the next attempt can
@@ -613,14 +653,30 @@ pub fn apply_edit(text: &str, old: &str, new: &str, all: bool) -> Result<String,
     let view: Vec<char> = text.replace("\r\n", "\n").chars().collect();
     let old = old.replace("\r\n", "\n");
     let new = new.replace("\r\n", "\n");
-    let old_chars: Vec<char> = old.chars().collect();
-    let mut hits = find_chars(&view, &old_chars);
+    let match_hits = |target: &str| {
+        let chars: Vec<char> = target.chars().collect();
+        let mut h = find_chars(&view, &chars);
+        if h.is_empty() {
+            let norm = |v: &[char]| v.iter().map(|&c| normalize_char(c)).collect::<Vec<_>>();
+            h = find_chars(&norm(&view), &norm(&chars));
+        }
+        if h.is_empty() {
+            h = find_lines(&view, target);
+        }
+        h
+    };
+    let mut hits = match_hits(&old);
+    let mut effective_new = new.clone();
     if hits.is_empty() {
-        let norm = |v: &[char]| v.iter().map(|&c| normalize_char(c)).collect::<Vec<_>>();
-        hits = find_chars(&norm(&view), &norm(&old_chars));
-    }
-    if hits.is_empty() {
-        hits = find_lines(&view, &old);
+        if let Some(stripped_old) = strip_read_line_numbers(&old) {
+            let stripped_hits = match_hits(&stripped_old);
+            if !stripped_hits.is_empty() {
+                hits = stripped_hits;
+                if let Some(stripped_new) = strip_read_line_numbers(&new) {
+                    effective_new = stripped_new;
+                }
+            }
+        }
     }
     match hits.len() {
         0 => Err(edit_miss_hint(&view.iter().collect::<String>(), &old, &new)),
@@ -633,11 +689,11 @@ pub fn apply_edit(text: &str, old: &str, new: &str, all: bool) -> Result<String,
             ))
         }
         _ => {
-            let mut out = String::with_capacity(view.len() + new.len());
+            let mut out = String::with_capacity(view.len() + effective_new.len());
             let mut at = 0;
             for &(a, b) in &hits {
                 out.extend(&view[at..a]);
-                out.push_str(&new);
+                out.push_str(&effective_new);
                 at = b;
             }
             out.extend(&view[at..]);
@@ -830,8 +886,10 @@ pub fn execute(call: &ToolCall, workspace: &Path) -> Result<String, String> {
                 .collect::<Vec<_>>()
                 .join("；")
         )),
+        ToolCall::WebSearch { .. } => unreachable!("WebSearch runs on the async path via web_search"),
         ToolCall::WebFetch { .. } => unreachable!("WebFetch runs on the async path via web_fetch"),
         ToolCall::Info { .. } => unreachable!("Info runs on the async path via today::lookup"),
+        ToolCall::Life { .. } => unreachable!("Life needs the database and runs in agent::run_tool"),
         ToolCall::Finish { .. } => unreachable!("Finish ends the loop in agent::run_loop and never executes"),
         ToolCall::Task { .. } => unreachable!("Task runs a subagent in agent::run_subagent"),
         ToolCall::Remind { .. } => unreachable!("Remind needs the database and runs in agent::run_tool"),
@@ -1018,6 +1076,170 @@ pub async fn attach_linked_pages(messages: &mut [crate::llm::provider::ChatMessa
         };
         last.content.push_str(&block);
     }
+}
+
+#[derive(Debug, Clone)]
+pub struct WebSearchHit {
+    pub title: String,
+    pub url: String,
+    pub snippet: String,
+}
+
+fn url_encode_query(s: &str) -> String {
+    s.bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => (b as char).to_string(),
+            b' ' => "+".to_string(),
+            b => format!("%{b:02X}"),
+        })
+        .collect()
+}
+
+fn url_decode(s: &str) -> String {
+    let mut bytes = Vec::with_capacity(s.len());
+    let raw = s.as_bytes();
+    let mut i = 0;
+    while i < raw.len() {
+        if raw[i] == b'%' && i + 2 < raw.len() {
+            if let Ok(hex) = std::str::from_utf8(&raw[i + 1..i + 3]) {
+                if let Ok(val) = u8::from_str_radix(hex, 16) {
+                    bytes.push(val);
+                    i += 3;
+                    continue;
+                }
+            }
+        }
+        bytes.push(if raw[i] == b'+' { b' ' } else { raw[i] });
+        i += 1;
+    }
+    String::from_utf8_lossy(&bytes).into_owned()
+}
+
+fn strip_inline_html(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut in_tag = false;
+    for ch in s.chars() {
+        match ch {
+            '<' => in_tag = true,
+            '>' => in_tag = false,
+            _ if !in_tag => out.push(ch),
+            _ => {}
+        }
+    }
+    decode_entities(&out).split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn unwrap_ddg_url(raw: &str) -> String {
+    let clean = decode_entities(raw);
+    if let Some(pos) = clean.find("uddg=") {
+        let rest = &clean[pos + 5..];
+        let end = rest.find('&').unwrap_or(rest.len());
+        return url_decode(&rest[..end]);
+    }
+    if clean.starts_with("//") {
+        return format!("https:{clean}");
+    }
+    clean
+}
+
+pub fn parse_ddg_hits(html: &str, max: usize) -> Vec<WebSearchHit> {
+    let Ok(anchor_re) = regex::Regex::new(r#"(?is)<a[^>]*class="[^"]*result__a[^"]*"[^>]*href="([^"]+)"[^>]*>([\s\S]*?)</a>"#) else {
+        return Vec::new();
+    };
+    let Ok(snip_re) = regex::Regex::new(r#"(?is)class="[^"]*result__snippet[^"]*"[^>]*>([\s\S]*?)</(?:a|div|span)>"#) else {
+        return Vec::new();
+    };
+    let snippets: Vec<String> = snip_re.captures_iter(html).map(|c| strip_inline_html(&c[1])).collect();
+    let mut hits = Vec::new();
+    for (idx, cap) in anchor_re.captures_iter(html).enumerate() {
+        let url = unwrap_ddg_url(&cap[1]);
+        let title = strip_inline_html(&cap[2]);
+        if !url.starts_with("http") || title.is_empty() {
+            continue;
+        }
+        hits.push(WebSearchHit {
+            title,
+            url,
+            snippet: snippets.get(idx).cloned().unwrap_or_default(),
+        });
+        if hits.len() >= max {
+            break;
+        }
+    }
+    hits
+}
+
+pub fn parse_bing_rss_hits(xml: &str, max: usize) -> Vec<WebSearchHit> {
+    let Ok(item_re) = regex::Regex::new(r#"(?is)<item>([\s\S]*?)</item>"#) else {
+        return Vec::new();
+    };
+    let tag_val = |block: &str, tag: &str| -> String {
+        let pat = format!(r#"(?is)<{tag}>(?:<!\[CDATA\[([\s\S]*?)\]\]>|([\s\S]*?))</{tag}>"#);
+        let Ok(re) = regex::Regex::new(&pat) else { return String::new() };
+        re.captures(block)
+            .and_then(|c| c.get(1).or_else(|| c.get(2)).map(|m| strip_inline_html(m.as_str())))
+            .unwrap_or_default()
+    };
+    let mut hits = Vec::new();
+    for cap in item_re.captures_iter(xml) {
+        let block = &cap[1];
+        let title = tag_val(block, "title");
+        let url = tag_val(block, "link");
+        let snippet = tag_val(block, "description");
+        if url.starts_with("http") && !title.is_empty() {
+            hits.push(WebSearchHit { title, url, snippet });
+            if hits.len() >= max {
+                break;
+            }
+        }
+    }
+    hits
+}
+
+pub async fn web_search(client: &reqwest::Client, query: &str) -> Result<Vec<WebSearchHit>, String> {
+    let q = query.trim();
+    if q.is_empty() {
+        return Err("搜索关键词不能为空".into());
+    }
+    let encoded = url_encode_query(q);
+    if let Ok(resp) = client
+        .get(format!("https://html.duckduckgo.com/html/?q={encoded}"))
+        .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Glimpse")
+        .send()
+        .await
+    {
+        if resp.status().is_success() {
+            if let Ok(body) = resp.text().await {
+                let hits = parse_ddg_hits(&body, 5);
+                if !hits.is_empty() {
+                    return Ok(hits);
+                }
+            }
+        }
+    }
+    let rss_resp = client
+        .get(format!("https://www.bing.com/search?format=rss&q={encoded}"))
+        .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Glimpse")
+        .send()
+        .await
+        .map_err(|e| format!("联网搜索请求失败：{e}"))?;
+    let rss = rss_resp.text().await.map_err(|e| format!("读取搜索结果失败：{e}"))?;
+    let hits = parse_bing_rss_hits(&rss, 5);
+    if hits.is_empty() {
+        return Err(format!("没有找到与「{q}」相关的网页结果"));
+    }
+    Ok(hits)
+}
+
+pub fn format_search_hits(query: &str, hits: &[WebSearchHit]) -> String {
+    let mut out = format!("联网搜索「{query}」结果（共 {} 条）：", hits.len());
+    for (i, h) in hits.iter().enumerate() {
+        out.push_str(&format!("\n{}. {}\n   URL: {}", i + 1, h.title, h.url));
+        if !h.snippet.is_empty() {
+            out.push_str(&format!("\n   摘要: {}", h.snippet));
+        }
+    }
+    out
 }
 
 /// Downloads a page and returns its readable text; HTML is stripped to plain text.
@@ -1437,6 +1659,14 @@ mod tests {
         assert!(err.contains("Read"), "{err}");
         let done = apply_edit(file, "let total = 2;", "    let total = 1;\n    println!(\"{total}\");", false).unwrap_err();
         assert!(done.contains("已经生效"), "{done}");
+    }
+
+    #[test]
+    fn edit_strips_read_line_number_prefixes() {
+        let file = "fn demo() {\n    let timeout_ms = 500;\n    println!(\"{timeout_ms}\");\n}\n";
+        let old = "   2\t    let timeout_ms = 500;\n   3\t    println!(\"{timeout_ms}\");";
+        let out = apply_edit(file, old, "    let timeout_ms = 5000;\n    println!(\"{timeout_ms}\");", false).unwrap();
+        assert!(out.contains("timeout_ms = 5000") && !out.contains("2\t"));
     }
 }
 

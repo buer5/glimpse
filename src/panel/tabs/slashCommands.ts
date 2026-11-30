@@ -23,6 +23,12 @@ export interface SlashContext {
   lastReply: string | null;
   lastUserText: string | null;
   resend: (text: string) => void;
+  startFocus: (minutes?: number, label?: string) => void;
+  stopFocus: () => void;
+  runWebQuery: (query: string) => void;
+  smartPasteClipboard: () => Promise<void>;
+  exportChatMarkdown: () => Promise<void>;
+  openToday: () => void;
 }
 
 export interface SlashCommand {
@@ -452,6 +458,47 @@ export const SLASH_COMMANDS: SlashCommand[] = [
       }
     },
   },
+  {
+    name: "focus",
+    args: "[分钟|off] [标签]",
+    desc: "开启轻量番茄专注计时，顶栏显示倒计时",
+    run: (ctx, arg) => {
+      const clean = arg.trim();
+      if (/^(off|stop|结束|停止|取消)$/i.test(clean)) {
+        ctx.stopFocus();
+        return;
+      }
+      const m = /^(\d+)(?:\s+([\s\S]+))?$/.exec(clean);
+      if (m) {
+        ctx.startFocus(Number(m[1]), m[2]?.trim() || "专注");
+        return;
+      }
+      ctx.startFocus(25, clean || "专注");
+    },
+  },
+  {
+    name: "web",
+    args: "<问题或链接>",
+    desc: "在对话中联网检索或读取网页并总结（对话默认已支持联网）",
+    run: (ctx, arg) => {
+      if (!arg) {
+        ctx.addNotice("对话已默认开启联网；也可以用 `/web 关键词` 或直接粘贴链接查询。");
+        return;
+      }
+      ctx.runWebQuery(arg);
+    },
+  },
+  {
+    name: "clip",
+    desc: "读取剪贴板并自动判断报错、链接或翻译来分析",
+    run: (ctx) => ctx.smartPasteClipboard(),
+  },
+  {
+    name: "export",
+    desc: "导出并复制当前对话的纯净 Markdown 纪要",
+    run: (ctx) => ctx.exportChatMarkdown(),
+  },
+  { name: "today", desc: "打开 Today 今日概览与天气", run: (ctx) => ctx.openToday() },
   { name: "memory", desc: "打开记忆本", run: (ctx) => ctx.setTab("memory") },
   { name: "resume", desc: "打开历史会话，接着之前的对话聊", run: (ctx) => ctx.setTab("history") },
   { name: "config", desc: "打开设置", run: (ctx) => ctx.setTab("settings") },

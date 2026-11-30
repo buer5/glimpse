@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { api } from "../../shared/ipc";
-import { CheckIcon, ClockIcon, CloseIcon, RefreshIcon } from "../../shared/icons";
+import { CheckIcon, ClockIcon, CloseIcon, EditIcon, RefreshIcon } from "../../shared/icons";
 import { daysUntil, formatDaysLeft, shortMonthDay } from "../../shared/lifeParser";
 import type { AutoCareItem, EntryTargetKind, LifeOverview } from "../../shared/types";
 import { usePanelStore } from "../store";
@@ -118,6 +118,39 @@ export function LifeTab() {
   const [input, setInput] = useState("");
   const [targetKind, setTargetKind] = useState<EntryTargetKind>("auto");
   const [busySummary, setBusySummary] = useState(false);
+  const [editingHabitId, setEditingHabitId] = useState<string | null>(null);
+  const [editingHabitText, setEditingHabitText] = useState("");
+  const [editingNoteId, setEditingNoteId] = useState<string | null>(null);
+  const [editingNoteText, setEditingNoteText] = useState("");
+  const [editingCdId, setEditingCdId] = useState<string | null>(null);
+  const [editingCdTitle, setEditingCdTitle] = useState("");
+  const [editingCdDate, setEditingCdDate] = useState("");
+
+  const commitCountdownEdit = async (id: string, prevTitle: string, prevDate: string) => {
+    const cleanTitle = editingCdTitle.trim();
+    const cleanDate = editingCdDate.trim();
+    setEditingCdId(null);
+    if (!cleanTitle || !/^\d{4}-\d{2}-\d{2}$/.test(cleanDate)) return;
+    if (cleanTitle === prevTitle && cleanDate === prevDate) return;
+    const countdowns = await api.updateCountdown(id, cleanTitle, cleanDate);
+    setOverview((cur) => (cur ? { ...cur, countdowns } : cur));
+  };
+
+  const commitHabitEdit = async (id: string, prevTitle: string) => {
+    const clean = editingHabitText.trim();
+    setEditingHabitId(null);
+    if (!clean || clean === prevTitle) return;
+    const habits = await api.updateHabit(id, clean);
+    setOverview((cur) => (cur ? { ...cur, habits } : cur));
+  };
+
+  const commitNoteEdit = async (id: string, prevContent: string) => {
+    const clean = editingNoteText.trim();
+    setEditingNoteId(null);
+    if (!clean || clean === prevContent) return;
+    const notes = await api.updateLifeNote(id, clean);
+    setOverview((cur) => (cur ? { ...cur, notes } : cur));
+  };
   const [statusTip, setStatusTip] = useState<string | null>(null);
 
   const load = useCallback(() => {
@@ -243,18 +276,54 @@ export function LifeTab() {
                     >
                       {h.done_today && <CheckIcon className="w-2.5 h-2.5" />}
                     </span>
-                    <span
-                      className={`text-[12.5px] truncate ${
-                        h.done_today ? "line-through text-[var(--text-muted)]" : "text-[var(--text-primary)]"
-                      }`}
-                    >
-                      {h.title}
-                    </span>
+                    {editingHabitId === h.id ? (
+                      <input
+                        autoFocus
+                        value={editingHabitText}
+                        onClick={(e) => e.stopPropagation()}
+                        onChange={(e) => setEditingHabitText(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") {
+                            e.preventDefault();
+                            void commitHabitEdit(h.id, h.title);
+                          } else if (e.key === "Escape") {
+                            setEditingHabitId(null);
+                          }
+                        }}
+                        onBlur={() => void commitHabitEdit(h.id, h.title)}
+                        className="ui-input !h-6 px-1.5 text-[12.5px] w-full"
+                      />
+                    ) : (
+                      <span
+                        onDoubleClick={(e) => {
+                          e.stopPropagation();
+                          setEditingHabitId(h.id);
+                          setEditingHabitText(h.title);
+                        }}
+                        title="双击编辑"
+                        className={`text-[12.5px] truncate ${
+                          h.done_today ? "line-through text-[var(--text-muted)]" : "text-[var(--text-primary)]"
+                        }`}
+                      >
+                        {h.title}
+                      </span>
+                    )}
                   </button>
                   <div className="flex items-center gap-1.5 shrink-0">
                     <span className="text-[11px] font-mono-num text-[var(--text-muted)]">
                       {h.streak > 0 ? `连续 ${h.streak} 天` : "今天起"}
                     </span>
+                    <button
+                      type="button"
+                      title="编辑习惯"
+                      onClick={() => {
+                        setEditingHabitId(h.id);
+                        setEditingHabitText(h.title);
+                      }}
+                      className="ui-list-actions ui-icon-btn !w-5 !h-5"
+                    >
+                      <EditIcon className="w-3 h-3" />
+                    </button>
                     <button
                       type="button"
                       title="删除习惯"
@@ -279,29 +348,97 @@ export function LifeTab() {
                 const days = daysUntil(c.target_date);
                 return (
                   <li key={c.id} className="ui-list-item h-7 flex items-center justify-between gap-2 text-[12.5px]">
-                    <div className="min-w-0 flex items-center gap-2 truncate">
-                      <span className="text-[var(--text-primary)] truncate">{c.title}</span>
-                      <span className="text-[11px] font-mono-num text-[var(--text-muted)]">
-                        {shortMonthDay(c.target_date)}
-                      </span>
-                    </div>
-                    <div className="flex items-center gap-1.5 shrink-0">
-                      <span
-                        className={`text-[11.5px] font-mono-num ${
-                          days >= 0 && days <= 3 ? "text-[var(--accent)] font-medium" : "text-[var(--text-muted)]"
-                        }`}
-                      >
-                        {formatDaysLeft(days)}
-                      </span>
-                      <button
-                        type="button"
-                        title="删除日子"
-                        onClick={() => api.deleteCountdown(c.id).then(load)}
-                        className="ui-list-actions ui-icon-btn !w-5 !h-5"
-                      >
-                        <CloseIcon className="w-3 h-3" />
-                      </button>
-                    </div>
+                    {editingCdId === c.id ? (
+                      <div className="min-w-0 flex-1 flex items-center gap-1.5">
+                        <input
+                          autoFocus
+                          value={editingCdTitle}
+                          onChange={(e) => setEditingCdTitle(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter") {
+                              e.preventDefault();
+                              void commitCountdownEdit(c.id, c.title, c.target_date);
+                            } else if (e.key === "Escape") {
+                              setEditingCdId(null);
+                            }
+                          }}
+                          className="ui-input !h-6 px-1.5 text-[12px] flex-1 min-w-0"
+                        />
+                        <input
+                          value={editingCdDate}
+                          onChange={(e) => setEditingCdDate(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter") {
+                              e.preventDefault();
+                              void commitCountdownEdit(c.id, c.title, c.target_date);
+                            } else if (e.key === "Escape") {
+                              setEditingCdId(null);
+                            }
+                          }}
+                          onBlur={() => void commitCountdownEdit(c.id, c.title, c.target_date)}
+                          placeholder="YYYY-MM-DD"
+                          className="ui-input !h-6 !w-[88px] px-1.5 text-[11px] font-mono-num shrink-0"
+                        />
+                      </div>
+                    ) : (
+                      <>
+                        <div
+                          onDoubleClick={() => {
+                            setEditingCdId(c.id);
+                            setEditingCdTitle(c.title);
+                            setEditingCdDate(c.target_date);
+                          }}
+                          title="双击编辑名称与日期"
+                          className="min-w-0 flex items-center gap-2 truncate cursor-default"
+                        >
+                          <span className="text-[var(--text-primary)] truncate">{c.title}</span>
+                          <span className="text-[11px] font-mono-num text-[var(--text-muted)]">
+                            {shortMonthDay(c.target_date)}
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-1 shrink-0">
+                          <span
+                            className={`text-[11.5px] font-mono-num ${
+                              days >= 0 && days <= 3 ? "text-[var(--accent)] font-medium" : "text-[var(--text-muted)]"
+                            }`}
+                          >
+                            {formatDaysLeft(days)}
+                          </span>
+                          <button
+                            type="button"
+                            title="顺延到下个月同一天（适合房租/账单）"
+                            onClick={() =>
+                              api.rollCountdownNextMonth(c.id).then((countdowns) =>
+                                setOverview((cur) => (cur ? { ...cur, countdowns } : cur))
+                              )
+                            }
+                            className="ui-list-actions h-5 px-1 rounded-[4px] text-[10.5px] font-mono-num text-[var(--text-muted)] hover:text-[var(--accent)] hover:bg-[var(--bg-subtle)] cursor-pointer"
+                          >
+                            +1月
+                          </button>
+                          <button
+                            type="button"
+                            title="编辑日子"
+                            onClick={() => {
+                              setEditingCdId(c.id);
+                              setEditingCdTitle(c.title);
+                              setEditingCdDate(c.target_date);
+                            }}
+                            className="ui-list-actions ui-icon-btn !w-5 !h-5"
+                          >
+                            <EditIcon className="w-3 h-3" />
+                          </button>
+                          <button
+                            type="button"
+                            title="删除日子"
+                            onClick={() => api.deleteCountdown(c.id).then(load)}
+                            className="ui-list-actions ui-icon-btn !w-5 !h-5"
+                          >
+                            <CloseIcon className="w-3 h-3" />
+                          </button>
+                        </div>
+                      </>
+                    )}
                   </li>
                 );
               })}
@@ -343,20 +480,56 @@ export function LifeTab() {
                     >
                       {n.done && <CheckIcon className="w-2.5 h-2.5" />}
                     </span>
-                    <span
-                      className={`text-[12.5px] leading-snug break-words ${
-                        n.done ? "line-through text-[var(--text-muted)]" : "text-[var(--text-primary)]"
-                      }`}
-                    >
-                      {n.content}
-                      {n.reminder_label && (
-                        <span className="ml-1.5 text-[11px] text-[var(--text-muted)]">
-                          · 已设 {n.reminder_label} 提醒
-                        </span>
-                      )}
-                    </span>
+                    {editingNoteId === n.id ? (
+                      <input
+                        autoFocus
+                        value={editingNoteText}
+                        onClick={(e) => e.stopPropagation()}
+                        onChange={(e) => setEditingNoteText(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") {
+                            e.preventDefault();
+                            void commitNoteEdit(n.id, n.content);
+                          } else if (e.key === "Escape") {
+                            setEditingNoteId(null);
+                          }
+                        }}
+                        onBlur={() => void commitNoteEdit(n.id, n.content)}
+                        className="ui-input !h-6 px-1.5 text-[12.5px] w-full"
+                      />
+                    ) : (
+                      <span
+                        onDoubleClick={(e) => {
+                          e.stopPropagation();
+                          setEditingNoteId(n.id);
+                          setEditingNoteText(n.content);
+                        }}
+                        title="双击编辑"
+                        className={`text-[12.5px] leading-snug break-words ${
+                          n.done ? "line-through text-[var(--text-muted)]" : "text-[var(--text-primary)]"
+                        }`}
+                      >
+                        {n.content}
+                        {n.reminder_label && (
+                          <span className="ml-1.5 text-[11px] text-[var(--text-muted)]">
+                            · 已设 {n.reminder_label} 提醒
+                          </span>
+                        )}
+                      </span>
+                    )}
                   </button>
                   <div className="ui-list-actions flex items-center gap-0.5 shrink-0">
+                    <button
+                      type="button"
+                      title="编辑"
+                      onClick={() => {
+                        setEditingNoteId(n.id);
+                        setEditingNoteText(n.content);
+                      }}
+                      className="ui-icon-btn !w-5 !h-5"
+                    >
+                      <EditIcon className="w-3 h-3" />
+                    </button>
                     {!n.reminder_label && !n.done && (
                       <button
                         type="button"

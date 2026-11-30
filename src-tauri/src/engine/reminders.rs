@@ -128,6 +128,27 @@ pub fn cancel(conn: &Connection, id: Option<&str>) -> Result<usize, String> {
     .map_err(|e| e.to_string())
 }
 
+pub fn snooze(conn: &Connection, id: &str, minutes: i64) -> Result<(), String> {
+    let now = Local::now().timestamp();
+    let due_at: i64 = conn
+        .query_row("SELECT due_at FROM reminders WHERE id = ?1 AND done = 0", params![id], |r| r.get(0))
+        .map_err(|e| format!("找不到待办提醒：{e}"))?;
+    let next_due = due_at.max(now) + minutes.max(1) * 60;
+    conn.execute("UPDATE reminders SET due_at = ?1 WHERE id = ?2 AND done = 0", params![next_due, id])
+        .map_err(|e| format!("推迟提醒失败：{e}"))?;
+    Ok(())
+}
+
+pub fn update_text(conn: &Connection, id: &str, text: &str) -> Result<(), String> {
+    let clean = text.trim();
+    if clean.is_empty() {
+        return Err("提醒内容不能为空".to_string());
+    }
+    conn.execute("UPDATE reminders SET text = ?1 WHERE id = ?2 AND done = 0", params![clean, id])
+        .map_err(|e| format!("更新提醒失败：{e}"))?;
+    Ok(())
+}
+
 /// Takes the reminders that are due (marking them done) and drops the long-missed ones.
 fn take_due(conn: &Connection, now: i64) -> Result<Vec<Reminder>, String> {
     let due: Vec<Reminder> = pending(conn)?.into_iter().filter(|r| r.due_at <= now).collect();

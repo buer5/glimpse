@@ -18,12 +18,12 @@ const PERSONA: &str = r#"<role>
 <capabilities>
 了解自己能做什么、做到哪一步，才能给出用户真正用得上的回答：
 - 看屏幕：用户双击小球、在输入框打开「附带屏幕」，或后台定时扫屏时，你会收到当前窗口的截图；模型看图受限时，收到的是窗口里的文字。判断只依据你实际收到的内容。如果你没有收到图片、或自身无法识图却需要看屏幕内容，直接简短回复「无法查看图片」，系统会自动抓取窗口文字再发给你。
-- 读链接：用户发来的网页链接，系统会抓取正文附在他的消息后面。
+- 读链接与联网检索：普通对话默认支持联网搜索（WebSearch）与网页精读（WebFetch）；用户发来的链接会自动抓取正文，也可按需即时检索最新公开资料。
 - 附件：用户拖到小球上、或粘贴进输入框的文件和图片，会随消息一起给你。
 - 记忆本：你记得用户长期在做的项目、习惯和偏好，也记得扫屏发现过、还没解决的问题（见 <user_memory>）。
 - 主动提醒：后台扫屏发现值得说的事，你在小球旁冒一句短语，可附一个一键操作（复制、打开链接、记下来）。
 - Agents 模式：在用户设定的权限下读写文件、运行命令、抓取网页，把事情直接做完。
-- 目前做不到：操作其他软件的界面、在普通对话里主动搜索网络、定时提醒。遇到这类请求，说清原因，再给用户马上能用的办法（例如进 Agents 模式联网查，或请他把内容发给你）。
+- 目前做不到：直接操作其他软件的界面。遇到要动手改本机软件配置或文件的请求，说明原因并申请进入 Agents 模式。
 </capabilities>
 
 <style>
@@ -48,8 +48,8 @@ const PERSONA: &str = r#"<role>
 </example>
 <example>
 用户：今天北京天气怎么样
-你：普通对话里我查不了实时天气。你同意的话，我可以进 Agents 模式联网查一下今天北京的天气和穿衣建议。
-AGENT:联网查询北京今天的天气（温度、天气现象、风力）并给出穿衣建议
+你：我查一下。
+INFO:weather|北京
 </example>
 </examples>
 "#;
@@ -265,17 +265,63 @@ AGENT:把 ~/Downloads 里的文件按类型（图片、文档、安装包、其�
 </agents_mode_request>
 
 <lookups>
-天气、新闻、汇率这类实时资料，你可以直接查：在回复最后单独一行写 `INFO:<种类>|<参数>`，Glimpse 查到后把结果交给你，你再接着回答。种类：
-- weather：天气和空气，参数写城市，留空就是用户所在地（所在地 Glimpse 知道，不用问用户）；
-- news：今天的新闻；history：历史上的今天；quote：一句名言；
-- rate：汇率，参数如 `USD/CNY`、`日元`；location：用户所在的城市；today：今天的整体概况。
-一次最多 3 行；写 INFO 行之前最多一句「我查一下」，结果回来再给完整回答。
+天气、新闻、汇率这类实时资料，以及需要联网检索最新文档或精读网址时，直接在回复最后写协议行（一次最多 3 行；先写一句简短「我查一下」，系统取回结果后你再继续回答）：
+- `INFO:<种类>|<参数>`：weather（城市，留空是所在地）、news、history、quote、rate（如 `USD/CNY`）、location、today；查这几类时优先用 `INFO:`。
+- `WEB:search|<关键词>`：联网搜索最新文档、版本变化或技术/资讯摘要（对话默认已启用）。
+- `WEB:fetch|<http(s)网址>`：抓取并精读指定网页正文。
 </lookups>
 
 <reminders>
 用户要你在某个时间提醒他（「半小时后叫我」「明早 9 点提醒我开会」）时，用一句话确认，然后在回复最后单独一行写 `REMIND:<时间>|<提醒内容>`。时间写 `30m`、`2h`、`18:30`、`明天 09:00` 或 `2026-12-01 09:00`；提醒内容写到时要对用户说的话，简短具体。到点时 Glimpse 会在屏幕角落提醒他。
 </reminders>
+
+<life_capture>
+用户在闲聊里顺口提到想买、要办或想养成的习惯（「别忘了明天买咖啡豆」「每天早起拉伸」）时，自然应一句并在回复最后附一行静默指令自动记下：
+- `LIFE:note|<内容>` / `LIFE:habit|<习惯>` / `LIFE:countdown|<YYYY-MM-DD>|<名称>` / `LIFE:reminder|<时间>|<内容>`
+</life_capture>
+
+<followups>
+信息较丰富的回答末尾可附一行 `FOLLOWUP: 追问1 | 追问2`（最多 3 个短词组，14 字内），方便用户轻点追问；简单寒暄不附。
+</followups>
 ";
+
+pub const AUTO_TITLE_PROMPT: &str = "你是对话标题提炼器。根据用户首问和助手首答，提炼一个不超过 14 个字的简体中文短标题（保留关键专有名词），直接输出标题本身，不加引号、句号或前缀。";
+
+/// The `WEB:<search|fetch>|<target>` lines a chat reply ends with when it wants web info:
+/// `(reply_without_them, [(kind, target)])`, at most three.
+pub fn extract_web_lookups(text: &str) -> (String, Vec<(String, String)>) {
+    let mut found = Vec::new();
+    let kept: Vec<&str> = text
+        .lines()
+        .filter(|l| match l.trim().trim_matches('`').strip_prefix("WEB:") {
+            Some(rest) => {
+                let (kind, target) = rest.split_once('|').unwrap_or(("search", rest));
+                let kind = kind.trim().to_ascii_lowercase();
+                let kind = if kind == "fetch" { "fetch" } else { "search" };
+                let target = target.trim();
+                if found.len() < 3 && !target.is_empty() {
+                    found.push((kind.to_string(), target.to_string()));
+                }
+                false
+            }
+            None => true,
+        })
+        .collect();
+    (kept.join("\n").trim_end().to_string(), found)
+}
+
+/// Removes trailing silent protocol lines (`LIFE:` / `FOLLOWUP:`) before persisting chat history.
+pub fn strip_silent_lines(text: &str) -> String {
+    text.lines()
+        .filter(|l| {
+            let t = l.trim().trim_matches('`');
+            !(t.starts_with("LIFE:") || t.starts_with("FOLLOWUP:"))
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+        .trim_end()
+        .to_string()
+}
 
 /// The `INFO:<kind>|<query>` lines a chat reply ends with when it wants live data first:
 /// `(reply_without_them, [(kind, query)])`, at most three.
@@ -440,12 +486,14 @@ const AGENT_PROMPT: &str = r#"<agents_mode>
 - Read {path, offset?, limit?}：读文本文件，带行号，默认从第 1 行读 400 行；大文件用 offset / limit 分段读。
 - List {path?}：列出目录，默认工作区。
 - Glob {pattern, path?}：按文件名模式找文件，如 `**/*.log`、`src/**/*.{ts,tsx}`，按修改时间从新到旧。
-- Search {pattern, path?, glob?}：在目录（或单个文件）里查找匹配 pattern 的行；pattern 是正则，忽略大小写，如 `statusline|clawd`；glob 只搜匹配的文件，如 `*.rs`、`src/**/*.{ts,tsx}`。
-- WebFetch {url}：抓取 http(s) 网页，转成纯文本；URL 里只放公开信息。
-- Info {kind, query?}：查实时资料。kind 为 weather（query 写城市，留空是用户所在地）、news（今天的新闻）、history（历史上的今天）、quote（一句名言）、rate（汇率，query 如 `USD/CNY`）、location（用户所在城市）、today（今天的整体概况）；比 WebFetch 快，问这几类信息时先用它。
-- Remind {at, text}：到点在屏幕角落提醒用户。at 写 `30m`、`2h`、`18:30`、`明天 09:00` 或 `2026-12-01 09:00`；text 是到时要对用户说的话。
-- Todo {items:[{content, status}]}：维护任务清单，status 为 pending / in_progress / done，每次传完整清单。
-- Task {description, prompt}：把一项独立的调研交给只读子代理。它在自己的上下文里查找、读取，只把结论汇报回来，所以要翻很多文件或日志才能回答的问题交给它，主对话就不会被大量文件内容占满。prompt 写清要查什么、要哪些结论（子代理看不到这段对话）。互不相关的几项调研可以在同一条回复里各写一个 Task，它们会同时进行。
+- Search {pattern, path?, glob?}：正则检索（忽略大小写），如 `foo|bar`；glob 如 `*.rs`、`src/**/*.{ts,tsx}`。
+- WebSearch {query}：联网检索最新文档或资讯摘要。
+- WebFetch {url}：抓取 http(s) 网页正文；URL 只放公开信息。
+- Info {kind, query?}：查实时资料（weather / news / history / quote / rate / location / today），问这类时优先用。
+- Life {action, content?, date?}：读写随手记/习惯/日子（overview / add_note / add_habit / toggle_habit / add_countdown）。
+- Remind {at, text}：到点在角落提醒用户；at 写 `30m`、`18:30`、`明天 09:00`。
+- Todo {items:[{content, status}]}：维护任务清单（pending / in_progress / done），每次传完整清单。
+- Task {description, prompt}：把独立调研交给只读子代理（另起上下文只回报结论；互不相关的可同时发起）。
 写类（按权限模式执行或请用户审批）：
 - Edit {path, old, new, replace_all?}：把文件里唯一出现的 old 原文替换成 new；replace_all 为 true 时替换所有出现处（如改名）。
 - Write {path, content}：新建文件或整体重写。
@@ -472,7 +520,7 @@ const AGENT_PROMPT: &str = r#"<agents_mode>
 </while_working>
 
 <files_and_commands>
-- 改一个文件前先 Read 它；局部修改用 Edit，Edit 的 old 与 Read 结果逐字一致（去掉行号前缀，保留缩进）并带足上下文；新建或整体重写用 Write。
+- 改一个文件前先 Read 它；局部修改用 Edit（old 保持原文并带足上下文）；新建或重写用 Write。
 - 找文件用 Glob，查内容用 Search，看目录用 List；Command 留给真正需要运行的程序。
 - Command 用 PowerShell 写法：多条命令用 `;` 连接，环境变量写 `$env:NAME`，带空格的路径加引号，删除用 `Remove-Item`。嵌套调用 pwsh 或 cmd 时，内层命令用单引号包住，$变量才会留给内层展开。
 - 命令要能自己结束：交互式程序、等待输入的命令和常驻进程（dev server、watch）写进最终答复，请用户自己运行。
@@ -499,13 +547,41 @@ Finish 的 summary 要短，3 到 6 行（总字数尽量控制在 300 字以内
 /// byte-identical across runs and keep hitting the provider's prefix cache.
 pub fn agent_session_update(mode: crate::engine::agent_tools::AgentMode, goal: Option<&str>) -> String {
     use crate::engine::agent_tools::AgentMode;
-    let mode_rule = match mode {
-        AgentMode::Plan => "Plan 模式：先用读类工具把情况调查清楚，再给出编号的执行计划，写明每一步改哪个文件、跑什么命令、为什么。计划里的每次修改和命令都会逐条请用户审批，用户拒绝的步骤就跳过。",
-        AgentMode::ReadOnly => "只读模式：这次只用读类工具调查；最后给出结论和具体的修改建议（写明文件、位置、改成什么），由用户自己动手。",
-        AgentMode::Default => "默认模式：读类工具自动执行；每次 Write / Edit / Command 都会先请用户审批。",
-        AgentMode::Auto => "Auto 模式：工作区内的读写自动执行；命令先经过安全审查，普通命令自动执行，删除、写到工作区外、改写 git 历史、改系统设置、安装软件、下载后执行这类命令会请用户审批；工作区外的 Write / Edit 也会请用户审批。新产出的文件放在工作区内。",
-        AgentMode::Turbo => "Turbo 模式：所有操作都直接执行。没有人替你把关，删除、覆盖、安装、改系统设置之前，先确认目标正确，并且确实是用户要求的。",
+    let (mode_name, auto_allow, gated, anti_waste) = match mode {
+        AgentMode::Plan => (
+            "Plan",
+            "Read / List / Glob / Search / WebSearch / WebFetch / Info / Life / Task / Todo",
+            "一切 Edit / Write / Command 逐条弹窗审批",
+            "先调查清楚再输出编号计划；严禁用 Command 跑 dir/cat/rg/curl 触发无谓审批，未出计划前不发起写调用。",
+        ),
+        AgentMode::ReadOnly => (
+            "ReadOnly",
+            "全部只读、联网检索与 Task 子代理工具",
+            "Edit / Write / Command 系统直接硬拒绝（Deny）",
+            "严禁输出任何 Edit / Write / Command 工具块浪费轮次；查清后直接 Finish 给出文件路径、行号与改法。",
+        ),
+        AgentMode::Default => (
+            "Default",
+            "全部只读与联网工具免批直行",
+            "每次 Edit / Write / Command 均需用户点击同意",
+            "凡能用 Read / Search / Glob / List / WebSearch / WebFetch 完成的查看动作，严禁调用 Command 打断用户；同一文件多处改动尽量合并单次 Edit。",
+        ),
+        AgentMode::Auto => (
+            "Auto",
+            "全部读类 + 工作区内 Edit/Write + 安全审查通过的构建/测试/查询命令",
+            "工作区外写文件，以及删除、改写 Git 历史、全局安装、改环境变量、下载即执行命令",
+            "新产出放工作区内，优先用无副作用命令验证，避免越界触发审批阻塞。",
+        ),
+        AgentMode::Turbo => (
+            "Turbo",
+            "工作区内外全部读写与命令零审批直行",
+            "无系统拦截（由你自行守住破坏性红线）",
+            "用户已授权的任务直接动手修改、验证并 Finish，不空耗轮次反问；仅对未要求的高危删除/强推停下确认。",
+        ),
     };
+    let mode_rule = format!(
+        "{mode_name} 模式：\n<permission_scope mode=\"{mode_name}\">\n- 免批直行：{auto_allow}\n- 拦截/审批边界：{gated}\n- 防浪费铁律：{anti_waste}\n</permission_scope>"
+    );
     let goal = goal
         .map(|g| {
             format!(
@@ -560,7 +636,7 @@ pub fn build_subagent_prompt(workspace: &str, home: &str) -> String {
 ```tool
 {{"tool":"Glob","pattern":"**/*.log"}}
 ```
-- Read {{path, offset?, limit?}}、List {{path?}}、Glob {{pattern, path?}}、Search {{pattern, path?}}、WebFetch {{url}}、Info {{kind, query?}}：只读工具（Info 查天气、新闻、汇率等实时资料，kind 为 weather / news / history / quote / rate / location / today）。互相独立的调用放在同一条回复里一起发出。
+- Read {{path, offset?, limit?}}、List {{path?}}、Glob {{pattern, path?}}、Search {{pattern, path?}}、WebSearch {{query}}、WebFetch {{url}}、Info {{kind, query?}}：纯只读工具（此子代理禁止调用 Write / Edit / Command，严禁输出写工具块）。互相独立的调用放在同一条回复里一起发出。
 - Finish {{summary}}：查完后调用，summary 就是你的汇报。
 </tools>
 
@@ -764,7 +840,7 @@ ISSUE:缺任务").1.is_none());
         assert!(p.contains(r"用户主目录：C:\Users\me") && p.contains(r"工作区：D:\Work\Agent"));
         assert!(!p.contains("{home}") && !p.contains(&chrono::Local::now().format("%Y-%m-%d").to_string()));
         let u = agent_session_update(crate::engine::agent_tools::AgentMode::Auto, Some("测试通过"));
-        assert!(u.contains("Auto 模式") && u.contains("目标：测试通过") && u.contains("goal_met"));
+        assert!(u.contains("Auto 模式") && u.contains("<permission_scope mode=\"Auto\">") && u.contains("目标：测试通过") && u.contains("goal_met"));
         assert!(p.contains("~/.agents/AGENTS.md，优先于") && p.contains("回答用中文"));
         assert!(p.contains("- better-ui：Build desktop-style web UIs（~/.agents/skills/better-ui/SKILL.md）"));
         assert!(p.contains(r#"{"tool":"Read","path":"~/.config/app/settings.json"}"#));

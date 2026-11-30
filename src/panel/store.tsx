@@ -3,24 +3,34 @@ import { composeImages } from "../shared/composeImages";
 import { api } from "../shared/ipc";
 import { isTauriRuntime } from "../shared/lifePreview";
 import {
+  buildMockAgentRun,
   buildMockChatText,
+  buildMockClipboardPrompt,
   buildMockEntryPlan,
+  buildMockWebSteps,
   executeAssistantPlan,
+  extractAndRunSilentLife,
   parseAssistantPlans,
+  simulateMockAutoTitle,
   streamMockReply,
 } from "../shared/mockModel";
 import type {
   AgentMode,
   AgentRequest,
   AssistantEntryRequest,
+  ChatWebStep,
   DroppedPayload,
   FileChange,
+  FocusTimerState,
   MessageItem,
   PanelTab,
   StateSnapshot,
+  TodayBrief,
+  TodayInsight,
   ToolCard,
   UpdateCheckInfo,
 } from "../shared/types";
+import { displayText, extractFollowups } from "./tabs/agentUi";
 
 export interface UiMessage {
   id: string;
@@ -32,6 +42,10 @@ export interface UiMessage {
   changes?: FileChange[];
   savedMemory?: boolean;
   savedMemoryId?: string;
+  savedNoteId?: string;
+  receiptTab?: PanelTab;
+  followups?: string[];
+  webSteps?: ChatWebStep[];
   downvoted?: boolean;
   captureMeta?: {
     app_name: string;
@@ -64,10 +78,23 @@ interface PanelContextValue {
   deleteSession: (id: string) => Promise<void>;
   startNewChat: () => void;
   sendMessage: (promptOverride?: string, attachScreenOverride?: boolean) => Promise<void>;
+  regenerateLastReply: () => Promise<void>;
+  editUserMessage: (msgId: string) => void;
   stopStream: () => void;
   dispatchAsyncDeep: () => Promise<void>;
+  smartPasteClipboard: () => Promise<void>;
+  exportChatMarkdown: () => Promise<void>;
   saveMessageToMemory: (msg: UiMessage) => void;
+  saveMessageToNote: (msg: UiMessage) => void;
   downvoteMessage: (msg: UiMessage) => void;
+  todayOpen: boolean;
+  setTodayOpen: (open: boolean | ((prev: boolean) => boolean)) => void;
+  todayBriefCache: TodayBrief | null;
+  todayInsightCache: TodayInsight | null;
+  refreshTodayCache: (force?: boolean) => Promise<void>;
+  focusTimer: FocusTimerState | null;
+  startFocus: (minutes?: number, label?: string) => void;
+  stopFocus: () => void;
   agentEnabled: boolean;
   setAgentEnabled: (v: boolean) => void;
   agentMode: AgentMode;
@@ -121,6 +148,8 @@ export function PanelProvider({ children }: { children: ReactNode }) {
   const [tab, setTab] = useState<PanelTab>("chat");
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
   const [messages, setMessages] = useState<UiMessage[]>([]);
+  const messagesRef = useRef<UiMessage[]>(messages);
+  messagesRef.current = messages;
   const [streaming, setStreaming] = useState(false);
   const [streamError, setStreamError] = useState<string | null>(null);
   const [draft, setDraft] = useState("");
@@ -157,9 +186,66 @@ export function PanelProvider({ children }: { children: ReactNode }) {
   const activeSessionIdRef = useRef<string | null>(null);
   activeSessionIdRef.current = activeSessionId;
   const mockAbortRef = useRef<AbortController | null>(null);
+  const mockApprovalResolveRef = useRef<((approve: boolean) => void) | null>(null);
   const pendingEntryRef = useRef<{ active: boolean; editId?: string }>({ active: false });
   const skipSessionReloadRef = useRef<string | null>(null);
   const [updateInfo, setUpdateInfo] = useState<UpdateCheckInfo | null>(null);
+  const [todayOpen, setTodayOpen] = useState(false);
+  const [todayBriefCache, setTodayBriefCache] = useState<TodayBrief | null>(null);
+  const [todayInsightCache, setTodayInsightCache] = useState<TodayInsight | null>(null);
+  const [focusTimer, setFocusTimer] = useState<FocusTimerState | null>(null);
+
+  const startFocus = useCallback((minutes = 25, label = "专注") => {
+    const mins = Math.max(1, Math.min(180, Math.round(minutes)));
+    const cleanLabel = label.trim() || "专注";
+    setFocusTimer({ label: cleanLabel, ends_at: Date.now() + mins * 60 * 1000 });
+    setMessages((prev) => [
+      ...prev,
+      { id: crypto.randomUUID(), role: "notice", content: `已开启「${cleanLabel}」 · ${mins} 分钟` },
+    ]);
+  }, []);
+
+  const stopFocus = useCallback(() => {
+    setFocusTimer((cur) => {
+      if (!cur) return null;
+      setMessages((prev) => [
+        ...prev,
+        { id: crypto.randomUUID(), role: "notice", content: `已结束「${cur.label}」计时` },
+      ]);
+      return null;
+    });
+  }, []);
+
+  useEffect(() => {
+    if (!focusTimer) return;
+    const ms = Math.max(50, focusTimer.ends_at - Date.now());
+    const id = window.setTimeout(() => {
+      setFocusTimer(null);
+      setMessages((prev) => [
+        ...prev,
+        { id: crypto.randomUUID(), role: "notice", content: `「${focusTimer.label}」计时结束，可以休息一下` },
+      ]);
+    }, ms);
+    return () => window.clearTimeout(id);
+  }, [focusTimer]);
+
+  const refreshTodayCache = useCallback(async (force = false) => {
+    try {
+      const b = await api.todayBrief(force);
+      setTodayBriefCache(b);
+      if (b.insight && !force) {
+        setTodayInsightCache(b.insight);
+      } else {
+        const cfg = await api.getConfig().catch(() => null);
+        if (cfg?.has_api_key || !isTauriRuntime()) {
+          const ins = await api.todayInsight(force).catch(() => null);
+          if (ins) setTodayInsightCache(ins);
+        }
+      }
+    } catch {
+      // keep cached brief on transient errors
+    }
+  }, []);
 
   const refreshUpdateCheck = useCallback(async () => {
     try {
@@ -181,9 +267,18 @@ export function PanelProvider({ children }: { children: ReactNode }) {
     api.getState().then(setSnap).catch(() => {});
     refreshConfigMeta();
     refreshUpdateCheck();
+    refreshTodayCache(false);
     const updateTimer = window.setInterval(refreshUpdateCheck, 3600 * 1000);
+    const todayTimer = window.setInterval(() => refreshTodayCache(false), 25 * 60 * 1000);
     const onPreviewUpdate = (e: Event) => setUpdateInfo((e as CustomEvent<UpdateCheckInfo>).detail);
     window.addEventListener("glimpse:preview-update", onPreviewUpdate);
+    const unTodayUpdated = api.onTodayUpdated((b) => {
+      setTodayBriefCache(b);
+      if (b.insight) setTodayInsightCache(b.insight);
+    });
+    const unUpdateAvailable = api.onUpdateAvailable((info) => {
+      setUpdateInfo(info);
+    });
     const unState = api.onState(setSnap);
     const unTab = api.onPanelTab(setTab);
     const unSession = api.onOpenSession((sid) => {
@@ -247,29 +342,69 @@ export function PanelProvider({ children }: { children: ReactNode }) {
         if (ev.error) {
           pendingEntryRef.current = { active: false };
           setStreamError(ev.error);
-        } else if (pendingEntryRef.current.active) {
-          const editId = pendingEntryRef.current.editId;
-          pendingEntryRef.current = { active: false };
-          const plans = parseAssistantPlans(finalText);
-          if (plans.length === 0) {
-            setMessages((prev) => [
-              ...prev,
-              { id: crypto.randomUUID(), role: "notice", content: "未能从回复中识别到可写入的 JSON，未自动保存。" },
-            ]);
+        } else {
+          const followups = extractFollowups(finalText);
+          if (followups.length > 0) {
+            setMessages((prev) =>
+              prev.map((m) => (m.id === `stream-${ev.request_id}` ? { ...m, followups } : m))
+            );
+          }
+          if (pendingEntryRef.current.active) {
+            const editId = pendingEntryRef.current.editId;
+            pendingEntryRef.current = { active: false };
+            const plans = parseAssistantPlans(finalText);
+            if (plans.length === 0) {
+              setMessages((prev) => [
+                ...prev,
+                { id: crypto.randomUUID(), role: "notice", content: "未能从回复中识别到可写入的 JSON，未自动保存。" },
+              ]);
+            } else {
+              Promise.all(plans.map((p) => executeAssistantPlan(p, editId)))
+                .then((receipts) => {
+                  setMessages((prev) => [
+                    ...prev,
+                    ...receipts.map((r) => ({
+                      id: crypto.randomUUID(),
+                      role: "notice" as const,
+                      content: r.summary,
+                      receiptTab: r.targetTab,
+                    })),
+                  ]);
+                })
+                .catch((err) => setStreamError(String(err)));
+            }
           } else {
-            Promise.all(plans.map((p) => executeAssistantPlan(p, editId)))
-              .then((summaries) => {
+            extractAndRunSilentLife(finalText)
+              .then((receipts) => {
+                if (receipts.length === 0) return;
                 setMessages((prev) => [
                   ...prev,
-                  ...summaries.map((content) => ({ id: crypto.randomUUID(), role: "notice" as const, content })),
+                  ...receipts.map((r) => ({
+                    id: crypto.randomUUID(),
+                    role: "notice" as const,
+                    content: r.summary,
+                    receiptTab: r.targetTab,
+                  })),
                 ]);
               })
-              .catch((err) => setStreamError(String(err)));
+              .catch(() => {});
           }
         }
       }
     });
 
+    const unWeb = api.onChatWeb((ev) => {
+      const msgId = `stream-${ev.request_id}`;
+      setMessages((prev) => {
+        const idx = prev.findIndex((m) => m.id === msgId);
+        if (idx < 0) {
+          return [...prev, { id: msgId, role: "assistant", content: "", webSteps: [ev.step] }];
+        }
+        return prev.map((m, i) =>
+          i === idx ? { ...m, webSteps: [...(m.webSteps ?? []), ev.step] } : m
+        );
+      });
+    });
     const unAgent = api.onAgentEvent((ev) => {
       // A brand-new agent session can emit before send_agent_message has returned its id.
       if (activeSessionIdRef.current === null && streamingRef.current) {
@@ -323,7 +458,11 @@ export function PanelProvider({ children }: { children: ReactNode }) {
 
     return () => {
       window.clearInterval(updateTimer);
+      window.clearInterval(todayTimer);
       window.removeEventListener("glimpse:preview-update", onPreviewUpdate);
+      unTodayUpdated.then((fn) => fn());
+      unUpdateAvailable.then((fn) => fn());
+      unWeb.then((fn) => fn());
       unAgent.then((fn) => fn());
       unAgentReq.then((fn) => fn());
       unState.then((fn) => fn());
@@ -435,6 +574,82 @@ export function PanelProvider({ children }: { children: ReactNode }) {
       agentStepBufRef.current = {};
       streamingRef.current = true;
       setStreaming(true);
+
+      if (!isTauriRuntime()) {
+        const ac = new AbortController();
+        mockAbortRef.current = ac;
+        const plan = buildMockAgentRun(task, mode);
+        const sid = sessionId ?? "mock-agent-1";
+        if (!activeSessionIdRef.current) {
+          activeSessionIdRef.current = sid;
+          setActiveSessionId(sid);
+        }
+        try {
+          setMessages((prev) => [...prev, { id: crypto.randomUUID(), role: "notice", content: plan.scopeNote }]);
+          for (const card of plan.readCards) {
+            if (ac.signal.aborted) return;
+            setMessages((prev) => upsertCard(prev, { ...card, status: "running" }));
+            await new Promise((r) => setTimeout(r, 140));
+            if (ac.signal.aborted) return;
+            setMessages((prev) => upsertCard(prev, card));
+          }
+
+          let finalReply = plan.finalSummary;
+          let emitChanges = plan.changes;
+
+          if (plan.pendingCard) {
+            const pCard = plan.pendingCard;
+            setMessages((prev) => upsertCard(prev, pCard));
+            const approved = await new Promise<boolean>((resolve) => {
+              mockApprovalResolveRef.current = resolve;
+            });
+            mockApprovalResolveRef.current = null;
+            if (ac.signal.aborted) return;
+            if (approved && plan.approvedCard) {
+              setMessages((prev) => upsertCard(prev, plan.approvedCard!));
+              finalReply = plan.approvedSummary ?? finalReply;
+            } else {
+              setMessages((prev) => upsertCard(prev, { ...pCard, status: "denied", note: "你拒绝了" }));
+              finalReply = plan.deniedSummary ?? "操作已取消。";
+              emitChanges = undefined;
+            }
+          }
+
+          if (finalReply) {
+            const msgId = `mock-agent-${Date.now()}`;
+            await streamMockReply(
+              finalReply,
+              (delta) => {
+                streamBufRef.current += delta;
+                const latest = streamBufRef.current;
+                setMessages((prev) => {
+                  const idx = prev.findIndex((m) => m.id === msgId);
+                  if (idx < 0) return [...prev, { id: msgId, role: "assistant", content: latest }];
+                  return prev.map((m, i) => (i === idx ? { ...m, content: latest } : m));
+                });
+              },
+              ac.signal
+            );
+          }
+          if (!ac.signal.aborted && emitChanges && emitChanges.length > 0) {
+            setMessages((prev) => [
+              ...prev,
+              { id: crypto.randomUUID(), role: "changes", content: "", changes: emitChanges },
+            ]);
+          }
+          if (!ac.signal.aborted) {
+            simulateMockAutoTitle(sid, task, finalReply || plan.scopeNote);
+          }
+        } finally {
+          mockAbortRef.current = null;
+          mockApprovalResolveRef.current = null;
+          streamBufRef.current = "";
+          streamingRef.current = false;
+          setStreaming(false);
+        }
+        return;
+      }
+
       try {
         const sid = await api.sendAgentMessage(sessionId, task, mode, goalRef.current);
         if (sid !== activeSessionIdRef.current) setActiveSessionId(sid);
@@ -485,6 +700,12 @@ export function PanelProvider({ children }: { children: ReactNode }) {
   );
 
   const respondTool = useCallback((card: ToolCard, approve: boolean) => {
+    if (!isTauriRuntime() && mockApprovalResolveRef.current) {
+      const resolve = mockApprovalResolveRef.current;
+      mockApprovalResolveRef.current = null;
+      resolve(approve);
+      return;
+    }
     api.respondAgentTool(card.id, approve).catch((e) => setStreamError(String(e)));
   }, []);
 
@@ -533,8 +754,24 @@ export function PanelProvider({ children }: { children: ReactNode }) {
         const ac = new AbortController();
         mockAbortRef.current = ac;
         const msgId = `mock-${Date.now()}`;
-        const reply = buildMockChatText(raw || finalPrompt);
+        const webSteps = buildMockWebSteps(raw || finalPrompt, true);
+        const reply = buildMockChatText(raw || finalPrompt, webSteps);
         try {
+          if (webSteps.length > 0) {
+            setMessages((prev) => [
+              ...prev,
+              { id: msgId, role: "assistant", content: "", webSteps: [webSteps[0]] },
+            ]);
+            await new Promise((r) => setTimeout(r, 200));
+            if (ac.signal.aborted) return;
+            if (webSteps.length > 1) {
+              setMessages((prev) =>
+                prev.map((m) => (m.id === msgId ? { ...m, webSteps } : m))
+              );
+              await new Promise((r) => setTimeout(r, 180));
+              if (ac.signal.aborted) return;
+            }
+          }
           await streamMockReply(
             reply,
             (delta) => {
@@ -550,6 +787,27 @@ export function PanelProvider({ children }: { children: ReactNode }) {
             },
             ac.signal
           );
+          if (!ac.signal.aborted) {
+            const followups = extractFollowups(reply);
+            if (followups.length > 0) {
+              setMessages((prev) => prev.map((m) => (m.id === msgId ? { ...m, followups } : m)));
+            }
+            const receipts = await extractAndRunSilentLife(reply);
+            if (receipts.length > 0) {
+              setMessages((prev) => [
+                ...prev,
+                ...receipts.map((r) => ({
+                  id: crypto.randomUUID(),
+                  role: "notice" as const,
+                  content: r.summary,
+                  receiptTab: r.targetTab,
+                })),
+              ]);
+            }
+            const previewSid = activeSessionIdRef.current ?? "mock-session-1";
+            if (!activeSessionIdRef.current) setActiveSessionId(previewSid);
+            simulateMockAutoTitle(previewSid, raw || finalPrompt, reply);
+          }
         } finally {
           mockAbortRef.current = null;
           streamBufRef.current = "";
@@ -564,6 +822,7 @@ export function PanelProvider({ children }: { children: ReactNode }) {
           session_id: activeSessionId,
           text: finalPrompt,
           attach_screen: useScreen,
+          allow_web: true,
           image_base64: image?.base64 ?? null,
           image_mime: image?.mime ?? null,
         });
@@ -627,10 +886,15 @@ export function PanelProvider({ children }: { children: ReactNode }) {
         if (!ac.signal.aborted) {
           const plans = parseAssistantPlans(fullReply);
           if (plans.length > 0) {
-            const summaries = await Promise.all(plans.map((p) => executeAssistantPlan(p, req.editId)));
+            const receipts = await Promise.all(plans.map((p) => executeAssistantPlan(p, req.editId)));
             setMessages((prev) => [
               ...prev,
-              ...summaries.map((content) => ({ id: crypto.randomUUID(), role: "notice" as const, content })),
+              ...receipts.map((r) => ({
+                id: crypto.randomUUID(),
+                role: "notice" as const,
+                content: r.summary,
+                receiptTab: r.targetTab,
+              })),
             ]);
           }
         }
@@ -709,6 +973,11 @@ export function PanelProvider({ children }: { children: ReactNode }) {
   const stopStream = useCallback(() => {
     mockAbortRef.current?.abort();
     mockAbortRef.current = null;
+    if (mockApprovalResolveRef.current) {
+      const resolve = mockApprovalResolveRef.current;
+      mockApprovalResolveRef.current = null;
+      resolve(false);
+    }
     pendingEntryRef.current = { active: false };
     if (isTauriRuntime()) {
       api.stopChatStream().catch(() => {});
@@ -747,6 +1016,96 @@ export function PanelProvider({ children }: { children: ReactNode }) {
     }
   }, [draft, attachScreen]);
 
+  const smartPasteClipboard = useCallback(async () => {
+    if (streamingRef.current) return;
+    let clipText = "";
+    try {
+      clipText = (await navigator.clipboard.readText()).trim();
+    } catch {
+      clipText = "";
+    }
+    if (!clipText) {
+      addNotice("未读到系统剪贴板文本（可在输入框直接 Ctrl+V，或点右侧体验列表试看剪贴板诊断）。");
+      return;
+    }
+    const parsed = buildMockClipboardPrompt(clipText);
+    setTab("chat");
+    addNotice(`已识别剪贴板内容类型：${parsed.kindLabel}`);
+    await sendMessage(parsed.prompt, false);
+  }, [addNotice, sendMessage]);
+
+  const regenerateLastReply = useCallback(async () => {
+    if (streamingRef.current) return;
+    const list = messagesRef.current;
+    const lastUserIdx = [...list].map((m) => m.role).lastIndexOf("user");
+    if (lastUserIdx < 0) return;
+    const lastUser = list[lastUserIdx];
+    const cleanPrompt = lastUser.content.split(ATTACHMENT_MARKER)[0].trim();
+    if (!cleanPrompt) return;
+    setMessages((prev) => prev.slice(0, lastUserIdx));
+    await sendMessage(cleanPrompt, Boolean(lastUser.captureMeta));
+  }, [sendMessage]);
+
+  const editUserMessage = useCallback((msgId: string) => {
+    if (streamingRef.current) return;
+    const list = messagesRef.current;
+    const idx = list.findIndex((m) => m.id === msgId);
+    if (idx < 0) return;
+    const cleanPrompt = list[idx].content.split(ATTACHMENT_MARKER)[0].trim();
+    setMessages((prev) => prev.slice(0, idx));
+    setDraft(cleanPrompt);
+  }, []);
+
+  const exportChatMarkdown = useCallback(async () => {
+    const lines: string[] = ["# Glimpse 对话纪要", ""];
+    let exportedCount = 0;
+    for (const m of messages) {
+      if (m.role === "user") {
+        const cleanUser = m.content.split(ATTACHMENT_MARKER)[0].trim();
+        if (!cleanUser) continue;
+        lines.push(`## 用户\n\n${cleanUser}\n`);
+        exportedCount += 1;
+      } else if (m.role === "assistant") {
+        const body = displayText(m.content);
+        if (!body) continue;
+        lines.push(`## Glimpse\n\n${body}\n`);
+        exportedCount += 1;
+      } else if (m.role === "summary") {
+        lines.push(`> 摘要：${m.content}\n`);
+      }
+    }
+    if (exportedCount === 0) {
+      addNotice("当前没有可导出的对话内容。");
+      return;
+    }
+    const md = lines.join("\n").trim() + "\n";
+    let copied = false;
+    try {
+      await navigator.clipboard.writeText(md);
+      copied = true;
+    } catch {
+      copied = false;
+    }
+    if (!isTauriRuntime()) {
+      try {
+        const blob = new Blob([md], { type: "text/markdown;charset=utf-8" });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = `glimpse-chat-${new Date().toISOString().slice(0, 10)}.md`;
+        a.click();
+        URL.revokeObjectURL(url);
+      } catch {
+        // ignore download block
+      }
+    }
+    addNotice(
+      copied
+        ? `已导出并复制当前对话 Markdown（${exportedCount} 条消息）`
+        : `已生成对话 Markdown（${exportedCount} 条消息）`
+    );
+  }, [addNotice, messages]);
+
   const saveMessageToMemory = useCallback((msg: UiMessage) => {
     if (msg.savedMemory && msg.savedMemoryId) {
       api
@@ -759,7 +1118,7 @@ export function PanelProvider({ children }: { children: ReactNode }) {
         .catch(() => {});
       return;
     }
-    const snippet = msg.content.trim().slice(0, 200);
+    const snippet = displayText(msg.content).trim().slice(0, 200);
     if (!snippet) return;
     api
       .upsertMemory({ category: "偏好", scene: "对话沉淀", content: snippet })
@@ -767,6 +1126,26 @@ export function PanelProvider({ children }: { children: ReactNode }) {
         setMessages((prev) =>
           prev.map((m) => (m.id === msg.id ? { ...m, savedMemory: true, savedMemoryId: item.id } : m))
         );
+      })
+      .catch(() => {});
+  }, []);
+
+  const saveMessageToNote = useCallback((msg: UiMessage) => {
+    if (msg.savedNoteId) {
+      api
+        .deleteLifeNote(msg.savedNoteId)
+        .then(() => {
+          setMessages((prev) => prev.map((m) => (m.id === msg.id ? { ...m, savedNoteId: undefined } : m)));
+        })
+        .catch(() => {});
+      return;
+    }
+    const snippet = displayText(msg.content).trim().slice(0, 120);
+    if (!snippet) return;
+    api
+      .addLifeNote(snippet)
+      .then((item) => {
+        setMessages((prev) => prev.map((m) => (m.id === msg.id ? { ...m, savedNoteId: item.id } : m)));
       })
       .catch(() => {});
   }, []);
@@ -808,10 +1187,23 @@ export function PanelProvider({ children }: { children: ReactNode }) {
         deleteSession,
         startNewChat,
         sendMessage,
+        regenerateLastReply,
+        editUserMessage,
         stopStream,
         dispatchAsyncDeep,
+        smartPasteClipboard,
+        exportChatMarkdown,
         saveMessageToMemory,
+        saveMessageToNote,
         downvoteMessage,
+        todayOpen,
+        setTodayOpen,
+        todayBriefCache,
+        todayInsightCache,
+        refreshTodayCache,
+        focusTimer,
+        startFocus,
+        stopFocus,
         agentEnabled,
         setAgentEnabled,
         agentMode,

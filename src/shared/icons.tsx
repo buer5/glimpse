@@ -23,6 +23,7 @@ import {
   ChevronDown,
   ChevronLeft,
   ChevronRight,
+  ClipboardPaste,
   Clock,
   Copy,
   Eye,
@@ -94,6 +95,7 @@ export const MoonIcon = icon(Moon);
 export const UploadIcon = icon(Upload);
 export const CheckIcon = icon(Check);
 export const ThumbDownIcon = icon(ThumbsDown);
+export const ClipboardIcon = icon(ClipboardPaste);
 export const ClockIcon = icon(Clock);
 export const CopyIcon = icon(Copy);
 export const MenuIcon = icon(Menu);

@@ -275,7 +275,7 @@ export function SettingsTab({ initialSection = "model" }: { initialSection?: Set
   const [section, setSection] = useState<SettingsSection>(initialSection);
   const [cfg, setCfg] = useState<ConfigView | null>(null);
   const [usage, setUsage] = useState<UsageSummary | null>(null);
-  const [version, setVersion] = useState("1.2.1");
+  const [version, setVersion] = useState("1.3.0");
   const [update, setUpdate] = useState<Awaited<ReturnType<typeof api.checkUpdate>> | null>(updateInfo);
   const [updateMsg, setUpdateMsg] = useState(() =>
     updateInfo?.newer ? `新版本 ${updateInfo.latest} 可以安装` : ""
@@ -813,6 +813,17 @@ export function SettingsTab({ initialSection = "model" }: { initialSection?: Set
                   )}
                 </div>
               </Row>
+              {update?.newer && update.notes && (
+                <div className="pb-2.5 text-[11.5px] leading-relaxed text-[var(--text-secondary)] space-y-0.5">
+                  {update.notes
+                    .split("\n")
+                    .map((line) => line.trim())
+                    .filter(Boolean)
+                    .map((line, i) => (
+                      <div key={i}>{line}</div>
+                    ))}
+                </div>
+              )}
             </Group>
 
             <Group

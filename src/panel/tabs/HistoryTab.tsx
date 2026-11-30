@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { api } from "../../shared/ipc";
-import { CloseIcon, HistoryIcon, PinIcon, SearchIcon, TrashIcon } from "../../shared/icons";
+import { CloseIcon, EditIcon, HistoryIcon, PinIcon, SearchIcon, TrashIcon } from "../../shared/icons";
 import type { SessionItem, SessionOrigin } from "../../shared/types";
 import { usePanelStore } from "../store";
 import { displayText } from "./agentUi";
@@ -33,6 +33,8 @@ export function HistoryTab() {
   const [debouncedQuery, setDebouncedQuery] = useState("");
   const [sceneFilter, setSceneFilter] = useState("全部");
   const [origin, setOrigin] = useState<SessionOrigin>("user");
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [editingTitle, setEditingTitle] = useState("");
 
   useEffect(() => {
     const t = window.setTimeout(() => setDebouncedQuery(query), 180);
@@ -48,7 +50,19 @@ export function HistoryTab() {
 
   useEffect(() => {
     load();
+    const un = api.onLifeUpdated(load);
+    return () => {
+      un.then((fn) => fn());
+    };
   }, [load]);
+
+  const commitRename = async (item: SessionItem) => {
+    const clean = editingTitle.trim();
+    setEditingId(null);
+    if (!clean || clean === item.title) return;
+    await api.renameSession(item.id, clean).catch(() => {});
+    load();
+  };
 
   return (
     <div className="h-full flex flex-col">
@@ -134,11 +148,38 @@ export function HistoryTab() {
                   <span className="absolute left-0 top-1/2 -translate-y-1/2 h-4 w-[3px] rounded-full bg-[var(--accent)]" />
                 )}
                 <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-1.5 min-w-0">
+                  <div className="flex items-center gap-1.5 min-w-0 flex-1">
                     {item.pinned && <PinIcon className="w-3 h-3 text-[var(--accent)] shrink-0" />}
-                    <span className="text-xs font-medium text-[var(--text-primary)] truncate">
-                      {item.title}
-                    </span>
+                    {editingId === item.id ? (
+                      <input
+                        autoFocus
+                        value={editingTitle}
+                        onChange={(e) => setEditingTitle(e.target.value)}
+                        onClick={(e) => e.stopPropagation()}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") {
+                            e.preventDefault();
+                            void commitRename(item);
+                          } else if (e.key === "Escape") {
+                            setEditingId(null);
+                          }
+                        }}
+                        onBlur={() => void commitRename(item)}
+                        className="ui-input !h-6 px-1.5 text-xs w-full"
+                      />
+                    ) : (
+                      <span
+                        onDoubleClick={(e) => {
+                          e.stopPropagation();
+                          setEditingId(item.id);
+                          setEditingTitle(item.title);
+                        }}
+                        title="双击改名"
+                        className="text-xs font-medium text-[var(--text-primary)] truncate"
+                      >
+                        {item.title}
+                      </span>
+                    )}
                   </div>
                   <span className="text-[10.5px] text-[var(--text-muted)] font-mono-num shrink-0">
                     {formatWhen(item.updated_at)}
@@ -157,6 +198,17 @@ export function HistoryTab() {
                     className="ui-list-actions flex items-center -my-1 -mr-1 shrink-0"
                     onClick={(e) => e.stopPropagation()}
                   >
+                    <button
+                      type="button"
+                      title="重命名"
+                      onClick={() => {
+                        setEditingId(item.id);
+                        setEditingTitle(item.title);
+                      }}
+                      className="ui-icon-btn !w-6 !h-6"
+                    >
+                      <EditIcon className="w-3 h-3" />
+                    </button>
                     <button
                       type="button"
                       title={item.pinned ? "取消永久保留" : "Pin 永久保留"}

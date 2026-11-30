@@ -3,7 +3,8 @@ use crate::engine::async_tasks::{spawn_async_deep_task, spawn_auto_memory_extrac
 use crate::engine::agent::{self, to_llm_messages, AgentStatus};
 use crate::engine::agent_tools::AgentMode;
 use crate::llm::prompts::{
-    build_system_prompt, extract_agent_request, implied_agent_request, extract_hook_and_body, AGENT_REQUEST_HINT,
+    build_system_prompt, extract_agent_request, extract_hook_and_body, extract_web_lookups,
+    implied_agent_request, strip_silent_lines, AGENT_REQUEST_HINT, AUTO_TITLE_PROMPT,
     PRIVACY_SENTINEL, SILENT_SENTINEL,
 };
 use crate::llm::provider::{
@@ -23,7 +24,7 @@ use crate::storage::db::{get_today_usage, UsageSummary};
 use crate::storage::feedback::record_feedback;
 use crate::storage::history::{
     append_message, create_session_with_message, delete_session, get_session_messages,
-    list_sessions, toggle_session_pin, MessageItem, SessionItem, ORIGIN_USER,
+    list_sessions, rename_session, toggle_session_pin, MessageItem, SessionItem, ORIGIN_USER,
 };
 use crate::storage::memory::{
     delete_memory, list_memories, upsert_memory, MemoryItem, UpsertMemoryInput,
@@ -40,6 +41,10 @@ use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_global_shortcut::GlobalShortcutExt;
 use uuid::Uuid;
 
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Deserialize)]
 pub struct SendChatInput {
     pub session_id: Option<String>,
@@ -51,6 +56,8 @@ pub struct SendChatInput {
     pub display_text: Option<String>,
     #[serde(default)]
     pub suppress_auto_side_effects: bool,
+    #[serde(default = "default_true")]
+    pub allow_web: bool,
 }
 
 pub(crate) fn resolve_model_and_key(state: &AppState) -> Result<(crate::storage::config::AppConfig, String, String), String> {
@@ -471,6 +478,13 @@ pub fn send_chat_message(
         .unwrap_or_else(|| "Glimpse".to_string());
 
     let suppress_side_effects = input.suppress_auto_side_effects;
+    let allow_web = input.allow_web;
+    let is_new_session = input
+        .session_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .is_none();
     let stored_text = input
         .display_text
         .as_deref()
@@ -479,7 +493,7 @@ pub fn send_chat_message(
         .unwrap_or(&user_text)
         .to_string();
 
-    let (session_id, history_msgs, memories) = {
+    let (session_id, history_msgs, memories, today_ctx) = {
         let conn = state.db.lock().unwrap();
         let sid = if let Some(existing) = input.session_id.filter(|s| !s.trim().is_empty()) {
             append_message(&conn, &existing, "user", &stored_text)?;
@@ -500,7 +514,12 @@ pub fn send_chat_message(
         };
         let msgs = get_session_messages(&conn, &sid)?;
         let mems = list_memories(&conn, None).unwrap_or_default();
-        (sid, msgs, mems)
+        let ctx = if suppress_side_effects {
+            String::new()
+        } else {
+            crate::storage::life::today_context_summary(&conn)
+        };
+        (sid, msgs, mems, ctx)
     };
 
     let request_id = Uuid::new_v4().to_string();
@@ -524,6 +543,9 @@ pub fn send_chat_message(
 
     if let Some(last) = llm_messages.iter_mut().rev().find(|m| m.role == "user") {
         last.content = user_text.clone();
+        if !today_ctx.is_empty() {
+            last.content.push_str(&format!("\n\n<today_context>\n{today_ctx}\n</today_context>"));
+        }
         if let Some(ref frame) = attached_frame {
             last.content = format!(
                 "[已附带当前屏幕截图 · 应用: {} | 窗口: {} | 视野: {}]\n{}",
@@ -654,11 +676,32 @@ pub fn send_chat_message(
                     return;
                 }
 
-                let (prose, lookups) = crate::llm::prompts::extract_lookups(&full_text);
-                let (full_text, usage) = if lookups.is_empty() {
+                let (prose, info_lookups) = crate::llm::prompts::extract_lookups(&full_text);
+                let (prose, web_lookups) = if allow_web {
+                    extract_web_lookups(&prose)
+                } else {
+                    (prose, Vec::new())
+                };
+                let (full_text, usage) = if info_lookups.is_empty() && web_lookups.is_empty() {
                     (full_text, usage)
                 } else {
-                    match answer_with_lookups(&st, &cfg, &api_key, &model, &sys_prompt, followup_base, prose, &lookups, emit_delta).await {
+                    match answer_with_lookups(
+                        &app_clone,
+                        &req_id_clone,
+                        &sid_clone,
+                        &st,
+                        &cfg,
+                        &api_key,
+                        &model,
+                        &sys_prompt,
+                        followup_base,
+                        prose,
+                        &info_lookups,
+                        &web_lookups,
+                        emit_delta,
+                    )
+                    .await
+                    {
                         Ok((text, more)) => (
                             text,
                             crate::llm::provider::StreamUsage {
@@ -705,14 +748,18 @@ pub fn send_chat_message(
                 } else {
                     agent_task.or_else(|| implied_agent_request(&full_text, &asked_text, previous_reply.as_deref()))
                 };
+                let clean_db_text = strip_silent_lines(&full_text);
                 {
                     let conn = st.db.lock().unwrap();
-                    let _ = append_message(&conn, &sid_clone, "assistant", &full_text);
+                    let _ = append_message(&conn, &sid_clone, "assistant", &clean_db_text);
                     if let Ok(summary) =
                         record_usage(&conn, &usage, has_vision)
                     {
                         maybe_auto_downgrade(&app_clone, &st, &summary);
                     }
+                }
+                if is_new_session && !suppress_side_effects {
+                    spawn_auto_title(app_clone.clone(), sid_clone.clone(), asked_text.clone(), clean_db_text.clone());
                 }
                 spawn_auto_memory_extract(app_clone.clone(), sid_clone.clone());
                 // The model may only ask; the panel shows an approval card before any agent runs.
@@ -763,10 +810,58 @@ pub fn send_chat_message(
     Ok(session_id)
 }
 
-/// Chat's `INFO:` lines: fetches the data, hands it back to the model and streams the answer
-/// after the reply so far. Returns the whole reply and the follow-up request's usage.
+fn spawn_auto_title(app: AppHandle, session_id: String, user_text: String, reply_text: String) {
+    tauri::async_runtime::spawn(async move {
+        let st = app.state::<AppState>();
+        let Ok((cfg, _, api_key)) = resolve_model_and_key(&st) else { return };
+        let snippet_u: String = user_text.chars().take(240).collect();
+        let snippet_a: String = reply_text.chars().take(240).collect();
+        let msg = ChatMessageInput {
+            role: "user".into(),
+            content: format!("用户：{snippet_u}\n助手：{snippet_a}"),
+            image: None,
+        };
+        if let Ok((title, usage)) = stream_completion_thinking(
+            &st.http_client,
+            cfg.provider,
+            &cfg.base_url,
+            &api_key,
+            &cfg.light_model,
+            AUTO_TITLE_PROMPT,
+            &[msg],
+            None,
+            |_| {},
+        )
+        .await
+        {
+            let _ = record_usage(&st.db.lock().unwrap(), &usage, false);
+            let clean: String = title
+                .lines()
+                .next()
+                .unwrap_or("")
+                .trim()
+                .trim_matches(['"', '\'', '「', '」', '《', '》', '。'])
+                .chars()
+                .take(18)
+                .collect();
+            if !clean.is_empty() {
+                let conn = st.db.lock().unwrap();
+                if rename_session(&conn, &session_id, &clean).is_ok() {
+                    drop(conn);
+                    let _ = app.emit("glimpse://life-updated", ());
+                }
+            }
+        }
+    });
+}
+
+/// Chat's `INFO:` and `WEB:` lines: fetches live data / searches / reads pages in parallel,
+/// emits `glimpse://chat-web` trace events, hands results back to the model and streams the answer.
 #[allow(clippy::too_many_arguments)]
 async fn answer_with_lookups(
+    app: &AppHandle,
+    request_id: &str,
+    session_id: &str,
     st: &AppState,
     cfg: &crate::storage::config::AppConfig,
     api_key: &str,
@@ -774,18 +869,78 @@ async fn answer_with_lookups(
     system: &str,
     mut msgs: Vec<ChatMessageInput>,
     prose: String,
-    lookups: &[(String, String)],
+    info_lookups: &[(String, String)],
+    web_lookups: &[(String, String)],
     mut emit_delta: impl FnMut(&str),
 ) -> Result<(String, crate::llm::provider::StreamUsage), String> {
     let manual = st.runtime.lock().unwrap().config.location.clone();
-    let mut results = Vec::new();
-    for (kind, query) in lookups {
-        let out = crate::engine::today::lookup(kind, query, manual.clone())
-            .await
-            .unwrap_or_else(|e| format!("没查到：{e}"));
-        results.push(format!("[{kind} {query}]
-{out}"));
-    }
+    let info_futs = info_lookups.iter().map(|(kind, query)| {
+        let manual = manual.clone();
+        async move {
+            let out = crate::engine::today::lookup(kind, query, manual)
+                .await
+                .unwrap_or_else(|e| format!("没查到：{e}"));
+            format!("[{kind} {query}]\n{out}")
+        }
+    });
+    let web_client = crate::engine::agent_tools::fetch_client();
+    let web_futs = web_lookups.iter().map(|(kind, target)| {
+        let client = web_client.clone();
+        let req_id = request_id.to_string();
+        let sid = session_id.to_string();
+        async move {
+            if kind == "fetch" {
+                let step = serde_json::json!({
+                    "request_id": req_id,
+                    "session_id": sid,
+                    "step": { "kind": "fetch", "target": target, "title": "网页正文精读", "url": target }
+                });
+                let _ = app.emit("glimpse://chat-web", step);
+                match crate::engine::agent_tools::web_fetch(&client, target).await {
+                    Ok(out) => format!("[网页 {target}]\n{}", out.chars().take(6000).collect::<String>()),
+                    Err(e) => format!("[网页 {target} 读取失败]\n{e}"),
+                }
+            } else {
+                match crate::engine::agent_tools::web_search(&client, target).await {
+                    Ok(hits) => {
+                        let first_url = hits.first().map(|h| h.url.clone());
+                        let first_title = hits.first().map(|h| h.title.clone());
+                        let snippet = hits.first().map(|h| h.snippet.clone());
+                        let step = serde_json::json!({
+                            "request_id": req_id,
+                            "session_id": sid,
+                            "step": {
+                                "kind": "search",
+                                "target": target,
+                                "title": first_title.unwrap_or_else(|| format!("WebSearch · {target}")),
+                                "url": first_url,
+                                "snippet": snippet,
+                            }
+                        });
+                        let _ = app.emit("glimpse://chat-web", step);
+                        format!("[联网搜索 {target}]\n{}", crate::engine::agent_tools::format_search_hits(target, &hits))
+                    }
+                    Err(e) => {
+                        let step = serde_json::json!({
+                            "request_id": req_id,
+                            "session_id": sid,
+                            "step": { "kind": "search", "target": target, "title": format!("WebSearch · {target}"), "snippet": e }
+                        });
+                        let _ = app.emit("glimpse://chat-web", step);
+                        format!("[联网搜索 {target} 失败]\n{e}")
+                    }
+                }
+            }
+        }
+    });
+    let (info_results, web_results) = futures_util::future::join(
+        futures_util::future::join_all(info_futs),
+        futures_util::future::join_all(web_futs),
+    )
+    .await;
+    let mut results = info_results;
+    results.extend(web_results);
+
     let prose = prose.trim_end().to_string();
     msgs.push(ChatMessageInput {
         role: "assistant".into(),
@@ -794,27 +949,22 @@ async fn answer_with_lookups(
     });
     msgs.push(ChatMessageInput {
         role: "user".into(),
-        content: format!("[查询结果]
-{}
-
-依据这些结果接着回答我刚才的问题，这次直接回答。", results.join("
-
-")),
+        content: format!(
+            "[查询结果]\n{}\n\n依据这些结果接着回答我刚才的问题，这次直接回答（可附上引用链接，不要再输出 INFO: 或 WEB:）。",
+            results.join("\n\n")
+        ),
         image: None,
     });
     if !prose.trim().is_empty() {
-        emit_delta("
-
-");
+        emit_delta("\n\n");
     }
     let (answer, usage) = stream_completion_thinking(
         &st.http_client, cfg.provider, &cfg.base_url, api_key, model, system, &msgs, cfg.thinking_level, &mut emit_delta,
     )
     .await?;
     let answer = crate::llm::prompts::extract_lookups(&answer).0;
-    Ok((if prose.trim().is_empty() { answer } else { format!("{prose}
-
-{answer}") }, usage))
+    let answer = extract_web_lookups(&answer).0;
+    Ok((if prose.trim().is_empty() { answer } else { format!("{prose}\n\n{answer}") }, usage))
 }
 
 #[tauri::command]
@@ -951,6 +1101,20 @@ pub fn cancel_reminders(state: State<'_, AppState>, id: Option<String>) -> Resul
     crate::engine::reminders::cancel(&state.db.lock().unwrap(), id.as_deref())
 }
 
+#[tauri::command]
+pub fn snooze_reminder(app: AppHandle, state: State<'_, AppState>, id: String, minutes: i64) -> Result<(), String> {
+    crate::engine::reminders::snooze(&state.db.lock().unwrap(), &id, minutes)?;
+    let _ = app.emit("glimpse://life-updated", ());
+    Ok(())
+}
+
+#[tauri::command]
+pub fn update_reminder(app: AppHandle, state: State<'_, AppState>, id: String, text: String) -> Result<(), String> {
+    crate::engine::reminders::update_text(&state.db.lock().unwrap(), &id, &text)?;
+    let _ = app.emit("glimpse://life-updated", ());
+    Ok(())
+}
+
 /// Today's brief: weather, news, this day in history and a line to read.
 #[tauri::command]
 pub async fn today_brief(state: State<'_, AppState>, force: bool) -> Result<crate::engine::today::TodayBrief, String> {
@@ -958,16 +1122,17 @@ pub async fn today_brief(state: State<'_, AppState>, force: bool) -> Result<crat
     Ok(crate::engine::today::brief(manual, force).await)
 }
 
-/// The model's opening line and suggestions for today, written once a day (or on `force`).
-#[tauri::command]
-pub async fn today_insight(state: State<'_, AppState>, force: bool) -> Result<crate::engine::today::Insight, String> {
+pub async fn refresh_today_insight_inner(
+    state: &AppState,
+    force: bool,
+) -> Result<crate::engine::today::Insight, String> {
     use crate::engine::today;
     let manual = state.runtime.lock().unwrap().config.location.clone();
     let brief = today::brief(manual, false).await;
     if let Some(existing) = brief.insight.clone().filter(|_| !force) {
         return Ok(existing);
     }
-    let (cfg, model, api_key) = resolve_model_and_key(&state)?;
+    let (cfg, model, api_key) = resolve_model_and_key(state)?;
     let (memories, reminders) = {
         let conn = state.db.lock().unwrap();
         (list_memories(&conn, None).unwrap_or_default(), crate::engine::reminders::pending(&conn).unwrap_or_default())
@@ -981,21 +1146,22 @@ pub async fn today_insight(state: State<'_, AppState>, force: bool) -> Result<cr
         .collect();
     let mut material = today::brief_text(&brief);
     if !todays.is_empty() {
-        material.push_str(&format!("
-
-今天的提醒：
-{}", todays.join("
-")));
+        material.push_str(&format!("\n\n今天的提醒：\n{}", todays.join("\n")));
     }
     let system = format!("{}{}", build_system_prompt("杂活", &memories, false), crate::llm::prompts::TODAY_INSIGHT_RULE);
-    let msgs = vec![ChatMessageInput { role: "user".into(), content: format!("[今日资料]
-{material}"), image: None }];
+    let msgs = vec![ChatMessageInput { role: "user".into(), content: format!("[今日资料]\n{material}"), image: None }];
     let (reply, usage) =
         stream_completion_thinking(&state.http_client, cfg.provider, &cfg.base_url, &api_key, &model, &system, &msgs, None, |_| {}).await?;
     let _ = record_usage(&state.db.lock().unwrap(), &usage, false);
     let insight = today::parse_insight(&reply).ok_or("模型这次没有按格式写，稍后再刷新一次")?;
     today::set_insight(insight.clone());
     Ok(insight)
+}
+
+/// The model's opening line and suggestions for today, written once a day (or on `force`).
+#[tauri::command]
+pub async fn today_insight(state: State<'_, AppState>, force: bool) -> Result<crate::engine::today::Insight, String> {
+    refresh_today_insight_inner(&state, force).await
 }
 
 /// True the first time the panel opens on a new day (when Today opening by itself is on);
@@ -1439,6 +1605,15 @@ pub fn delete_session_cmd(state: State<'_, AppState>, id: String) -> Result<(), 
 }
 
 #[tauri::command]
+pub fn rename_session_cmd(app: AppHandle, state: State<'_, AppState>, id: String, title: String) -> Result<(), String> {
+    let conn = state.db.lock().unwrap();
+    rename_session(&conn, &id, &title)?;
+    drop(conn);
+    let _ = app.emit("glimpse://life-updated", ());
+    Ok(())
+}
+
+#[tauri::command]
 pub fn list_memories_cmd(
     state: State<'_, AppState>,
     category: Option<String>,
@@ -1566,6 +1741,13 @@ pub fn delete_life_note(app: AppHandle, state: State<'_, AppState>, id: String) 
 }
 
 #[tauri::command]
+pub fn update_life_note(app: AppHandle, state: State<'_, AppState>, id: String, content: String) -> Result<Vec<crate::storage::life::LifeNote>, String> {
+    let items = crate::storage::life::update_note(&state.db.lock().unwrap(), &id, &content)?;
+    let _ = app.emit("glimpse://life-updated", ());
+    Ok(items)
+}
+
+#[tauri::command]
 pub fn convert_note_to_reminder(
     app: AppHandle,
     state: State<'_, AppState>,
@@ -1604,6 +1786,13 @@ pub fn delete_habit(app: AppHandle, state: State<'_, AppState>, id: String) -> R
 }
 
 #[tauri::command]
+pub fn update_habit(app: AppHandle, state: State<'_, AppState>, id: String, title: String) -> Result<Vec<crate::storage::life::HabitItem>, String> {
+    let items = crate::storage::life::update_habit(&state.db.lock().unwrap(), &id, &title)?;
+    let _ = app.emit("glimpse://life-updated", ());
+    Ok(items)
+}
+
+#[tauri::command]
 pub fn add_countdown(
     app: AppHandle,
     state: State<'_, AppState>,
@@ -1623,16 +1812,39 @@ pub fn delete_countdown(app: AppHandle, state: State<'_, AppState>, id: String) 
 }
 
 #[tauri::command]
+pub fn update_countdown(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+    title: String,
+    target_date: String,
+) -> Result<Vec<crate::storage::life::CountdownItem>, String> {
+    let items = crate::storage::life::update_countdown(&state.db.lock().unwrap(), &id, &title, &target_date)?;
+    let _ = app.emit("glimpse://life-updated", ());
+    Ok(items)
+}
+
+#[tauri::command]
+pub fn roll_countdown_next_month(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<Vec<crate::storage::life::CountdownItem>, String> {
+    let items = crate::storage::life::roll_countdown_next_month(&state.db.lock().unwrap(), &id)?;
+    let _ = app.emit("glimpse://life-updated", ());
+    Ok(items)
+}
+
+#[tauri::command]
 pub fn dismiss_auto_care(app: AppHandle, state: State<'_, AppState>, id: String) -> Result<(), String> {
     crate::storage::life::dismiss_auto_care(&state.db.lock().unwrap(), &id)?;
     let _ = app.emit("glimpse://life-updated", ());
     Ok(())
 }
 
-#[tauri::command]
-pub async fn generate_evening_summary(
-    app: AppHandle,
-    state: State<'_, AppState>,
+pub async fn generate_evening_summary_inner(
+    app: &AppHandle,
+    state: &AppState,
 ) -> Result<crate::storage::life::EveningSummary, String> {
     let (ov, pending_reminders, today_titles) = {
         let conn = state.db.lock().unwrap();
@@ -1736,4 +1948,12 @@ pub async fn generate_evening_summary(
     let summary = crate::storage::life::save_evening_summary(&state.db.lock().unwrap(), &line, highlights)?;
     let _ = app.emit("glimpse://life-updated", ());
     Ok(summary)
+}
+
+#[tauri::command]
+pub async fn generate_evening_summary(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<crate::storage::life::EveningSummary, String> {
+    generate_evening_summary_inner(&app, &state).await
 }

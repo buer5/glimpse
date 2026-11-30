@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { api } from "../../shared/ipc";
-import { BookIcon, EditIcon, PlusIcon, TrashIcon } from "../../shared/icons";
+import { BookIcon, EditIcon, PlusIcon, SearchIcon, TrashIcon } from "../../shared/icons";
 import type { MemoryItem } from "../../shared/types";
 import { usePanelStore } from "../store";
 
@@ -14,6 +14,27 @@ export function MemoryTab() {
   const [category, setCategory] = useState("习惯");
   const [scene, setScene] = useState("通用");
   const [content, setContent] = useState("");
+  const [query, setQuery] = useState("");
+  const [inlineId, setInlineId] = useState<string | null>(null);
+  const [inlineText, setInlineText] = useState("");
+
+  const commitInlineEdit = async (item: MemoryItem) => {
+    const clean = inlineText.trim();
+    setInlineId(null);
+    if (!clean || clean === item.content) return;
+    await api.upsertMemory({ id: item.id, category: item.category, scene: item.scene, content: clean });
+    load();
+  };
+
+  const q = query.trim().toLowerCase();
+  const visibleItems = q
+    ? items.filter(
+        (m) =>
+          m.content.toLowerCase().includes(q) ||
+          m.scene.toLowerCase().includes(q) ||
+          m.category.toLowerCase().includes(q)
+      )
+    : items;
 
   const load = useCallback(() => {
     api.listMemories(catFilter === "全部" ? undefined : catFilter).then(setItems).catch(() => {});
@@ -50,36 +71,52 @@ export function MemoryTab() {
 
   return (
     <div className="h-full flex flex-col">
-      <div className="px-3 py-2 border-b border-[var(--border-hairline)] flex items-center justify-between gap-2 shrink-0">
-        <div className="flex gap-0.5 flex-wrap">
-          {CATEGORIES.map((c) => (
-            <button
-              key={c}
-              type="button"
-              data-active={catFilter === c}
-              onClick={() => setCatFilter(c)}
-              className="ui-chip"
-            >
-              {c}
-            </button>
-          ))}
+      <div className="px-3 py-2 border-b border-[var(--border-hairline)] space-y-2 shrink-0">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex gap-0.5 flex-wrap">
+            {CATEGORIES.map((c) => (
+              <button
+                key={c}
+                type="button"
+                data-active={catFilter === c}
+                onClick={() => setCatFilter(c)}
+                className="ui-chip"
+              >
+                {c}
+              </button>
+            ))}
+          </div>
+          <span className="text-[10.5px] text-[var(--text-muted)] font-mono-num shrink-0">
+            {visibleItems.length} 条
+          </span>
         </div>
-        <span className="text-[10.5px] text-[var(--text-muted)] font-mono-num shrink-0">
-          {items.length} 条
-        </span>
+        <div className="relative">
+          <SearchIcon className="w-3.5 h-3.5 text-[var(--text-muted)] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+          <input
+            type="text"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder="快搜记忆、场景或关键词…"
+            className="ui-input !h-7 !pl-8 text-[11.5px]"
+          />
+        </div>
       </div>
 
       <div className="flex-1 overflow-y-auto glass-scroll px-1.5 py-1.5">
-        {items.length === 0 ? (
+        {visibleItems.length === 0 ? (
           <div className="h-full flex flex-col items-center justify-center gap-2 text-center px-8">
             <BookIcon className="w-5 h-5 text-[var(--text-muted)]" />
-            <p className="text-xs text-[var(--text-secondary)]">习惯、偏好和进行中的项目会记在这里</p>
-            <p className="text-[11px] leading-relaxed text-[var(--text-muted)]">
-              在下方手动添加，或开启「自动提炼记忆」让 Glimpse 在对话后整理
+            <p className="text-xs text-[var(--text-secondary)]">
+              {q ? "没有匹配的记忆条目" : "习惯、偏好和进行中的项目会记在这里"}
             </p>
+            {!q && (
+              <p className="text-[11px] leading-relaxed text-[var(--text-muted)]">
+                在下方手动添加，或开启「自动提炼记忆」让 Glimpse 在对话后整理
+              </p>
+            )}
           </div>
         ) : (
-          items.map((item) => {
+          visibleItems.map((item) => {
             const isEditing = editingId === item.id;
             return (
               <div
@@ -92,10 +129,35 @@ export function MemoryTab() {
                 {isEditing && (
                   <span className="absolute left-0 top-1/2 -translate-y-1/2 h-4 w-[3px] rounded-full bg-[var(--accent)]" />
                 )}
-                <div className="min-w-0">
-                  <p className="text-xs leading-relaxed text-[var(--text-primary)] break-words">
-                    {item.content}
-                  </p>
+                <div className="min-w-0 flex-1">
+                  {inlineId === item.id ? (
+                    <input
+                      autoFocus
+                      value={inlineText}
+                      onChange={(e) => setInlineText(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") {
+                          e.preventDefault();
+                          void commitInlineEdit(item);
+                        } else if (e.key === "Escape") {
+                          setInlineId(null);
+                        }
+                      }}
+                      onBlur={() => void commitInlineEdit(item)}
+                      className="ui-input !h-6 px-1.5 text-xs w-full"
+                    />
+                  ) : (
+                    <p
+                      onDoubleClick={() => {
+                        setInlineId(item.id);
+                        setInlineText(item.content);
+                      }}
+                      title="双击原地秒改"
+                      className="text-xs leading-relaxed text-[var(--text-primary)] break-words"
+                    >
+                      {item.content}
+                    </p>
+                  )}
                   <div className="mt-0.5 text-[10.5px] text-[var(--text-muted)]">
                     {item.category} · {item.scene} · {item.source === "auto" ? "自动提炼" : "手动"}
                   </div>

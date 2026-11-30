@@ -264,6 +264,7 @@ fn main() {
             crate::win::drop_target::spawn(app_handle.clone());
             engine::state_machine::spawn_proactive_engine(app_handle.clone());
             engine::reminders::spawn_reminder_loop(app_handle.clone());
+            engine::today::spawn_today_loop(app_handle.clone());
             engine::updater::spawn_startup_check(app_handle.clone());
 
             let gs = app.global_shortcut();
@@ -313,6 +314,8 @@ fn main() {
             commands::search_places,
             commands::detect_place,
             commands::cancel_reminders,
+            commands::snooze_reminder,
+            commands::update_reminder,
             commands::steer_agent,
             commands::side_question,
             commands::context_usage,
@@ -329,6 +332,7 @@ fn main() {
             commands::list_sessions_cmd,
             commands::toggle_session_pin_cmd,
             commands::delete_session_cmd,
+            commands::rename_session_cmd,
             commands::list_memories_cmd,
             commands::upsert_memory_cmd,
             commands::delete_memory_cmd,
@@ -342,12 +346,16 @@ fn main() {
             commands::toggle_life_note,
             commands::clear_done_life_notes,
             commands::delete_life_note,
+            commands::update_life_note,
             commands::convert_note_to_reminder,
             commands::add_habit,
             commands::toggle_habit,
             commands::delete_habit,
+            commands::update_habit,
             commands::add_countdown,
             commands::delete_countdown,
+            commands::update_countdown,
+            commands::roll_countdown_next_month,
             commands::dismiss_auto_care,
             commands::generate_evening_summary,
         ])

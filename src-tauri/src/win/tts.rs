@@ -98,6 +98,26 @@ fn run(_rx: std::sync::mpsc::Receiver<Cmd>) {}
 
 #[cfg(test)]
 mod tests {
+    /// Speaks one short line through SAPI: `cargo test speaks_aloud -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn speaks_aloud() {
+        super::speak("测试朗读");
+        let t = std::time::Instant::now();
+        let mut started = None;
+        while t.elapsed() < std::time::Duration::from_secs(8) {
+            if super::is_speaking() && started.is_none() {
+                started = Some(t.elapsed());
+            }
+            if started.is_some() && !super::is_speaking() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        println!("started {:?}, finished at {:?}, speaking now {}", started, t.elapsed(), super::is_speaking());
+        assert!(started.is_some() && !super::is_speaking());
+    }
+
     #[test]
     fn escapes_xml() {
         assert_eq!(super::xml_escape("a<b>&c"), "a&lt;b&gt;&amp;c");

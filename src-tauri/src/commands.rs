@@ -2207,6 +2207,11 @@ pub fn voice_speak(state: State<'_, AppState>, text: String) {
 }
 
 #[tauri::command]
+pub fn voice_is_speaking() -> bool {
+    crate::win::tts::is_speaking()
+}
+
+#[tauri::command]
 pub fn voice_stop_speaking() {
     crate::win::tts::stop();
 }

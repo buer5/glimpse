@@ -45,7 +45,7 @@ import {
   toolIcon,
 } from "./agentUi";
 import { MODE_LABEL, NEXT_MODE, perceptionLabel } from "../status";
-import { speechText, useVoice } from "../../shared/useVoice";
+import { useVoice } from "../../shared/useVoice";
 import { ATTACHMENT_MARKER, usePanelStore, type UiMessage } from "../store";
 
 const APPROVAL_TITLE: Record<string, string> = {
@@ -527,7 +527,6 @@ export function ChatTab() {
   const [wakeOn, setWakeOn] = useState(false);
   const [voiceErrSeen, setVoiceErrSeen] = useState(0);
   const dictationBaseRef = useRef("");
-  const speakRef = useRef<"idle" | "sent" | "streaming">("idle");
   const voiceActive = voice.phase === "listening" || voice.phase === "thinking";
   const dictating = voiceActive && voice.target === "dictation";
 
@@ -542,22 +541,9 @@ export function ChatTab() {
         setDraft(base ? `${base} ${voice.text}` : voice.text);
         if (voice.phase === "final") textareaRef.current?.focus();
       }
-    } else if (voice.phase === "final" && voice.deliver === "panel" && voice.text) {
-      speakRef.current = "sent";
-      void sendMessage(voice.text);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [voice.seq]);
-
-  useEffect(() => {
-    if (streaming && speakRef.current === "sent") {
-      speakRef.current = "streaming";
-    } else if (!streaming && speakRef.current === "streaming") {
-      speakRef.current = "idle";
-      const last = [...messages].reverse().find((m) => m.role === "assistant" && displayText(m.content));
-      if (last) api.voiceSpeak(speechText(displayText(last.content))).catch(() => {});
-    }
-  }, [streaming, messages]);
 
   const toggleDictation = () => {
     if (dictating) {

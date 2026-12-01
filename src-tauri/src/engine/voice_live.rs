@@ -747,6 +747,7 @@ impl AsrWorker {
 
 fn asr_thread(app: AppHandle, rx: Receiver<Job>, busy: Arc<AtomicBool>) {
     let mut rec: Option<crate::engine::voice_sherpa::Recognizer> = None;
+    let mut load_error: Option<String> = None;
     let mut last_used = Instant::now();
     loop {
         let job = match rx.recv_timeout(Duration::from_secs(30)) {
@@ -766,7 +767,7 @@ fn asr_thread(app: AppHandle, rx: Receiver<Job>, busy: Arc<AtomicBool>) {
             let rt = st.runtime.lock().unwrap();
             (PathBuf::from(&rt.config.voice.model_dir), rt.config.voice.active_asr_id.clone())
         };
-        let local_ready = model_dir.join(&asr_id).is_dir() && crate::engine::voice_sherpa::runtime_dll(&model_dir).is_some();
+        let local_ready = crate::engine::voice_sherpa::runtime_dll(&model_dir).is_some();
         if local_ready && rec.as_ref().map_or(true, |r| r.id != asr_id) {
             rec = None;
             let t = Instant::now();
@@ -774,8 +775,12 @@ fn asr_thread(app: AppHandle, rx: Receiver<Job>, busy: Arc<AtomicBool>) {
                 Ok(r) => {
                     crate::engine::voice::log_voice(&format!("loaded {asr_id} in {} ms", t.elapsed().as_millis()));
                     rec = Some(r);
+                    load_error = None;
                 }
-                Err(e) => crate::engine::voice::log_voice(&format!("load {asr_id} failed: {e}")),
+                Err(e) => {
+                    crate::engine::voice::log_voice(&format!("load {asr_id} from {} failed: {e}", model_dir.display()));
+                    load_error = Some(e);
+                }
             }
         }
         match job {
@@ -792,17 +797,18 @@ fn asr_thread(app: AppHandle, rx: Receiver<Job>, busy: Arc<AtomicBool>) {
                 busy.store(false, Ordering::Relaxed);
             }
             Job::Final { target, samples } => {
-                let t = Instant::now();
+                let t0 = Instant::now();
                 let secs = samples.len() as f32 / RATE as f32;
-                let text = match rec.as_ref() {
-                    Some(r) => Ok(clean_text(&r.decode(&normalize(&samples)))),
-                    None => tauri::async_runtime::block_on(crate::engine::voice::transcribe_cloud(&app, &samples)),
+                let (source, text) = match rec.as_ref() {
+                    Some(r) => ("local", Ok(clean_text(&r.decode(&normalize(&samples))))),
+                    // A machine with the runtime is meant to recognise locally; say why it can't.
+                    None if local_ready => ("local", Err(load_error.clone().unwrap_or_else(|| "语音识别模型没能加载".into()))),
+                    None => ("cloud", tauri::async_runtime::block_on(crate::engine::voice::transcribe_cloud(&app, &samples))),
                 };
-                crate::engine::voice::log_voice(&format!(
-                    "final {secs:.1}s audio in {} ms: {} chars",
-                    t.elapsed().as_millis(),
-                    text.as_ref().map(|s| s.chars().count()).unwrap_or(0)
-                ));
+                crate::engine::voice::log_voice(&match &text {
+                    Ok(t) => format!("final {secs:.1}s audio, {source}, {} ms: {} chars", t0.elapsed().as_millis(), t.chars().count()),
+                    Err(e) => format!("final {secs:.1}s audio, {source}, failed: {e}"),
+                });
                 match text {
                     Ok(text) if !text.is_empty() => deliver(&app, target, text),
                     Ok(_) => {

@@ -413,9 +413,9 @@ impl KeywordSpotter {
         let (c_cpu, c_unit) = (lit("cpu"), lit("cjkchar"));
         // Lower threshold = easier to trigger; the score boosts the keyword path.
         let (score, threshold) = match sensitivity {
-            "strict" => (1.0_f32, 0.35_f32),
-            "sensitive" => (2.0, 0.15),
-            _ => (1.5, 0.25),
+            "strict" => (1.5_f32, 0.28_f32),
+            "sensitive" => (3.0, 0.08),
+            _ => (2.2, 0.15),
         };
         unsafe {
             let mut cfg: KeywordSpotterConfig = std::mem::zeroed();

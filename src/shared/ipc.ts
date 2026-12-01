@@ -491,6 +491,8 @@ export const api = {
   voiceCancel: (): Promise<void> => (isTauriRuntime() ? invoke<void>("voice_cancel") : Promise.resolve()),
   voiceSpeak: (text: string): Promise<void> =>
     isTauriRuntime() ? invoke<void>("voice_speak", { text }) : Promise.resolve(),
+  voiceIsSpeaking: (): Promise<boolean> =>
+    isTauriRuntime() ? invoke<boolean>("voice_is_speaking") : Promise.resolve(false),
   voiceStopSpeaking: (): Promise<void> =>
     isTauriRuntime() ? invoke<void>("voice_stop_speaking") : Promise.resolve(),
   onVoice: (cb: (ev: VoiceEvent) => void): Promise<UnlistenFn> =>

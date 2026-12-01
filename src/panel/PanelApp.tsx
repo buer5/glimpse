@@ -33,6 +33,8 @@ import { MemoryTab } from "./tabs/MemoryTab";
 import { RemindersTab } from "./tabs/RemindersTab";
 import { SettingsTab, type SettingsSection } from "./tabs/SettingsTab";
 import { TodayView } from "./TodayView";
+import { displayText } from "./tabs/agentUi";
+import { speechText, useVoice } from "../shared/useVoice";
 
 const NAV: { id: PanelTab; label: string; icon: ReactNode }[] = [
   { id: "chat", label: "对话", icon: <ChatIcon className="w-4 h-4" /> },
@@ -144,6 +146,7 @@ function PanelShell() {
     tab,
     setTab,
     messages,
+    streaming,
     startNewChat,
     sendMessage,
     agentEnabled,
@@ -162,6 +165,28 @@ function PanelShell() {
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [settingsSection, setSettingsSection] = useState<SettingsSection>("model");
   const inTauri = isTauriRuntime();
+
+  // A question spoken while the panel is open lands in the conversation on screen, whatever tab
+  // was showing, and its answer is read aloud.
+  const voice = useVoice();
+  const speakRef = useRef<"idle" | "sent" | "streaming">("idle");
+  useEffect(() => {
+    if (voice.phase !== "final" || voice.target !== "assistant" || voice.deliver !== "panel" || !voice.text) return;
+    setTodayOpen(false);
+    setTab("chat");
+    speakRef.current = "sent";
+    void sendMessage(voice.text);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [voice.seq]);
+  useEffect(() => {
+    if (streaming && speakRef.current === "sent") {
+      speakRef.current = "streaming";
+    } else if (!streaming && speakRef.current === "streaming") {
+      speakRef.current = "idle";
+      const last = [...messages].reverse().find((m) => m.role === "assistant" && displayText(m.content));
+      if (last) api.voiceSpeak(speechText(displayText(last.content))).catch(() => {});
+    }
+  }, [streaming, messages]);
 
   useEffect(() => {
     const unAnim = api.onPanelAnim(() => {

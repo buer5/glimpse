@@ -12,7 +12,8 @@ import {
   SettingsIcon,
 } from "../shared/icons";
 import { MorphOrb } from "../shared/AgentCloud";
-import { VoiceBubble } from "./VoiceBubble";
+import { ISLAND_PAD, VoiceIsland } from "./VoiceIsland";
+import { useVoice } from "../shared/useVoice";
 import type { AgentStatus, AppMode, LogicalRect, StateSnapshot } from "../shared/types";
 
 const MODE_LABEL: Record<AppMode, string> = {
@@ -154,7 +155,8 @@ export function CapsuleApp() {
   const [menuOpen, setMenuOpen] = useState(false);
   const [dockPeek, setDockPeek] = useState(false);
   const [dragOver, setDragOver] = useState(false);
-  const [voiceH, setVoiceH] = useState<number | null>(null);
+  const [island, setIsland] = useState<{ w: number; h: number } | null>(null);
+  const voice = useVoice();
 
   const lastLayoutRef = useRef<string>("");
   const hoverTimerRef = useRef<number | null>(null);
@@ -176,15 +178,17 @@ export function CapsuleApp() {
   const displayPhrase = dragOver ? "松手投喂给 Glimpse" : snap?.hook_phrase ?? null;
   const approval = snap?.pending_approval ?? null;
   const arcActive = arcStage !== "rest";
-  const voiceOn = voiceH !== null;
+  const voiceOn = island !== null;
   const hasSide = Boolean(displayPhrase || approval) && !voiceOn;
   const hidden = !snap || snap.stealth_hidden || Boolean(snap.auto_stealth_reason) || snap.game_suppressed;
 
   const computeLayout = useCallback((): Layout | null => {
     if (!snap || hidden) return null;
-    if (voiceOn) {
-      const h = Math.max(REST_SIZE[1], (voiceH ?? 0) + MARGIN + 10);
-      return { w: SIDE_WIDTH, h, rects: fullRect(SIDE_WIDTH, h) };
+    if (island) {
+      const edge = MARGIN - ISLAND_PAD;
+      const w = Math.max(REST_SIZE[0], island.w + edge + 8);
+      const h = Math.max(REST_SIZE[1], island.h + edge + 8);
+      return { w, h, rects: fullRect(w, h) };
     }
     if (snap.docked && !dockPeek) {
       return { w: DOCK_SIZE[0], h: DOCK_SIZE[1], rects: fullRect(DOCK_SIZE[0], DOCK_SIZE[1]) };
@@ -200,7 +204,7 @@ export function CapsuleApp() {
       return { w: ARC_SIZE[0], h: ARC_SIZE[1], rects: fullRect(ARC_SIZE[0], ARC_SIZE[1]) };
     }
     return { w: REST_SIZE[0], h: REST_SIZE[1], rects: orbRect(REST_SIZE[1]) };
-  }, [snap, hidden, voiceOn, voiceH, dockPeek, menuOpen, hasSide, displayPhrase, approval, arcActive]);
+  }, [snap, hidden, island, dockPeek, menuOpen, hasSide, displayPhrase, approval, arcActive]);
 
   useLayoutEffect(() => {
     const layout = computeLayout();
@@ -288,6 +292,11 @@ export function CapsuleApp() {
   };
 
   const handleOrbClick = () => {
+    // While it listens, a click on the orb means "that's all, send it".
+    if (voice.phase === "listening" && voice.target === "assistant") {
+      api.voiceFinish().catch(() => {});
+      return;
+    }
     if (menuOpen) {
       setMenuOpen(false);
       return;
@@ -337,10 +346,10 @@ export function CapsuleApp() {
   // The bubble stays mounted in every state so a request is followed from start to finish.
   const voiceLayer = (
     <div
-      style={{ left: SIDE_LEFT, bottom: MARGIN, width: SIDE_WIDTH - SIDE_LEFT - 8, display: !snap || hidden ? "none" : undefined }}
+      style={{ left: MARGIN - ISLAND_PAD, bottom: MARGIN - ISLAND_PAD, display: !snap || hidden ? "none" : undefined }}
       className="absolute z-10"
     >
-      <VoiceBubble onHeight={setVoiceH} />
+      <VoiceIsland voice={voice} orbSize={ORB} onSize={setIsland} />
     </div>
   );
 
@@ -574,8 +583,15 @@ export function CapsuleApp() {
         aria-label="Glimpse 助手"
         onClick={handleOrbClick}
         onContextMenu={handleContextMenu}
-        style={{ left: MARGIN, bottom: MARGIN, width: ORB, height: ORB }}
-        className="absolute rounded-full cursor-pointer"
+        style={{
+          left: MARGIN,
+          bottom: MARGIN,
+          width: ORB,
+          height: ORB,
+          // The orb breathes with the voice while it listens.
+          transform: voiceOn && voice.phase === "listening" ? `scale(${1 + Math.min(1, voice.level) * 0.22})` : undefined,
+        }}
+        className="absolute z-20 rounded-full cursor-pointer transition-transform duration-75"
       >
         <Orb
           mood={mood}

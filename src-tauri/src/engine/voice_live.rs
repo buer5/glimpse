@@ -77,6 +77,15 @@ pub struct VoiceEvent {
     pub hold: bool,
 }
 
+/// `glimpse://voice-brief`, streamed short spoken reply shown on the orb island.
+#[derive(Debug, Clone, Serialize)]
+pub struct VoiceBriefEvent {
+    pub session_id: String,
+    pub delta: String,
+    pub done: bool,
+    pub error: Option<String>,
+}
+
 #[derive(Debug, Clone)]
 pub struct LiveStatus {
     pub running: bool,
@@ -101,6 +110,7 @@ struct Controller {
 
 static CTRL: OnceLock<Mutex<Controller>> = OnceLock::new();
 static SESSION_ACTIVE: AtomicBool = AtomicBool::new(false);
+static REPLY_SEQ: AtomicU64 = AtomicU64::new(0);
 
 fn ctrl() -> &'static Mutex<Controller> {
     CTRL.get_or_init(|| {
@@ -228,6 +238,27 @@ fn set_visual(app: &AppHandle, vs: Option<VisualState>) {
         rt.hook_phrase = None;
     }
     emit_state(app);
+}
+
+fn reset_chatting_state(rt: &mut crate::state::RuntimeState) -> bool {
+    if rt.visual_state != VisualState::Chatting {
+        return false;
+    }
+    rt.visual_state = derive_visual_state(rt.config.mode, rt.temp_privacy_until);
+    rt.hook_phrase = None;
+    true
+}
+
+/// Restores the orb from `Chatting` back to its resting state after a voice reply finishes.
+pub fn clear_chatting_visual(app: &AppHandle) {
+    let changed = {
+        let st = app.state::<AppState>();
+        let mut rt = st.runtime.lock().unwrap();
+        reset_chatting_state(&mut rt)
+    };
+    if changed {
+        emit_state(app);
+    }
 }
 
 // ---------- the microphone thread ----------
@@ -826,7 +857,8 @@ fn asr_thread(app: AppHandle, rx: Receiver<Job>, busy: Arc<AtomicBool>) {
 }
 
 /// A finished request: dictation goes back to the composer; a question goes to the open panel,
-/// or is sent from here and answered next to the orb.
+/// or is sent from here with a fast concise spoken brief next to the orb followed by a silent
+/// full answer saved into the conversation.
 fn deliver(app: &AppHandle, target: Target, text: String) {
     let panel_open = app.state::<AppState>().runtime.lock().unwrap().panel_open;
     if target == Target::Dictation || panel_open {
@@ -836,35 +868,171 @@ fn deliver(app: &AppHandle, target: Target, text: String) {
         emit(app, ev);
         return;
     }
+
     let previous = {
         let c = ctrl().lock().unwrap();
         c.voice_session.as_ref().filter(|(_, at)| at.elapsed() < VOICE_SESSION_TTL).map(|(id, _)| id.clone())
     };
-    let input = SendChatInput {
-        session_id: previous,
-        text: text.clone(),
-        attach_screen: false,
-        image_base64: None,
-        image_mime: None,
-        display_text: None,
-        suppress_auto_side_effects: false,
-        allow_web: true,
-    };
     let st = app.state::<AppState>();
-    set_visual(app, Some(VisualState::Chatting));
-    match crate::commands::send_chat_message(app.clone(), st, input) {
-        Ok(session_id) => {
-            ctrl().lock().unwrap().voice_session = Some((session_id.clone(), Instant::now()));
-            let mut ev = event("final", target, text);
-            ev.deliver = Some("orb");
-            ev.session_id = Some(session_id);
-            emit(app, ev);
-        }
+    let (cfg, _tier_model, api_key) = match crate::commands::resolve_model_and_key(&st) {
+        Ok(v) => v,
         Err(e) => {
             set_visual(app, None);
             emit(app, event("error", target, e));
+            return;
         }
-    }
+    };
+
+    let (session_id, history_msgs) = {
+        let conn = st.db.lock().unwrap();
+        let created = if let Some(existing) = previous.filter(|s| !s.trim().is_empty()) {
+            let _ = crate::storage::history::append_message(&conn, &existing, "user", &text);
+            let _ = crate::storage::history::sync_session_on_user_turn(&conn, &existing, &text, false);
+            Ok(existing)
+        } else {
+            let title: String = text.chars().take(26).collect();
+            crate::storage::history::create_session_with_message(
+                &conn,
+                if title.is_empty() { "语音对话" } else { &title },
+                "杂活",
+                "Glimpse",
+                crate::storage::history::ORIGIN_USER,
+                "user",
+                &text,
+                chrono::Utc::now().timestamp(),
+            )
+        };
+        match created {
+            Ok(sid) => {
+                let msgs = crate::storage::history::get_session_messages(&conn, &sid).unwrap_or_default();
+                (sid, msgs)
+            }
+            Err(e) => {
+                set_visual(app, None);
+                emit(app, event("error", target, e));
+                return;
+            }
+        }
+    };
+
+    ctrl().lock().unwrap().voice_session = Some((session_id.clone(), Instant::now()));
+    let reply_seq = REPLY_SEQ.fetch_add(1, Ordering::Relaxed) + 1;
+
+    set_visual(app, Some(VisualState::Chatting));
+    let mut ev = event("final", target, text.clone());
+    ev.deliver = Some("orb");
+    ev.session_id = Some(session_id.clone());
+    emit(app, ev);
+
+    let app_brief = app.clone();
+    let sid_brief = session_id.clone();
+    let user_text = text.clone();
+    tauri::async_runtime::spawn(async move {
+        let st = app_brief.state::<AppState>();
+        let voice_sys = "你是 Glimpse 语音助手。请直接用一句话、20到45个字以内口语化回答用户，方便立即朗读：不要用 Markdown、列表、代码块、链接或客套开场，只说最核心的结论。";
+        let mut brief_msgs: Vec<crate::llm::provider::ChatMessageInput> = history_msgs
+            .iter()
+            .filter(|m| m.role == "user" || m.role == "assistant")
+            .rev()
+            .take(5)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .map(|m| crate::llm::provider::ChatMessageInput {
+                role: m.role.clone(),
+                content: m.content.clone(),
+                image: None,
+            })
+            .collect();
+        if brief_msgs.is_empty() {
+            brief_msgs.push(crate::llm::provider::ChatMessageInput {
+                role: "user".to_string(),
+                content: user_text.clone(),
+                image: None,
+            });
+        }
+
+        // Launch Stage 2 (full normal answer saved silently to SQLite session) in parallel so it
+        // finishes into history without ever being read aloud on the orb.
+        let full_input = SendChatInput {
+            session_id: Some(sid_brief.clone()),
+            text: user_text.clone(),
+            attach_screen: false,
+            image_base64: None,
+            image_mime: None,
+            display_text: None,
+            suppress_auto_side_effects: false,
+            allow_web: true,
+            skip_append_user: true,
+        };
+        let _ = crate::commands::send_chat_message(app_brief.clone(), app_brief.state::<AppState>(), full_input);
+
+        let sid_emit = sid_brief.clone();
+        let app_delta = app_brief.clone();
+        let res = crate::llm::provider::stream_completion_thinking(
+            &st.http_client,
+            cfg.provider,
+            &cfg.base_url,
+            &api_key,
+            &cfg.light_model,
+            voice_sys,
+            &brief_msgs,
+            None,
+            move |delta| {
+                let _ = app_delta.emit(
+                    "glimpse://voice-brief",
+                    VoiceBriefEvent {
+                        session_id: sid_emit.clone(),
+                        delta: delta.to_string(),
+                        done: false,
+                        error: None,
+                    },
+                );
+            },
+        )
+        .await;
+
+        match res {
+            Ok((_reply, usage)) => {
+                let _ = crate::llm::quota::record_usage(&st.db.lock().unwrap(), &usage, false);
+                let _ = app_brief.emit(
+                    "glimpse://voice-brief",
+                    VoiceBriefEvent {
+                        session_id: sid_brief,
+                        delta: String::new(),
+                        done: true,
+                        error: None,
+                    },
+                );
+                // Safety-net reset: ensure the orb never remains stuck in `Chatting` even if the
+                // island hides early or TTS finishes later.
+                let app_reset = app_brief.clone();
+                tauri::async_runtime::spawn(async move {
+                    tokio::time::sleep(Duration::from_millis(800)).await;
+                    let start = Instant::now();
+                    while crate::win::tts::is_speaking() && start.elapsed() < Duration::from_secs(35) {
+                        tokio::time::sleep(Duration::from_millis(300)).await;
+                    }
+                    tokio::time::sleep(Duration::from_secs(6)).await;
+                    if REPLY_SEQ.load(Ordering::Relaxed) == reply_seq {
+                        clear_chatting_visual(&app_reset);
+                    }
+                });
+            }
+            Err(err) => {
+                let _ = app_brief.emit(
+                    "glimpse://voice-brief",
+                    VoiceBriefEvent {
+                        session_id: sid_brief,
+                        delta: String::new(),
+                        done: true,
+                        error: Some(err),
+                    },
+                );
+                clear_chatting_visual(&app_brief);
+            }
+        }
+    });
 }
 
 /// Where the Silero model comes from; fetched with the runtime when it is missing.
@@ -944,5 +1112,29 @@ mod tests {
         assert!(peak > 0.7 && peak <= 0.81, "peak {peak}");
         let mean = out.iter().sum::<f32>() / out.len() as f32;
         assert!(mean.abs() < 0.01);
+    }
+
+    #[test]
+    fn reset_chatting_state_only_clears_chatting() {
+        let app_state = AppState::new(false).unwrap();
+        let mut rt = app_state.runtime.lock().unwrap();
+        rt.visual_state = VisualState::Chatting;
+        rt.hook_phrase = Some("temp".to_string());
+        assert!(reset_chatting_state(&mut rt));
+        assert_eq!(rt.visual_state, derive_visual_state(rt.config.mode, rt.temp_privacy_until));
+        assert!(rt.hook_phrase.is_none());
+
+        rt.visual_state = VisualState::Listening;
+        assert!(!reset_chatting_state(&mut rt));
+        assert_eq!(rt.visual_state, VisualState::Listening);
+    }
+
+    #[test]
+    fn send_chat_input_defaults_skip_append_user_false() {
+        let parsed: SendChatInput = serde_json::from_str(
+            r#"{"session_id":null,"text":"hello","attach_screen":false,"image_base64":null,"image_mime":null}"#,
+        )
+        .unwrap();
+        assert!(!parsed.skip_append_user);
     }
 }

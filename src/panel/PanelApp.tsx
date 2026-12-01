@@ -184,7 +184,7 @@ function PanelShell() {
     } else if (!streaming && speakRef.current === "streaming") {
       speakRef.current = "idle";
       const last = [...messages].reverse().find((m) => m.role === "assistant" && displayText(m.content));
-      if (last) api.voiceSpeak(speechText(displayText(last.content))).catch(() => {});
+      if (last) api.voiceSpeak(speechText(displayText(last.content), 68)).catch(() => {});
     }
   }, [streaming, messages]);
 

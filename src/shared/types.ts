@@ -480,3 +480,10 @@ export interface ChatWebEvent {
   session_id: string;
   step: ChatWebStep;
 }
+
+export interface VoiceBriefEvent {
+  session_id: string;
+  delta: string;
+  done: boolean;
+  error: string | null;
+}

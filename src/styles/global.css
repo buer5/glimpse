@@ -1206,6 +1206,7 @@ html.dark .today-drawer {
 .voice-island {
   transform-origin: left bottom;
   animation: voice-island-in 220ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  transition: border-radius 260ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 @keyframes voice-island-in {

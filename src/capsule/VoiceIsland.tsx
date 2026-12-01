@@ -15,7 +15,7 @@ function visibleReply(text: string): string {
 
 /** Room the orb takes at the island's bottom-left: the orb plus the island's padding. */
 export const ISLAND_PAD = 6;
-const HIDE_AFTER_MS = 6000;
+const HIDE_AFTER_MS = 4500;
 
 /**
  * The orb's voice island. While listening it is a pill growing out of the orb with the words
@@ -25,10 +25,12 @@ const HIDE_AFTER_MS = 6000;
 export function VoiceIsland({
   voice,
   orbSize,
+  orbMood = "idle",
   onSize,
 }: {
   voice: VoiceUi;
   orbSize: number;
+  orbMood?: string;
   onSize: (size: { w: number; h: number } | null) => void;
 }) {
   const [reply, setReply] = useState("");
@@ -37,8 +39,6 @@ export function VoiceIsland({
   const [visible, setVisible] = useState(false);
   const [hover, setHover] = useState(false);
   const sessionRef = useRef<string | null>(null);
-  // From "thinking" on, the next chat stream is this request's answer, even if its first words
-  // arrive before the backend has said which conversation it went to.
   const awaitingRef = useRef(false);
   const replyRef = useRef("");
   const hideTimer = useRef<number | null>(null);
@@ -50,9 +50,16 @@ export function VoiceIsland({
       hideTimer.current = null;
     }
   };
+  const hideIsland = () => {
+    clearHide();
+    setVisible(false);
+    setSpeaking(false);
+    awaitingRef.current = false;
+    api.voiceEndVisual().catch(() => {});
+  };
   const scheduleHide = (ms = HIDE_AFTER_MS) => {
     clearHide();
-    hideTimer.current = window.setTimeout(() => setVisible(false), ms);
+    hideTimer.current = window.setTimeout(hideIsland, ms);
   };
 
   useEffect(() => {
@@ -78,8 +85,7 @@ export function VoiceIsland({
         break;
       case "final":
         if (voice.deliver !== "orb") {
-          awaitingRef.current = false;
-          setVisible(false);
+          hideIsland();
           break;
         }
         sessionRef.current = sessionRef.current ?? voice.sessionId ?? null;
@@ -93,45 +99,44 @@ export function VoiceIsland({
         scheduleHide(3500);
         break;
       case "idle":
-        awaitingRef.current = false;
-        setVisible(false);
+        hideIsland();
         break;
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [voice.seq]);
 
   useEffect(() => {
-    const unStream = api.onChatStream((ev) => {
+    const unBrief = api.onVoiceBrief((ev) => {
       if (!sessionRef.current && awaitingRef.current) sessionRef.current = ev.session_id;
       if (!sessionRef.current || ev.session_id !== sessionRef.current) return;
       awaitingRef.current = false;
       setAnswering(true);
-      if (ev.reset) replyRef.current = "";
       if (ev.delta) replyRef.current += ev.delta;
       if (ev.done) {
         setAnswering(false);
         if (ev.error) {
           replyRef.current = ev.error;
+          if (!hover) scheduleHide(3500);
         } else {
           const shown = visibleReply(replyRef.current);
           if (shown) {
             setSpeaking(true);
-            api.voiceSpeak(speechText(shown)).catch(() => setSpeaking(false));
+            api.voiceSpeak(speechText(shown, 68)).catch(() => setSpeaking(false));
           }
+          if (!hover) scheduleHide(HIDE_AFTER_MS + 4000);
         }
-        if (!hover) scheduleHide(HIDE_AFTER_MS + 4000);
       }
       setReply(replyRef.current);
     });
     // Work the agent must do goes to the panel, where the approval card is.
     const unAgent = api.onAgentRequest((req) => {
       if (sessionRef.current && req.session_id === sessionRef.current) {
-        setVisible(false);
+        hideIsland();
         api.togglePanel("chat").catch(() => {});
       }
     });
     return () => {
-      unStream.then((fn) => fn());
+      unBrief.then((fn) => fn());
       unAgent.then((fn) => fn());
       clearHide();
     };
@@ -147,10 +152,10 @@ export function VoiceIsland({
         .then((on) => {
           if (on) return;
           setSpeaking(false);
-          if (!hover) scheduleHide();
+          if (!hover) scheduleHide(2200);
         })
         .catch(() => setSpeaking(false));
-    }, 400);
+    }, 350);
     return () => window.clearInterval(id);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [speaking, hover]);
@@ -177,18 +182,17 @@ export function VoiceIsland({
   const shownReply = visibleReply(reply);
   const expanded = Boolean(shownReply) || voice.phase === "error";
   const orbRoom = orbSize + ISLAND_PAD * 2;
+  // Concentric with .orb[data-mood="chat"] (14% of 34px ≈ 4.8px) + ISLAND_PAD (6px) => 11px
+  const chatCornerRadius = orbMood === "chat" ? 11 : undefined;
 
   const dismiss = () => {
-    setVisible(false);
-    clearHide();
-    setSpeaking(false);
-    awaitingRef.current = false;
+    hideIsland();
     api.voiceStopSpeaking().catch(() => {});
     if (listening || voice.phase === "thinking") api.voiceCancel().catch(() => {});
   };
   const openConversation = () => {
     if (!sessionRef.current) return;
-    setVisible(false);
+    hideIsland();
     api.togglePanel("chat").catch(() => {});
   };
 
@@ -228,7 +232,11 @@ export function VoiceIsland({
         ref={boxRef}
         onMouseEnter={() => setHover(true)}
         onMouseLeave={() => setHover(false)}
-        style={{ height: orbRoom, paddingLeft: orbRoom }}
+        style={{
+          height: orbRoom,
+          paddingLeft: orbRoom,
+          borderBottomLeftRadius: chatCornerRadius,
+        }}
         className="voice-island orb-surface inline-flex items-center gap-2 pr-1.5 rounded-full text-zinc-100 max-w-[300px]"
       >
         <div className="min-w-0 flex flex-col justify-center">
@@ -255,9 +263,10 @@ export function VoiceIsland({
       }}
       onMouseLeave={() => {
         setHover(false);
-        if (!answering && !speaking) scheduleHide(3000);
+        if (!answering && !speaking) scheduleHide(2500);
       }}
       onClick={openConversation}
+      style={{ borderBottomLeftRadius: chatCornerRadius }}
       className={`voice-island orb-surface w-[300px] rounded-[20px] text-zinc-100 ${sessionRef.current ? "cursor-pointer" : ""}`}
     >
       <div className="px-3.5 pt-3">

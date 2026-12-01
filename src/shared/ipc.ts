@@ -67,6 +67,7 @@ import type {
   TodayBrief,
   TodayInsight,
   UpdateCheckInfo,
+  VoiceBriefEvent,
   VoiceConfigPayload,
   VoiceDownloadEvent,
   VoiceEvent,
@@ -497,6 +498,10 @@ export const api = {
     isTauriRuntime() ? invoke<void>("voice_stop_speaking") : Promise.resolve(),
   onVoice: (cb: (ev: VoiceEvent) => void): Promise<UnlistenFn> =>
     isTauriRuntime() ? safeListen<VoiceEvent>("glimpse://voice", cb) : Promise.resolve(() => {}),
+  onVoiceBrief: (cb: (ev: VoiceBriefEvent) => void): Promise<UnlistenFn> =>
+    isTauriRuntime() ? safeListen<VoiceBriefEvent>("glimpse://voice-brief", cb) : Promise.resolve(() => {}),
+  voiceEndVisual: (): Promise<void> =>
+    isTauriRuntime() ? invoke<void>("voice_end_visual") : Promise.resolve(),
   onVoiceDownload: (cb: (ev: VoiceDownloadEvent) => void): Promise<UnlistenFn> =>
     isTauriRuntime() ? safeListen<VoiceDownloadEvent>("glimpse://voice-download", cb) : Promise.resolve(() => {}),
 };

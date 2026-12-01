@@ -58,8 +58,8 @@ export function useVoice(): VoiceUi {
   return state;
 }
 
-/** A reply as it should sound: no markdown, code or links, and only its first sentences. */
-export function speechText(markdown: string, max = 140): string {
+/** A reply as it should sound: no markdown, code or links, and only one concise sentence. */
+export function speechText(markdown: string, max = 68): string {
   const plain = markdown
     .replace(/```[\s\S]*?```/g, " ")
     .replace(/`([^`]*)`/g, "$1")
@@ -70,8 +70,13 @@ export function speechText(markdown: string, max = 140): string {
     .replace(/[*_~|]/g, "")
     .replace(/\s+/g, " ")
     .trim();
+  if (!plain) return "";
+  const firstEnd = plain.search(/[。！？]|(\.\s)/);
+  if (firstEnd >= 8 && firstEnd <= max) {
+    return plain.slice(0, firstEnd + 1).trim();
+  }
   if (plain.length <= max) return plain;
   const cut = plain.slice(0, max);
-  const end = Math.max(cut.lastIndexOf("。"), cut.lastIndexOf("！"), cut.lastIndexOf("？"), cut.lastIndexOf(". "));
-  return end > max / 3 ? cut.slice(0, end + 1) : `${cut}…`;
+  const end = Math.max(cut.lastIndexOf("。"), cut.lastIndexOf("！"), cut.lastIndexOf("？"), cut.lastIndexOf("，"), cut.lastIndexOf(". "));
+  return end >= 12 ? cut.slice(0, end + 1) : `${cut}…`;
 }

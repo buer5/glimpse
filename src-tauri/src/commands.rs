@@ -59,6 +59,9 @@ pub struct SendChatInput {
     pub suppress_auto_side_effects: bool,
     #[serde(default = "default_true")]
     pub allow_web: bool,
+    /// When true, the user turn was already stored in `session_id`; skip appending a duplicate.
+    #[serde(default)]
+    pub skip_append_user: bool,
 }
 
 pub(crate) fn resolve_model_and_key(state: &AppState) -> Result<(crate::storage::config::AppConfig, String, String), String> {
@@ -497,8 +500,10 @@ pub fn send_chat_message(
     let (session_id, history_msgs, memories, today_ctx) = {
         let conn = state.db.lock().unwrap();
         let sid = if let Some(existing) = input.session_id.filter(|s| !s.trim().is_empty()) {
-            append_message(&conn, &existing, "user", &stored_text)?;
-            crate::storage::history::sync_session_on_user_turn(&conn, &existing, &stored_text, false)?;
+            if !input.skip_append_user {
+                append_message(&conn, &existing, "user", &stored_text)?;
+                crate::storage::history::sync_session_on_user_turn(&conn, &existing, &stored_text, false)?;
+            }
             existing
         } else {
             let title: String = stored_text.chars().take(26).collect();
@@ -2214,4 +2219,9 @@ pub fn voice_is_speaking() -> bool {
 #[tauri::command]
 pub fn voice_stop_speaking() {
     crate::win::tts::stop();
+}
+
+#[tauri::command]
+pub fn voice_end_visual(app: AppHandle) {
+    crate::engine::voice_live::clear_chatting_visual(&app);
 }

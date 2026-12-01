@@ -343,13 +343,15 @@ export function CapsuleApp() {
     };
   }, []);
 
+  const mood = snap ? moodOf(snap) : "idle";
+
   // The bubble stays mounted in every state so a request is followed from start to finish.
   const voiceLayer = (
     <div
       style={{ left: MARGIN - ISLAND_PAD, bottom: MARGIN - ISLAND_PAD, display: !snap || hidden ? "none" : undefined }}
       className="absolute z-10"
     >
-      <VoiceIsland voice={voice} orbSize={ORB} onSize={setIsland} />
+      <VoiceIsland voice={voice} orbSize={ORB} orbMood={mood} onSize={setIsland} />
     </div>
   );
 
@@ -372,7 +374,6 @@ export function CapsuleApp() {
     );
   }
 
-  const mood = moodOf(snap);
   const isPrivacyClosed = mood === "closed";
   const badge: number | "dot" | null =
     snap.unread_async_count > 0

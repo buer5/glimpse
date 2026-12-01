@@ -412,6 +412,7 @@ fn main() {
             commands::voice_speak,
             commands::voice_stop_speaking,
             commands::voice_is_speaking,
+            commands::voice_end_visual,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Glimpse");

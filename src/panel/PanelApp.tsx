@@ -33,8 +33,6 @@ import { MemoryTab } from "./tabs/MemoryTab";
 import { RemindersTab } from "./tabs/RemindersTab";
 import { SettingsTab, type SettingsSection } from "./tabs/SettingsTab";
 import { TodayView } from "./TodayView";
-import { VoiceOverlay } from "./VoiceOverlay";
-import { getVoiceState } from "../shared/voiceCatalog";
 
 const NAV: { id: PanelTab; label: string; icon: ReactNode }[] = [
   { id: "chat", label: "对话", icon: <ChatIcon className="w-4 h-4" /> },
@@ -156,9 +154,6 @@ function PanelShell() {
     focusTimer,
     extendFocus,
     stopFocus,
-    setAgentEnabled,
-    setAgentMode,
-    runAgentTask,
     paletteOpen,
     setPaletteOpen,
   } = usePanelStore();
@@ -166,7 +161,6 @@ function PanelShell() {
   const [closing, setClosing] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [settingsSection, setSettingsSection] = useState<SettingsSection>("model");
-  const [voiceTrigger, setVoiceTrigger] = useState<{ mode: "wake" | "ptt"; preset?: number } | null>(null);
   const inTauri = isTauriRuntime();
 
   useEffect(() => {
@@ -179,23 +173,19 @@ function PanelShell() {
     });
     const openToday = () => setTodayOpen(true);
     const openPalette = () => setPaletteOpen(true);
-    const openVoice = (e: Event) => {
-      const detail = (e as CustomEvent<{ mode?: "wake" | "ptt"; preset?: number }>).detail;
-      setVoiceTrigger({ mode: detail?.mode ?? "wake", preset: detail?.preset });
+    // The panel is open, so the request lands in this conversation (ChatTab sends it).
+    const openVoice = () => {
+      setTodayOpen(false);
+      api.voiceStart("assistant").catch(() => {});
     };
     const cancelVoice = () => {
-      setVoiceTrigger(null);
+      api.voiceCancel().catch(() => {});
     };
     const openVoiceSettings = () => {
-      setVoiceTrigger(null);
       setTodayOpen(false);
       setSettingsSection("voice");
       setTab("settings");
     };
-    const unVoiceTrigger = api.onVoiceTrigger((mode) => {
-      setTodayOpen(false);
-      setVoiceTrigger({ mode: mode === "ptt" ? "ptt" : "wake" });
-    });
     window.addEventListener("glimpse:open-today", openToday);
     window.addEventListener("glimpse:open-palette", openPalette);
     window.addEventListener("glimpse:trigger-voice", openVoice);
@@ -203,7 +193,6 @@ function PanelShell() {
     window.addEventListener("glimpse:open-voice-settings", openVoiceSettings);
     return () => {
       unAnim.then((fn) => fn());
-      unVoiceTrigger.then((fn) => fn());
       window.removeEventListener("glimpse:open-today", openToday);
       window.removeEventListener("glimpse:open-palette", openPalette);
       window.removeEventListener("glimpse:trigger-voice", openVoice);
@@ -401,32 +390,6 @@ function PanelShell() {
 
       {paletteOpen && <QuickPalette onClose={() => setPaletteOpen(false)} />}
 
-      {voiceTrigger && (
-        <VoiceOverlay
-          trigger={voiceTrigger.mode}
-          initialPreset={voiceTrigger.preset}
-          onClose={() => setVoiceTrigger(null)}
-          onOpenVoiceSettings={() => {
-            setVoiceTrigger(null);
-            setTodayOpen(false);
-            setSettingsSection("voice");
-            setTab("settings");
-          }}
-          onAutoSend={(text, routeInfo) => {
-            setVoiceTrigger(null);
-            setTodayOpen(false);
-            setTab("chat");
-            if (routeInfo.route === "agent") {
-              const mode = getVoiceState().voiceSafeGuard ? "Default" : "Auto";
-              setAgentMode(mode);
-              runAgentTask(text, mode);
-            } else {
-              setAgentEnabled(false);
-              void sendMessage(text, false);
-            }
-          }}
-        />
-      )}
 
       {drawerOpen && (
         <div className="absolute inset-0 z-30 flex">
@@ -537,9 +500,9 @@ function PanelShell() {
         setSettingsSection("voice");
         setTab("settings");
       }}
-      onTriggerVoice={(mode, preset) => {
+      onTriggerVoice={() => {
         setTodayOpen(false);
-        setVoiceTrigger({ mode, preset });
+        api.voiceStart("assistant").catch(() => {});
       }}
     >
       {panelBody}

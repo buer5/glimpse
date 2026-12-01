@@ -1184,3 +1184,20 @@ html.dark .today-drawer {
     opacity: 1;
   }
 }
+
+/* Three dots while the voice request is being recognised or answered */
+.voice-dots {
+  display: inline-block;
+  width: 14px;
+  height: 4px;
+  background:
+    radial-gradient(circle, currentColor 1.5px, transparent 1.6px) 0 0 / 5px 4px repeat-x;
+  animation: voice-dots 900ms steps(3) infinite;
+  clip-path: inset(0 100% 0 0);
+}
+
+@keyframes voice-dots {
+  to {
+    clip-path: inset(0 -1px 0 0);
+  }
+}

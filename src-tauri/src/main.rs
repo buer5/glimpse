@@ -20,7 +20,7 @@ use crate::win::overlay::{
 use tauri::{
     menu::{MenuBuilder, MenuItemBuilder, PredefinedMenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
-    Emitter, Manager, WindowEvent,
+    Manager, WindowEvent,
 };
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 
@@ -174,10 +174,7 @@ fn main() {
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
                 .with_handler(|app, shortcut, event| {
-                    if event.state != ShortcutState::Pressed {
-                        return;
-                    }
-                    let (summon, stealth, ptt_enabled, ptt_hk, sound_enabled) = {
+                    let (summon, stealth, ptt_enabled, ptt_hk) = {
                         let st = app.state::<AppState>();
                         let rt = st.runtime.lock().unwrap();
                         (
@@ -185,10 +182,19 @@ fn main() {
                             rt.config.hotkey_stealth.to_lowercase(),
                             rt.config.voice.ptt_enabled,
                             rt.config.voice.ptt_hotkey.to_lowercase(),
-                            rt.config.sound_enabled,
                         )
                     };
                     let pressed = normalize_shortcut(&shortcut.to_string());
+                    if ptt_enabled && ptt_hk.contains('+') && pressed == normalize_shortcut(&ptt_hk) {
+                        match event.state {
+                            ShortcutState::Pressed => engine::voice_live::hotkey_down(app),
+                            ShortcutState::Released => engine::voice_live::hotkey_up(app),
+                        }
+                        return;
+                    }
+                    if event.state != ShortcutState::Pressed {
+                        return;
+                    }
                     if !stealth.is_empty() && pressed == normalize_shortcut(&stealth) {
                         let hidden = { app.state::<AppState>().runtime.lock().unwrap().stealth_hidden };
                         apply_stealth(app, !hidden);
@@ -199,19 +205,6 @@ fn main() {
                         } else {
                             open_panel_window(app, None);
                         }
-                    } else if ptt_enabled && ptt_hk.contains('+') && pressed == normalize_shortcut(&ptt_hk) {
-                        if sound_enabled {
-                            crate::win::sound::play_soft_chime();
-                        }
-                        {
-                            let st = app.state::<AppState>();
-                            let mut rt = st.runtime.lock().unwrap();
-                            rt.visual_state = crate::state::VisualState::Listening;
-                            rt.hook_phrase = Some("按住说话 · 聆听中…".to_string());
-                        }
-                        emit_state(app);
-                        open_panel_window(app, Some("chat"));
-                        let _ = app.emit("glimpse://voice-trigger", "ptt");
                     }
                 })
                 .build(),
@@ -282,7 +275,24 @@ fn main() {
             engine::reminders::spawn_reminder_loop(app_handle.clone());
             engine::today::spawn_today_loop(app_handle.clone());
             engine::updater::spawn_startup_check(app_handle.clone());
-            engine::voice_kws::sync_kws_worker(&app_handle);
+            engine::voice_live::sync(&app_handle);
+            {
+                // Installs made before in-process recognition lack the speech-end detector.
+                let handle = app_handle.clone();
+                tauri::async_runtime::spawn(async move {
+                    let (dir, client) = {
+                        let st = handle.state::<AppState>();
+                        let rt = st.runtime.lock().unwrap();
+                        (std::path::PathBuf::from(&rt.config.voice.model_dir), st.http_client.clone())
+                    };
+                    if engine::voice_sherpa::runtime_dll(&dir).is_some()
+                        && !engine::voice_live::silero_path(&dir).is_file()
+                        && engine::voice::ensure_vad_model(&client, &dir).await.is_ok()
+                    {
+                        engine::voice_live::sync(&handle);
+                    }
+                });
+            }
 
             let ptt_hk = {
                 let st = app.state::<AppState>();
@@ -396,8 +406,11 @@ fn main() {
             commands::uninstall_voice_model,
             commands::migrate_voice_models,
             commands::open_voice_model_dir,
-            commands::set_voice_visual_state,
-            commands::transcribe_voice_wav,
+            commands::voice_start,
+            commands::voice_finish,
+            commands::voice_cancel,
+            commands::voice_speak,
+            commands::voice_stop_speaking,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Glimpse");

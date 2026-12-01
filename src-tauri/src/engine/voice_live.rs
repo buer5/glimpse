@@ -1,0 +1,942 @@
+//! The voice loop. One microphone thread listens for the wake word and, once woken (or asked
+//! by the hotkey or a mic button), records until the user stops talking; one recognizer thread
+//! keeps the speech model loaded and turns the recording into text while the user is still
+//! speaking, then once more in full when they finish.
+//!
+//! Everything runs in process on the sherpa-onnx runtime: Silero VAD decides when speech ends,
+//! SenseVoice (or Paraformer / Whisper) does the transcription.
+use crate::commands::SendChatInput;
+use crate::state::{derive_visual_state, emit_state, AppState, VisualState};
+use crate::storage::config::AppMode;
+use serde::{Deserialize, Serialize};
+use std::collections::VecDeque;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
+use tauri::{AppHandle, Emitter, Manager};
+
+const RATE: usize = 16_000;
+/// 50 ms per microphone buffer: fine enough for a lively level meter.
+const BUF_SAMPLES: usize = 800;
+/// Audio kept from just before a hotkey press, so the first syllable is not clipped.
+const PREROLL: usize = RATE * 2 / 5;
+/// The start chime is not speech; the detector ignores this much audio at the start.
+const CHIME_GUARD: Duration = Duration::from_millis(700);
+/// Silence after speech that ends a request. Dictation waits longer between sentences.
+const END_SILENCE: Duration = Duration::from_millis(1000);
+const END_SILENCE_DICTATION: Duration = Duration::from_millis(1600);
+/// Speech shorter than this, followed by silence, was a cough or a click: keep waiting.
+const MIN_SPEECH: Duration = Duration::from_millis(400);
+/// Give up when nothing is said this long after the start.
+const NO_SPEECH_TIMEOUT: Duration = Duration::from_secs(7);
+const MAX_SESSION: Duration = Duration::from_secs(30);
+const MAX_DICTATION: Duration = Duration::from_secs(90);
+/// How often the partial transcript is refreshed while the user talks.
+const PARTIAL_EVERY: Duration = Duration::from_millis(450);
+/// A hotkey held at least this long is push-to-talk: releasing it sends right away.
+const HOLD_THRESHOLD: Duration = Duration::from_millis(450);
+/// Follow-up requests within this window continue the same conversation.
+const VOICE_SESSION_TTL: Duration = Duration::from_secs(10 * 60);
+/// The recognizer is unloaded after this long without use (when the setting allows).
+const ASR_IDLE: Duration = Duration::from_secs(5 * 60);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Target {
+    /// Ask Glimpse: the text is sent as a message.
+    Assistant,
+    /// Type into the composer: the text is only handed back.
+    Dictation,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Trigger {
+    Wake,
+    Hotkey,
+    Button,
+}
+
+/// `glimpse://voice`, the one event both the orb and the panel follow.
+#[derive(Debug, Clone, Serialize)]
+pub struct VoiceEvent {
+    /// listening · thinking · final · error · idle
+    pub phase: &'static str,
+    pub target: Target,
+    pub text: String,
+    /// 0..1 microphone level while listening.
+    pub level: f32,
+    /// For a finished request: `panel` when the open panel sends it, `orb` when it was already
+    /// sent and the orb shows the answer.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub deliver: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+    /// The hotkey is being held: release to send.
+    pub hold: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct LiveStatus {
+    pub running: bool,
+    pub status: String,
+}
+
+enum Cmd {
+    Start { target: Target, trigger: Trigger },
+    Finish,
+    Cancel,
+    HotkeyUp { held: Duration },
+}
+
+struct Controller {
+    tx: Option<Sender<Cmd>>,
+    stop: Option<Arc<AtomicBool>>,
+    handle: Option<std::thread::JoinHandle<()>>,
+    status: LiveStatus,
+    voice_session: Option<(String, Instant)>,
+    hotkey_pressed_at: Option<Instant>,
+}
+
+static CTRL: OnceLock<Mutex<Controller>> = OnceLock::new();
+static SESSION_ACTIVE: AtomicBool = AtomicBool::new(false);
+
+fn ctrl() -> &'static Mutex<Controller> {
+    CTRL.get_or_init(|| {
+        Mutex::new(Controller {
+            tx: None,
+            stop: None,
+            handle: None,
+            status: LiveStatus { running: false, status: "未开启".into() },
+            voice_session: None,
+            hotkey_pressed_at: None,
+        })
+    })
+}
+
+pub fn live_status() -> LiveStatus {
+    ctrl().lock().unwrap().status.clone()
+}
+
+fn set_status(running: bool, status: impl Into<String>) {
+    ctrl().lock().unwrap().status = LiveStatus { running, status: status.into() };
+}
+
+pub fn silero_path(model_dir: &Path) -> PathBuf {
+    model_dir.join("vad").join("silero_vad.onnx")
+}
+
+// ---------- public controls ----------
+
+/// Starts listening (from a mic button or the panel). A running request is finished instead.
+pub fn start(app: &AppHandle, target: Target) {
+    if SESSION_ACTIVE.load(Ordering::Relaxed) {
+        send(app, Cmd::Finish);
+    } else {
+        send(app, Cmd::Start { target, trigger: Trigger::Button });
+    }
+}
+
+/// Stops listening and transcribes what was said.
+pub fn finish(app: &AppHandle) {
+    send(app, Cmd::Finish);
+}
+
+pub fn cancel(app: &AppHandle) {
+    send(app, Cmd::Cancel);
+}
+
+pub fn hotkey_down(app: &AppHandle) {
+    {
+        let mut c = ctrl().lock().unwrap();
+        if c.hotkey_pressed_at.is_some() {
+            return; // key repeat while held
+        }
+        c.hotkey_pressed_at = Some(Instant::now());
+    }
+    if SESSION_ACTIVE.load(Ordering::Relaxed) {
+        send(app, Cmd::Finish);
+    } else {
+        crate::win::tts::stop();
+        send(app, Cmd::Start { target: Target::Assistant, trigger: Trigger::Hotkey });
+    }
+}
+
+pub fn hotkey_up(app: &AppHandle) {
+    let pressed = ctrl().lock().unwrap().hotkey_pressed_at.take();
+    if let Some(at) = pressed {
+        send(app, Cmd::HotkeyUp { held: at.elapsed() });
+    }
+}
+
+/// Restarts the microphone thread after the voice settings or models changed.
+pub fn sync(app: &AppHandle) {
+    let (stop, handle) = {
+        let mut c = ctrl().lock().unwrap();
+        c.tx = None;
+        (c.stop.take(), c.handle.take())
+    };
+    if let Some(s) = stop {
+        s.store(true, Ordering::Relaxed);
+    }
+    if let Some(h) = handle {
+        let _ = h.join();
+    }
+    let wake = app.state::<AppState>().runtime.lock().unwrap().config.voice.wake_enabled;
+    if wake {
+        ensure_thread(app);
+    } else {
+        set_status(false, "未开启");
+    }
+}
+
+fn send(app: &AppHandle, cmd: Cmd) {
+    let tx = ensure_thread(app);
+    let _ = tx.send(cmd);
+}
+
+fn ensure_thread(app: &AppHandle) -> Sender<Cmd> {
+    let mut c = ctrl().lock().unwrap();
+    if let Some(tx) = c.tx.as_ref() {
+        return tx.clone();
+    }
+    let (tx, rx) = channel();
+    let stop = Arc::new(AtomicBool::new(false));
+    let (app2, stop2) = (app.clone(), stop.clone());
+    c.handle = Some(std::thread::spawn(move || mic_thread(app2, rx, stop2)));
+    c.stop = Some(stop);
+    c.tx = Some(tx.clone());
+    tx
+}
+
+// ---------- events ----------
+
+fn emit(app: &AppHandle, ev: VoiceEvent) {
+    let _ = app.emit("glimpse://voice", ev);
+}
+
+fn event(phase: &'static str, target: Target, text: impl Into<String>) -> VoiceEvent {
+    VoiceEvent { phase, target, text: text.into(), level: 0.0, deliver: None, session_id: None, hold: false }
+}
+
+fn set_visual(app: &AppHandle, vs: Option<VisualState>) {
+    {
+        let st = app.state::<AppState>();
+        let mut rt = st.runtime.lock().unwrap();
+        rt.visual_state = vs.unwrap_or_else(|| derive_visual_state(rt.config.mode, rt.temp_privacy_until));
+        rt.hook_phrase = None;
+    }
+    emit_state(app);
+}
+
+// ---------- the microphone thread ----------
+
+struct Session {
+    target: Target,
+    trigger: Trigger,
+    hold: bool,
+    audio: Vec<f32>,
+    vad_pending: Vec<f32>,
+    speech_from: Option<usize>,
+    speech_started: Instant,
+    last_voice: Instant,
+    started: Instant,
+    last_partial: Instant,
+    partial_len: usize,
+    noise: f32,
+    /// Loudest buffer, for the log: tells a silent microphone from a quiet speaker.
+    peak: f32,
+}
+
+fn mic_thread(app: AppHandle, rx: Receiver<Cmd>, stop: Arc<AtomicBool>) {
+    let cfg = app.state::<AppState>().runtime.lock().unwrap().config.voice.clone();
+    let model_dir = PathBuf::from(&cfg.model_dir);
+    let asr = AsrWorker::get(&app);
+
+    let mut kws = None;
+    if cfg.wake_enabled {
+        match build_spotter(&model_dir, &cfg.active_kws_id, &cfg.wake_phrases, &cfg.sensitivity) {
+            Ok((spotter, labels, skipped)) => {
+                let mut status = format!("在听 · {}", labels.join("、"));
+                if !skipped.is_empty() {
+                    status.push_str(&format!(" · 太短未启用：{}", skipped.join("、")));
+                }
+                set_status(true, status);
+                kws = Some(spotter);
+            }
+            Err(e) => set_status(false, e),
+        }
+    }
+    let mut vad = {
+        let silero = silero_path(&model_dir);
+        if silero.is_file() {
+            crate::engine::voice_sherpa::Vad::new(&model_dir, &silero).ok()
+        } else {
+            None
+        }
+    };
+
+    let mut mic = match Mic::open() {
+        Ok(m) => m,
+        Err(e) => {
+            set_status(false, e.clone());
+            {
+                let mut c = ctrl().lock().unwrap();
+                c.tx = None;
+                c.stop = None;
+                c.handle = None;
+            }
+            // Requests that arrived while opening hear back.
+            while let Ok(cmd) = rx.try_recv() {
+                if let Cmd::Start { target, .. } = cmd {
+                    emit(&app, event("error", target, e.clone()));
+                }
+            }
+            return;
+        }
+    };
+
+    let mut preroll: VecDeque<f32> = VecDeque::with_capacity(PREROLL);
+    let mut session: Option<Session> = None;
+    let mut last_level_emit = Instant::now();
+    let mut idle_since = Instant::now();
+    let mut inbox: VecDeque<Cmd> = VecDeque::new();
+
+    loop {
+        if stop.load(Ordering::Relaxed) {
+            break;
+        }
+        // Commands first, so a press is answered within one buffer.
+        inbox.extend(rx.try_iter());
+        while let Some(cmd) = inbox.pop_front() {
+            match cmd {
+                Cmd::Start { target, trigger } => {
+                    if session.is_none() {
+                        session = Some(begin(&app, target, trigger, &preroll, vad.as_mut()));
+                        asr.preload();
+                    }
+                }
+                Cmd::Finish => {
+                    if let Some(s) = session.take() {
+                        end(&app, s, &asr);
+                    }
+                }
+                Cmd::Cancel => {
+                    if let Some(s) = session.take() {
+                        abandon(&app, s.target, None);
+                    }
+                }
+                Cmd::HotkeyUp { held } => {
+                    let push_to_talk = session.as_ref().is_some_and(|s| s.trigger == Trigger::Hotkey && s.hold);
+                    if push_to_talk {
+                        if held >= HOLD_THRESHOLD {
+                            let s = session.take().expect("checked above");
+                            end(&app, s, &asr);
+                        } else if let Some(s) = session.as_mut() {
+                            s.hold = false; // a tap: carry on until the user stops talking
+                        }
+                    }
+                }
+            }
+        }
+
+        let Some(samples) = mic.read(150) else {
+            // Without wake word and request, the microphone is let go after a short while.
+            if kws.is_none() && session.is_none() && idle_since.elapsed() > Duration::from_secs(3) {
+                // Under the lock no new request can be queued while we decide to leave.
+                let mut c = ctrl().lock().unwrap();
+                inbox.extend(rx.try_iter());
+                if inbox.is_empty() {
+                    c.tx = None;
+                    c.stop = None;
+                    c.handle = None;
+                    break;
+                }
+            }
+            continue;
+        };
+
+        if let Some(s) = session.as_mut() {
+            idle_since = Instant::now();
+            let level = rms(&samples);
+            s.peak = s.peak.max(level);
+            if last_level_emit.elapsed() >= Duration::from_millis(60) {
+                last_level_emit = Instant::now();
+                let mut ev = event("listening", s.target, "");
+                ev.level = (level * 9.0).sqrt().min(1.0);
+                ev.hold = s.hold;
+                emit(&app, ev);
+            }
+            let offset = s.audio.len();
+            s.audio.extend_from_slice(&samples);
+            let guarded = s.started.elapsed() < CHIME_GUARD;
+            let speaking = match vad.as_mut() {
+                Some(v) => {
+                    s.vad_pending.extend_from_slice(&samples);
+                    let mut any = false;
+                    while s.vad_pending.len() >= crate::engine::voice_sherpa::VAD_WINDOW {
+                        let w: Vec<f32> = s.vad_pending.drain(..crate::engine::voice_sherpa::VAD_WINDOW).collect();
+                        any |= v.speaking(&w);
+                    }
+                    any
+                }
+                None => {
+                    let speech = level > (s.noise * 3.0).max(0.012);
+                    if !speech {
+                        s.noise = s.noise * 0.95 + level * 0.05;
+                    }
+                    speech
+                }
+            };
+            if speaking && !guarded {
+                s.last_voice = Instant::now();
+                if s.speech_from.is_none() {
+                    s.speech_from = Some(offset.saturating_sub(RATE * 3 / 10));
+                    s.speech_started = Instant::now();
+                }
+            }
+
+            let max = if s.target == Target::Dictation { MAX_DICTATION } else { MAX_SESSION };
+            let end_silence = if s.target == Target::Dictation { END_SILENCE_DICTATION } else { END_SILENCE };
+            let mut done_talking = !s.hold && s.speech_from.is_some() && s.last_voice.elapsed() >= end_silence;
+            if done_talking && s.last_voice.duration_since(s.speech_started) < MIN_SPEECH {
+                s.speech_from = None;
+                done_talking = false;
+            }
+            let too_long = s.started.elapsed() >= max;
+            let nothing_said = s.speech_from.is_none() && !s.hold && s.started.elapsed() >= NO_SPEECH_TIMEOUT;
+            if let Some(from) = s.speech_from.filter(|_| !done_talking && !too_long) {
+                if s.last_partial.elapsed() >= PARTIAL_EVERY && s.audio.len() > s.partial_len + RATE / 4 && asr.idle() {
+                    s.last_partial = Instant::now();
+                    s.partial_len = s.audio.len();
+                    asr.partial(s.target, s.audio[from..].to_vec());
+                }
+            }
+            if done_talking || too_long {
+                let s = session.take().expect("session is set");
+                end(&app, s, &asr);
+            } else if nothing_said {
+                let s = session.take().expect("session is set");
+                log_session(&s, "nothing heard");
+                abandon(&app, s.target, Some("没听到声音"));
+            }
+            continue;
+        }
+
+        // Standby: keep a little audio for the next hotkey press and listen for the wake word.
+        for &x in &samples {
+            if preroll.len() == PREROLL {
+                preroll.pop_front();
+            }
+            preroll.push_back(x);
+        }
+        let Some(spotter) = kws.as_mut() else { continue };
+        if standby_paused(&app) {
+            continue;
+        }
+        if let Some(word) = spotter.feed(&samples) {
+            crate::engine::voice::log_voice(&format!("wake word: {word}"));
+            preroll.clear();
+            session = Some(begin(&app, Target::Assistant, Trigger::Wake, &preroll, vad.as_mut()));
+            asr.preload();
+        }
+    }
+    set_status(false, "未开启");
+}
+
+fn standby_paused(app: &AppHandle) -> bool {
+    if crate::win::tts::is_speaking() {
+        return true;
+    }
+    let st = app.state::<AppState>();
+    let rt = st.runtime.lock().unwrap();
+    rt.config.mode == AppMode::PrivacyClosed || (rt.config.voice.auto_pause_in_meeting && rt.auto_privacy_closed)
+}
+
+fn begin(
+    app: &AppHandle,
+    target: Target,
+    trigger: Trigger,
+    preroll: &VecDeque<f32>,
+    vad: Option<&mut crate::engine::voice_sherpa::Vad>,
+) -> Session {
+    SESSION_ACTIVE.store(true, Ordering::Relaxed);
+    crate::win::tts::stop();
+    if let Some(v) = vad {
+        v.reset();
+    }
+    let sound = app.state::<AppState>().runtime.lock().unwrap().config.sound_enabled;
+    if sound && target == Target::Assistant {
+        crate::win::sound::play_soft_chime();
+    }
+    set_visual(app, Some(VisualState::Listening));
+    let mut ev = event("listening", target, "");
+    ev.hold = trigger == Trigger::Hotkey;
+    emit(app, ev);
+    let now = Instant::now();
+    Session {
+        target,
+        trigger,
+        hold: trigger == Trigger::Hotkey,
+        audio: if trigger == Trigger::Wake { Vec::new() } else { preroll.iter().copied().collect() },
+        vad_pending: Vec::new(),
+        speech_from: None,
+        speech_started: now,
+        last_voice: now,
+        started: now,
+        last_partial: now,
+        partial_len: 0,
+        noise: 0.004,
+        peak: 0.0,
+    }
+}
+
+fn log_session(s: &Session, outcome: &str) {
+    crate::engine::voice::log_voice(&format!(
+        "{:?}/{:?} {outcome}: {:.1}s, peak level {:.3}, speech {}",
+        s.trigger,
+        s.target,
+        s.started.elapsed().as_secs_f32(),
+        s.peak,
+        s.speech_from.map_or("none".to_string(), |i| format!("from {:.1}s", i as f32 / RATE as f32)),
+    ));
+}
+
+fn end(app: &AppHandle, s: Session, asr: &AsrWorker) {
+    SESSION_ACTIVE.store(false, Ordering::Relaxed);
+    log_session(&s, "finished");
+    // A push-to-talk press may hold speech the detector never flagged (very short words).
+    let from = s.speech_from.unwrap_or(0);
+    if s.speech_from.is_none() && rms(&s.audio) < 0.004 {
+        abandon(app, s.target, Some("没听到声音"));
+        return;
+    }
+    set_visual(app, Some(VisualState::Transcribing));
+    emit(app, event("thinking", s.target, ""));
+    asr.finish(s.target, s.audio[from.min(s.audio.len())..].to_vec());
+}
+
+fn abandon(app: &AppHandle, target: Target, why: Option<&str>) {
+    SESSION_ACTIVE.store(false, Ordering::Relaxed);
+    set_visual(app, None);
+    match why {
+        Some(msg) => emit(app, event("error", target, msg)),
+        None => emit(app, event("idle", target, "")),
+    }
+}
+
+fn build_spotter(
+    model_dir: &Path,
+    kws_id: &str,
+    phrases: &str,
+    sensitivity: &str,
+) -> Result<(crate::engine::voice_sherpa::KeywordSpotter, Vec<String>, Vec<String>), String> {
+    let kws_dir = crate::engine::voice::model_root(model_dir, kws_id);
+    if !kws_dir.is_dir() {
+        return Err("先在下面下载一个唤醒词模型".into());
+    }
+    let compiled = crate::engine::voice_kws::compile_wake_keywords(phrases, &kws_dir)?;
+    let file = crate::engine::voice::temp_download_dir(model_dir).join("active_keywords.txt");
+    std::fs::create_dir_all(file.parent().expect("has parent")).map_err(|e| e.to_string())?;
+    std::fs::write(&file, &compiled.text).map_err(|e| format!("写入唤醒词表失败：{e}"))?;
+    let spotter = crate::engine::voice_sherpa::KeywordSpotter::new(model_dir, &kws_dir, &file, sensitivity)?;
+    Ok((spotter, compiled.labels, compiled.skipped))
+}
+
+fn rms(x: &[f32]) -> f32 {
+    if x.is_empty() {
+        return 0.0;
+    }
+    (x.iter().map(|v| v * v).sum::<f32>() / x.len() as f32).sqrt()
+}
+
+/// Removes DC offset and lifts quiet recordings, which helps far-field and laptop microphones.
+pub fn normalize(samples: &[f32]) -> Vec<f32> {
+    if samples.is_empty() {
+        return Vec::new();
+    }
+    let mean = samples.iter().sum::<f32>() / samples.len() as f32;
+    let peak = samples.iter().map(|v| (v - mean).abs()).fold(0.0_f32, f32::max);
+    let gain = if peak > 0.003 && peak < 0.6 { (0.8 / peak).min(10.0) } else { 1.0 };
+    samples.iter().map(|v| ((v - mean) * gain).clamp(-1.0, 1.0)).collect()
+}
+
+/// SenseVoice tags, stray spaces between Chinese characters and empty punctuation-only output.
+pub fn clean_text(raw: &str) -> String {
+    let mut s = String::new();
+    let mut rest = raw;
+    while let Some(i) = rest.find("<|") {
+        s.push_str(&rest[..i]);
+        match rest[i..].find("|>") {
+            Some(j) => rest = &rest[i + j + 2..],
+            None => {
+                rest = "";
+                break;
+            }
+        }
+    }
+    s.push_str(rest);
+    let chars: Vec<char> = s.trim().chars().collect();
+    let cjk = |c: char| ('\u{4e00}'..='\u{9fff}').contains(&c) || "，。？！、：；".contains(c);
+    let mut out = String::new();
+    for (i, &c) in chars.iter().enumerate() {
+        if c == ' ' {
+            let prev = out.chars().last();
+            let next = chars.get(i + 1).copied();
+            if prev.is_some_and(cjk) || next.is_some_and(cjk) || prev == Some(' ') {
+                continue;
+            }
+        }
+        out.push(c);
+    }
+    if out.chars().all(|c| !c.is_alphanumeric()) {
+        return String::new();
+    }
+    out
+}
+
+// ---------- microphone ----------
+
+#[cfg(windows)]
+struct Mic {
+    hwi: windows::Win32::Media::Audio::HWAVEIN,
+    event: windows::Win32::Foundation::HANDLE,
+    bufs: Vec<Box<[i16; BUF_SAMPLES]>>,
+    headers: Vec<Box<windows::Win32::Media::Audio::WAVEHDR>>,
+    next: usize,
+}
+
+#[cfg(windows)]
+impl Mic {
+    const BUFS: usize = 8;
+
+    fn open() -> Result<Self, String> {
+        use windows::Win32::Media::Audio::*;
+        use windows::Win32::System::Threading::CreateEventW;
+        let event = unsafe { CreateEventW(None, false, false, None) }.map_err(|e| format!("麦克风事件创建失败：{e}"))?;
+        let format = WAVEFORMATEX {
+            wFormatTag: WAVE_FORMAT_PCM as u16,
+            nChannels: 1,
+            nSamplesPerSec: RATE as u32,
+            nAvgBytesPerSec: (RATE * 2) as u32,
+            nBlockAlign: 2,
+            wBitsPerSample: 16,
+            cbSize: 0,
+        };
+        let mut hwi = HWAVEIN::default();
+        let res = unsafe { waveInOpen(Some(&mut hwi), WAVE_MAPPER, &format, event.0 as usize, 0, CALLBACK_EVENT) };
+        if res != 0 {
+            unsafe {
+                let _ = windows::Win32::Foundation::CloseHandle(event);
+            }
+            return Err(format!("打不开麦克风（错误码 {res}），检查 Windows 设置 → 隐私 → 麦克风"));
+        }
+        let mut mic = Mic { hwi, event, bufs: Vec::new(), headers: Vec::new(), next: 0 };
+        for _ in 0..Self::BUFS {
+            let mut buf = Box::new([0i16; BUF_SAMPLES]);
+            let mut hdr = Box::new(WAVEHDR {
+                lpData: windows::core::PSTR(buf.as_mut_ptr() as *mut u8),
+                dwBufferLength: (BUF_SAMPLES * 2) as u32,
+                ..Default::default()
+            });
+            unsafe {
+                let _ = waveInPrepareHeader(hwi, hdr.as_mut(), std::mem::size_of::<WAVEHDR>() as u32);
+                let _ = waveInAddBuffer(hwi, hdr.as_mut(), std::mem::size_of::<WAVEHDR>() as u32);
+            }
+            mic.bufs.push(buf);
+            mic.headers.push(hdr);
+        }
+        if unsafe { waveInStart(hwi) } != 0 {
+            return Err("麦克风没能开始录音".into());
+        }
+        Ok(mic)
+    }
+
+    /// The next filled buffer in order, waiting at most `ms`.
+    fn read(&mut self, ms: u32) -> Option<Vec<f32>> {
+        use windows::Win32::Media::Audio::{waveInAddBuffer, WAVEHDR, WHDR_DONE};
+        use windows::Win32::System::Threading::WaitForSingleObject;
+        let deadline = Instant::now() + Duration::from_millis(ms as u64);
+        loop {
+            let hdr = self.headers[self.next].as_mut();
+            if hdr.dwFlags & WHDR_DONE != 0 {
+                let n = (hdr.dwBytesRecorded as usize / 2).min(BUF_SAMPLES);
+                let out: Vec<f32> = self.bufs[self.next][..n].iter().map(|&s| s as f32 / 32768.0).collect();
+                hdr.dwFlags &= !WHDR_DONE;
+                hdr.dwBytesRecorded = 0;
+                unsafe {
+                    let _ = waveInAddBuffer(self.hwi, hdr, std::mem::size_of::<WAVEHDR>() as u32);
+                }
+                self.next = (self.next + 1) % Self::BUFS;
+                return Some(out);
+            }
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return None;
+            }
+            unsafe {
+                WaitForSingleObject(self.event, left.as_millis() as u32);
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+impl Drop for Mic {
+    fn drop(&mut self) {
+        use windows::Win32::Media::Audio::*;
+        unsafe {
+            let _ = waveInStop(self.hwi);
+            let _ = waveInReset(self.hwi);
+            for hdr in &mut self.headers {
+                let _ = waveInUnprepareHeader(self.hwi, hdr.as_mut(), std::mem::size_of::<WAVEHDR>() as u32);
+            }
+            let _ = waveInClose(self.hwi);
+            let _ = windows::Win32::Foundation::CloseHandle(self.event);
+        }
+    }
+}
+
+// ---------- the recognizer thread ----------
+
+enum Job {
+    Preload,
+    Partial { target: Target, samples: Vec<f32> },
+    Final { target: Target, samples: Vec<f32> },
+}
+
+struct AsrWorker {
+    tx: Sender<Job>,
+    busy: Arc<AtomicBool>,
+}
+
+static ASR: OnceLock<AsrWorker> = OnceLock::new();
+/// Bumped on every final job so a partial finishing late never overwrites the final text.
+static FINAL_SEQ: AtomicU64 = AtomicU64::new(0);
+
+impl AsrWorker {
+    fn get(app: &AppHandle) -> &'static AsrWorker {
+        ASR.get_or_init(|| {
+            let (tx, rx) = channel();
+            let busy = Arc::new(AtomicBool::new(false));
+            let (app2, busy2) = (app.clone(), busy.clone());
+            std::thread::spawn(move || asr_thread(app2, rx, busy2));
+            AsrWorker { tx, busy }
+        })
+    }
+
+    fn idle(&self) -> bool {
+        !self.busy.load(Ordering::Relaxed)
+    }
+
+    fn preload(&self) {
+        let _ = self.tx.send(Job::Preload);
+    }
+
+    fn partial(&self, target: Target, samples: Vec<f32>) {
+        self.busy.store(true, Ordering::Relaxed);
+        let _ = self.tx.send(Job::Partial { target, samples });
+    }
+
+    fn finish(&self, target: Target, samples: Vec<f32>) {
+        FINAL_SEQ.fetch_add(1, Ordering::Relaxed);
+        let _ = self.tx.send(Job::Final { target, samples });
+    }
+}
+
+fn asr_thread(app: AppHandle, rx: Receiver<Job>, busy: Arc<AtomicBool>) {
+    let mut rec: Option<crate::engine::voice_sherpa::Recognizer> = None;
+    let mut last_used = Instant::now();
+    loop {
+        let job = match rx.recv_timeout(Duration::from_secs(30)) {
+            Ok(j) => j,
+            Err(RecvTimeoutError::Timeout) => {
+                let unload = app.state::<AppState>().runtime.lock().unwrap().config.voice.asr_idle_unload;
+                if unload && rec.is_some() && last_used.elapsed() >= ASR_IDLE {
+                    rec = None;
+                }
+                continue;
+            }
+            Err(RecvTimeoutError::Disconnected) => return,
+        };
+        last_used = Instant::now();
+        let (model_dir, asr_id) = {
+            let st = app.state::<AppState>();
+            let rt = st.runtime.lock().unwrap();
+            (PathBuf::from(&rt.config.voice.model_dir), rt.config.voice.active_asr_id.clone())
+        };
+        let local_ready = model_dir.join(&asr_id).is_dir() && crate::engine::voice_sherpa::runtime_dll(&model_dir).is_some();
+        if local_ready && rec.as_ref().map_or(true, |r| r.id != asr_id) {
+            rec = None;
+            let t = Instant::now();
+            match crate::engine::voice_sherpa::Recognizer::new(&model_dir, &asr_id) {
+                Ok(r) => {
+                    crate::engine::voice::log_voice(&format!("loaded {asr_id} in {} ms", t.elapsed().as_millis()));
+                    rec = Some(r);
+                }
+                Err(e) => crate::engine::voice::log_voice(&format!("load {asr_id} failed: {e}")),
+            }
+        }
+        match job {
+            Job::Preload => {}
+            Job::Partial { target, samples } => {
+                let seq = FINAL_SEQ.load(Ordering::Relaxed);
+                // Whisper is too slow to re-run while the user talks; it only does the final pass.
+                if let Some(r) = rec.as_ref().filter(|r| !r.id.contains("whisper")) {
+                    let text = clean_text(&r.decode(&normalize(&samples)));
+                    if !text.is_empty() && FINAL_SEQ.load(Ordering::Relaxed) == seq && SESSION_ACTIVE.load(Ordering::Relaxed) {
+                        emit(&app, event("listening", target, text));
+                    }
+                }
+                busy.store(false, Ordering::Relaxed);
+            }
+            Job::Final { target, samples } => {
+                let t = Instant::now();
+                let secs = samples.len() as f32 / RATE as f32;
+                let text = match rec.as_ref() {
+                    Some(r) => Ok(clean_text(&r.decode(&normalize(&samples)))),
+                    None => tauri::async_runtime::block_on(crate::engine::voice::transcribe_cloud(&app, &samples)),
+                };
+                crate::engine::voice::log_voice(&format!(
+                    "final {secs:.1}s audio in {} ms: {} chars",
+                    t.elapsed().as_millis(),
+                    text.as_ref().map(|s| s.chars().count()).unwrap_or(0)
+                ));
+                match text {
+                    Ok(text) if !text.is_empty() => deliver(&app, target, text),
+                    Ok(_) => {
+                        set_visual(&app, None);
+                        emit(&app, event("error", target, "没听清，再说一次"));
+                    }
+                    Err(e) => {
+                        set_visual(&app, None);
+                        emit(&app, event("error", target, e));
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A finished request: dictation goes back to the composer; a question goes to the open panel,
+/// or is sent from here and answered next to the orb.
+fn deliver(app: &AppHandle, target: Target, text: String) {
+    let panel_open = app.state::<AppState>().runtime.lock().unwrap().panel_open;
+    if target == Target::Dictation || panel_open {
+        set_visual(app, None);
+        let mut ev = event("final", target, text);
+        ev.deliver = (target == Target::Assistant).then_some("panel");
+        emit(app, ev);
+        return;
+    }
+    let previous = {
+        let c = ctrl().lock().unwrap();
+        c.voice_session.as_ref().filter(|(_, at)| at.elapsed() < VOICE_SESSION_TTL).map(|(id, _)| id.clone())
+    };
+    let input = SendChatInput {
+        session_id: previous,
+        text: text.clone(),
+        attach_screen: false,
+        image_base64: None,
+        image_mime: None,
+        display_text: None,
+        suppress_auto_side_effects: false,
+        allow_web: true,
+    };
+    let st = app.state::<AppState>();
+    set_visual(app, Some(VisualState::Chatting));
+    match crate::commands::send_chat_message(app.clone(), st, input) {
+        Ok(session_id) => {
+            ctrl().lock().unwrap().voice_session = Some((session_id.clone(), Instant::now()));
+            let mut ev = event("final", target, text);
+            ev.deliver = Some("orb");
+            ev.session_id = Some(session_id);
+            emit(app, ev);
+        }
+        Err(e) => {
+            set_visual(app, None);
+            emit(app, event("error", target, e));
+        }
+    }
+}
+
+/// Where the Silero model comes from; fetched with the runtime when it is missing.
+pub const SILERO_URL: &str = "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.onnx";
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cleans_recognizer_output() {
+        assert_eq!(clean_text("<|zh|><|NEUTRAL|><|Speech|><|withitn|>明天 下午三点提醒我开会。"), "明天下午三点提醒我开会。");
+        assert_eq!(clean_text(" 打开 VS Code 的 设置 "), "打开VS Code的设置");
+        assert_eq!(clean_text("。"), "");
+        assert_eq!(clean_text("hello  world"), "hello world");
+    }
+
+    fn read_wav(path: &Path) -> Vec<f32> {
+        let bytes = std::fs::read(path).unwrap();
+        bytes[44..].chunks_exact(2).map(|c| i16::from_le_bytes([c[0], c[1]]) as f32 / 32768.0).collect()
+    }
+
+    /// Runs the real runtime and models in `GLIMPSE_VOICE_MODELS` (with `vad/silero_vad.onnx`):
+    /// `cargo test real_voice_pipeline -- --ignored --nocapture`
+    #[cfg(windows)]
+    #[test]
+    #[ignore]
+    fn real_voice_pipeline() {
+        use crate::engine::voice_sherpa::{KeywordSpotter, Recognizer, Vad, VAD_WINDOW};
+        let dir = PathBuf::from(std::env::var("GLIMPSE_VOICE_MODELS").expect("GLIMPSE_VOICE_MODELS"));
+        let vad_dir = PathBuf::from(std::env::var("GLIMPSE_VOICE_VAD").unwrap_or_else(|_| dir.display().to_string()));
+        let wav_dir = crate::engine::voice::model_root(&dir, "asr-sensevoice-small").join("test_wavs");
+
+        let t = Instant::now();
+        let rec = Recognizer::new(&dir, "asr-sensevoice-small").unwrap();
+        println!("sensevoice loaded in {} ms", t.elapsed().as_millis());
+        for name in ["zh.wav", "en.wav"] {
+            let audio = read_wav(&wav_dir.join(name));
+            let t = Instant::now();
+            let text = clean_text(&rec.decode(&normalize(&audio)));
+            println!("{name} ({:.1}s) -> {text} [{} ms]", audio.len() as f32 / 16000.0, t.elapsed().as_millis());
+            assert!(!text.is_empty());
+        }
+
+        // Speech-end detection on the Chinese sample padded with a second of silence.
+        let mut audio = read_wav(&wav_dir.join("zh.wav"));
+        audio.extend(std::iter::repeat(0.0).take(16000));
+        let mut vad = Vad::new(&dir, &silero_path(&vad_dir)).unwrap();
+        let (mut first, mut last) = (None, 0);
+        for (i, w) in audio.chunks_exact(VAD_WINDOW).enumerate() {
+            if vad.speaking(w) {
+                first.get_or_insert(i * VAD_WINDOW);
+                last = i * VAD_WINDOW;
+            }
+        }
+        println!("speech from {:?} to {last} of {}", first, audio.len());
+        assert!(first.is_some() && last < audio.len() - 8000);
+
+        // Wake word on the spotter's own sample.
+        let kws_dir = dir.join("kws-bilingual-std");
+        let compiled = crate::engine::voice_kws::compile_wake_keywords("light up", &kws_dir).unwrap();
+        let kw_file = std::env::temp_dir().join(format!("glimpse-kws-{}.txt", uuid::Uuid::new_v4()));
+        std::fs::write(&kw_file, compiled.text).unwrap();
+        let mut spotter = KeywordSpotter::new(&dir, &kws_dir, &kw_file, "balanced").unwrap();
+        let en0 = crate::engine::voice::find_file_recursive(&kws_dir, |n| n == "en_0.wav").unwrap();
+        let hit = read_wav(&en0).chunks(800).find_map(|c| spotter.feed(c));
+        let _ = std::fs::remove_file(&kw_file);
+        println!("wake word -> {hit:?}");
+        assert_eq!(hit.as_deref(), Some("light up"));
+    }
+
+    #[test]
+    fn normalizes_quiet_audio() {
+        let quiet: Vec<f32> = (0..1600).map(|i| 0.1 * ((i as f32) * 0.1).sin() + 0.01).collect();
+        let out = normalize(&quiet);
+        let peak = out.iter().fold(0.0_f32, |m, v| m.max(v.abs()));
+        assert!(peak > 0.7 && peak <= 0.81, "peak {peak}");
+        let mean = out.iter().sum::<f32>() / out.len() as f32;
+        assert!(mean.abs() < 0.01);
+    }
+}

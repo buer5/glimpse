@@ -1,0 +1,77 @@
+import { useEffect, useState } from "react";
+import { api } from "./ipc";
+import type { VoiceEvent } from "./types";
+
+export interface VoiceUi {
+  /** `off` until the first event, and after a request ends without text. */
+  phase: VoiceEvent["phase"] | "off";
+  target: VoiceEvent["target"];
+  text: string;
+  level: number;
+  hold: boolean;
+  deliver?: VoiceEvent["deliver"];
+  sessionId?: string;
+  /** Bumped per event, so effects can react to a repeated final with the same text. */
+  seq: number;
+}
+
+const OFF: VoiceUi = { phase: "off", target: "assistant", text: "", level: 0, hold: false, seq: 0 };
+
+function reduce(prev: VoiceUi, ev: VoiceEvent): VoiceUi {
+  const seq = prev.seq + 1;
+  switch (ev.phase) {
+    case "listening": {
+      // A new request starts from an empty transcript; level-only updates keep the text.
+      const fresh = prev.phase !== "listening" || prev.target !== ev.target;
+      return {
+        ...prev,
+        phase: "listening",
+        target: ev.target,
+        text: ev.text || (fresh ? "" : prev.text),
+        level: ev.text ? prev.level : ev.level,
+        hold: ev.hold,
+        deliver: undefined,
+        sessionId: undefined,
+        seq,
+      };
+    }
+    case "thinking":
+      return { ...prev, phase: "thinking", target: ev.target, level: 0, hold: false, seq };
+    case "final":
+      return { ...prev, phase: "final", target: ev.target, text: ev.text, deliver: ev.deliver, sessionId: ev.session_id, level: 0, hold: false, seq };
+    case "error":
+      return { ...prev, phase: "error", target: ev.target, text: ev.text, level: 0, hold: false, seq };
+    default:
+      return { ...OFF, seq };
+  }
+}
+
+/** The current voice request, following `glimpse://voice`. */
+export function useVoice(): VoiceUi {
+  const [state, setState] = useState<VoiceUi>(OFF);
+  useEffect(() => {
+    const un = api.onVoice((ev) => setState((prev) => reduce(prev, ev)));
+    return () => {
+      un.then((fn) => fn());
+    };
+  }, []);
+  return state;
+}
+
+/** A reply as it should sound: no markdown, code or links, and only its first sentences. */
+export function speechText(markdown: string, max = 140): string {
+  const plain = markdown
+    .replace(/```[\s\S]*?```/g, " ")
+    .replace(/`([^`]*)`/g, "$1")
+    .replace(/!\[[^\]]*\]\([^)]*\)/g, " ")
+    .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")
+    .replace(/https?:\/\/\S+/g, " ")
+    .replace(/^\s*(#{1,6}|>|[-*+]|\d+\.)\s+/gm, "")
+    .replace(/[*_~|]/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (plain.length <= max) return plain;
+  const cut = plain.slice(0, max);
+  const end = Math.max(cut.lastIndexOf("。"), cut.lastIndexOf("！"), cut.lastIndexOf("？"), cut.lastIndexOf(". "));
+  return end > max / 3 ? cut.slice(0, end + 1) : `${cut}…`;
+}

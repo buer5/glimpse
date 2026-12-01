@@ -69,6 +69,7 @@ import type {
   UpdateCheckInfo,
   VoiceConfigPayload,
   VoiceDownloadEvent,
+  VoiceEvent,
   VoiceStatusView,
 } from "./types";
 import { getDriveFreeMb, getVoiceState, patchVoiceState } from "./voiceCatalog";
@@ -445,8 +446,12 @@ export const api = {
         model_dir: v.modelDir,
         active_kws_id: v.activeKwsId,
         active_asr_id: v.activeAsrId,
+        speak_replies: true,
       },
+      catalog: [],
       installed_ids: v.installedIds,
+      outdated_ids: [],
+      vad_ready: true,
       runtime_ready: true,
       free_mb: getDriveFreeMb(v.modelDir),
       temp_dir: `${trimmed}\\.downloads`,
@@ -480,14 +485,16 @@ export const api = {
     invoke<VoiceStatusView>("migrate_voice_models", { targetDir }),
   openVoiceModelDir: (): Promise<void> =>
     isTauriRuntime() ? invoke<void>("open_voice_model_dir") : Promise.resolve(),
-  setVoiceVisualState: (phase: string, caption: string | null): Promise<StateSnapshot> =>
-    isTauriRuntime()
-      ? invoke<StateSnapshot>("set_voice_visual_state", { phase, caption })
-      : Promise.resolve(getPreviewState()),
-  transcribeVoiceWav: (wavBase64: string): Promise<string> =>
-    invoke<string>("transcribe_voice_wav", { wavBase64 }),
+  voiceStart: (target: "assistant" | "dictation"): Promise<void> =>
+    isTauriRuntime() ? invoke<void>("voice_start", { target }) : Promise.resolve(),
+  voiceFinish: (): Promise<void> => (isTauriRuntime() ? invoke<void>("voice_finish") : Promise.resolve()),
+  voiceCancel: (): Promise<void> => (isTauriRuntime() ? invoke<void>("voice_cancel") : Promise.resolve()),
+  voiceSpeak: (text: string): Promise<void> =>
+    isTauriRuntime() ? invoke<void>("voice_speak", { text }) : Promise.resolve(),
+  voiceStopSpeaking: (): Promise<void> =>
+    isTauriRuntime() ? invoke<void>("voice_stop_speaking") : Promise.resolve(),
+  onVoice: (cb: (ev: VoiceEvent) => void): Promise<UnlistenFn> =>
+    isTauriRuntime() ? safeListen<VoiceEvent>("glimpse://voice", cb) : Promise.resolve(() => {}),
   onVoiceDownload: (cb: (ev: VoiceDownloadEvent) => void): Promise<UnlistenFn> =>
     isTauriRuntime() ? safeListen<VoiceDownloadEvent>("glimpse://voice-download", cb) : Promise.resolve(() => {}),
-  onVoiceTrigger: (cb: (mode: string) => void): Promise<UnlistenFn> =>
-    isTauriRuntime() ? safeListen<string>("glimpse://voice-trigger", cb) : Promise.resolve(() => {}),
 };

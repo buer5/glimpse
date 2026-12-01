@@ -58,6 +58,9 @@ pub struct VoiceConfig {
     pub active_kws_id: String,
     #[serde(default = "default_active_asr_id")]
     pub active_asr_id: String,
+    /// Read answers aloud when the question came by voice.
+    #[serde(default = "default_true")]
+    pub speak_replies: bool,
 }
 
 fn default_wake_phrases() -> String {
@@ -102,6 +105,7 @@ impl Default for VoiceConfig {
             model_dir: default_voice_model_dir(),
             active_kws_id: default_active_kws_id(),
             active_asr_id: default_active_asr_id(),
+            speak_replies: true,
         }
     }
 }

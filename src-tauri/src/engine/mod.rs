@@ -10,3 +10,6 @@ pub mod updater;
 pub mod state_machine;
 pub mod voice;
 pub mod voice_kws;
+pub mod voice_live;
+#[cfg(windows)]
+pub mod voice_sherpa;

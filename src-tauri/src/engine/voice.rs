@@ -10,13 +10,19 @@ use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use tauri::{AppHandle, Emitter, Manager};
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Serialize)]
 pub struct VoiceModelEntry {
     pub id: &'static str,
     pub kind: &'static str,
     pub name: &'static str,
+    /// One line for the settings list: languages and trade-off.
+    pub note: &'static str,
     pub size_mb: f64,
+    #[serde(skip)]
     pub url: &'static str,
+    /// Folder inside the archive; an older or different export in the same slot is replaced.
+    #[serde(skip)]
+    pub folder: &'static str,
 }
 
 pub const VOICE_RUNTIME_URL: &str = "https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.3/sherpa-onnx-v2.0.3-win-x64-shared-MT-MinSizeRel-no-tts.tar.bz2";
@@ -24,60 +30,60 @@ pub const VOICE_RUNTIME_SIZE_MB: f64 = 24.0;
 
 pub const VOICE_MODELS: &[VoiceModelEntry] = &[
     VoiceModelEntry {
-        id: "kws-tiny-zh",
-        kind: "kws",
-        name: "Zipformer-KWS Tiny",
-        size_mb: 5.4,
-        url: "https://github.com/k2-fsa/sherpa-onnx/releases/download/kws-models/sherpa-onnx-kws-zipformer-wenetspeech-3.3M-2024-01-01-mobile.tar.bz2",
-    },
-    VoiceModelEntry {
         id: "kws-bilingual-std",
         kind: "kws",
-        name: "Zipformer-KWS Bilingual",
-        size_mb: 11.8,
+        name: "中英双语唤醒",
+        note: "中文和英文唤醒词都能用",
+        size_mb: 31.0,
         url: "https://github.com/k2-fsa/sherpa-onnx/releases/download/kws-models/sherpa-onnx-kws-zipformer-zh-en-3M-2025-12-20.tar.bz2",
+        folder: "sherpa-onnx-kws-zipformer-zh-en-3M-2025-12-20",
     },
     VoiceModelEntry {
-        id: "kws-pro-noise",
+        id: "kws-tiny-zh",
         kind: "kws",
-        name: "Zipformer-KWS Pro",
-        size_mb: 24.5,
-        url: "https://github.com/k2-fsa/sherpa-onnx/releases/download/kws-models/sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01.tar.bz2",
-    },
-    VoiceModelEntry {
-        id: "asr-paraformer-mini",
-        kind: "asr",
-        name: "Paraformer-zh Small (int8)",
-        size_mb: 86.0,
-        url: "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-paraformer-zh-small-2024-03-09.tar.bz2",
+        name: "中文轻量唤醒",
+        note: "只认中文唤醒词，占用更小",
+        size_mb: 14.0,
+        url: "https://github.com/k2-fsa/sherpa-onnx/releases/download/kws-models/sherpa-onnx-kws-zipformer-wenetspeech-3.3M-2024-01-01-mobile.tar.bz2",
+        folder: "sherpa-onnx-kws-zipformer-wenetspeech-3.3M-2024-01-01-mobile",
     },
     VoiceModelEntry {
         id: "asr-sensevoice-small",
         kind: "asr",
-        name: "SenseVoice-Small (int8)",
-        size_mb: 228.0,
-        url: "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2025-09-09.tar.bz2",
+        name: "SenseVoice",
+        note: "普通话、英文、粤语、日韩语，带标点，边说边出字",
+        size_mb: 155.0,
+        url: "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2024-07-17.tar.bz2",
+        folder: "sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2024-07-17",
     },
     VoiceModelEntry {
-        id: "asr-whisper-medium",
+        id: "asr-paraformer-mini",
         kind: "asr",
-        name: "Whisper-Medium (int8)",
-        size_mb: 485.0,
-        url: "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-whisper-medium.tar.bz2",
+        name: "Paraformer 中文",
+        note: "只认中文，最小最快，不带标点",
+        size_mb: 74.0,
+        url: "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-paraformer-zh-small-2024-03-09.tar.bz2",
+        folder: "sherpa-onnx-paraformer-zh-small-2024-03-09",
     },
     VoiceModelEntry {
         id: "asr-whisper-v3-turbo",
         kind: "asr",
-        name: "Whisper-large-v3-turbo (int8)",
-        size_mb: 790.0,
+        name: "Whisper Turbo",
+        note: "多语言，说完后才出字，较慢",
+        size_mb: 537.0,
         url: "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-whisper-turbo.tar.bz2",
+        folder: "sherpa-onnx-whisper-turbo",
     },
 ];
 
 #[derive(Debug, Clone, Serialize)]
 pub struct VoiceStatusView {
     pub config: VoiceConfig,
+    pub catalog: &'static [VoiceModelEntry],
     pub installed_ids: Vec<String>,
+    /// Installed with a different export than the catalog's (an earlier download): replace it.
+    pub outdated_ids: Vec<String>,
+    pub vad_ready: bool,
     pub runtime_ready: bool,
     pub free_mb: u64,
     pub temp_dir: String,
@@ -150,16 +156,33 @@ pub fn check_space_for_download(free_mb: u64, size_mb: f64) -> Result<(), String
 }
 
 pub fn scan_installed_models(model_dir: &Path) -> Vec<String> {
-    let mut out = Vec::new();
-    for entry in VOICE_MODELS {
-        let dir = model_dir.join(entry.id);
-        if dir.join("manifest.json").is_file()
-            || fs::read_dir(&dir).is_ok_and(|mut it| it.next().is_some())
-        {
-            out.push(entry.id.to_string());
-        }
+    VOICE_MODELS
+        .iter()
+        .filter(|m| fs::read_dir(model_dir.join(m.id)).is_ok_and(|mut it| it.any(|e| e.is_ok_and(|e| e.path().is_dir()))))
+        .map(|m| m.id.to_string())
+        .collect()
+}
+
+/// Installed models whose folder is not the catalog's export.
+pub fn outdated_models(model_dir: &Path) -> Vec<String> {
+    VOICE_MODELS
+        .iter()
+        .filter(|m| {
+            let dir = model_dir.join(m.id);
+            dir.is_dir() && !dir.join(m.folder).is_dir()
+        })
+        .filter(|m| scan_installed_models(model_dir).iter().any(|id| id == m.id))
+        .map(|m| m.id.to_string())
+        .collect()
+}
+
+/// The folder a model is loaded from: the catalog's export when present.
+pub fn model_root(model_dir: &Path, id: &str) -> PathBuf {
+    let dir = model_dir.join(id);
+    match find_model(id).map(|m| dir.join(m.folder)).filter(|p| p.is_dir()) {
+        Some(p) => p,
+        None => dir,
     }
-    out
 }
 
 pub fn find_file_recursive(root: &Path, predicate: impl Fn(&str) -> bool + Copy) -> Option<PathBuf> {
@@ -183,10 +206,42 @@ pub fn find_file_recursive(root: &Path, predicate: impl Fn(&str) -> bool + Copy)
     None
 }
 
-fn find_sherpa_offline_exe(model_dir: &Path) -> Option<PathBuf> {
-    find_file_recursive(&model_dir.join("runtime"), |n| {
-        n.eq_ignore_ascii_case("sherpa-onnx-offline.exe")
-    })
+fn runtime_dll_present(model_dir: &Path) -> bool {
+    find_file_recursive(&model_dir.join("runtime"), |n| n.eq_ignore_ascii_case("sherpa-onnx-c-api.dll")).is_some()
+}
+
+/// One line in `logs/voice.log`: load and decode timings, wake hits, failures. No audio, no text.
+pub fn log_voice(line: &str) {
+    let dir = crate::storage::logs::logs_dir();
+    let _ = fs::create_dir_all(&dir);
+    let path = dir.join("voice.log");
+    let stamp = chrono::Local::now().format("%Y-%m-%d %H:%M:%S");
+    if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(&path) {
+        let _ = writeln!(f, "{stamp} {line}");
+    }
+}
+
+/// The Silero voice-activity model (about 0.6 MB) that decides when the user stopped talking.
+pub async fn ensure_vad_model(client: &reqwest::Client, model_dir: &Path) -> Result<(), String> {
+    let dest = crate::engine::voice_live::silero_path(model_dir);
+    if dest.is_file() {
+        return Ok(());
+    }
+    let bytes = client
+        .get(crate::engine::voice_live::SILERO_URL)
+        .header("User-Agent", "Glimpse-Voice-Downloader")
+        .send()
+        .await
+        .and_then(|r| r.error_for_status())
+        .map_err(|e| format!("说话检测模型下载失败：{e}"))?
+        .bytes()
+        .await
+        .map_err(|e| format!("说话检测模型下载失败：{e}"))?;
+    if bytes.len() < 100_000 {
+        return Err("说话检测模型下载不完整".into());
+    }
+    fs::create_dir_all(dest.parent().expect("has parent")).map_err(|e| e.to_string())?;
+    fs::write(&dest, &bytes).map_err(|e| format!("保存说话检测模型失败：{e}"))
 }
 
 pub fn build_status_view(state: &AppState) -> VoiceStatusView {
@@ -194,14 +249,19 @@ pub fn build_status_view(state: &AppState) -> VoiceStatusView {
     let cfg = rt.config.voice.clone();
     let dir = PathBuf::from(&cfg.model_dir);
     let installed_ids = scan_installed_models(&dir);
-    let runtime_ready = find_sherpa_offline_exe(&dir).is_some();
+    let outdated_ids = outdated_models(&dir);
+    let vad_ready = crate::engine::voice_live::silero_path(&dir).is_file();
+    let runtime_ready = runtime_dll_present(&dir);
     let free_mb = disk_free_mb(&dir);
     let temp_dir = temp_download_dir(&dir).to_string_lossy().to_string();
     let meeting_paused = cfg.auto_pause_in_meeting && rt.auto_privacy_closed;
-    let kws_live = crate::engine::voice_kws::kws_live_status();
+    let kws_live = crate::engine::voice_live::live_status();
     VoiceStatusView {
         config: cfg,
+        catalog: VOICE_MODELS,
         installed_ids,
+        outdated_ids,
+        vad_ready,
         runtime_ready,
         free_mb,
         temp_dir,
@@ -302,7 +362,7 @@ pub async fn download_model(app: AppHandle, model_id: String) -> Result<VoiceSta
         (rt.config.voice.model_dir.clone(), st.http_client.clone())
     };
     let model_dir = PathBuf::from(&model_dir_str);
-    let need_runtime = find_sherpa_offline_exe(&model_dir).is_none();
+    let need_runtime = !runtime_dll_present(&model_dir);
     let total_needed_mb = entry.size_mb + if need_runtime { VOICE_RUNTIME_SIZE_MB } else { 0.0 };
     check_space_for_download(disk_free_mb(&model_dir), total_needed_mb)?;
 
@@ -318,6 +378,10 @@ pub async fn download_model(app: AppHandle, model_id: String) -> Result<VoiceSta
             .map_err(|e| format!("解压运行时异常：{e}"))??;
     }
 
+    if let Err(e) = ensure_vad_model(&client, &model_dir).await {
+        log_voice(&e);
+    }
+
     let part_path = tmp_dir.join(format!("{}.tar.bz2", entry.id));
     let downloaded = stream_to_file(&app, &client, entry.url, &part_path, &model_id, entry.size_mb).await?;
 
@@ -327,6 +391,14 @@ pub async fn download_model(app: AppHandle, model_id: String) -> Result<VoiceSta
     tokio::task::spawn_blocking(move || extract_tar_bz2(&part_clone, &target_clone))
         .await
         .map_err(|e| format!("解压模型异常：{e}"))??;
+
+    if let Ok(rd) = fs::read_dir(&target_dir) {
+        for e in rd.flatten() {
+            if e.path().is_dir() && e.file_name().to_string_lossy() != entry.folder {
+                let _ = fs::remove_dir_all(e.path());
+            }
+        }
+    }
 
     let manifest = json!({
         "id": entry.id,
@@ -365,82 +437,8 @@ pub async fn download_model(app: AppHandle, model_id: String) -> Result<VoiceSta
         },
     );
 
-    crate::engine::voice_kws::sync_kws_worker(&app);
+    crate::engine::voice_live::sync(&app);
     Ok(build_status_view(&st))
-}
-
-pub fn parse_sherpa_output(stdout: &str, stderr: &str) -> Option<String> {
-    for stream in [stdout, stderr] {
-        for line in stream.lines().rev() {
-            let trimmed = line.trim();
-            if trimmed.starts_with('{') {
-                if let Ok(val) = serde_json::from_str::<Value>(trimmed) {
-                    if let Some(txt) = val["text"].as_str() {
-                        let clean = txt.trim();
-                        if !clean.is_empty() {
-                            return Some(clean.to_string());
-                        }
-                    }
-                }
-            }
-        }
-    }
-    None
-}
-
-fn run_local_sherpa_asr(model_dir: &Path, active_asr_id: &str, wav_path: &Path) -> Result<String, String> {
-    let exe = find_sherpa_offline_exe(model_dir)
-        .ok_or_else(|| "未找到本地 sherpa-onnx-offline.exe 运行时".to_string())?;
-    let asr_dir = model_dir.join(active_asr_id);
-    if !asr_dir.exists() {
-        return Err(format!("尚未下载本地 ASR 模型：{active_asr_id}"));
-    }
-    let tokens = find_file_recursive(&asr_dir, |n| n.eq_ignore_ascii_case("tokens.txt"))
-        .ok_or_else(|| "模型目录缺少 tokens.txt".to_string())?;
-
-    let mut cmd = std::process::Command::new(&exe);
-    if let Some(parent) = exe.parent() {
-        cmd.current_dir(parent);
-    }
-    cmd.arg("--num-threads=2").arg(format!("--tokens={}", tokens.display()));
-
-    if active_asr_id.contains("sensevoice") {
-        let model = find_file_recursive(&asr_dir, |n| n == "model.int8.onnx")
-            .or_else(|| find_file_recursive(&asr_dir, |n| n == "model.onnx"))
-            .ok_or_else(|| "SenseVoice 模型目录缺少 model.onnx".to_string())?;
-        cmd.arg(format!("--sense-voice-model={}", model.display()))
-            .arg("--sense-voice-use-itn=1");
-    } else if active_asr_id.contains("paraformer") {
-        let model = find_file_recursive(&asr_dir, |n| n == "model.int8.onnx")
-            .or_else(|| find_file_recursive(&asr_dir, |n| n == "model.onnx"))
-            .ok_or_else(|| "Paraformer 模型目录缺少 model.onnx".to_string())?;
-        cmd.arg(format!("--paraformer={}", model.display()));
-    } else {
-        let encoder = find_file_recursive(&asr_dir, |n| n.contains("encoder") && n.ends_with(".int8.onnx"))
-            .or_else(|| find_file_recursive(&asr_dir, |n| n.contains("encoder") && n.ends_with(".onnx")))
-            .ok_or_else(|| "Whisper 模型目录缺少 encoder.onnx".to_string())?;
-        let decoder = find_file_recursive(&asr_dir, |n| n.contains("decoder") && n.ends_with(".int8.onnx"))
-            .or_else(|| find_file_recursive(&asr_dir, |n| n.contains("decoder") && n.ends_with(".onnx")))
-            .ok_or_else(|| "Whisper 模型目录缺少 decoder.onnx".to_string())?;
-        cmd.arg(format!("--whisper-encoder={}", encoder.display()))
-            .arg(format!("--whisper-decoder={}", decoder.display()));
-    }
-
-    cmd.arg(wav_path);
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x08000000;
-        cmd.creation_flags(CREATE_NO_WINDOW);
-    }
-
-    let out = cmd.output().map_err(|e| format!("执行本地语音识别失败：{e}"))?;
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    if !out.status.success() {
-        return Err(format!("本地语音识别返回错误：{}", stderr.chars().take(200).collect::<String>()));
-    }
-    Ok(parse_sherpa_output(&stdout, &stderr).unwrap_or_default())
 }
 
 async fn transcribe_via_cloud_fallback(
@@ -506,15 +504,31 @@ async fn transcribe_via_cloud_fallback(
     }
 }
 
-pub async fn transcribe_wav(app: AppHandle, wav_base64: String) -> Result<String, String> {
-    let wav_bytes = base64::engine::general_purpose::STANDARD
-        .decode(wav_base64.trim())
-        .map_err(|e| format!("音频数据解码失败：{e}"))?;
-    if wav_bytes.len() <= 44 {
-        return Err("未录到有效声音".into());
+/// 16 kHz mono 16-bit WAV bytes.
+pub fn wav_bytes(samples: &[f32]) -> Vec<u8> {
+    let data_len = (samples.len() * 2) as u32;
+    let mut out = Vec::with_capacity(44 + data_len as usize);
+    out.extend_from_slice(b"RIFF");
+    out.extend_from_slice(&(36 + data_len).to_le_bytes());
+    out.extend_from_slice(b"WAVEfmt ");
+    out.extend_from_slice(&16u32.to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&16_000u32.to_le_bytes());
+    out.extend_from_slice(&32_000u32.to_le_bytes());
+    out.extend_from_slice(&2u16.to_le_bytes());
+    out.extend_from_slice(&16u16.to_le_bytes());
+    out.extend_from_slice(b"data");
+    out.extend_from_slice(&data_len.to_le_bytes());
+    for &x in samples {
+        out.extend_from_slice(&((x.clamp(-1.0, 1.0) * 32767.0) as i16).to_le_bytes());
     }
+    out
+}
 
-    let (model_dir_str, active_asr_id, provider, base_url, light_model, api_key, client) = {
+/// Used only when no local recognizer is installed: the configured provider transcribes.
+pub async fn transcribe_cloud(app: &AppHandle, samples: &[f32]) -> Result<String, String> {
+    let (provider, base_url, light_model, api_key, client) = {
         let st = app.state::<AppState>();
         let rt = st.runtime.lock().unwrap();
         let key = rt
@@ -524,58 +538,15 @@ pub async fn transcribe_wav(app: AppHandle, wav_base64: String) -> Result<String
             .filter(|s| !s.is_empty())
             .and_then(|enc| decrypt_secret(enc).ok())
             .unwrap_or_default();
-        (
-            rt.config.voice.model_dir.clone(),
-            rt.config.voice.active_asr_id.clone(),
-            rt.config.provider,
-            rt.config.base_url.clone(),
-            rt.config.light_model.clone(),
-            key,
-            st.http_client.clone(),
-        )
+        (rt.config.provider, rt.config.base_url.clone(), rt.config.light_model.clone(), key, st.http_client.clone())
     };
-
-    let model_dir = PathBuf::from(&model_dir_str);
-    let local_ready = find_sherpa_offline_exe(&model_dir).is_some() && model_dir.join(&active_asr_id).exists();
-
-    if local_ready {
-        let tmp_dir = temp_download_dir(&model_dir);
-        fs::create_dir_all(&tmp_dir).map_err(|e| format!("创建临时音频目录失败：{e}"))?;
-        let wav_path = tmp_dir.join(format!("utt-{}.wav", uuid::Uuid::new_v4()));
-        fs::write(&wav_path, &wav_bytes).map_err(|e| format!("写入临时音频失败：{e}"))?;
-
-        let md = model_dir.clone();
-        let asr = active_asr_id.clone();
-        let wp = wav_path.clone();
-        let res = tokio::task::spawn_blocking(move || run_local_sherpa_asr(&md, &asr, &wp))
-            .await
-            .map_err(|e| format!("语音识别线程异常：{e}"));
-        let _ = fs::remove_file(&wav_path);
-        let text = res??;
-        if text.trim().is_empty() {
-            return Err("未检测到有效语音内容，请重试".into());
-        }
-        return Ok(text.trim().to_string());
+    if api_key.trim().is_empty() {
+        return Err("还没有下载语音识别模型，先在 设置 → 语音 下载 SenseVoice".into());
     }
-
-    if !api_key.trim().is_empty() {
-        let text = transcribe_via_cloud_fallback(
-            &client,
-            provider,
-            &base_url,
-            &api_key,
-            &light_model,
-            wav_bytes,
-            &wav_base64,
-        )
-        .await?;
-        if text.trim().is_empty() {
-            return Err("未检测到有效语音内容，请重试".into());
-        }
-        return Ok(text.trim().to_string());
-    }
-
-    Err("尚未下载本地语音转写模型，请先在「设置 → 语音」下载（推荐 SenseVoice-Small）".into())
+    let wav = wav_bytes(&crate::engine::voice_live::normalize(samples));
+    let b64 = base64::engine::general_purpose::STANDARD.encode(&wav);
+    let text = transcribe_via_cloud_fallback(&client, provider, &base_url, &api_key, &light_model, wav, &b64).await?;
+    Ok(crate::engine::voice_live::clean_text(&text))
 }
 
 pub fn uninstall_model(state: &AppState, model_id: &str) -> Result<VoiceStatusView, String> {
@@ -695,11 +666,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn catalog_has_three_kws_and_four_asr_tiers() {
-        let kws = VOICE_MODELS.iter().filter(|m| m.kind == "kws").count();
-        let asr = VOICE_MODELS.iter().filter(|m| m.kind == "asr").count();
-        assert_eq!(kws, 3);
-        assert_eq!(asr, 4);
+    fn catalog_lists_wake_and_speech_models() {
+        assert_eq!(VOICE_MODELS.iter().filter(|m| m.kind == "kws").count(), 2);
+        assert_eq!(VOICE_MODELS.iter().filter(|m| m.kind == "asr").count(), 3);
+        assert!(VOICE_MODELS.iter().all(|m| m.url.ends_with(&format!("{}.tar.bz2", m.folder))));
     }
 
     #[test]
@@ -713,7 +683,7 @@ mod tests {
         let base = std::env::temp_dir().join(format!("glimpse-voice-test-{}", uuid::Uuid::new_v4()));
         let src = base.join("src_models");
         let dst = base.join("dst_models");
-        fs::create_dir_all(src.join("kws-bilingual-std")).unwrap();
+        fs::create_dir_all(src.join("kws-bilingual-std").join("sherpa-onnx-kws-zipformer-zh-en-3M-2025-12-20")).unwrap();
         fs::write(src.join("kws-bilingual-std").join("manifest.json"), "{}").unwrap();
 
         assert_eq!(scan_installed_models(&src), vec!["kws-bilingual-std".to_string()]);
@@ -733,10 +703,11 @@ mod tests {
     }
 
     #[test]
-    fn parses_sherpa_json_output() {
-        let stderr = "sherpa-onnx loading model...\n{\"text\":\" 明天下午三点开会 \",\"timestamps\":[]}\n";
-        assert_eq!(parse_sherpa_output("", stderr).as_deref(), Some("明天下午三点开会"));
-        assert_eq!(parse_sherpa_output("{\"text\":\"\"}", ""), None);
+    fn writes_wav_header() {
+        let wav = wav_bytes(&[0.0, 0.5, -0.5]);
+        assert_eq!(&wav[..4], b"RIFF");
+        assert_eq!(wav.len(), 44 + 6);
+        assert_eq!(u32::from_le_bytes([wav[24], wav[25], wav[26], wav[27]]), 16_000);
     }
 
     #[test]

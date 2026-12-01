@@ -12,6 +12,7 @@ import {
   SettingsIcon,
 } from "../shared/icons";
 import { MorphOrb } from "../shared/AgentCloud";
+import { VoiceBubble } from "./VoiceBubble";
 import type { AgentStatus, AppMode, LogicalRect, StateSnapshot } from "../shared/types";
 
 const MODE_LABEL: Record<AppMode, string> = {
@@ -153,6 +154,7 @@ export function CapsuleApp() {
   const [menuOpen, setMenuOpen] = useState(false);
   const [dockPeek, setDockPeek] = useState(false);
   const [dragOver, setDragOver] = useState(false);
+  const [voiceH, setVoiceH] = useState<number | null>(null);
 
   const lastLayoutRef = useRef<string>("");
   const hoverTimerRef = useRef<number | null>(null);
@@ -174,11 +176,16 @@ export function CapsuleApp() {
   const displayPhrase = dragOver ? "松手投喂给 Glimpse" : snap?.hook_phrase ?? null;
   const approval = snap?.pending_approval ?? null;
   const arcActive = arcStage !== "rest";
-  const hasSide = Boolean(displayPhrase || approval);
+  const voiceOn = voiceH !== null;
+  const hasSide = Boolean(displayPhrase || approval) && !voiceOn;
   const hidden = !snap || snap.stealth_hidden || Boolean(snap.auto_stealth_reason) || snap.game_suppressed;
 
   const computeLayout = useCallback((): Layout | null => {
     if (!snap || hidden) return null;
+    if (voiceOn) {
+      const h = Math.max(REST_SIZE[1], (voiceH ?? 0) + MARGIN + 10);
+      return { w: SIDE_WIDTH, h, rects: fullRect(SIDE_WIDTH, h) };
+    }
     if (snap.docked && !dockPeek) {
       return { w: DOCK_SIZE[0], h: DOCK_SIZE[1], rects: fullRect(DOCK_SIZE[0], DOCK_SIZE[1]) };
     }
@@ -193,7 +200,7 @@ export function CapsuleApp() {
       return { w: ARC_SIZE[0], h: ARC_SIZE[1], rects: fullRect(ARC_SIZE[0], ARC_SIZE[1]) };
     }
     return { w: REST_SIZE[0], h: REST_SIZE[1], rects: orbRect(REST_SIZE[1]) };
-  }, [snap, hidden, dockPeek, menuOpen, hasSide, displayPhrase, approval, arcActive]);
+  }, [snap, hidden, voiceOn, voiceH, dockPeek, menuOpen, hasSide, displayPhrase, approval, arcActive]);
 
   useLayoutEffect(() => {
     const layout = computeLayout();
@@ -327,19 +334,32 @@ export function CapsuleApp() {
     };
   }, []);
 
-  if (!snap || hidden) return null;
+  // The bubble stays mounted in every state so a request is followed from start to finish.
+  const voiceLayer = (
+    <div
+      style={{ left: SIDE_LEFT, bottom: MARGIN, width: SIDE_WIDTH - SIDE_LEFT - 8, display: !snap || hidden ? "none" : undefined }}
+      className="absolute z-10"
+    >
+      <VoiceBubble onHeight={setVoiceH} />
+    </div>
+  );
 
-  if (snap.docked && !dockPeek) {
+  if (!snap || hidden) return <>{voiceLayer}{null}</>;
+
+  if (snap.docked && !dockPeek && !voiceOn) {
     return (
-      <div className="w-full h-full flex items-end justify-start pb-2">
-        <button
-          type="button"
-          aria-label="展开 Glimpse"
-          onMouseEnter={handleZoneEnter}
-          onClick={() => api.setDocked(false)}
-          className="orb-dock"
-        />
-      </div>
+      <>
+        {voiceLayer}
+        <div className="w-full h-full flex items-end justify-start pb-2">
+          <button
+            type="button"
+            aria-label="展开 Glimpse"
+            onMouseEnter={handleZoneEnter}
+            onClick={() => api.setDocked(false)}
+            className="orb-dock"
+          />
+        </div>
+      </>
     );
   }
 
@@ -352,7 +372,7 @@ export function CapsuleApp() {
         ? "dot"
         : null;
   const winH = computeLayout()?.h ?? REST_SIZE[1];
-  const arcOpen = arcStage === "open" && !menuOpen && !hasSide;
+  const arcOpen = arcStage === "open" && !menuOpen && !hasSide && !voiceOn;
 
   const actions = [
     {
@@ -429,6 +449,8 @@ export function CapsuleApp() {
   const dimmed = snap.video_dimmed && !arcActive && !menuOpen && !dragOver;
 
   return (
+    <>
+    {voiceLayer}
     <div
       onMouseEnter={handleZoneEnter}
       onMouseLeave={handleZoneLeave}
@@ -514,6 +536,7 @@ export function CapsuleApp() {
       {arcActive &&
         !menuOpen &&
         !hasSide &&
+        !voiceOn &&
         actions.map((a, idx) => {
           const p = arcPoint(idx, winH);
           return (
@@ -562,5 +585,6 @@ export function CapsuleApp() {
         />
       </button>
     </div>
+    </>
   );
 }

@@ -1,6 +1,6 @@
 [package]
 name = "glimpse"
-version = "1.6.2"
+version = "1.7.0"
 description = "Glimpse — Windows Low-Distraction Proactive Visual AI Companion"
 authors = ["buer5"]
 edition = "2021"
@@ -52,6 +52,7 @@ windows = { version = "0.58", features = [
   "Win32_System_SystemInformation",
   "Win32_System_Diagnostics_ToolHelp",
   "Win32_Media_Audio",
+  "Win32_Media_Speech",
   "Win32_Storage_FileSystem",
   "Win32_UI_HiDpi",
 ] }

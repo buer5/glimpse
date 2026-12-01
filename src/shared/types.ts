@@ -23,11 +23,25 @@ export interface VoiceConfigPayload {
   model_dir: string;
   active_kws_id: string;
   active_asr_id: string;
+  /** Read answers aloud when the question came by voice. */
+  speak_replies: boolean;
+}
+
+export interface VoiceModelEntry {
+  id: string;
+  kind: "kws" | "asr";
+  name: string;
+  note: string;
+  size_mb: number;
 }
 
 export interface VoiceStatusView {
   config: VoiceConfigPayload;
+  catalog: VoiceModelEntry[];
   installed_ids: string[];
+  /** Installed from an earlier, different download: offer to replace. */
+  outdated_ids: string[];
+  vad_ready: boolean;
   runtime_ready: boolean;
   free_mb: number;
   temp_dir: string;
@@ -43,6 +57,21 @@ export interface VoiceDownloadEvent {
   total_bytes: number;
   done: boolean;
   error: string | null;
+}
+
+/** `glimpse://voice`: one listening request from start to finish. */
+export interface VoiceEvent {
+  phase: "listening" | "thinking" | "final" | "error" | "idle";
+  /** `assistant` asks Glimpse; `dictation` types into the composer. */
+  target: "assistant" | "dictation";
+  /** Transcript so far (listening), the final text, or the error. Empty on level-only updates. */
+  text: string;
+  level: number;
+  /** For a finished question: the open panel sends it, or it was sent and the orb answers. */
+  deliver?: "panel" | "orb";
+  session_id?: string;
+  /** The hotkey is held: release to send. */
+  hold: boolean;
 }
 
 export interface LogicalRect {

@@ -2,24 +2,21 @@ import { formatM } from "../../shared/format";
 import { useEffect, useState, type ReactNode } from "react";
 import { getVersion } from "@tauri-apps/api/app";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
-import { CloseIcon, FolderOpenIcon, HardDriveIcon } from "../../shared/icons";
+import { CloseIcon } from "../../shared/icons";
 import { api } from "../../shared/ipc";
 import { isTauriRuntime } from "../../shared/lifePreview";
 import { MarkdownView } from "../../shared/MarkdownView";
-import {
-  ASR_MODELS,
-  DRIVE_PRESETS,
-  KWS_MODELS,
-  computeVoiceFootprint,
-  formatMb,
-  getVoiceState,
-  patchVoiceState,
-  subscribeVoiceState,
-  type PttHotkey,
-  type VoiceDemoState,
-  type WakeSensitivity,
-} from "../../shared/voiceCatalog";
-import type { ConfigView, Place, PlaceInfo, ProviderKind, UsageSummary, VisualState } from "../../shared/types";
+import type {
+  ConfigView,
+  Place,
+  PlaceInfo,
+  ProviderKind,
+  UsageSummary,
+  VisualState,
+  VoiceConfigPayload,
+  VoiceModelEntry,
+  VoiceStatusView,
+} from "../../shared/types";
 import { usePanelStore } from "../store";
 
 export type SettingsSection = "model" | "privacy" | "voice" | "agents" | "lab";
@@ -229,6 +226,233 @@ function TodaySettingsGroup() {
   );
 }
 
+const PTT_KEYS = ["Alt+V", "Ctrl+Alt+V", "Ctrl+Shift+Space"];
+
+const SENSITIVITY = [
+  { id: "strict", label: "少误唤醒" },
+  { id: "balanced", label: "均衡" },
+  { id: "sensitive", label: "更灵敏" },
+];
+
+/** Voice: how to start talking, reading answers aloud, and the local models. */
+function VoiceSettings() {
+  const [view, setView] = useState<VoiceStatusView | null>(null);
+  const [phrases, setPhrases] = useState("");
+  const [downloading, setDownloading] = useState<Record<string, number>>({});
+  const [msg, setMsg] = useState("");
+
+  useEffect(() => {
+    const apply = (v: VoiceStatusView) => {
+      setView(v);
+      setPhrases(v.config.wake_phrases);
+    };
+    api.getVoiceStatus().then(apply).catch((e) => setMsg(String(e)));
+    const un = api.onVoiceDownload((ev) => {
+      if (!ev.done) {
+        setDownloading((d) => ({ ...d, [ev.model_id]: ev.pct }));
+        return;
+      }
+      setDownloading((d) => {
+        const next = { ...d };
+        delete next[ev.model_id];
+        return next;
+      });
+      if (ev.error) setMsg(ev.error);
+      else api.getVoiceStatus().then(apply).catch(() => {});
+    });
+    return () => {
+      un.then((fn) => fn());
+    };
+  }, []);
+
+  if (!view) return <p className="px-1 text-[12px] text-[var(--text-muted)]">{msg || "正在读取语音设置…"}</p>;
+  const cfg = view.config;
+
+  const save = (patch: Partial<VoiceConfigPayload>) => {
+    const next = { ...cfg, ...patch };
+    setView({ ...view, config: next });
+    setMsg("");
+    api
+      .saveVoiceConfig(next)
+      .then((v) => {
+        setView(v);
+        setPhrases(v.config.wake_phrases);
+      })
+      .catch((e) => setMsg(String(e)));
+  };
+
+  const download = (m: VoiceModelEntry) => {
+    setMsg("");
+    setDownloading((d) => ({ ...d, [m.id]: 0 }));
+    api
+      .downloadVoiceModel(m.id)
+      .then((v) => {
+        setView(v);
+        setMsg(`${m.name} 已就绪`);
+      })
+      .catch((e) => {
+        setMsg(String(e));
+        setDownloading((d) => {
+          const next = { ...d };
+          delete next[m.id];
+          return next;
+        });
+      });
+  };
+
+  const modelRow = (m: VoiceModelEntry) => {
+    const installed = view.installed_ids.includes(m.id);
+    const outdated = view.outdated_ids.includes(m.id);
+    const active = m.kind === "kws" ? cfg.active_kws_id === m.id : cfg.active_asr_id === m.id;
+    const pct = downloading[m.id];
+    return (
+      <Row key={m.id} title={m.name} desc={`${m.note} · ${m.size_mb} MB${outdated ? " · 有新版本" : ""}`}>
+        {pct !== undefined ? (
+          <span className="font-mono-num text-[11.5px] text-[var(--accent)]">{pct}%</span>
+        ) : !installed || outdated ? (
+          <button type="button" onClick={() => download(m)} className="h-7 px-2.5 win-btn text-[11.5px] text-[var(--text-primary)] cursor-pointer">
+            {outdated ? "更新" : "下载"}
+          </button>
+        ) : active ? (
+          <span className="text-[11.5px] text-[var(--text-muted)]">使用中</span>
+        ) : (
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              onClick={() => save(m.kind === "kws" ? { active_kws_id: m.id } : { active_asr_id: m.id })}
+              className="h-7 px-2.5 win-btn text-[11.5px] text-[var(--text-primary)] cursor-pointer"
+            >
+              使用
+            </button>
+            <button
+              type="button"
+              onClick={() => api.uninstallVoiceModel(m.id).then(setView).catch((e) => setMsg(String(e)))}
+              className="h-7 px-2 win-btn text-[11.5px] text-[var(--text-muted)] hover:text-[var(--danger)] cursor-pointer"
+            >
+              删除
+            </button>
+          </div>
+        )}
+      </Row>
+    );
+  };
+
+  const asrReady = view.installed_ids.includes(cfg.active_asr_id);
+
+  return (
+    <>
+      {!asrReady && (
+        <p className="px-1 text-[11.5px] text-[var(--text-secondary)]">
+          先在下面下载 SenseVoice（155 MB），语音只在本机识别。
+        </p>
+      )}
+      <Group title="说话方式" aside={msg ? <span className="text-[10.5px] text-[var(--danger)] truncate max-w-[200px]">{msg}</span> : undefined}>
+        <FluentToggle
+          label="快捷键说话"
+          desc={`按住 ${cfg.ptt_hotkey} 说话，松开就发送；轻按一下，说完停一会儿也会自动发送`}
+          checked={cfg.ptt_enabled}
+          onChange={(v) => save({ ptt_enabled: v })}
+        />
+        {cfg.ptt_enabled && (
+          <Row title="快捷键">
+            <div className="ui-seg">
+              {PTT_KEYS.map((k) => (
+                <button key={k} type="button" data-active={cfg.ptt_hotkey === k} onClick={() => save({ ptt_hotkey: k })}>
+                  {k}
+                </button>
+              ))}
+            </div>
+          </Row>
+        )}
+        <FluentToggle
+          label="唤醒词"
+          desc="说出唤醒词，接着直接说要做的事；麦克风的声音只在本机处理"
+          checked={cfg.wake_enabled}
+          onChange={(v) => save({ wake_enabled: v })}
+        />
+        {cfg.wake_enabled && (
+          <div className="ui-block space-y-2">
+            <input
+              type="text"
+              value={phrases}
+              onChange={(e) => setPhrases(e.target.value)}
+              onBlur={() => phrases !== cfg.wake_phrases && save({ wake_phrases: phrases })}
+              onKeyDown={(e) => e.key === "Enter" && phrases !== cfg.wake_phrases && save({ wake_phrases: phrases })}
+              placeholder="嗨闪念, Hey Glimpse"
+              className="ui-input"
+            />
+            <div className="flex items-center justify-between gap-2">
+              <span className={`text-[11px] truncate ${view.kws_running ? "text-[var(--text-secondary)]" : "text-[var(--danger)]"}`}>
+                {view.kws_status}
+              </span>
+              <div className="ui-seg shrink-0">
+                {SENSITIVITY.map((o) => (
+                  <button key={o.id} type="button" data-active={cfg.sensitivity === o.id} onClick={() => save({ sensitivity: o.id })}>
+                    {o.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+        )}
+        <FluentToggle
+          label="朗读回答"
+          desc="用语音提问时，把回答的前几句读出来"
+          checked={cfg.speak_replies}
+          onChange={(v) => save({ speak_replies: v })}
+        />
+        <FluentToggle
+          label="隐私模式和会议时不听唤醒词"
+          checked={cfg.auto_pause_in_meeting}
+          onChange={(v) => save({ auto_pause_in_meeting: v })}
+        />
+      </Group>
+
+      <Group title="识别模型">{view.catalog.filter((m) => m.kind === "asr").map(modelRow)}</Group>
+      <Group title="唤醒词模型">{view.catalog.filter((m) => m.kind === "kws").map(modelRow)}</Group>
+
+      <Group title="模型位置">
+        <Row title={cfg.model_dir} desc={`所在磁盘还剩 ${(view.free_mb / 1024).toFixed(1)} GB`}>
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              onClick={async () => {
+                const picked = await openDialog({ directory: true, multiple: false, defaultPath: cfg.model_dir, title: "选择语音模型的存放位置" });
+                if (typeof picked === "string") {
+                  setMsg("正在移动模型…");
+                  api
+                    .migrateVoiceModels(picked)
+                    .then((v) => {
+                      setView(v);
+                      setMsg("");
+                    })
+                    .catch((e) => setMsg(String(e)));
+                }
+              }}
+              className="h-7 px-2.5 win-btn text-[11.5px] text-[var(--text-primary)] cursor-pointer"
+            >
+              更改
+            </button>
+            <button
+              type="button"
+              onClick={() => api.openVoiceModelDir().catch((e) => setMsg(String(e)))}
+              className="h-7 px-2.5 win-btn text-[11.5px] text-[var(--text-primary)] cursor-pointer"
+            >
+              打开
+            </button>
+          </div>
+        </Row>
+        <FluentToggle
+          label="闲置 5 分钟后释放识别模型"
+          desc="省下约 300 MB 内存；下次说话时多等一两秒加载"
+          checked={cfg.asr_idle_unload}
+          onChange={(v) => save({ asr_idle_unload: v })}
+        />
+      </Group>
+    </>
+  );
+}
+
 function meterLevel(pct: number): "ok" | "warn" | "danger" {
   return pct >= 90 ? "danger" : pct >= 70 ? "warn" : "ok";
 }
@@ -298,63 +522,6 @@ export function SettingsTab({ initialSection = "model" }: { initialSection?: Set
   );
   const [updateBusy, setUpdateBusy] = useState(false);
   const [drawer, setDrawer] = useState<"update" | "shortcuts" | null>(null);
-  const [voice, setVoice] = useState<VoiceDemoState>(getVoiceState);
-  const [nativeFreeMb, setNativeFreeMb] = useState<number | null>(null);
-  const [runtimeReady, setRuntimeReady] = useState(false);
-  const [kwsRunning, setKwsRunning] = useState(false);
-  const [kwsStatus, setKwsStatus] = useState("未开启");
-  const [downloading, setDownloading] = useState<Record<string, number>>({});
-  const [voiceFeedback, setVoiceFeedback] = useState("");
-  useEffect(() => subscribeVoiceState(() => setVoice(getVoiceState())), []);
-  useEffect(() => {
-    if (!isTauriRuntime()) return;
-    let active = true;
-    const applyView = (view: Awaited<ReturnType<typeof api.getVoiceStatus>>) => {
-      if (!active) return;
-      setNativeFreeMb(view.free_mb);
-      setRuntimeReady(view.runtime_ready);
-      setKwsRunning(view.kws_running);
-      setKwsStatus(view.kws_status);
-      patchVoiceState({
-        wakeEnabled: view.config.wake_enabled,
-        wakePhrases: view.config.wake_phrases,
-        sensitivity: (view.config.sensitivity as WakeSensitivity) || "balanced",
-        pttEnabled: view.config.ptt_enabled,
-        pttHotkey: (view.config.ptt_hotkey as PttHotkey) || "Alt+V",
-        asrIdleUnload: view.config.asr_idle_unload,
-        autoPauseInMeeting: view.config.auto_pause_in_meeting,
-        meetingPausedSim: view.meeting_paused,
-        voiceSafeGuard: view.config.voice_safe_guard,
-        modelDir: view.config.model_dir,
-        activeKwsId: view.config.active_kws_id,
-        activeAsrId: view.config.active_asr_id,
-        installedIds: view.installed_ids,
-      });
-    };
-    api.getVoiceStatus().then(applyView).catch(() => {});
-    const unlisten = api.onVoiceDownload((ev) => {
-      if (!active) return;
-      if (ev.done) {
-        setDownloading((prev) => {
-          const next = { ...prev };
-          delete next[ev.model_id];
-          return next;
-        });
-        if (ev.error) {
-          setVoiceFeedback(ev.error);
-        } else {
-          setVoiceFeedback("模型已下载并就绪");
-          api.getVoiceStatus().then(applyView).catch(() => {});
-        }
-      } else {
-        setDownloading((prev) => ({ ...prev, [ev.model_id]: ev.pct }));
-      }
-    });
-    return () => {
-      active = false;
-      unlisten.then((fn) => fn());
-    };
-  }, []);
   useEffect(() => {
     if (!drawer) return;
     const onKey = (e: KeyboardEvent) => {
@@ -804,455 +971,7 @@ export function SettingsTab({ initialSection = "model" }: { initialSection?: Set
           </>
         )}
 
-        {section === "voice" && (() => {
-          const fp = computeVoiceFootprint({
-            activeKwsId: voice.activeKwsId,
-            activeAsrId: voice.activeAsrId,
-            installedIds: voice.installedIds,
-            asrIdleUnload: voice.asrIdleUnload,
-            modelDir: voice.modelDir,
-          });
-          const effectiveFreeMb = nativeFreeMb ?? fp.freeMb;
-          const lowSpace = effectiveFreeMb > 0 && effectiveFreeMb < 500;
-          const updateVoice = (patch: Partial<VoiceDemoState>) => {
-            const next = patchVoiceState(patch);
-            if (isTauriRuntime()) {
-              api
-                .saveVoiceConfig({
-                  wake_enabled: next.wakeEnabled,
-                  wake_phrases: next.wakePhrases,
-                  sensitivity: next.sensitivity,
-                  ptt_enabled: next.pttEnabled,
-                  ptt_hotkey: next.pttHotkey,
-                  asr_idle_unload: next.asrIdleUnload,
-                  auto_pause_in_meeting: next.autoPauseInMeeting,
-                  voice_safe_guard: next.voiceSafeGuard,
-                  model_dir: next.modelDir,
-                  active_kws_id: next.activeKwsId,
-                  active_asr_id: next.activeAsrId,
-                })
-                .then((v) => {
-                  setNativeFreeMb(v.free_mb);
-                  setRuntimeReady(v.runtime_ready);
-                  setKwsRunning(v.kws_running);
-                  setKwsStatus(v.kws_status);
-                  window.setTimeout(() => {
-                    api
-                      .getVoiceStatus()
-                      .then((latest) => {
-                        setKwsRunning(latest.kws_running);
-                        setKwsStatus(latest.kws_status);
-                      })
-                      .catch(() => {});
-                  }, 600);
-                })
-                .catch((e) => setVoiceFeedback(String(e)));
-            }
-          };
-          const startDownload = (id: string, sizeMb: number) => {
-            if (downloading[id] !== undefined) return;
-            if (effectiveFreeMb > 0 && effectiveFreeMb < sizeMb * 1.3) {
-              setVoiceFeedback(`目标磁盘剩余 ${formatMb(effectiveFreeMb)} 不足，请切换到 D: 或 E: 盘`);
-              return;
-            }
-            setVoiceFeedback("");
-            if (isTauriRuntime()) {
-              setDownloading((prev) => ({ ...prev, [id]: 1 }));
-              api
-                .downloadVoiceModel(id)
-                .then((view) => {
-                  setNativeFreeMb(view.free_mb);
-                  patchVoiceState({
-                    installedIds: view.installed_ids,
-                    activeKwsId: view.config.active_kws_id,
-                    activeAsrId: view.config.active_asr_id,
-                  });
-                  setVoiceFeedback("模型已下载并就绪");
-                })
-                .catch((e) => {
-                  setDownloading((prev) => {
-                    const next = { ...prev };
-                    delete next[id];
-                    return next;
-                  });
-                  setVoiceFeedback(String(e));
-                });
-              return;
-            }
-            setDownloading((prev) => ({ ...prev, [id]: 8 }));
-            let pct = 8;
-            const step = sizeMb > 300 ? 14 : 24;
-            const timer = window.setInterval(() => {
-              pct = Math.min(100, pct + step);
-              if (pct >= 100) {
-                window.clearInterval(timer);
-                setDownloading((prev) => {
-                  const next = { ...prev };
-                  delete next[id];
-                  return next;
-                });
-                const nextInstalled = voice.installedIds.includes(id)
-                  ? voice.installedIds
-                  : [...voice.installedIds, id];
-                updateVoice(
-                  id.startsWith("kws-")
-                    ? { installedIds: nextInstalled, activeKwsId: id }
-                    : { installedIds: nextInstalled, activeAsrId: id },
-                );
-                setVoiceFeedback("模型已下载并就绪");
-              } else {
-                setDownloading((prev) => ({ ...prev, [id]: pct }));
-              }
-            }, 140);
-          };
-          const uninstallModel = (id: string, kind: "kws" | "asr") => {
-            if (isTauriRuntime()) {
-              api
-                .uninstallVoiceModel(id)
-                .then((view) => {
-                  setNativeFreeMb(view.free_mb);
-                  patchVoiceState({
-                    installedIds: view.installed_ids,
-                    activeKwsId: view.config.active_kws_id,
-                    activeAsrId: view.config.active_asr_id,
-                  });
-                })
-                .catch((e) => setVoiceFeedback(String(e)));
-              return;
-            }
-            const nextInstalled = voice.installedIds.filter((x) => x !== id);
-            const fallback =
-              kind === "kws"
-                ? KWS_MODELS.find((m) => nextInstalled.includes(m.id))?.id ?? ""
-                : ASR_MODELS.find((m) => nextInstalled.includes(m.id))?.id ?? "";
-            updateVoice(
-              kind === "kws"
-                ? {
-                    installedIds: nextInstalled,
-                    activeKwsId: voice.activeKwsId === id ? fallback : voice.activeKwsId,
-                  }
-                : {
-                    installedIds: nextInstalled,
-                    activeAsrId: voice.activeAsrId === id ? fallback : voice.activeAsrId,
-                  },
-            );
-          };
-
-          return (
-            <>
-              <Group
-                title="语音触发与防打扰"
-                aside={
-                  isTauriRuntime() ? (
-                    <span
-                      className={`font-mono-num text-[10.5px] ${
-                        kwsRunning ? "text-[var(--accent)]" : "text-[var(--text-muted)]"
-                      }`}
-                    >
-                      {kwsStatus}
-                    </span>
-                  ) : undefined
-                }
-              >
-                <FluentToggle
-                  label="离线语音唤醒"
-                  desc="本地 Silero VAD + KWS 常驻监听，默认关闭麦克风，开启后音频永不上传"
-                  checked={voice.wakeEnabled}
-                  onChange={(v) => updateVoice({ wakeEnabled: v })}
-                />
-                <div className="ui-block space-y-2">
-                  <label className="block">
-                    <span className="ui-label">自定义唤醒词（逗号分隔，无需重新训练）</span>
-                    <input
-                      type="text"
-                      value={voice.wakePhrases}
-                      onChange={(e) => updateVoice({ wakePhrases: e.target.value })}
-                      className="ui-input"
-                    />
-                  </label>
-                  <Row title="唤醒灵敏度" desc="低误触适合机械键盘/嘈杂桌面">
-                    <div className="ui-seg">
-                      {(
-                        [
-                          { id: "strict", label: "低误触" },
-                          { id: "balanced", label: "均衡" },
-                          { id: "sensitive", label: "灵敏" },
-                        ] as { id: WakeSensitivity; label: string }[]
-                      ).map((opt) => (
-                        <button
-                          key={opt.id}
-                          type="button"
-                          data-active={voice.sensitivity === opt.id}
-                          onClick={() => updateVoice({ sensitivity: opt.id })}
-                        >
-                          {opt.label}
-                        </button>
-                      ))}
-                    </div>
-                  </Row>
-                </div>
-                <FluentToggle
-                  label="全局按住说话（PTT）"
-                  desc="按住热键直接录音并在松开后转写，不依赖常驻唤醒词"
-                  checked={voice.pttEnabled}
-                  onChange={(v) => updateVoice({ pttEnabled: v })}
-                />
-                <Row title="PTT 快捷键">
-                  <div className="ui-seg">
-                    {(["Alt+V", "RightAlt", "Mouse4"] as PttHotkey[]).map((hk) => (
-                      <button
-                        key={hk}
-                        type="button"
-                        data-active={voice.pttHotkey === hk}
-                        onClick={() => updateVoice({ pttHotkey: hk })}
-                      >
-                        {hk === "Mouse4" ? "侧键 4" : hk}
-                      </button>
-                    ))}
-                  </div>
-                </Row>
-                <FluentToggle
-                  label="空闲 5 分钟自动卸载 ASR"
-                  desc="待机仅驻留 VAD + KWS（约 35–78 MB），唤醒时按需加载转写模型"
-                  checked={voice.asrIdleUnload}
-                  onChange={(v) => updateVoice({ asrIdleUnload: v })}
-                />
-                <FluentToggle
-                  label="隐私 / 全屏 / 会议自动暂停拾音"
-                  desc="进入闭眼隐私、全屏游戏或检测到会议进程时自动挂起麦克风"
-                  checked={voice.autoPauseInMeeting}
-                  onChange={(v) => updateVoice({ autoPauseInMeeting: v })}
-                />
-                <FluentToggle
-                  label="语音触发文件修改先经审批"
-                  desc="防止背景人声误触发直接改动本地文件或执行高危命令"
-                  checked={voice.voiceSafeGuard}
-                  onChange={(v) => updateVoice({ voiceSafeGuard: v })}
-                />
-              </Group>
-
-              <Group
-                title="自定义模型安装位置"
-                aside={<span className="font-mono-num text-[10.5px] text-[var(--text-muted)]">零 C 盘缓存</span>}
-              >
-                <div className="ui-block space-y-2">
-                  <div className="flex gap-1.5">
-                    <input
-                      type="text"
-                      spellCheck={false}
-                      value={voice.modelDir}
-                      onChange={(e) => updateVoice({ modelDir: e.target.value })}
-                      className="ui-input font-mono-num flex-1 min-w-0"
-                    />
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        if (isTauriRuntime()) {
-                          const picked = await openDialog({
-                            directory: true,
-                            multiple: false,
-                            defaultPath: voice.modelDir,
-                            title: "选择本地语音模型安装目录",
-                          });
-                          if (typeof picked === "string") updateVoice({ modelDir: picked });
-                        } else {
-                          const idx = DRIVE_PRESETS.findIndex((d) => d.dir === voice.modelDir);
-                          const next = DRIVE_PRESETS[(idx + 1) % DRIVE_PRESETS.length];
-                          updateVoice({ modelDir: next.dir });
-                        }
-                      }}
-                      className="h-8 px-2.5 shrink-0 win-btn text-[11.5px] text-[var(--text-primary)] flex items-center gap-1 cursor-pointer"
-                    >
-                      <FolderOpenIcon className="w-3.5 h-3.5" />
-                      <span>选择目录</span>
-                    </button>
-                  </div>
-                  {!isTauriRuntime() && (
-                    <div className="flex flex-wrap gap-1">
-                      {DRIVE_PRESETS.map((p) => (
-                        <button
-                          key={p.dir}
-                          type="button"
-                          data-active={voice.modelDir === p.dir}
-                          onClick={() => updateVoice({ modelDir: p.dir })}
-                          className="ui-chip text-[10.5px] h-6 px-2 font-mono-num"
-                        >
-                          {p.label} ({formatMb(p.freeMb)})
-                        </button>
-                      ))}
-                    </div>
-                  )}
-                  <div className="space-y-1">
-                    <div className="flex items-center justify-between text-[11px]">
-                      <span className="text-[var(--text-secondary)] flex items-center gap-1">
-                        <HardDriveIcon className="w-3 h-3" />
-                        <span>目标盘可用 {formatMb(effectiveFreeMb)}</span>
-                      </span>
-                      <span className={`font-mono-num ${lowSpace ? "text-[var(--danger)]" : "text-[var(--text-muted)]"}`}>
-                        {lowSpace ? "空间不足" : `已安装 ${formatMb(fp.totalDiskMb)}`}
-                      </span>
-                    </div>
-                    <div className="ui-meter" data-level={lowSpace ? "danger" : undefined}>
-                      <span style={{ width: `${Math.min(100, Math.max(6, Math.round((fp.totalDiskMb / Math.max(effectiveFreeMb, 100)) * 100)))}%` }} />
-                    </div>
-                    <div className="text-[10.5px] font-mono-num text-[var(--text-muted)] truncate">
-                      临时下载落盘：{fp.tempDir}
-                    </div>
-                  </div>
-                  <div className="flex items-center justify-between gap-2 pt-0.5">
-                    <span className={`text-[11px] truncate ${lowSpace ? "text-[var(--danger)]" : "text-[var(--accent)]"}`}>
-                      {voiceFeedback || (lowSpace ? "当前盘符剩余空间过低，下载将被拦截" : "支持直接迁移已下载模型到新目录")}
-                    </span>
-                    <div className="flex items-center gap-1.5 shrink-0">
-                      {isTauriRuntime() && (
-                        <button
-                          type="button"
-                          onClick={() => api.openVoiceModelDir().catch((e) => setVoiceFeedback(String(e)))}
-                          className="h-7 px-2.5 win-btn text-[11px] text-[var(--text-primary)] cursor-pointer"
-                        >
-                          打开目录
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        onClick={() => {
-                          if (isTauriRuntime()) {
-                            api
-                              .migrateVoiceModels(voice.modelDir)
-                              .then((view) => {
-                                setNativeFreeMb(view.free_mb);
-                                setVoiceFeedback(`已迁移 ${view.installed_ids.length} 个模型至 ${view.config.model_dir}`);
-                              })
-                              .catch((e) => setVoiceFeedback(String(e)));
-                          } else {
-                            setVoiceFeedback(`已校验并迁移 ${voice.installedIds.length} 个模型至 ${voice.modelDir}`);
-                          }
-                        }}
-                        className="h-7 px-2.5 win-btn text-[11px] text-[var(--text-primary)] cursor-pointer"
-                      >
-                        迁移模型
-                      </button>
-                    </div>
-                  </div>
-                </div>
-              </Group>
-
-              <Group
-                title="本地唤醒词模型（KWS · 3 档）"
-                aside={
-                  <span className="font-mono-num text-[10.5px] text-[var(--text-muted)]">
-                    {isTauriRuntime() ? (runtimeReady ? "sherpa-onnx 已就绪" : "下载模型时自动安装运行时") : "含 22 MB 共享运行时"}
-                  </span>
-                }
-              >
-                {KWS_MODELS.map((m) => {
-                  const installed = voice.installedIds.includes(m.id);
-                  const active = voice.activeKwsId === m.id;
-                  const pct = downloading[m.id];
-                  return (
-                    <Row
-                      key={m.id}
-                      title={`${m.name} · ${m.tier}`}
-                      desc={`${m.sizeMb} MB · 常驻 ${m.standbyRamMb} MB · CPU ${m.idleCpuPct}% · ${m.summary}`}
-                    >
-                      {pct !== undefined ? (
-                        <span className="font-mono-num text-[11px] text-[var(--accent)]">{pct}%</span>
-                      ) : installed ? (
-                        <div className="flex items-center gap-1">
-                          <button
-                            type="button"
-                            onClick={() => updateVoice({ activeKwsId: m.id })}
-                            className={`h-7 px-2.5 rounded-[6px] text-[11px] cursor-pointer ${
-                              active
-                                ? "bg-[var(--accent-soft)] text-[var(--accent)] font-medium"
-                                : "win-btn text-[var(--text-primary)]"
-                            }`}
-                          >
-                            {active ? "使用中" : "启用"}
-                          </button>
-                          {voice.installedIds.filter((x) => x.startsWith("kws-")).length > 1 && (
-                            <button
-                              type="button"
-                              onClick={() => uninstallModel(m.id, "kws")}
-                              className="h-7 px-2 win-btn text-[11px] text-[var(--text-muted)] hover:text-[var(--danger)] cursor-pointer"
-                            >
-                              卸载
-                            </button>
-                          )}
-                        </div>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={() => startDownload(m.id, m.sizeMb)}
-                          className="h-7 px-2.5 win-btn text-[11px] text-[var(--text-primary)] cursor-pointer"
-                        >
-                          下载
-                        </button>
-                      )}
-                    </Row>
-                  );
-                })}
-              </Group>
-
-              <Group
-                title="本地转写模型（ASR · 4 档）"
-                aside={
-                  <span className="font-mono-num text-[10.5px] text-[var(--text-muted)]">
-                    待机 {fp.standbyRamMb} MB · 峰值 {fp.peakRamMb} MB
-                  </span>
-                }
-              >
-                {ASR_MODELS.map((m) => {
-                  const installed = voice.installedIds.includes(m.id);
-                  const active = voice.activeAsrId === m.id;
-                  const pct = downloading[m.id];
-                  return (
-                    <Row
-                      key={m.id}
-                      title={`${m.name} · ${m.tier}`}
-                      desc={`${m.sizeMb} MB · 峰值 +${m.peakRamMb} MB · 5s 约 ${(m.latency5sMs / 1000).toFixed(2)}s · ${m.langs}`}
-                    >
-                      {pct !== undefined ? (
-                        <span className="font-mono-num text-[11px] text-[var(--accent)]">{pct}%</span>
-                      ) : installed ? (
-                        <div className="flex items-center gap-1">
-                          <button
-                            type="button"
-                            onClick={() => updateVoice({ activeAsrId: m.id })}
-                            className={`h-7 px-2.5 rounded-[6px] text-[11px] cursor-pointer ${
-                              active
-                                ? "bg-[var(--accent-soft)] text-[var(--accent)] font-medium"
-                                : "win-btn text-[var(--text-primary)]"
-                            }`}
-                          >
-                            {active ? "使用中" : "启用"}
-                          </button>
-                          {voice.installedIds.filter((x) => x.startsWith("asr-")).length > 1 && (
-                            <button
-                              type="button"
-                              onClick={() => uninstallModel(m.id, "asr")}
-                              className="h-7 px-2 win-btn text-[11px] text-[var(--text-muted)] hover:text-[var(--danger)] cursor-pointer"
-                            >
-                              卸载
-                            </button>
-                          )}
-                        </div>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={() => startDownload(m.id, m.sizeMb)}
-                          className="h-7 px-2.5 win-btn text-[11px] text-[var(--text-primary)] cursor-pointer"
-                        >
-                          下载
-                        </button>
-                      )}
-                    </Row>
-                  );
-                })}
-              </Group>
-            </>
-          );
-        })()}
+        {section === "voice" && <VoiceSettings />}
 
         {section === "agents" && (
           <>

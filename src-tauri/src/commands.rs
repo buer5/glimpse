@@ -2141,7 +2141,7 @@ pub fn save_voice_config(
             let _ = gs.register(voice.ptt_hotkey.as_str());
         }
     }
-    crate::engine::voice_kws::sync_kws_worker(&app);
+    crate::engine::voice_live::sync(&app);
     Ok(crate::engine::voice::build_status_view(&state))
 }
 
@@ -2160,7 +2160,7 @@ pub fn uninstall_voice_model(
     model_id: String,
 ) -> Result<crate::engine::voice::VoiceStatusView, String> {
     let _ = crate::engine::voice::uninstall_model(&state, &model_id)?;
-    crate::engine::voice_kws::sync_kws_worker(&app);
+    crate::engine::voice_live::sync(&app);
     Ok(crate::engine::voice::build_status_view(&state))
 }
 
@@ -2171,7 +2171,7 @@ pub fn migrate_voice_models(
     target_dir: String,
 ) -> Result<crate::engine::voice::VoiceStatusView, String> {
     let _ = crate::engine::voice::migrate_models(&state, &target_dir)?;
-    crate::engine::voice_kws::sync_kws_worker(&app);
+    crate::engine::voice_live::sync(&app);
     Ok(crate::engine::voice::build_status_view(&state))
 }
 
@@ -2180,36 +2180,33 @@ pub fn open_voice_model_dir(state: State<'_, AppState>) -> Result<(), String> {
     crate::engine::voice::open_model_dir(&state)
 }
 
+/// Starts listening: `assistant` asks Glimpse, `dictation` types into the composer. Pressing
+/// again while listening sends what was said.
 #[tauri::command]
-pub fn set_voice_visual_state(
-    app: AppHandle,
-    state: State<'_, AppState>,
-    phase: String,
-    caption: Option<String>,
-) -> StateSnapshot {
-    crate::engine::voice_kws::set_kws_paused(phase != "idle");
-    {
-        let mut rt = state.runtime.lock().unwrap();
-        match phase.as_str() {
-            "listening" | "dictating" | "sending" => {
-                rt.visual_state = VisualState::Listening;
-                rt.hook_phrase = caption;
-            }
-            "transcribing" => {
-                rt.visual_state = VisualState::Transcribing;
-                rt.hook_phrase = caption;
-            }
-            _ => {
-                rt.visual_state = derive_visual_state(rt.config.mode, rt.temp_privacy_until);
-                rt.hook_phrase = caption;
-            }
-        }
-    }
-    emit_state(&app);
-    state.snapshot()
+pub fn voice_start(app: AppHandle, target: crate::engine::voice_live::Target) {
+    crate::engine::voice_live::start(&app, target);
+}
+
+/// Stops listening now and transcribes what was said.
+#[tauri::command]
+pub fn voice_finish(app: AppHandle) {
+    crate::engine::voice_live::finish(&app);
 }
 
 #[tauri::command]
-pub async fn transcribe_voice_wav(app: AppHandle, wav_base64: String) -> Result<String, String> {
-    crate::engine::voice::transcribe_wav(app, wav_base64).await
+pub fn voice_cancel(app: AppHandle) {
+    crate::engine::voice_live::cancel(&app);
+}
+
+/// Reads a reply aloud when the request came by voice and reading is on.
+#[tauri::command]
+pub fn voice_speak(state: State<'_, AppState>, text: String) {
+    if state.runtime.lock().unwrap().config.voice.speak_replies {
+        crate::win::tts::speak(&text);
+    }
+}
+
+#[tauri::command]
+pub fn voice_stop_speaking() {
+    crate::win::tts::stop();
 }

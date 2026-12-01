@@ -1,6 +1,6 @@
 [package]
 name = "glimpse"
-version = "1.6.1"
+version = "1.6.2"
 description = "Glimpse — Windows Low-Distraction Proactive Visual AI Companion"
 authors = ["buer5"]
 edition = "2021"
@@ -26,6 +26,7 @@ image = { version = "0.25", default-features = false, features = ["jpeg", "png",
 auto-launch = "0.6"
 tauri-plugin-dialog = "2"
 regex = "1"
+pinyin = "0.10"
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.58", features = [

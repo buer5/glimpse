@@ -32,6 +32,8 @@ export interface VoiceStatusView {
   free_mb: number;
   temp_dir: string;
   meeting_paused: boolean;
+  kws_running: boolean;
+  kws_status: string;
 }
 
 export interface VoiceDownloadEvent {

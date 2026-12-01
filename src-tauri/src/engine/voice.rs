@@ -82,6 +82,8 @@ pub struct VoiceStatusView {
     pub free_mb: u64,
     pub temp_dir: String,
     pub meeting_paused: bool,
+    pub kws_running: bool,
+    pub kws_status: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -196,6 +198,7 @@ pub fn build_status_view(state: &AppState) -> VoiceStatusView {
     let free_mb = disk_free_mb(&dir);
     let temp_dir = temp_download_dir(&dir).to_string_lossy().to_string();
     let meeting_paused = cfg.auto_pause_in_meeting && rt.auto_privacy_closed;
+    let kws_live = crate::engine::voice_kws::kws_live_status();
     VoiceStatusView {
         config: cfg,
         installed_ids,
@@ -203,6 +206,8 @@ pub fn build_status_view(state: &AppState) -> VoiceStatusView {
         free_mb,
         temp_dir,
         meeting_paused,
+        kws_running: kws_live.running,
+        kws_status: kws_live.status,
     }
 }
 
@@ -360,6 +365,7 @@ pub async fn download_model(app: AppHandle, model_id: String) -> Result<VoiceSta
         },
     );
 
+    crate::engine::voice_kws::sync_kws_worker(&app);
     Ok(build_status_view(&st))
 }
 

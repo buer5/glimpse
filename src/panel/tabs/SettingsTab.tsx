@@ -291,7 +291,7 @@ export function SettingsTab({ initialSection = "model" }: { initialSection?: Set
   const [section, setSection] = useState<SettingsSection>(initialSection);
   const [cfg, setCfg] = useState<ConfigView | null>(null);
   const [usage, setUsage] = useState<UsageSummary | null>(null);
-  const [version, setVersion] = useState("1.6.1");
+  const [version, setVersion] = useState("1.6.2");
   const [update, setUpdate] = useState<Awaited<ReturnType<typeof api.checkUpdate>> | null>(updateInfo);
   const [updateMsg, setUpdateMsg] = useState(() =>
     updateInfo?.newer ? `新版本 ${updateInfo.latest} 可以安装` : ""
@@ -301,6 +301,8 @@ export function SettingsTab({ initialSection = "model" }: { initialSection?: Set
   const [voice, setVoice] = useState<VoiceDemoState>(getVoiceState);
   const [nativeFreeMb, setNativeFreeMb] = useState<number | null>(null);
   const [runtimeReady, setRuntimeReady] = useState(false);
+  const [kwsRunning, setKwsRunning] = useState(false);
+  const [kwsStatus, setKwsStatus] = useState("未开启");
   const [downloading, setDownloading] = useState<Record<string, number>>({});
   const [voiceFeedback, setVoiceFeedback] = useState("");
   useEffect(() => subscribeVoiceState(() => setVoice(getVoiceState())), []);
@@ -311,6 +313,8 @@ export function SettingsTab({ initialSection = "model" }: { initialSection?: Set
       if (!active) return;
       setNativeFreeMb(view.free_mb);
       setRuntimeReady(view.runtime_ready);
+      setKwsRunning(view.kws_running);
+      setKwsStatus(view.kws_status);
       patchVoiceState({
         wakeEnabled: view.config.wake_enabled,
         wakePhrases: view.config.wake_phrases,
@@ -827,7 +831,21 @@ export function SettingsTab({ initialSection = "model" }: { initialSection?: Set
                   active_kws_id: next.activeKwsId,
                   active_asr_id: next.activeAsrId,
                 })
-                .then((v) => setNativeFreeMb(v.free_mb))
+                .then((v) => {
+                  setNativeFreeMb(v.free_mb);
+                  setRuntimeReady(v.runtime_ready);
+                  setKwsRunning(v.kws_running);
+                  setKwsStatus(v.kws_status);
+                  window.setTimeout(() => {
+                    api
+                      .getVoiceStatus()
+                      .then((latest) => {
+                        setKwsRunning(latest.kws_running);
+                        setKwsStatus(latest.kws_status);
+                      })
+                      .catch(() => {});
+                  }, 600);
+                })
                 .catch((e) => setVoiceFeedback(String(e)));
             }
           };
@@ -922,7 +940,20 @@ export function SettingsTab({ initialSection = "model" }: { initialSection?: Set
 
           return (
             <>
-              <Group title="语音触发与防打扰">
+              <Group
+                title="语音触发与防打扰"
+                aside={
+                  isTauriRuntime() ? (
+                    <span
+                      className={`font-mono-num text-[10.5px] ${
+                        kwsRunning ? "text-[var(--accent)]" : "text-[var(--text-muted)]"
+                      }`}
+                    >
+                      {kwsStatus}
+                    </span>
+                  ) : undefined
+                }
+              >
                 <FluentToggle
                   label="离线语音唤醒"
                   desc="本地 Silero VAD + KWS 常驻监听，默认关闭麦克风，开启后音频永不上传"

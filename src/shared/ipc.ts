@@ -451,6 +451,8 @@ export const api = {
       free_mb: getDriveFreeMb(v.modelDir),
       temp_dir: `${trimmed}\\.downloads`,
       meeting_paused: v.meetingPausedSim,
+      kws_running: v.wakeEnabled,
+      kws_status: v.wakeEnabled ? "离线监听中" : "未开启",
     });
   },
   saveVoiceConfig: (voice: VoiceConfigPayload): Promise<VoiceStatusView> => {

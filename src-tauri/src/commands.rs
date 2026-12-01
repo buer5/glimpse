@@ -2141,6 +2141,7 @@ pub fn save_voice_config(
             let _ = gs.register(voice.ptt_hotkey.as_str());
         }
     }
+    crate::engine::voice_kws::sync_kws_worker(&app);
     Ok(crate::engine::voice::build_status_view(&state))
 }
 
@@ -2154,18 +2155,24 @@ pub async fn download_voice_model(
 
 #[tauri::command]
 pub fn uninstall_voice_model(
+    app: AppHandle,
     state: State<'_, AppState>,
     model_id: String,
 ) -> Result<crate::engine::voice::VoiceStatusView, String> {
-    crate::engine::voice::uninstall_model(&state, &model_id)
+    let _ = crate::engine::voice::uninstall_model(&state, &model_id)?;
+    crate::engine::voice_kws::sync_kws_worker(&app);
+    Ok(crate::engine::voice::build_status_view(&state))
 }
 
 #[tauri::command]
 pub fn migrate_voice_models(
+    app: AppHandle,
     state: State<'_, AppState>,
     target_dir: String,
 ) -> Result<crate::engine::voice::VoiceStatusView, String> {
-    crate::engine::voice::migrate_models(&state, &target_dir)
+    let _ = crate::engine::voice::migrate_models(&state, &target_dir)?;
+    crate::engine::voice_kws::sync_kws_worker(&app);
+    Ok(crate::engine::voice::build_status_view(&state))
 }
 
 #[tauri::command]
@@ -2180,6 +2187,7 @@ pub fn set_voice_visual_state(
     phase: String,
     caption: Option<String>,
 ) -> StateSnapshot {
+    crate::engine::voice_kws::set_kws_paused(phase != "idle");
     {
         let mut rt = state.runtime.lock().unwrap();
         match phase.as_str() {

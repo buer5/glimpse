@@ -282,6 +282,7 @@ fn main() {
             engine::reminders::spawn_reminder_loop(app_handle.clone());
             engine::today::spawn_today_loop(app_handle.clone());
             engine::updater::spawn_startup_check(app_handle.clone());
+            engine::voice_kws::sync_kws_worker(&app_handle);
 
             let ptt_hk = {
                 let st = app.state::<AppState>();

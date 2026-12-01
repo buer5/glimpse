@@ -9,3 +9,4 @@ pub mod today;
 pub mod updater;
 pub mod state_machine;
 pub mod voice;
+pub mod voice_kws;

@@ -25,8 +25,9 @@ pub struct VoiceModelEntry {
     pub folder: &'static str,
 }
 
-pub const VOICE_RUNTIME_URL: &str = "https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.3/sherpa-onnx-v2.0.3-win-x64-shared-MT-MinSizeRel-no-tts.tar.bz2";
-pub const VOICE_RUNTIME_SIZE_MB: f64 = 24.0;
+pub const VOICE_RUNTIME_URL: &str = "https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.3/sherpa-onnx-v2.0.3-win-x64-shared-MT-MinSizeRel.tar.bz2";
+pub const VOICE_RUNTIME_SIZE_MB: f64 = 28.0;
+pub const VOCOS_16K_URL: &str = "https://github.com/k2-fsa/sherpa-onnx/releases/download/vocoder-models/vocos-16khz-univ.onnx";
 
 pub const VOICE_MODELS: &[VoiceModelEntry] = &[
     VoiceModelEntry {
@@ -73,6 +74,24 @@ pub const VOICE_MODELS: &[VoiceModelEntry] = &[
         size_mb: 537.0,
         url: "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-whisper-turbo.tar.bz2",
         folder: "sherpa-onnx-whisper-turbo",
+    },
+    VoiceModelEntry {
+        id: "tts-matcha-zh-en",
+        kind: "tts",
+        name: "Matcha 中英女声",
+        note: "中英混读、CPU 合成快，纯离线",
+        size_mb: 127.0,
+        url: "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/matcha-icefall-zh-en.tar.bz2",
+        folder: "matcha-icefall-zh-en",
+    },
+    VoiceModelEntry {
+        id: "tts-kokoro-zh-en",
+        kind: "tts",
+        name: "Kokoro 多音色",
+        note: "中英混读更自然，纯离线",
+        size_mb: 141.0,
+        url: "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/kokoro-int8-multi-lang-v1_1.tar.bz2",
+        folder: "kokoro-int8-multi-lang-v1_1",
     },
 ];
 
@@ -208,6 +227,19 @@ pub fn find_file_recursive(root: &Path, predicate: impl Fn(&str) -> bool + Copy)
 
 fn runtime_dll_present(model_dir: &Path) -> bool {
     find_file_recursive(&model_dir.join("runtime"), |n| n.eq_ignore_ascii_case("sherpa-onnx-c-api.dll")).is_some()
+}
+
+pub fn runtime_supports_tts(model_dir: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        crate::engine::voice_sherpa::runtime_dll(model_dir)
+            .is_some_and(|p| !p.to_string_lossy().contains("-no-tts"))
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = model_dir;
+        false
+    }
 }
 
 /// One line in `logs/voice.log`: load and decode timings, wake hits, failures. No audio, no text.
@@ -362,7 +394,7 @@ pub async fn download_model(app: AppHandle, model_id: String) -> Result<VoiceSta
         (rt.config.voice.model_dir.clone(), st.http_client.clone())
     };
     let model_dir = PathBuf::from(&model_dir_str);
-    let need_runtime = !runtime_dll_present(&model_dir);
+    let need_runtime = !runtime_dll_present(&model_dir) || (entry.kind == "tts" && !runtime_supports_tts(&model_dir));
     let total_needed_mb = entry.size_mb + if need_runtime { VOICE_RUNTIME_SIZE_MB } else { 0.0 };
     check_space_for_download(disk_free_mb(&model_dir), total_needed_mb)?;
 
@@ -373,9 +405,17 @@ pub async fn download_model(app: AppHandle, model_id: String) -> Result<VoiceSta
         let rt_archive = tmp_dir.join("runtime.tar.bz2");
         stream_to_file(&app, &client, VOICE_RUNTIME_URL, &rt_archive, &model_id, VOICE_RUNTIME_SIZE_MB).await?;
         let rt_dest = model_dir.join("runtime");
+        let rt_dest_clean = rt_dest.clone();
         tokio::task::spawn_blocking(move || extract_tar_bz2(&rt_archive, &rt_dest))
             .await
             .map_err(|e| format!("解压运行时异常：{e}"))??;
+        if let Ok(rd) = fs::read_dir(&rt_dest_clean) {
+            for e in rd.flatten() {
+                if e.path().is_dir() && e.file_name().to_string_lossy().contains("-no-tts") {
+                    let _ = fs::remove_dir_all(e.path());
+                }
+            }
+        }
     }
 
     if let Err(e) = ensure_vad_model(&client, &model_dir).await {
@@ -400,6 +440,13 @@ pub async fn download_model(app: AppHandle, model_id: String) -> Result<VoiceSta
         }
     }
 
+    if entry.id == "tts-matcha-zh-en" {
+        let vocoder_dest = target_dir.join(entry.folder).join("vocos-16khz-univ.onnx");
+        if !vocoder_dest.is_file() {
+            stream_to_file(&app, &client, VOCOS_16K_URL, &vocoder_dest, &model_id, 52.0).await?;
+        }
+    }
+
     let manifest = json!({
         "id": entry.id,
         "kind": entry.kind,
@@ -419,6 +466,8 @@ pub async fn download_model(app: AppHandle, model_id: String) -> Result<VoiceSta
         let mut rt = st.runtime.lock().unwrap();
         if entry.kind == "kws" {
             rt.config.voice.active_kws_id = entry.id.to_string();
+        } else if entry.kind == "tts" {
+            rt.config.voice.active_tts_id = entry.id.to_string();
         } else {
             rt.config.voice.active_asr_id = entry.id.to_string();
         }
@@ -669,7 +718,8 @@ mod tests {
     fn catalog_lists_wake_and_speech_models() {
         assert_eq!(VOICE_MODELS.iter().filter(|m| m.kind == "kws").count(), 2);
         assert_eq!(VOICE_MODELS.iter().filter(|m| m.kind == "asr").count(), 3);
-        assert!(VOICE_MODELS.iter().all(|m| m.url.ends_with(&format!("{}.tar.bz2", m.folder))));
+        assert_eq!(VOICE_MODELS.iter().filter(|m| m.kind == "tts").count(), 2);
+        assert!(VOICE_MODELS.iter().all(|m| m.url.ends_with(&format!("{}.tar.bz2", m.folder)) || m.kind == "tts"));
     }
 
     #[test]

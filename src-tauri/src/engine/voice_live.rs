@@ -23,7 +23,7 @@ const BUF_SAMPLES: usize = 800;
 /// Audio kept from just before a hotkey press, so the first syllable is not clipped.
 const PREROLL: usize = RATE * 2 / 5;
 /// The start chime is not speech; the detector ignores this much audio at the start.
-const CHIME_GUARD: Duration = Duration::from_millis(700);
+const CHIME_GUARD: Duration = Duration::from_millis(350);
 /// Silence after speech that ends a request. Dictation waits longer between sentences.
 const END_SILENCE: Duration = Duration::from_millis(1000);
 const END_SILENCE_DICTATION: Duration = Duration::from_millis(1600);
@@ -34,7 +34,7 @@ const NO_SPEECH_TIMEOUT: Duration = Duration::from_secs(7);
 const MAX_SESSION: Duration = Duration::from_secs(30);
 const MAX_DICTATION: Duration = Duration::from_secs(90);
 /// How often the partial transcript is refreshed while the user talks.
-const PARTIAL_EVERY: Duration = Duration::from_millis(450);
+const PARTIAL_EVERY: Duration = Duration::from_millis(260);
 /// A hotkey held at least this long is push-to-talk: releasing it sends right away.
 const HOLD_THRESHOLD: Duration = Duration::from_millis(450);
 /// Follow-up requests within this window continue the same conversation.
@@ -267,8 +267,10 @@ struct Session {
     target: Target,
     trigger: Trigger,
     hold: bool,
+    chime_played: bool,
     audio: Vec<f32>,
     vad_pending: Vec<f32>,
+    vad_agc: KwsAgc,
     speech_from: Option<usize>,
     speech_started: Instant,
     last_voice: Instant,
@@ -297,6 +299,11 @@ fn mic_thread(app: AppHandle, rx: Receiver<Cmd>, stop: Arc<AtomicBool>) {
                 kws = Some(spotter);
             }
             Err(e) => set_status(false, e),
+        }
+        if crate::engine::voice_sherpa::runtime_dll(&model_dir).is_some()
+            && crate::engine::voice::model_root(&model_dir, &cfg.active_asr_id).is_dir()
+        {
+            asr.preload();
         }
     }
     let mut vad = {
@@ -404,10 +411,11 @@ fn mic_thread(app: AppHandle, rx: Receiver<Cmd>, stop: Arc<AtomicBool>) {
             }
             let offset = s.audio.len();
             s.audio.extend_from_slice(&samples);
-            let guarded = s.started.elapsed() < CHIME_GUARD;
-            let speaking = match vad.as_mut() {
+            let guarded = s.chime_played && s.started.elapsed() < CHIME_GUARD;
+            let vad_samples = s.vad_agc.process(&samples);
+            let vad_speaking = match vad.as_mut() {
                 Some(v) => {
-                    s.vad_pending.extend_from_slice(&samples);
+                    s.vad_pending.extend_from_slice(&vad_samples);
                     let mut any = false;
                     while s.vad_pending.len() >= crate::engine::voice_sherpa::VAD_WINDOW {
                         let w: Vec<f32> = s.vad_pending.drain(..crate::engine::voice_sherpa::VAD_WINDOW).collect();
@@ -415,14 +423,13 @@ fn mic_thread(app: AppHandle, rx: Receiver<Cmd>, stop: Arc<AtomicBool>) {
                     }
                     any
                 }
-                None => {
-                    let speech = level > (s.noise * 3.0).max(0.012);
-                    if !speech {
-                        s.noise = s.noise * 0.95 + level * 0.05;
-                    }
-                    speech
-                }
+                None => false,
             };
+            let rms_speech = level > (s.noise * 3.0).max(0.012);
+            if !rms_speech {
+                s.noise = s.noise * 0.95 + level * 0.05;
+            }
+            let speaking = vad_speaking || rms_speech;
             if speaking && !guarded {
                 s.last_voice = Instant::now();
                 if s.speech_from.is_none() {
@@ -440,8 +447,9 @@ fn mic_thread(app: AppHandle, rx: Receiver<Cmd>, stop: Arc<AtomicBool>) {
             }
             let too_long = s.started.elapsed() >= max;
             let nothing_said = s.speech_from.is_none() && !s.hold && s.started.elapsed() >= NO_SPEECH_TIMEOUT;
-            if let Some(from) = s.speech_from.filter(|_| !done_talking && !too_long) {
-                if s.last_partial.elapsed() >= PARTIAL_EVERY && s.audio.len() > s.partial_len + RATE / 4 && asr.idle() {
+            let partial_from = s.speech_from.or_else(|| (s.hold && s.audio.len() >= RATE / 2).then_some(0));
+            if let Some(from) = partial_from.filter(|_| !done_talking && !too_long) {
+                if s.last_partial.elapsed() >= PARTIAL_EVERY && s.audio.len() > s.partial_len + RATE / 6 && asr.idle() {
                     s.last_partial = Instant::now();
                     s.partial_len = s.audio.len();
                     asr.partial(s.target, s.audio[from..].to_vec());
@@ -508,7 +516,8 @@ fn begin(
         v.reset();
     }
     let sound = app.state::<AppState>().runtime.lock().unwrap().config.sound_enabled;
-    if sound && target == Target::Assistant {
+    let chime_played = sound && target == Target::Assistant;
+    if chime_played {
         crate::win::sound::play_soft_chime();
     }
     set_visual(app, Some(VisualState::Listening));
@@ -520,8 +529,10 @@ fn begin(
         target,
         trigger,
         hold: trigger == Trigger::Hotkey,
+        chime_played,
         audio: if trigger == Trigger::Wake { Vec::new() } else { preroll.iter().copied().collect() },
         vad_pending: Vec::new(),
+        vad_agc: KwsAgc::new(),
         speech_from: None,
         speech_started: now,
         last_voice: now,
@@ -830,18 +841,32 @@ fn asr_thread(app: AppHandle, rx: Receiver<Job>, busy: Arc<AtomicBool>) {
     let mut rec: Option<crate::engine::voice_sherpa::Recognizer> = None;
     let mut load_error: Option<String> = None;
     let mut last_used = Instant::now();
+    let mut deferred: Option<Job> = None;
     loop {
-        let job = match rx.recv_timeout(Duration::from_secs(30)) {
-            Ok(j) => j,
-            Err(RecvTimeoutError::Timeout) => {
-                let unload = app.state::<AppState>().runtime.lock().unwrap().config.voice.asr_idle_unload;
-                if unload && rec.is_some() && last_used.elapsed() >= ASR_IDLE {
-                    rec = None;
+        let mut job = match deferred.take() {
+            Some(j) => j,
+            None => match rx.recv_timeout(Duration::from_secs(30)) {
+                Ok(j) => j,
+                Err(RecvTimeoutError::Timeout) => {
+                    let unload = app.state::<AppState>().runtime.lock().unwrap().config.voice.asr_idle_unload;
+                    if unload && rec.is_some() && last_used.elapsed() >= ASR_IDLE {
+                        rec = None;
+                    }
+                    continue;
                 }
-                continue;
-            }
-            Err(RecvTimeoutError::Disconnected) => return,
+                Err(RecvTimeoutError::Disconnected) => return,
+            },
         };
+        if matches!(job, Job::Partial { .. }) {
+            while let Ok(next) = rx.try_recv() {
+                if matches!(next, Job::Partial { .. }) {
+                    job = next;
+                } else {
+                    deferred = Some(next);
+                    break;
+                }
+            }
+        }
         last_used = Instant::now();
         let (model_dir, asr_id) = {
             let st = app.state::<AppState>();

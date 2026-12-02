@@ -1,15 +1,24 @@
 //! Reads short replies aloud using Microsoft Edge Neural TTS (with MP3 decode + Win32 waveOut)
 //! and automatically falls back to the local Windows SAPI voice when offline or requested.
 use std::io::Cursor;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 const DEFAULT_EDGE_VOICE: &str = "zh-CN-XiaoxiaoNeural";
 const EDGE_AUDIO_FORMAT: &str = "audio-24khz-48kbitrate-mono-mp3";
+const LOCAL_TTS_IDLE: Duration = Duration::from_secs(5 * 60);
 
 enum Cmd {
-    Speak { text: String, voice: String, gen: u64 },
+    Speak {
+        text: String,
+        voice: String,
+        model_dir: String,
+        active_tts_id: String,
+        gen: u64,
+    },
     Stop,
 }
 
@@ -25,10 +34,15 @@ pub fn is_speaking() -> bool {
 
 #[allow(dead_code)]
 pub fn speak(text: &str) {
-    speak_with_voice(text, DEFAULT_EDGE_VOICE);
+    speak_configured(text, DEFAULT_EDGE_VOICE, "", "");
 }
 
+#[allow(dead_code)]
 pub fn speak_with_voice(text: &str, voice: &str) {
+    speak_configured(text, voice, "", "");
+}
+
+pub fn speak_configured(text: &str, voice: &str, model_dir: &str, active_tts_id: &str) {
     let text = text.trim();
     if text.is_empty() {
         return;
@@ -36,9 +50,12 @@ pub fn speak_with_voice(text: &str, voice: &str) {
     let gen = GENERATION.fetch_add(1, Ordering::AcqRel) + 1;
     SPEAKING.store(true, Ordering::Release);
     let voice = if voice.trim().is_empty() { DEFAULT_EDGE_VOICE } else { voice.trim() };
+    let active_tts_id = if active_tts_id.trim().is_empty() { "tts-matcha-zh-en" } else { active_tts_id.trim() };
     send(Cmd::Speak {
         text: text.to_string(),
         voice: voice.to_string(),
+        model_dir: model_dir.trim().to_string(),
+        active_tts_id: active_tts_id.to_string(),
         gen,
     });
 }
@@ -296,6 +313,34 @@ fn speak_sapi_blocking(voice: &windows::Win32::Media::Speech::ISpVoice, text: &s
 }
 
 #[cfg(windows)]
+fn speak_local_cached(
+    cache: &mut Option<(PathBuf, crate::engine::voice_sherpa::LocalTts)>,
+    last_used: &mut Instant,
+    model_dir_str: &str,
+    active_tts_id: &str,
+    text: &str,
+    gen: u64,
+) -> Result<(), String> {
+    if model_dir_str.is_empty() {
+        return Err("未配置本地模型目录".into());
+    }
+    let dir = PathBuf::from(model_dir_str);
+    let need_reload = cache
+        .as_ref()
+        .map_or(true, |(d, t)| *d != dir || t.id != active_tts_id);
+    if need_reload {
+        *cache = None;
+        let loaded = crate::engine::voice_sherpa::LocalTts::new(&dir, active_tts_id)?;
+        *cache = Some((dir, loaded));
+    }
+    *last_used = Instant::now();
+    let tts = &cache.as_ref().expect("cache populated").1;
+    let sid = if active_tts_id.contains("kokoro") { 3 } else { 0 };
+    let (pcm, sr) = tts.synthesize(text, sid, 1.0)?;
+    play_pcm_blocking(&pcm, sr, 1, gen)
+}
+
+#[cfg(windows)]
 fn run(rx: Receiver<Cmd>) {
     use windows::core::HSTRING;
     use windows::Win32::Media::Speech::{ISpVoice, SpVoice, SPF_ASYNC, SPF_PURGEBEFORESPEAK};
@@ -306,8 +351,20 @@ fn run(rx: Receiver<Cmd>) {
         CoCreateInstance(&SpVoice, None, CLSCTX_ALL).ok()
     };
     let purge_flags = (SPF_ASYNC.0 | SPF_PURGEBEFORESPEAK.0) as u32;
+    let mut local_cache: Option<(PathBuf, crate::engine::voice_sherpa::LocalTts)> = None;
+    let mut last_local_use = Instant::now();
 
-    while let Ok(mut cmd) = rx.recv() {
+    loop {
+        let mut cmd = match rx.recv_timeout(Duration::from_secs(30)) {
+            Ok(c) => c,
+            Err(RecvTimeoutError::Timeout) => {
+                if local_cache.is_some() && last_local_use.elapsed() >= LOCAL_TTS_IDLE {
+                    local_cache = None;
+                }
+                continue;
+            }
+            Err(RecvTimeoutError::Disconnected) => return,
+        };
         while let Ok(newer) = rx.try_recv() {
             cmd = newer;
         }
@@ -320,20 +377,51 @@ fn run(rx: Receiver<Cmd>) {
                 }
                 SPEAKING.store(false, Ordering::Release);
             }
-            Cmd::Speak { text, voice, gen } => {
+            Cmd::Speak {
+                text,
+                voice,
+                model_dir,
+                active_tts_id,
+                gen,
+            } => {
                 if GENERATION.load(Ordering::Acquire) != gen {
                     continue;
                 }
-                let use_edge = !voice.eq_ignore_ascii_case("sapi");
                 let mut played = false;
-                if use_edge {
+                if voice.eq_ignore_ascii_case("local") {
+                    match speak_local_cached(
+                        &mut local_cache,
+                        &mut last_local_use,
+                        &model_dir,
+                        &active_tts_id,
+                        &text,
+                        gen,
+                    ) {
+                        Ok(()) => played = true,
+                        Err(e) => {
+                            crate::engine::voice::log_voice(&format!("local tts fallback to sapi: {e}"));
+                        }
+                    }
+                } else if !voice.eq_ignore_ascii_case("sapi") {
                     match synthesize_edge(&text, &voice)
                         .and_then(|mp3| decode_mp3(&mp3))
                         .and_then(|(pcm, sr, ch)| play_pcm_blocking(&pcm, sr, ch, gen))
                     {
                         Ok(()) => played = true,
                         Err(e) => {
-                            crate::engine::voice::log_voice(&format!("edge tts fallback to sapi: {e}"));
+                            crate::engine::voice::log_voice(&format!("edge tts failed: {e}"));
+                            if !model_dir.is_empty() && GENERATION.load(Ordering::Acquire) == gen {
+                                if let Ok(()) = speak_local_cached(
+                                    &mut local_cache,
+                                    &mut last_local_use,
+                                    &model_dir,
+                                    &active_tts_id,
+                                    &text,
+                                    gen,
+                                ) {
+                                    played = true;
+                                }
+                            }
                         }
                     }
                 }

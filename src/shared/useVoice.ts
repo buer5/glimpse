@@ -29,7 +29,7 @@ function reduce(prev: VoiceUi, ev: VoiceEvent): VoiceUi {
         target: ev.target,
         text: ev.text || (fresh ? "" : prev.text),
         level: ev.text ? prev.level : ev.level,
-        hold: ev.hold,
+        hold: ev.text ? prev.hold : ev.hold,
         deliver: undefined,
         sessionId: undefined,
         seq,

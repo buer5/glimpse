@@ -26,11 +26,12 @@ export interface VoiceConfigPayload {
   /** Read answers aloud when the question came by voice. */
   speak_replies: boolean;
   tts_voice?: string;
+  active_tts_id?: string;
 }
 
 export interface VoiceModelEntry {
   id: string;
-  kind: "kws" | "asr";
+  kind: "kws" | "asr" | "tts";
   name: string;
   note: string;
   size_mb: number;

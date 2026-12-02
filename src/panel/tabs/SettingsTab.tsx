@@ -238,6 +238,7 @@ const TTS_VOICES = [
   { id: "zh-CN-XiaoxiaoNeural", label: "晓晓" },
   { id: "zh-CN-YunxiNeural", label: "云希" },
   { id: "zh-CN-XiaoyiNeural", label: "晓伊" },
+  { id: "local", label: "本地模型" },
   { id: "sapi", label: "系统音" },
 ];
 
@@ -310,7 +311,12 @@ function VoiceSettings() {
   const modelRow = (m: VoiceModelEntry) => {
     const installed = view.installed_ids.includes(m.id);
     const outdated = view.outdated_ids.includes(m.id);
-    const active = m.kind === "kws" ? cfg.active_kws_id === m.id : cfg.active_asr_id === m.id;
+    const active =
+      m.kind === "kws"
+        ? cfg.active_kws_id === m.id
+        : m.kind === "tts"
+          ? cfg.active_tts_id === m.id
+          : cfg.active_asr_id === m.id;
     const pct = downloading[m.id];
     return (
       <Row key={m.id} title={m.name} desc={`${m.note} · ${m.size_mb} MB${outdated ? " · 有新版本" : ""}`}>
@@ -326,7 +332,15 @@ function VoiceSettings() {
           <div className="flex items-center gap-1">
             <button
               type="button"
-              onClick={() => save(m.kind === "kws" ? { active_kws_id: m.id } : { active_asr_id: m.id })}
+              onClick={() =>
+                save(
+                  m.kind === "kws"
+                    ? { active_kws_id: m.id }
+                    : m.kind === "tts"
+                      ? { active_tts_id: m.id, tts_voice: "local" }
+                      : { active_asr_id: m.id }
+                )
+              }
               className="h-7 px-2.5 win-btn text-[11.5px] text-[var(--text-primary)] cursor-pointer"
             >
               使用
@@ -409,7 +423,15 @@ function VoiceSettings() {
           onChange={(v) => save({ speak_replies: v })}
         />
         {cfg.speak_replies && (
-          <Row title="朗读音色" desc="默认微软晓晓神经语音，断网自动回退系统音">
+          <Row
+            title="朗读音色"
+            desc={
+              (cfg.tts_voice || "zh-CN-XiaoxiaoNeural") === "local" &&
+              !view.catalog.some((m) => m.kind === "tts" && view.installed_ids.includes(m.id))
+                ? "需先在下方下载本地朗读模型，未下载时自动回退系统音"
+                : "默认微软晓晓神经语音，断网优先回退已装本地模型或系统音"
+            }
+          >
             <div className="flex items-center gap-1.5">
               <div className="ui-seg shrink-0">
                 {TTS_VOICES.map((o) => (
@@ -442,6 +464,7 @@ function VoiceSettings() {
 
       <Group title="识别模型">{view.catalog.filter((m) => m.kind === "asr").map(modelRow)}</Group>
       <Group title="唤醒词模型">{view.catalog.filter((m) => m.kind === "kws").map(modelRow)}</Group>
+      <Group title="本地朗读模型">{view.catalog.filter((m) => m.kind === "tts").map(modelRow)}</Group>
 
       <Group title="模型位置">
         <Row title={cfg.model_dir} desc={`所在磁盘还剩 ${(view.free_mb / 1024).toFixed(1)} GB`}>

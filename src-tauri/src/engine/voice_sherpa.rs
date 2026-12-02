@@ -245,6 +245,140 @@ struct VadModelConfig {
     ten_vad: SileroVad,
 }
 
+// ---------- offline TTS ----------
+
+#[repr(C)]
+struct OfflineTtsVits {
+    model: *const c_char,
+    lexicon: *const c_char,
+    tokens: *const c_char,
+    data_dir: *const c_char,
+    noise_scale: f32,
+    noise_scale_w: f32,
+    length_scale: f32,
+    dict_dir: *const c_char,
+}
+
+#[repr(C)]
+struct OfflineTtsMatcha {
+    acoustic_model: *const c_char,
+    vocoder: *const c_char,
+    lexicon: *const c_char,
+    tokens: *const c_char,
+    data_dir: *const c_char,
+    noise_scale: f32,
+    length_scale: f32,
+    dict_dir: *const c_char,
+}
+
+#[repr(C)]
+struct OfflineTtsKokoro {
+    model: *const c_char,
+    voices: *const c_char,
+    tokens: *const c_char,
+    data_dir: *const c_char,
+    length_scale: f32,
+    dict_dir: *const c_char,
+    lexicon: *const c_char,
+    lang: *const c_char,
+}
+
+#[repr(C)]
+struct OfflineTtsKitten {
+    model: *const c_char,
+    voices: *const c_char,
+    tokens: *const c_char,
+    data_dir: *const c_char,
+    length_scale: f32,
+    lexicon: *const c_char,
+}
+
+#[repr(C)]
+struct OfflineTtsZipvoice {
+    tokens: *const c_char,
+    encoder: *const c_char,
+    decoder: *const c_char,
+    vocoder: *const c_char,
+    data_dir: *const c_char,
+    lexicon: *const c_char,
+    feat_scale: f32,
+    t_shift: f32,
+    target_rms: f32,
+    guidance_scale: f32,
+}
+
+#[repr(C)]
+struct OfflineTtsPocket {
+    lm_flow: *const c_char,
+    lm_main: *const c_char,
+    encoder: *const c_char,
+    decoder: *const c_char,
+    text_conditioner: *const c_char,
+    vocab_json: *const c_char,
+    token_scores_json: *const c_char,
+    voice_embedding_cache_capacity: i32,
+}
+
+#[repr(C)]
+struct OfflineTtsSupertonic {
+    duration_predictor: *const c_char,
+    text_encoder: *const c_char,
+    vector_estimator: *const c_char,
+    vocoder: *const c_char,
+    tts_json: *const c_char,
+    unicode_indexer: *const c_char,
+    voice_style: *const c_char,
+}
+
+#[repr(C)]
+struct OfflineTtsModelConfig {
+    vits: OfflineTtsVits,
+    num_threads: i32,
+    debug: i32,
+    provider: *const c_char,
+    matcha: OfflineTtsMatcha,
+    kokoro: OfflineTtsKokoro,
+    kitten: OfflineTtsKitten,
+    zipvoice: OfflineTtsZipvoice,
+    pocket: OfflineTtsPocket,
+    supertonic: OfflineTtsSupertonic,
+}
+
+#[repr(C)]
+struct OfflineTtsConfig {
+    model: OfflineTtsModelConfig,
+    rule_fsts: *const c_char,
+    max_num_sentences: i32,
+    rule_fars: *const c_char,
+    silence_scale: f32,
+}
+
+#[repr(C)]
+struct GeneratedAudio {
+    samples: *const f32,
+    n: i32,
+    sample_rate: i32,
+}
+
+#[repr(C)]
+struct GenerationConfig {
+    silence_scale: f32,
+    speed: f32,
+    sid: i32,
+    reference_audio: *const f32,
+    reference_audio_len: i32,
+    reference_sample_rate: i32,
+    reference_text: *const c_char,
+    num_steps: i32,
+    extra: *const c_char,
+    phoneme_codepoints: *const i32,
+    phoneme_codepoints_lens: *const i32,
+    phoneme_codepoints_num_sentences: i32,
+    tokens: *const *const c_char,
+    tokens_lens: *const i32,
+    tokens_num_sentences: i32,
+}
+
 type Ptr = *const c_void;
 
 struct Api {
@@ -275,6 +409,13 @@ struct Api {
     vad_detected: unsafe extern "C" fn(Ptr) -> i32,
     vad_clear: unsafe extern "C" fn(Ptr),
     vad_reset: unsafe extern "C" fn(Ptr),
+
+    create_tts: Option<unsafe extern "C" fn(*const OfflineTtsConfig) -> Ptr>,
+    destroy_tts: Option<unsafe extern "C" fn(Ptr)>,
+    tts_generate_with_config: Option<
+        unsafe extern "C" fn(Ptr, *const c_char, *const GenerationConfig, *const c_void, *mut c_void) -> *const GeneratedAudio,
+    >,
+    tts_destroy_audio: Option<unsafe extern "C" fn(*const GeneratedAudio)>,
 }
 
 /// The loaded DLL stays loaded for the life of the process: engines hold plain function
@@ -282,7 +423,15 @@ struct Api {
 static API: OnceLock<Mutex<Option<(PathBuf, &'static Api)>>> = OnceLock::new();
 
 pub fn runtime_dll(model_dir: &Path) -> Option<PathBuf> {
-    find_file_recursive(&model_dir.join("runtime"), |n| n.eq_ignore_ascii_case("sherpa-onnx-c-api.dll"))
+    let mut dlls = Vec::new();
+    collect(&model_dir.join("runtime"), &mut |p: &Path| {
+        if p.file_name().and_then(|s| s.to_str()).is_some_and(|n| n.eq_ignore_ascii_case("sherpa-onnx-c-api.dll")) {
+            dlls.push(p.to_path_buf());
+        }
+    });
+    // Prefer the full TTS-enabled runtime over `-no-tts` when both exist.
+    dlls.sort_by_key(|p| (p.to_string_lossy().contains("-no-tts"), p.clone()));
+    dlls.into_iter().next()
 }
 
 fn api(model_dir: &Path) -> Result<&'static Api, String> {
@@ -313,6 +462,12 @@ unsafe fn load_api(dll: &Path) -> Result<Api, String> {
             std::mem::transmute(p)
         }};
     }
+    macro_rules! opt_sym {
+        ($name:literal) => {{
+            GetProcAddress(module, PCSTR(concat!($name, "\0").as_ptr()))
+                .map(|p| std::mem::transmute(p))
+        }};
+    }
     Ok(Api {
         create_spotter: sym!("SherpaOnnxCreateKeywordSpotter"),
         destroy_spotter: sym!("SherpaOnnxDestroyKeywordSpotter"),
@@ -339,6 +494,10 @@ unsafe fn load_api(dll: &Path) -> Result<Api, String> {
         vad_detected: sym!("SherpaOnnxVoiceActivityDetectorDetected"),
         vad_clear: sym!("SherpaOnnxVoiceActivityDetectorClear"),
         vad_reset: sym!("SherpaOnnxVoiceActivityDetectorReset"),
+        create_tts: opt_sym!("SherpaOnnxCreateOfflineTts"),
+        destroy_tts: opt_sym!("SherpaOnnxDestroyOfflineTts"),
+        tts_generate_with_config: opt_sym!("SherpaOnnxOfflineTtsGenerateWithConfig"),
+        tts_destroy_audio: opt_sym!("SherpaOnnxDestroyOfflineTtsGeneratedAudio"),
     })
 }
 
@@ -634,6 +793,182 @@ impl Drop for Vad {
     fn drop(&mut self) {
         unsafe { (self.api.destroy_vad)(self.vad) }
     }
+}
+
+// ---------- offline TTS ----------
+
+pub struct LocalTts {
+    api: &'static Api,
+    tts: Ptr,
+    pub id: String,
+}
+
+unsafe impl Send for LocalTts {}
+
+impl LocalTts {
+    pub fn new(model_dir: &Path, tts_id: &str) -> Result<Self, String> {
+        let api = api(model_dir)?;
+        let create_tts = api
+            .create_tts
+            .ok_or("当前语音运行时不支持本地朗读，请在 设置 → 语音 重新下载本地朗读模型")?;
+        if api.destroy_tts.is_none() || api.tts_generate_with_config.is_none() || api.tts_destroy_audio.is_none() {
+            return Err("当前语音运行时缺少本地朗读接口，请重新下载本地朗读模型".into());
+        }
+        let dir = crate::engine::voice::model_root(model_dir, tts_id);
+        if !dir.is_dir() {
+            return Err("还没有下载本地朗读模型".into());
+        }
+
+        let tokens = find_file_recursive(&dir, |n| n == "tokens.txt")
+            .ok_or("本地朗读模型缺少 tokens.txt")?;
+        let data_dir = find_dir_recursive(&dir, "espeak-ng-data");
+        let mut fsts: Vec<PathBuf> = Vec::new();
+        collect(&dir, &mut |p: &Path| {
+            if p.extension().and_then(|s| s.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("fst")) {
+                fsts.push(p.to_path_buf());
+            }
+        });
+        fsts.sort();
+        let rule_fsts = if fsts.is_empty() {
+            None
+        } else {
+            Some(fsts.iter().map(|p| p.to_string_lossy().into_owned()).collect::<Vec<_>>().join(","))
+        };
+
+        let threads = std::thread::available_parallelism().map(|n| n.get().clamp(2, 4) as i32).unwrap_or(2);
+        let c_cpu = lit("cpu");
+        let c_tok = cstr(&tokens)?;
+        let c_data = data_dir.as_deref().map(cstr).transpose()?;
+        let c_fsts = rule_fsts.as_deref().map(|s| CString::new(s).map_err(|e| e.to_string())).transpose()?;
+        let mut keep: Vec<CString> = Vec::new();
+
+        unsafe {
+            let mut cfg: OfflineTtsConfig = std::mem::zeroed();
+            cfg.model.num_threads = threads;
+            cfg.model.provider = c_cpu.as_ptr();
+            cfg.max_num_sentences = 2;
+            cfg.silence_scale = 0.2;
+            if let Some(ref f) = c_fsts {
+                cfg.rule_fsts = f.as_ptr();
+            }
+
+            if tts_id.contains("matcha") {
+                let acoustic = find_file_recursive(&dir, |n| n == "model-steps-3.onnx")
+                    .or_else(|| find_file_recursive(&dir, |n| n.starts_with("model") && n.ends_with(".onnx") && !n.contains("vocos")))
+                    .ok_or("Matcha 声学模型文件缺失")?;
+                let vocoder = find_file_recursive(&dir, |n| n.starts_with("vocos") && n.ends_with(".onnx"))
+                    .ok_or("Matcha 声码器 vocos-16khz-univ.onnx 缺失，请重新下载模型")?;
+                let lexicon = find_file_recursive(&dir, |n| n == "lexicon.txt")
+                    .ok_or("Matcha 词典 lexicon.txt 缺失")?;
+                let (c_ac, c_voc, c_lex) = (cstr(&acoustic)?, cstr(&vocoder)?, cstr(&lexicon)?);
+                cfg.model.matcha.acoustic_model = c_ac.as_ptr();
+                cfg.model.matcha.vocoder = c_voc.as_ptr();
+                cfg.model.matcha.tokens = c_tok.as_ptr();
+                cfg.model.matcha.lexicon = c_lex.as_ptr();
+                if let Some(ref d) = c_data {
+                    cfg.model.matcha.data_dir = d.as_ptr();
+                }
+                cfg.model.matcha.noise_scale = 0.667;
+                cfg.model.matcha.length_scale = 1.0;
+                keep.extend([c_ac, c_voc, c_lex]);
+            } else {
+                let model = find_file_recursive(&dir, |n| n == "model.int8.onnx")
+                    .or_else(|| find_file_recursive(&dir, |n| n == "model.onnx"))
+                    .ok_or("Kokoro 模型文件缺失")?;
+                let voices = find_file_recursive(&dir, |n| n == "voices.bin")
+                    .ok_or("Kokoro 音色库 voices.bin 缺失")?;
+                let mut lexs: Vec<PathBuf> = Vec::new();
+                collect(&dir, &mut |p: &Path| {
+                    if p.file_name()
+                        .and_then(|s| s.to_str())
+                        .is_some_and(|n| n.starts_with("lexicon") && n.ends_with(".txt"))
+                    {
+                        lexs.push(p.to_path_buf());
+                    }
+                });
+                lexs.sort();
+                let lex_joined = lexs.iter().map(|p| p.to_string_lossy().into_owned()).collect::<Vec<_>>().join(",");
+                let (c_mod, c_voi) = (cstr(&model)?, cstr(&voices)?);
+                cfg.model.kokoro.model = c_mod.as_ptr();
+                cfg.model.kokoro.voices = c_voi.as_ptr();
+                cfg.model.kokoro.tokens = c_tok.as_ptr();
+                if let Some(ref d) = c_data {
+                    cfg.model.kokoro.data_dir = d.as_ptr();
+                }
+                if !lex_joined.is_empty() {
+                    let c_lex = CString::new(lex_joined).map_err(|e| e.to_string())?;
+                    cfg.model.kokoro.lexicon = c_lex.as_ptr();
+                    keep.push(c_lex);
+                }
+                cfg.model.kokoro.length_scale = 1.0;
+                keep.extend([c_mod, c_voi]);
+            }
+
+            let tts = create_tts(&cfg);
+            drop(keep);
+            if tts.is_null() {
+                return Err("本地朗读模型加载失败，请重新下载一次".into());
+            }
+            Ok(Self { api, tts, id: tts_id.to_string() })
+        }
+    }
+
+    pub fn synthesize(&self, text: &str, sid: i32, speed: f32) -> Result<(Vec<i16>, u32), String> {
+        let gen_fn = self.api.tts_generate_with_config.ok_or("缺少本地朗读合成函数")?;
+        let free_fn = self.api.tts_destroy_audio.ok_or("缺少本地朗读释放函数")?;
+        let c_text = CString::new(text).map_err(|e| e.to_string())?;
+        unsafe {
+            let mut gcfg: GenerationConfig = std::mem::zeroed();
+            gcfg.silence_scale = 0.2;
+            gcfg.speed = speed;
+            gcfg.sid = sid;
+            let audio = gen_fn(self.tts, c_text.as_ptr(), &gcfg, std::ptr::null(), std::ptr::null_mut());
+            if audio.is_null() {
+                return Err("本地朗读合成返回空".into());
+            }
+            let n = (*audio).n.max(0) as usize;
+            let sr = (*audio).sample_rate.max(8000) as u32;
+            let pcm = if n == 0 || (*audio).samples.is_null() {
+                Vec::new()
+            } else {
+                let slice = std::slice::from_raw_parts((*audio).samples, n);
+                slice.iter().map(|&x| (x.clamp(-1.0, 1.0) * 32767.0) as i16).collect()
+            };
+            free_fn(audio);
+            if pcm.is_empty() {
+                return Err("本地朗读合成音频为空".into());
+            }
+            Ok((pcm, sr))
+        }
+    }
+}
+
+impl Drop for LocalTts {
+    fn drop(&mut self) {
+        if let Some(destroy) = self.api.destroy_tts {
+            unsafe { destroy(self.tts) }
+        }
+    }
+}
+
+fn find_dir_recursive(root: &Path, name: &str) -> Option<PathBuf> {
+    let entries = std::fs::read_dir(root).ok()?;
+    let mut subdirs = Vec::new();
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if p.is_dir() {
+            if p.file_name().and_then(|s| s.to_str()).is_some_and(|n| n == name) {
+                return Some(p);
+            }
+            subdirs.push(p);
+        }
+    }
+    for d in subdirs {
+        if let Some(found) = find_dir_recursive(&d, name) {
+            return Some(found);
+        }
+    }
+    None
 }
 
 #[cfg(test)]

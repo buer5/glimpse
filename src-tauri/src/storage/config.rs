@@ -61,13 +61,19 @@ pub struct VoiceConfig {
     /// Read answers aloud when the question came by voice.
     #[serde(default = "default_true")]
     pub speak_replies: bool,
-    /// TTS voice: Edge Neural short name (`zh-CN-XiaoxiaoNeural`, etc.) or `"sapi"`.
+    /// TTS voice: Edge Neural short name (`zh-CN-XiaoxiaoNeural`, etc.), `"local"`, or `"sapi"`.
     #[serde(default = "default_tts_voice")]
     pub tts_voice: String,
+    #[serde(default = "default_active_tts_id")]
+    pub active_tts_id: String,
 }
 
 fn default_tts_voice() -> String {
     "zh-CN-XiaoxiaoNeural".to_string()
+}
+
+fn default_active_tts_id() -> String {
+    "tts-matcha-zh-en".to_string()
 }
 
 fn default_wake_phrases() -> String {
@@ -114,6 +120,7 @@ impl Default for VoiceConfig {
             active_asr_id: default_active_asr_id(),
             speak_replies: true,
             tts_voice: default_tts_voice(),
+            active_tts_id: default_active_tts_id(),
         }
     }
 }

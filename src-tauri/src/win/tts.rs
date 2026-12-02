@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 const DEFAULT_EDGE_VOICE: &str = "zh-CN-XiaoxiaoNeural";
 const EDGE_AUDIO_FORMAT: &str = "audio-24khz-48kbitrate-mono-mp3";
-const LOCAL_TTS_IDLE: Duration = Duration::from_secs(5 * 60);
+const LOCAL_TTS_IDLE: Duration = Duration::from_secs(15 * 60);
 
 enum Cmd {
     Speak {
@@ -25,11 +25,30 @@ enum Cmd {
 static TX: OnceLock<Mutex<Option<Sender<Cmd>>>> = OnceLock::new();
 static SPEAKING: AtomicBool = AtomicBool::new(false);
 static GENERATION: AtomicU64 = AtomicU64::new(0);
+static LAST_SPEAK_END_MS: AtomicU64 = AtomicU64::new(0);
+
+fn now_epoch_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+fn mark_speak_ended() {
+    LAST_SPEAK_END_MS.store(now_epoch_ms(), Ordering::Release);
+}
 
 /// True while a reply is being read out; the wake-word listener stays deaf meanwhile so the
 /// speaker cannot wake it.
 pub fn is_speaking() -> bool {
     SPEAKING.load(Ordering::Acquire)
+}
+
+/// True for a short grace window right after TTS playback ends so speaker echo tails don't
+/// re-trigger wake-word spotting.
+pub fn recently_spoke(grace: Duration) -> bool {
+    let last = LAST_SPEAK_END_MS.load(Ordering::Acquire);
+    last > 0 && now_epoch_ms().saturating_sub(last) < grace.as_millis() as u64
 }
 
 #[allow(dead_code)]
@@ -62,7 +81,9 @@ pub fn speak_configured(text: &str, voice: &str, model_dir: &str, active_tts_id:
 
 pub fn stop() {
     GENERATION.fetch_add(1, Ordering::AcqRel);
-    SPEAKING.store(false, Ordering::Release);
+    if SPEAKING.swap(false, Ordering::AcqRel) {
+        mark_speak_ended();
+    }
     send(Cmd::Stop);
 }
 
@@ -186,6 +207,39 @@ fn decode_mp3(bytes: &[u8]) -> Result<(Vec<i16>, u32, u16), String> {
     Ok((pcm, sample_rate, channels))
 }
 
+/// Applies a 5ms fade-in/fade-out and appends 40ms of trailing silence to avoid start/stop clicks
+/// and clipped endings on waveOut playback.
+fn prepare_pcm_for_playback(pcm: &[i16], sample_rate: u32, channels: u16) -> Vec<i16> {
+    if pcm.is_empty() {
+        return Vec::new();
+    }
+    let ch = channels.max(1) as usize;
+    let total_frames = pcm.len() / ch;
+    let fade_frames = ((sample_rate as usize * 5) / 1000).min(total_frames / 2);
+    let pad_frames = (sample_rate as usize * 40) / 1000;
+    let mut out = Vec::with_capacity(pcm.len() + pad_frames * ch);
+    out.extend_from_slice(pcm);
+    if fade_frames > 0 {
+        for f in 0..fade_frames {
+            let gain = (f + 1) as f32 / fade_frames as f32;
+            for c in 0..ch {
+                let idx = f * ch + c;
+                out[idx] = (out[idx] as f32 * gain).round() as i16;
+            }
+        }
+        for f in 0..fade_frames {
+            let gain = (fade_frames - f - 1) as f32 / fade_frames as f32;
+            let frame_idx = total_frames - fade_frames + f;
+            for c in 0..ch {
+                let idx = frame_idx * ch + c;
+                out[idx] = (out[idx] as f32 * gain).round() as i16;
+            }
+        }
+    }
+    out.resize(pcm.len() + pad_frames * ch, 0);
+    out
+}
+
 #[cfg(windows)]
 fn play_pcm_blocking(pcm: &[i16], sample_rate: u32, channels: u16, gen: u64) -> Result<(), String> {
     use windows::core::PSTR;
@@ -203,6 +257,7 @@ fn play_pcm_blocking(pcm: &[i16], sample_rate: u32, channels: u16, gen: u64) -> 
     if GENERATION.load(Ordering::Acquire) != gen {
         return Ok(());
     }
+    let pcm = prepare_pcm_for_playback(pcm, sample_rate, channels);
 
     let event = unsafe { CreateEventW(None, false, false, None) }
         .map_err(|e| format!("waveOut event failed: {e}"))?;
@@ -235,7 +290,7 @@ fn play_pcm_blocking(pcm: &[i16], sample_rate: u32, channels: u16, gen: u64) -> 
     }
 
     let mut bytes: Vec<u8> = Vec::with_capacity(pcm.len() * 2);
-    for &s in pcm {
+    for s in pcm {
         bytes.extend_from_slice(&s.to_le_bytes());
     }
     let mut hdr = Box::new(WAVEHDR {
@@ -377,7 +432,9 @@ fn run(rx: Receiver<Cmd>) {
                         let _ = v.Speak(&HSTRING::new(), purge_flags, None);
                     }
                 }
-                SPEAKING.store(false, Ordering::Release);
+                if SPEAKING.swap(false, Ordering::AcqRel) {
+                    mark_speak_ended();
+                }
             }
             Cmd::Speak {
                 text,
@@ -434,6 +491,7 @@ fn run(rx: Receiver<Cmd>) {
                 }
                 if GENERATION.load(Ordering::Acquire) == gen {
                     SPEAKING.store(false, Ordering::Release);
+                    mark_speak_ended();
                 }
             }
         }
@@ -466,6 +524,24 @@ mod tests {
     #[test]
     fn escapes_xml() {
         assert_eq!(xml_escape("a<b>&c"), "a&lt;b&gt;&amp;c");
+    }
+
+    #[test]
+    fn prepare_pcm_adds_fade_and_tail_silence() {
+        let input = vec![10_000_i16; 2400]; // 100ms at 24kHz mono
+        let out = prepare_pcm_for_playback(&input, 24_000, 1);
+        let pad_samples = (24_000 * 40) / 1000;
+        assert_eq!(out.len(), input.len() + pad_samples);
+        assert!(out[0] < input[0], "expected fade-in at sample 0, got {}", out[0]);
+        assert!(out[input.len() - 1] == 0, "expected fade-out to 0 at end of speech");
+        assert!(out[input.len()..].iter().all(|&s| s == 0), "expected trailing silence");
+    }
+
+    #[test]
+    fn recently_spoke_respects_grace_window() {
+        mark_speak_ended();
+        assert!(recently_spoke(Duration::from_millis(500)));
+        assert!(!recently_spoke(Duration::ZERO));
     }
 
     #[test]

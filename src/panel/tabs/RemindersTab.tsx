@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "../../shared/ipc";
 import { CheckIcon, ClockIcon, CloseIcon, EditIcon, RepeatIcon } from "../../shared/icons";
 import { REPEAT_CYCLE, REPEAT_LABEL } from "../../shared/lifeParser";
@@ -48,8 +48,25 @@ export function RemindersTab() {
   const [msg, setMsg] = useState("");
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editingText, setEditingText] = useState("");
+  const cancelEditRef = useRef(false);
+  const [, setTick] = useState(0);
+
+  useEffect(() => {
+    if (!msg) return;
+    const t = window.setTimeout(() => setMsg(""), 3500);
+    return () => window.clearTimeout(t);
+  }, [msg]);
+
+  useEffect(() => {
+    const id = window.setInterval(() => setTick((n) => n + 1), 30_000);
+    return () => window.clearInterval(id);
+  }, []);
 
   const commitEdit = async (r: ReminderItem) => {
+    if (cancelEditRef.current) {
+      cancelEditRef.current = false;
+      return;
+    }
     const clean = editingText.trim();
     setEditingId(null);
     if (!clean || clean === r.text) return;
@@ -130,6 +147,9 @@ export function RemindersTab() {
                   e.preventDefault();
                   void commitEdit(r);
                 } else if (e.key === "Escape") {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  cancelEditRef.current = true;
                   setEditingId(null);
                 }
               }}

@@ -61,6 +61,8 @@ export function useVoice(): VoiceUi {
 /** A reply as it should sound: no markdown, code or links, and only one concise sentence. */
 export function speechText(markdown: string, max = 68): string {
   const plain = markdown
+    .replace(/<!--voice-brief-->[\s\S]*?<!--\/voice-brief-->/g, " ")
+    .replace(/<!--voice-brief-pending-->/g, " ")
     .replace(/```[\s\S]*?```/g, " ")
     .replace(/`([^`]*)`/g, "$1")
     .replace(/!\[[^\]]*\]\([^)]*\)/g, " ")
@@ -71,7 +73,7 @@ export function speechText(markdown: string, max = 68): string {
     .replace(/\s+/g, " ")
     .trim();
   if (!plain) return "";
-  const firstEnd = plain.search(/[。！？]|(\.\s)/);
+  const firstEnd = plain.search(/[。！？]|(?<![\dA-Za-z])\.\s/);
   if (firstEnd >= 8 && firstEnd <= max) {
     return plain.slice(0, firstEnd + 1).trim();
   }

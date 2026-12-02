@@ -147,6 +147,7 @@ function PanelShell() {
     setTab,
     messages,
     streaming,
+    streamError,
     startNewChat,
     sendMessage,
     agentEnabled,
@@ -179,14 +180,27 @@ function PanelShell() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [voice.seq]);
   useEffect(() => {
+    if (streamError) {
+      speakRef.current = "idle";
+      return;
+    }
     if (streaming && speakRef.current === "sent") {
       speakRef.current = "streaming";
-    } else if (!streaming && speakRef.current === "streaming") {
+      return;
+    }
+    if (!streaming && speakRef.current === "streaming") {
       speakRef.current = "idle";
       const last = [...messages].reverse().find((m) => m.role === "assistant" && displayText(m.content));
       if (last) api.voiceSpeak(speechText(displayText(last.content), 68)).catch(() => {});
+      return;
     }
-  }, [streaming, messages]);
+    if (!streaming && speakRef.current === "sent") {
+      const t = window.setTimeout(() => {
+        if (speakRef.current === "sent") speakRef.current = "idle";
+      }, 2500);
+      return () => window.clearTimeout(t);
+    }
+  }, [streaming, messages, streamError]);
 
   useEffect(() => {
     const unAnim = api.onPanelAnim(() => {
@@ -262,13 +276,15 @@ function PanelShell() {
         setPaletteOpen(false);
       } else if (drawerOpen) {
         setDrawerOpen(false);
+      } else if (tab !== "chat") {
+        setTab("chat");
       } else if (!snap?.panel_pinned) {
         handleClose();
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [handleClose, drawerOpen, paletteOpen, setPaletteOpen, setTab, setTodayOpen, snap?.panel_pinned, startNewChat]);
+  }, [handleClose, drawerOpen, paletteOpen, setPaletteOpen, setTab, setTodayOpen, snap?.panel_pinned, startNewChat, tab]);
 
   const toggleTheme = async () => {
     const cfg = await api.getConfig();

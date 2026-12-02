@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "../../shared/ipc";
 import { BookIcon, CheckIcon, CloseIcon, CopyIcon, EditIcon, PlusIcon, QuoteIcon, SearchIcon, TrashIcon } from "../../shared/icons";
 import type { MemoryItem } from "../../shared/types";
@@ -24,8 +24,13 @@ export function MemoryTab() {
   const [query, setQuery] = useState("");
   const [inlineId, setInlineId] = useState<string | null>(null);
   const [inlineText, setInlineText] = useState("");
+  const cancelInlineRef = useRef(false);
 
   const commitInlineEdit = async (item: MemoryItem) => {
+    if (cancelInlineRef.current) {
+      cancelInlineRef.current = false;
+      return;
+    }
     const clean = inlineText.trim();
     setInlineId(null);
     if (!clean || clean === item.content) return;
@@ -190,6 +195,9 @@ export function MemoryTab() {
                           e.preventDefault();
                           void commitInlineEdit(item);
                         } else if (e.key === "Escape") {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          cancelInlineRef.current = true;
                           setInlineId(null);
                         }
                       }}

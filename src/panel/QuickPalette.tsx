@@ -97,22 +97,43 @@ export function QuickPalette({ onClose }: { onClose: () => void }) {
   }, [onClose]);
 
   useEffect(() => {
-    const q = query.trim();
     let cancelled = false;
     Promise.all([
-      api.listSessions(undefined, q || undefined, "user").catch(() => []),
       api.listMemories().catch(() => []),
       api.getLifeOverview().catch(() => null),
       api.listReminders().catch(() => []),
-    ]).then(([s, m, l, r]) => {
+    ]).then(([m, l, r]) => {
       if (cancelled) return;
-      setSessions(s);
       setMemories(m);
       setLife(l);
       setReminders(r);
     });
     return () => {
       cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
+    const q = query.trim();
+    let cancelled = false;
+    const run = () => {
+      api
+        .listSessions(undefined, q || undefined, "user")
+        .then((s) => {
+          if (!cancelled) setSessions(s);
+        })
+        .catch(() => {});
+    };
+    if (!q) {
+      run();
+      return () => {
+        cancelled = true;
+      };
+    }
+    const t = window.setTimeout(run, 140);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(t);
     };
   }, [query]);
 

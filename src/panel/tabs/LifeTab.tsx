@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { api } from "../../shared/ipc";
 import { ChatIcon, CheckIcon, ClockIcon, CloseIcon, EditIcon, RefreshIcon } from "../../shared/icons";
 import { daysUntil, formatDaysLeft, shortMonthDay } from "../../shared/lifeParser";
@@ -126,8 +126,13 @@ export function LifeTab() {
   const [editingCdId, setEditingCdId] = useState<string | null>(null);
   const [editingCdTitle, setEditingCdTitle] = useState("");
   const [editingCdDate, setEditingCdDate] = useState("");
+  const cancelEditRef = useRef(false);
 
   const commitCountdownEdit = async (id: string, prevTitle: string, prevDate: string) => {
+    if (cancelEditRef.current) {
+      cancelEditRef.current = false;
+      return;
+    }
     const cleanTitle = editingCdTitle.trim();
     const cleanDate = editingCdDate.trim();
     setEditingCdId(null);
@@ -138,6 +143,10 @@ export function LifeTab() {
   };
 
   const commitHabitEdit = async (id: string, prevTitle: string) => {
+    if (cancelEditRef.current) {
+      cancelEditRef.current = false;
+      return;
+    }
     const clean = editingHabitText.trim();
     setEditingHabitId(null);
     if (!clean || clean === prevTitle) return;
@@ -146,6 +155,10 @@ export function LifeTab() {
   };
 
   const commitNoteEdit = async (id: string, prevContent: string) => {
+    if (cancelEditRef.current) {
+      cancelEditRef.current = false;
+      return;
+    }
     const clean = editingNoteText.trim();
     setEditingNoteId(null);
     if (!clean || clean === prevContent) return;
@@ -153,6 +166,12 @@ export function LifeTab() {
     setOverview((cur) => (cur ? { ...cur, notes } : cur));
   };
   const [statusTip, setStatusTip] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!statusTip) return;
+    const t = window.setTimeout(() => setStatusTip(null), 3500);
+    return () => window.clearTimeout(t);
+  }, [statusTip]);
 
   const load = useCallback(() => {
     api.getLifeOverview().then(setOverview).catch(() => {});
@@ -294,6 +313,9 @@ export function LifeTab() {
                             e.preventDefault();
                             void commitHabitEdit(h.id, h.title);
                           } else if (e.key === "Escape") {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            cancelEditRef.current = true;
                             setEditingHabitId(null);
                           }
                         }}
@@ -379,6 +401,9 @@ export function LifeTab() {
                               e.preventDefault();
                               void commitCountdownEdit(c.id, c.title, c.target_date);
                             } else if (e.key === "Escape") {
+                              e.preventDefault();
+                              e.stopPropagation();
+                              cancelEditRef.current = true;
                               setEditingCdId(null);
                             }
                           }}
@@ -392,6 +417,9 @@ export function LifeTab() {
                               e.preventDefault();
                               void commitCountdownEdit(c.id, c.title, c.target_date);
                             } else if (e.key === "Escape") {
+                              e.preventDefault();
+                              e.stopPropagation();
+                              cancelEditRef.current = true;
                               setEditingCdId(null);
                             }
                           }}
@@ -526,6 +554,9 @@ export function LifeTab() {
                             e.preventDefault();
                             void commitNoteEdit(n.id, n.content);
                           } else if (e.key === "Escape") {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            cancelEditRef.current = true;
                             setEditingNoteId(null);
                           }
                         }}

@@ -239,17 +239,6 @@ export function VoiceIsland({
           listening ? "cursor-pointer" : ""
         }`}
       >
-        {listening && (
-          <span className="inline-flex items-center gap-[2px] h-3 shrink-0" aria-hidden="true">
-            {[0.55, 1, 0.7].map((k, i) => (
-              <span
-                key={i}
-                className="w-[2px] rounded-full bg-sky-400/90 transition-[height] duration-75"
-                style={{ height: `${Math.max(3, Math.round(11 * Math.min(1, 0.18 + voice.level * k)))}px` }}
-              />
-            ))}
-          </span>
-        )}
         <div className="min-w-0 flex flex-col justify-center">
           {line ? (
             <span className="text-[13px] leading-tight truncate">{line}</span>

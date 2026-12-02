@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "../../shared/ipc";
 import { CloseIcon, EditIcon, HistoryIcon, PinIcon, SearchIcon, TrashIcon } from "../../shared/icons";
 import type { SessionItem, SessionOrigin } from "../../shared/types";
@@ -49,6 +49,7 @@ export function HistoryTab() {
   const [origin, setOrigin] = useState<SessionOrigin>("user");
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editingTitle, setEditingTitle] = useState("");
+  const cancelRenameRef = useRef(false);
 
   useEffect(() => {
     const t = window.setTimeout(() => setDebouncedQuery(query), 180);
@@ -71,6 +72,10 @@ export function HistoryTab() {
   }, [load]);
 
   const commitRename = async (item: SessionItem) => {
+    if (cancelRenameRef.current) {
+      cancelRenameRef.current = false;
+      return;
+    }
     const clean = editingTitle.trim();
     setEditingId(null);
     if (!clean || clean === item.title) return;
@@ -175,6 +180,9 @@ export function HistoryTab() {
                             e.preventDefault();
                             void commitRename(item);
                           } else if (e.key === "Escape") {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            cancelRenameRef.current = true;
                             setEditingId(null);
                           }
                         }}
@@ -202,7 +210,7 @@ export function HistoryTab() {
                 {debouncedQuery && item.matched_snippet ? (
                   <p className="mt-0.5 text-[11px] leading-relaxed text-[var(--text-secondary)] line-clamp-2">
                     <span className="text-[var(--text-muted)]">命中 · </span>
-                    {highlightQuery(item.matched_snippet, debouncedQuery)}
+                    {highlightQuery(displayText(item.matched_snippet), debouncedQuery)}
                   </p>
                 ) : (
                   item.preview && (

@@ -23,12 +23,12 @@ const BUF_SAMPLES: usize = 800;
 /// Audio kept from just before a hotkey press, so the first syllable is not clipped.
 const PREROLL: usize = RATE * 2 / 5;
 /// The start chime is not speech; the detector ignores this much audio at the start.
-const CHIME_GUARD: Duration = Duration::from_millis(350);
+const CHIME_GUARD: Duration = Duration::from_millis(220);
 /// Silence after speech that ends a request. Dictation waits longer between sentences.
 const END_SILENCE: Duration = Duration::from_millis(1000);
 const END_SILENCE_DICTATION: Duration = Duration::from_millis(1600);
 /// Speech shorter than this, followed by silence, was a cough or a click: keep waiting.
-const MIN_SPEECH: Duration = Duration::from_millis(400);
+const MIN_SPEECH: Duration = Duration::from_millis(280);
 /// Give up when nothing is said this long after the start.
 const NO_SPEECH_TIMEOUT: Duration = Duration::from_secs(7);
 const MAX_SESSION: Duration = Duration::from_secs(30);
@@ -523,7 +523,7 @@ fn mic_thread(app: AppHandle, rx: Receiver<Cmd>, stop: Arc<AtomicBool>, mut read
 }
 
 fn standby_paused(app: &AppHandle) -> bool {
-    if crate::win::tts::is_speaking() {
+    if crate::win::tts::is_speaking() || crate::win::tts::recently_spoke(Duration::from_millis(350)) {
         return true;
     }
     let st = app.state::<AppState>();

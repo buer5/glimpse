@@ -526,15 +526,47 @@ export function ChatTab() {
   // Voice: the mic button dictates into the composer; a spoken question (hotkey or wake word
   // while the panel is open) is sent here and its answer read aloud.
   const voice = useVoice();
-  const [wakeOn, setWakeOn] = useState(false);
+  const [wakeInfo, setWakeInfo] = useState<{ on: boolean; label: string }>({ on: false, label: "" });
   const [voiceErrSeen, setVoiceErrSeen] = useState(0);
   const dictationBaseRef = useRef("");
   const voiceActive = voice.phase === "listening" || voice.phase === "thinking";
   const dictating = voiceActive && voice.target === "dictation";
 
   useEffect(() => {
-    api.getVoiceStatus().then((v) => setWakeOn(v.config.wake_enabled && v.kws_running)).catch(() => {});
+    const refreshWake = () => {
+      api
+        .getVoiceStatus()
+        .then((v) =>
+          setWakeInfo({
+            on: v.config.wake_enabled && v.kws_running,
+            label: v.config.wake_phrases.split(/[,，;；、\n]/).map((s) => s.trim()).filter(Boolean).slice(0, 2).join(" / "),
+          })
+        )
+        .catch(() => {});
+    };
+    refreshWake();
+    window.addEventListener("focus", refreshWake);
+    return () => window.removeEventListener("focus", refreshWake);
   }, []);
+
+  useEffect(() => {
+    if (voice.phase === "error") {
+      const seq = voice.seq;
+      const t = window.setTimeout(() => setVoiceErrSeen(seq), 4000);
+      return () => window.clearTimeout(t);
+    }
+    if (voice.phase === "idle" || voice.phase === "final") {
+      api
+        .getVoiceStatus()
+        .then((v) =>
+          setWakeInfo({
+            on: v.config.wake_enabled && v.kws_running,
+            label: v.config.wake_phrases.split(/[,，;；、\n]/).map((s) => s.trim()).filter(Boolean).slice(0, 2).join(" / "),
+          })
+        )
+        .catch(() => {});
+    }
+  }, [voice.phase, voice.seq]);
 
   useEffect(() => {
     if (voice.target === "dictation") {
@@ -568,6 +600,19 @@ export function ChatTab() {
     window.addEventListener("glimpse:start-dictation", onStartDictation);
     return () => window.removeEventListener("glimpse:start-dictation", onStartDictation);
   }, []);
+
+  useEffect(() => {
+    if (!voiceActive) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      cancelVoice();
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [voiceActive, voice.target]);
 
   useEffect(() => {
     setIdleSecs(0);
@@ -1199,6 +1244,7 @@ export function ChatTab() {
             value={draft}
             onChange={(e) => {
               setHistoryIdx(-1);
+              if (voice.phase === "error") setVoiceErrSeen(voice.seq);
               setDraft(e.target.value);
               detectMention(e.target.value, e.target.selectionStart);
             }}
@@ -1389,12 +1435,12 @@ export function ChatTab() {
               <span className="truncate">
                 {perceptionLabel(snap)}
               </span>
-              {wakeOn && (
+              {wakeInfo.on && (
                 <>
                   <span aria-hidden="true">·</span>
                   <button
                     type="button"
-                    title="说唤醒词，或点这里直接开始说"
+                    title={wakeInfo.label ? `说「${wakeInfo.label}」，或点这里直接开始说` : "说唤醒词，或点这里直接开始说"}
                     onClick={() => api.voiceStart("assistant").catch(() => {})}
                     className="shrink-0 text-[var(--accent)] hover:text-[var(--text-primary)] cursor-pointer"
                   >

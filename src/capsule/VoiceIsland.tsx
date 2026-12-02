@@ -66,6 +66,7 @@ export function VoiceIsland({
     if (voice.target !== "assistant" || voice.phase === "off") return;
     switch (voice.phase) {
       case "listening":
+        setSpeaking(false);
         if (!awaitingRef.current && !answering) {
           replyRef.current = "";
           setReply("");
@@ -222,15 +223,33 @@ export function VoiceIsland({
     return (
       <div
         ref={boxRef}
-        onMouseEnter={() => setHover(true)}
+        onMouseEnter={() => {
+          setHover(true);
+          clearHide();
+        }}
         onMouseLeave={() => setHover(false)}
+        onClick={listening ? () => api.voiceFinish().catch(() => {}) : undefined}
+        title={listening ? "点击结束说话并发送" : undefined}
         style={{
           height: orbRoom,
           paddingLeft: orbRoom,
           borderBottomLeftRadius: chatCornerRadius,
         }}
-        className="voice-island orb-surface inline-flex items-center gap-2 pr-1.5 rounded-full text-zinc-100 max-w-[300px]"
+        className={`voice-island orb-surface inline-flex items-center gap-2 pr-1.5 rounded-full text-zinc-100 max-w-[300px] ${
+          listening ? "cursor-pointer" : ""
+        }`}
       >
+        {listening && (
+          <span className="inline-flex items-center gap-[2px] h-3 shrink-0" aria-hidden="true">
+            {[0.55, 1, 0.7].map((k, i) => (
+              <span
+                key={i}
+                className="w-[2px] rounded-full bg-sky-400/90 transition-[height] duration-75"
+                style={{ height: `${Math.max(3, Math.round(11 * Math.min(1, 0.18 + voice.level * k)))}px` }}
+              />
+            ))}
+          </span>
+        )}
         <div className="min-w-0 flex flex-col justify-center">
           {line ? (
             <span className="text-[13px] leading-tight truncate">{line}</span>

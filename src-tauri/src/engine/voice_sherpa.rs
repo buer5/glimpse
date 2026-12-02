@@ -572,15 +572,15 @@ impl KeywordSpotter {
         // Lower threshold = easier to trigger; the score boosts the keyword path.
         let (score, threshold) = match sensitivity {
             "strict" => (1.6_f32, 0.24_f32),
-            "sensitive" => (3.2, 0.06),
-            _ => (2.4, 0.12),
+            "sensitive" => (2.8, 0.09),
+            _ => (2.3, 0.14),
         };
         unsafe {
             let mut cfg: KeywordSpotterConfig = std::mem::zeroed();
             cfg.feat_config = FeatureConfig { sample_rate: 16000, feature_dim: 80 };
             cfg.model_config.transducer = OnlineTransducer { encoder: c_enc.as_ptr(), decoder: c_dec.as_ptr(), joiner: c_join.as_ptr() };
             cfg.model_config.tokens = c_tok.as_ptr();
-            cfg.model_config.num_threads = 1;
+            cfg.model_config.num_threads = 2;
             cfg.model_config.provider = c_cpu.as_ptr();
             cfg.model_config.modeling_unit = c_unit.as_ptr();
             cfg.max_active_paths = 8;
@@ -754,9 +754,9 @@ impl Vad {
             let mut cfg: VadModelConfig = std::mem::zeroed();
             cfg.silero_vad = SileroVad {
                 model: c_model.as_ptr(),
-                // A little below Silero's default 0.5: laptop and far-field microphones are quiet.
-                threshold: 0.4,
-                min_silence_duration: 0.3,
+                // Slightly below Silero's 0.5 default for laptop/far-field mics while rejecting ambient hum.
+                threshold: 0.45,
+                min_silence_duration: 0.35,
                 min_speech_duration: 0.15,
                 window_size: VAD_WINDOW as i32,
                 max_speech_duration: 30.0,
@@ -1092,5 +1092,101 @@ mod tests {
         let (mixed, sr2) = tts.synthesize("你好，我是 Glimpse，随时帮你。", 0, 1.0).unwrap();
         println!("zh_only={} ({}Hz), mixed={} ({}Hz)", zh_only.len(), sr1, mixed.len(), sr2);
         assert!(mixed.len() > zh_only.len() + 2000, "English word Glimpse was not synthesized");
+    }
+
+    #[test]
+    #[ignore]
+    fn local_kokoro_pronounces_english_and_chinese() {
+        let model_dir = PathBuf::from(r"D:\GlimpseModels");
+        let tts = LocalTts::new(&model_dir, "tts-kokoro-zh-en").expect("Kokoro LocalTts load failed");
+        let (pcm, sr) = tts.synthesize("你好，我是 Glimpse，随时帮你。", 0, 1.0).unwrap();
+        println!("kokoro pcm={} ({}Hz)", pcm.len(), sr);
+        assert_eq!(sr, 24000);
+        assert!(pcm.len() > 20_000);
+    }
+
+    fn read_pcm16_wav(path: &Path) -> Vec<f32> {
+        let bytes = std::fs::read(path).unwrap();
+        let mut i = 12;
+        while i + 8 <= bytes.len() {
+            let id = &bytes[i..i + 4];
+            let sz = u32::from_le_bytes([bytes[i + 4], bytes[i + 5], bytes[i + 6], bytes[i + 7]]) as usize;
+            let data_start = i + 8;
+            if id == b"data" {
+                let end = (data_start + sz).min(bytes.len());
+                return bytes[data_start..end]
+                    .chunks_exact(2)
+                    .map(|c| i16::from_le_bytes([c[0], c[1]]) as f32 / 32768.0)
+                    .collect();
+            }
+            i = data_start + sz + (sz % 2);
+        }
+        panic!("no data chunk in {}", path.display());
+    }
+
+    #[test]
+    #[ignore]
+    fn kws_detects_sample_wavs_cleanly() {
+        let model_dir = PathBuf::from(r"D:\GlimpseModels");
+        let kws_dir = crate::engine::voice::model_root(&model_dir, "kws-bilingual-std");
+        let kw_file = find_file_recursive(&kws_dir, |n| n == "keywords.txt").expect("test_wavs/keywords.txt");
+        let en0 = find_file_recursive(&kws_dir, |n| n == "en_0.wav").expect("en_0.wav");
+        let zh0 = find_file_recursive(&kws_dir, |n| n == "zh_0.wav").expect("zh_0.wav");
+        let zh1 = find_file_recursive(&kws_dir, |n| n == "zh_1.wav").expect("zh_1.wav");
+        let zh3 = find_file_recursive(&kws_dir, |n| n == "zh_3.wav").expect("zh_3.wav");
+        let zh4 = find_file_recursive(&kws_dir, |n| n == "zh_4.wav").expect("zh_4.wav");
+
+        let mut spotter = KeywordSpotter::new(&model_dir, &kws_dir, &kw_file, "sensitive").unwrap();
+        let mut total_audio_s = 0.0_f32;
+        let t0 = std::time::Instant::now();
+        for wav in [&en0, &zh3, &zh4] {
+            spotter.reset();
+            let mut samples = read_pcm16_wav(wav);
+            samples.extend(std::iter::repeat(0.0_f32).take(8000));
+            total_audio_s += samples.len() as f32 / 16000.0;
+            let hit = samples.chunks(800).find_map(|c| spotter.feed(c));
+            println!("positive {} -> {:?}", wav.file_name().unwrap().to_string_lossy(), hit);
+            assert!(hit.is_some(), "expected wake hit on {}", wav.display());
+        }
+        for wav in [&zh0, &zh1] {
+            spotter.reset();
+            let samples = read_pcm16_wav(wav);
+            total_audio_s += samples.len() as f32 / 16000.0;
+            let hit = samples.chunks(800).find_map(|c| spotter.feed(c));
+            println!("negative {} -> {:?}", wav.file_name().unwrap().to_string_lossy(), hit);
+            assert!(hit.is_none(), "unexpected false wake hit on {}: {hit:?}", wav.display());
+        }
+        let rtf = t0.elapsed().as_secs_f32() / total_audio_s.max(0.1);
+        println!("kws sample rtf={rtf:.3}");
+        assert!(rtf < 0.5, "KWS decode too slow: rtf={rtf}");
+    }
+
+    #[test]
+    #[ignore]
+    fn vad_detects_speech_and_ignores_silence() {
+        let model_dir = PathBuf::from(r"D:\GlimpseModels");
+        let silero = model_dir.join("vad").join("silero_vad.onnx");
+        let kws_dir = crate::engine::voice::model_root(&model_dir, "kws-bilingual-std");
+        let zh0 = find_file_recursive(&kws_dir, |n| n == "zh_0.wav").expect("zh_0.wav");
+        let mut audio = read_pcm16_wav(&zh0);
+        audio.extend(std::iter::repeat(0.002_f32).take(16000 * 2));
+
+        let mut vad = Vad::new(&model_dir, &silero).unwrap();
+        let hum: Vec<f32> = (0..VAD_WINDOW * 8).map(|i| 0.008 * ((i as f32 * 0.05).sin())).collect();
+        for w in hum.chunks_exact(VAD_WINDOW) {
+            assert!(!vad.speaking(w), "ambient hum triggered VAD");
+        }
+        vad.reset();
+
+        let (mut first, mut last) = (None, 0);
+        for (i, w) in audio.chunks_exact(VAD_WINDOW).enumerate() {
+            if vad.speaking(w) {
+                first.get_or_insert(i * VAD_WINDOW);
+                last = i * VAD_WINDOW;
+            }
+        }
+        println!("vad speech from {:?} to {} of {}", first, last, audio.len());
+        assert!(first.is_some());
+        assert!(last < audio.len() - 16000, "VAD stayed latched into trailing silence");
     }
 }

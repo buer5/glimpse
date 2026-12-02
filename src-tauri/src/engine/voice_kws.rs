@@ -105,19 +105,18 @@ fn bpe_encode_word(word: &str, tokens: &HashSet<String>) -> Vec<String> {
 }
 
 fn third_tone_sandhi_variants(tone: &str) -> Vec<String> {
-    const MAP: &[(char, [char; 2])] = &[
-        ('ǎ', ['á', 'ā']),
-        ('ě', ['é', 'ē']),
-        ('ǐ', ['í', 'ī']),
-        ('ǒ', ['ó', 'ō']),
-        ('ǔ', ['ú', 'ū']),
-        ('ǚ', ['ǘ', 'ǖ']),
+    const MAP: &[(char, char)] = &[
+        ('ǎ', 'á'),
+        ('ě', 'é'),
+        ('ǐ', 'í'),
+        ('ǒ', 'ó'),
+        ('ǔ', 'ú'),
+        ('ǚ', 'ǘ'),
     ];
     let mut out = Vec::new();
-    for &(from, [second, first]) in MAP {
+    for &(from, second) in MAP {
         if tone.contains(from) {
             out.push(tone.replace(from, &second.to_string()));
-            out.push(tone.replace(from, &first.to_string()));
             break;
         }
     }
@@ -160,7 +159,7 @@ fn compile_single_phrase(
     phrase: &str,
     tokens: &HashSet<String>,
     en_phone: &HashMap<String, String>,
-) -> Vec<String> {
+) -> Vec<(String, String)> {
     let label = phrase.trim().replace(' ', "_");
     if label.is_empty() {
         return Vec::new();
@@ -197,7 +196,7 @@ fn compile_single_phrase(
             let mut next_vars = Vec::new();
             for existing in vars.iter() {
                 for wv in &word_vars {
-                    if next_vars.len() >= 8 {
+                    if next_vars.len() >= 4 {
                         break;
                     }
                     let mut combined = existing.clone();
@@ -229,7 +228,7 @@ fn compile_single_phrase(
             let mut next_vars = Vec::new();
             for existing in &variants {
                 for opt in &char_options {
-                    if next_vars.len() >= 8 {
+                    if next_vars.len() >= 4 {
                         break;
                     }
                     let mut combined = existing.clone();
@@ -255,7 +254,7 @@ fn compile_single_phrase(
     variants
         .into_iter()
         .filter(|v| !v.is_empty() && seen.insert(v.clone()))
-        .map(|v| format!("{} @{label}", v.join(" ")))
+        .map(|v| (v.join(" "), label.clone()))
         .collect()
 }
 
@@ -265,7 +264,7 @@ pub fn compile_wake_keywords(phrases: &str, kws_dir: &Path) -> Result<CompiledKe
     let tokens = load_tokens_set(&tokens_path)?;
     let en_phone = find_file_recursive(kws_dir, |n| n == "en.phone").map(|p| load_en_phone(&p)).unwrap_or_default();
 
-    let mut lines = Vec::new();
+    let mut compiled_phrases: Vec<Vec<(String, String)>> = Vec::new();
     let mut labels = Vec::new();
     let mut skipped = Vec::new();
     for raw in phrases.split([',', '，', ';', '；', '、', '\n']) {
@@ -280,9 +279,29 @@ pub fn compile_wake_keywords(phrases: &str, kws_dir: &Path) -> Result<CompiledKe
         let compiled = compile_single_phrase(clean, &tokens, &en_phone);
         if !compiled.is_empty() {
             labels.push(clean.to_string());
-            lines.extend(compiled);
+            compiled_phrases.push(compiled);
         }
     }
+
+    // Two-pass global deduplication: primary token sequence for every phrase first, then extra
+    // pronunciation variants only if not already claimed by another phrase.
+    let mut global_seen = HashSet::new();
+    let mut lines = Vec::new();
+    for phrase_vars in &compiled_phrases {
+        if let Some((seq, label)) = phrase_vars.first() {
+            if global_seen.insert(seq.clone()) {
+                lines.push(format!("{seq} @{label}"));
+            }
+        }
+    }
+    for phrase_vars in &compiled_phrases {
+        for (seq, label) in phrase_vars.iter().skip(1) {
+            if global_seen.insert(seq.clone()) {
+                lines.push(format!("{seq} @{label}"));
+            }
+        }
+    }
+
     if lines.is_empty() {
         return Err("唤醒词至少要两个音节，例如「嗨闪念」或「Hey Glimpse」".into());
     }
@@ -311,10 +330,19 @@ mod tests {
         assert!(text.contains("h āi sh ǎn n iàn @嗨闪念"));
         assert!(text.contains("h āi sh án n iàn @嗨闪念"));
         assert!(text.contains("h ài sh ǎn n iàn @嗨闪念"));
+        assert!(!text.contains("h āi sh ān n iàn"));
         assert!(text.contains("h ēi sh ǎn n iàn @嘿闪念"));
+        assert!(!text.contains("h ēi sh ǎn n iàn @嗨闪念"));
         assert!(!text.contains("m ò @嘿闪念"));
         assert!(text.contains("HH EY1 G L IH1 M P S @Hey_Glimpse"));
         assert!(text.contains("HH EY1 G L IH1 M S @Hey_Glimpse"));
+
+        // Global uniqueness: no token sequence appears twice across any labels.
+        let mut seqs = HashSet::new();
+        for line in text.lines() {
+            let seq = line.split(" @").next().unwrap().to_string();
+            assert!(seqs.insert(seq.clone()), "duplicate token sequence: {seq}");
+        }
 
         let _ = fs::remove_dir_all(&dir);
     }

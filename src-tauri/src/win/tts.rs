@@ -50,7 +50,7 @@ pub fn speak_configured(text: &str, voice: &str, model_dir: &str, active_tts_id:
     let gen = GENERATION.fetch_add(1, Ordering::AcqRel) + 1;
     SPEAKING.store(true, Ordering::Release);
     let voice = if voice.trim().is_empty() { DEFAULT_EDGE_VOICE } else { voice.trim() };
-    let active_tts_id = if active_tts_id.trim().is_empty() { "tts-matcha-zh-en" } else { active_tts_id.trim() };
+    let active_tts_id = if active_tts_id.trim().is_empty() { "tts-kokoro-zh-en" } else { active_tts_id.trim() };
     send(Cmd::Speak {
         text: text.to_string(),
         voice: voice.to_string(),

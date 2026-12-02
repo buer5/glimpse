@@ -2168,10 +2168,17 @@ pub fn save_voice_config(
     state: State<'_, AppState>,
     voice: crate::storage::config::VoiceConfig,
 ) -> Result<crate::engine::voice::VoiceStatusView, String> {
-    let (old_ptt_enabled, old_ptt_hk, summon_hk, stealth_hk) = {
+    let (old_ptt_enabled, old_ptt_hk, summon_hk, stealth_hk, needs_mic_sync) = {
         let mut rt = state.runtime.lock().unwrap();
-        let old_enabled = rt.config.voice.ptt_enabled;
-        let old_hk = rt.config.voice.ptt_hotkey.clone();
+        let prev = &rt.config.voice;
+        let mic_changed = prev.wake_enabled != voice.wake_enabled
+            || prev.wake_phrases != voice.wake_phrases
+            || prev.sensitivity != voice.sensitivity
+            || prev.active_kws_id != voice.active_kws_id
+            || prev.active_asr_id != voice.active_asr_id
+            || prev.model_dir != voice.model_dir;
+        let old_enabled = prev.ptt_enabled;
+        let old_hk = prev.ptt_hotkey.clone();
         rt.config.voice = voice.clone();
         save_config_to_disk(&rt.config)?;
         (
@@ -2179,6 +2186,7 @@ pub fn save_voice_config(
             old_hk,
             rt.config.hotkey_summon.clone(),
             rt.config.hotkey_stealth.clone(),
+            mic_changed,
         )
     };
     if old_ptt_enabled != voice.ptt_enabled || old_ptt_hk != voice.ptt_hotkey {
@@ -2194,7 +2202,9 @@ pub fn save_voice_config(
             let _ = gs.register(voice.ptt_hotkey.as_str());
         }
     }
-    crate::engine::voice_live::sync(&app);
+    if needs_mic_sync {
+        crate::engine::voice_live::sync(&app);
+    }
     Ok(crate::engine::voice::build_status_view(&state))
 }
 

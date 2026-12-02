@@ -247,7 +247,17 @@ function VoiceSettings() {
   const [view, setView] = useState<VoiceStatusView | null>(null);
   const [phrases, setPhrases] = useState("");
   const [downloading, setDownloading] = useState<Record<string, number>>({});
-  const [msg, setMsg] = useState("");
+  const [savingVoice, setSavingVoice] = useState(false);
+  const [msg, setMsg] = useState<{ text: string; tone: "info" | "error" } | null>(null);
+
+  const showInfo = (text: string) => setMsg({ text, tone: "info" });
+  const showErr = (text: string) => setMsg({ text, tone: "error" });
+
+  useEffect(() => {
+    if (!msg || msg.tone !== "info") return;
+    const t = window.setTimeout(() => setMsg((cur) => (cur?.text === msg.text ? null : cur)), 3500);
+    return () => window.clearTimeout(t);
+  }, [msg]);
 
   useEffect(() => {
     const apply = (v: VoiceStatusView) => {
@@ -255,7 +265,7 @@ function VoiceSettings() {
       setPhrases(v.config.wake_phrases);
       setDownloading(v.active_downloads ?? {});
     };
-    api.getVoiceStatus().then(apply).catch((e) => setMsg(String(e)));
+    api.getVoiceStatus().then(apply).catch((e) => showErr(String(e)));
     const un = api.onVoiceDownload((ev) => {
       if (!ev.done) {
         setDownloading((d) => ({ ...d, [ev.model_id]: ev.pct }));
@@ -267,12 +277,12 @@ function VoiceSettings() {
         return next;
       });
       if (ev.error) {
-        setMsg(ev.error);
+        showErr(ev.error);
       } else {
         api.getVoiceStatus().then((v) => {
           apply(v);
           const m = v.catalog.find((item) => item.id === ev.model_id);
-          if (m) setMsg(`${m.name} 已就绪`);
+          if (m) showInfo(`${m.name} 已就绪`);
         }).catch(() => {});
       }
     });
@@ -281,24 +291,32 @@ function VoiceSettings() {
     };
   }, []);
 
-  if (!view) return <p className="px-1 text-[12px] text-[var(--text-muted)]">{msg || "正在读取语音设置…"}</p>;
+  if (!view) {
+    return (
+      <p className={`px-1 text-[12px] ${msg?.tone === "error" ? "text-[var(--danger)]" : "text-[var(--text-muted)]"}`}>
+        {msg?.text || "正在读取语音设置…"}
+      </p>
+    );
+  }
   const cfg = view.config;
 
   const save = (patch: Partial<VoiceConfigPayload>) => {
     const next = { ...cfg, ...patch };
     setView({ ...view, config: next });
-    setMsg("");
+    setMsg(null);
+    setSavingVoice(true);
     api
       .saveVoiceConfig(next)
       .then((v) => {
         setView(v);
         setPhrases(v.config.wake_phrases);
       })
-      .catch((e) => setMsg(String(e)));
+      .catch((e) => showErr(String(e)))
+      .finally(() => setSavingVoice(false));
   };
 
   const download = (m: VoiceModelEntry) => {
-    setMsg("");
+    setMsg(null);
     setDownloading((d) => ({ ...d, [m.id]: 0 }));
     api
       .downloadVoiceModel(m.id)
@@ -307,7 +325,7 @@ function VoiceSettings() {
         setDownloading(v.active_downloads ?? { [m.id]: 0 });
       })
       .catch((e) => {
-        setMsg(String(e));
+        showErr(String(e));
         setDownloading((d) => {
           const next = { ...d };
           delete next[m.id];
@@ -355,7 +373,7 @@ function VoiceSettings() {
             </button>
             <button
               type="button"
-              onClick={() => api.uninstallVoiceModel(m.id).then(setView).catch((e) => setMsg(String(e)))}
+              onClick={() => api.uninstallVoiceModel(m.id).then(setView).catch((e) => showErr(String(e)))}
               className="h-7 px-2 win-btn text-[11.5px] text-[var(--text-muted)] hover:text-[var(--danger)] cursor-pointer"
             >
               删除
@@ -375,7 +393,16 @@ function VoiceSettings() {
           先在下面下载 SenseVoice（155 MB），语音只在本机识别。
         </p>
       )}
-      <Group title="说话方式" aside={msg ? <span className="text-[10.5px] text-[var(--danger)] truncate max-w-[200px]">{msg}</span> : undefined}>
+      <Group
+        title="说话方式"
+        aside={
+          msg ? (
+            <span className={`text-[10.5px] truncate max-w-[200px] ${msg.tone === "error" ? "text-[var(--danger)]" : "text-[var(--accent)]"}`}>
+              {msg.text}
+            </span>
+          ) : undefined
+        }
+      >
         <FluentToggle
           label="快捷键说话"
           desc={`按住 ${cfg.ptt_hotkey} 说话，松开就发送；轻按一下，说完停一会儿也会自动发送`}
@@ -411,8 +438,8 @@ function VoiceSettings() {
               className="ui-input"
             />
             <div className="flex items-center justify-between gap-2">
-              <span className={`text-[11px] truncate ${view.kws_running ? "text-[var(--text-secondary)]" : "text-[var(--danger)]"}`}>
-                {view.kws_status}
+              <span className={`text-[11px] truncate ${savingVoice ? "text-[var(--text-muted)]" : view.kws_running ? "text-[var(--text-secondary)]" : "text-[var(--danger)]"}`}>
+                {savingVoice ? "正在应用…" : view.kws_status}
               </span>
               <div className="ui-seg shrink-0">
                 {SENSITIVITY.map((o) => (
@@ -492,14 +519,14 @@ function VoiceSettings() {
               onClick={async () => {
                 const picked = await openDialog({ directory: true, multiple: false, defaultPath: cfg.model_dir, title: "选择语音模型的存放位置" });
                 if (typeof picked === "string") {
-                  setMsg("正在移动模型…");
+                  showInfo("正在移动模型…");
                   api
                     .migrateVoiceModels(picked)
                     .then((v) => {
                       setView(v);
-                      setMsg("");
+                      showInfo("模型位置已更新");
                     })
-                    .catch((e) => setMsg(String(e)));
+                    .catch((e) => showErr(String(e)));
                 }
               }}
               className="h-7 px-2.5 win-btn text-[11.5px] text-[var(--text-primary)] cursor-pointer"
@@ -508,7 +535,7 @@ function VoiceSettings() {
             </button>
             <button
               type="button"
-              onClick={() => api.openVoiceModelDir().catch((e) => setMsg(String(e)))}
+              onClick={() => api.openVoiceModelDir().catch((e) => showErr(String(e)))}
               className="h-7 px-2.5 win-btn text-[11.5px] text-[var(--text-primary)] cursor-pointer"
             >
               打开
@@ -516,7 +543,7 @@ function VoiceSettings() {
           </div>
         </Row>
         <FluentToggle
-          label="闲置 5 分钟后释放识别模型"
+          label="闲置 15 分钟后释放识别模型"
           desc="省下约 300 MB 内存；下次说话时多等一两秒加载"
           checked={cfg.asr_idle_unload}
           onChange={(v) => save({ asr_idle_unload: v })}
@@ -588,7 +615,7 @@ export function SettingsTab({ initialSection = "model" }: { initialSection?: Set
   const [section, setSection] = useState<SettingsSection>(initialSection);
   const [cfg, setCfg] = useState<ConfigView | null>(null);
   const [usage, setUsage] = useState<UsageSummary | null>(null);
-  const [version, setVersion] = useState("1.6.2");
+  const [version, setVersion] = useState("");
   const [update, setUpdate] = useState<Awaited<ReturnType<typeof api.checkUpdate>> | null>(updateInfo);
   const [updateMsg, setUpdateMsg] = useState(() =>
     updateInfo?.newer ? `新版本 ${updateInfo.latest} 可以安装` : ""

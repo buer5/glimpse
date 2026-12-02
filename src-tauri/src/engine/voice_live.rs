@@ -34,13 +34,14 @@ const NO_SPEECH_TIMEOUT: Duration = Duration::from_secs(7);
 const MAX_SESSION: Duration = Duration::from_secs(30);
 const MAX_DICTATION: Duration = Duration::from_secs(90);
 /// How often the partial transcript is refreshed while the user talks.
-const PARTIAL_EVERY: Duration = Duration::from_millis(260);
+const PARTIAL_EVERY: Duration = Duration::from_millis(350);
+const PARTIAL_EVERY_LONG: Duration = Duration::from_millis(650);
 /// A hotkey held at least this long is push-to-talk: releasing it sends right away.
 const HOLD_THRESHOLD: Duration = Duration::from_millis(450);
 /// Follow-up requests within this window continue the same conversation.
 const VOICE_SESSION_TTL: Duration = Duration::from_secs(10 * 60);
 /// The recognizer is unloaded after this long without use (when the setting allows).
-const ASR_IDLE: Duration = Duration::from_secs(5 * 60);
+const ASR_IDLE: Duration = Duration::from_secs(15 * 60);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -195,7 +196,9 @@ pub fn sync(app: &AppHandle) {
     }
     let wake = app.state::<AppState>().runtime.lock().unwrap().config.voice.wake_enabled;
     if wake {
-        ensure_thread(app);
+        let (ready_tx, ready_rx) = channel::<()>();
+        ensure_thread_with_ready(app, Some(ready_tx));
+        let _ = ready_rx.recv_timeout(Duration::from_millis(2000));
     } else {
         set_status(false, "未开启");
     }
@@ -207,14 +210,21 @@ fn send(app: &AppHandle, cmd: Cmd) {
 }
 
 fn ensure_thread(app: &AppHandle) -> Sender<Cmd> {
+    ensure_thread_with_ready(app, None)
+}
+
+fn ensure_thread_with_ready(app: &AppHandle, ready: Option<Sender<()>>) -> Sender<Cmd> {
     let mut c = ctrl().lock().unwrap();
     if let Some(tx) = c.tx.as_ref() {
+        if let Some(r) = ready {
+            let _ = r.send(());
+        }
         return tx.clone();
     }
     let (tx, rx) = channel();
     let stop = Arc::new(AtomicBool::new(false));
     let (app2, stop2) = (app.clone(), stop.clone());
-    c.handle = Some(std::thread::spawn(move || mic_thread(app2, rx, stop2)));
+    c.handle = Some(std::thread::spawn(move || mic_thread(app2, rx, stop2, ready)));
     c.stop = Some(stop);
     c.tx = Some(tx.clone());
     tx
@@ -270,7 +280,7 @@ struct Session {
     chime_played: bool,
     audio: Vec<f32>,
     vad_pending: Vec<f32>,
-    vad_agc: KwsAgc,
+    vad_dc: DcBlocker,
     speech_from: Option<usize>,
     speech_started: Instant,
     last_voice: Instant,
@@ -282,7 +292,7 @@ struct Session {
     peak: f32,
 }
 
-fn mic_thread(app: AppHandle, rx: Receiver<Cmd>, stop: Arc<AtomicBool>) {
+fn mic_thread(app: AppHandle, rx: Receiver<Cmd>, stop: Arc<AtomicBool>, mut ready: Option<Sender<()>>) {
     let cfg = app.state::<AppState>().runtime.lock().unwrap().config.voice.clone();
     let model_dir = PathBuf::from(&cfg.model_dir);
     let asr = AsrWorker::get(&app);
@@ -316,9 +326,17 @@ fn mic_thread(app: AppHandle, rx: Receiver<Cmd>, stop: Arc<AtomicBool>) {
     };
 
     let mut mic = match Mic::open() {
-        Ok(m) => m,
+        Ok(m) => {
+            if let Some(tx) = ready.take() {
+                let _ = tx.send(());
+            }
+            m
+        }
         Err(e) => {
             set_status(false, e.clone());
+            if let Some(tx) = ready.take() {
+                let _ = tx.send(());
+            }
             {
                 let mut c = ctrl().lock().unwrap();
                 c.tx = None;
@@ -360,10 +378,13 @@ fn mic_thread(app: AppHandle, rx: Receiver<Cmd>, stop: Arc<AtomicBool>) {
                 Cmd::Finish => {
                     if let Some(s) = session.take() {
                         end(&app, s, &asr);
+                    } else {
+                        SESSION_ACTIVE.store(false, Ordering::Relaxed);
                     }
                 }
                 Cmd::Cancel => {
                     if let Some(s) = session.take() {
+                        log_session(&s, "cancelled");
                         abandon(&app, s.target, None);
                     }
                 }
@@ -412,9 +433,9 @@ fn mic_thread(app: AppHandle, rx: Receiver<Cmd>, stop: Arc<AtomicBool>) {
             let offset = s.audio.len();
             s.audio.extend_from_slice(&samples);
             let guarded = s.chime_played && s.started.elapsed() < CHIME_GUARD;
-            let vad_samples = s.vad_agc.process(&samples);
-            let vad_speaking = match vad.as_mut() {
+            let speaking = match vad.as_mut() {
                 Some(v) => {
+                    let vad_samples = s.vad_dc.process(&samples);
                     s.vad_pending.extend_from_slice(&vad_samples);
                     let mut any = false;
                     while s.vad_pending.len() >= crate::engine::voice_sherpa::VAD_WINDOW {
@@ -423,13 +444,14 @@ fn mic_thread(app: AppHandle, rx: Receiver<Cmd>, stop: Arc<AtomicBool>) {
                     }
                     any
                 }
-                None => false,
+                None => {
+                    let speech = level > (s.noise * 3.0).max(0.012);
+                    if !speech {
+                        s.noise = s.noise * 0.95 + level * 0.05;
+                    }
+                    speech
+                }
             };
-            let rms_speech = level > (s.noise * 3.0).max(0.012);
-            if !rms_speech {
-                s.noise = s.noise * 0.95 + level * 0.05;
-            }
-            let speaking = vad_speaking || rms_speech;
             if speaking && !guarded {
                 s.last_voice = Instant::now();
                 if s.speech_from.is_none() {
@@ -448,8 +470,9 @@ fn mic_thread(app: AppHandle, rx: Receiver<Cmd>, stop: Arc<AtomicBool>) {
             let too_long = s.started.elapsed() >= max;
             let nothing_said = s.speech_from.is_none() && !s.hold && s.started.elapsed() >= NO_SPEECH_TIMEOUT;
             let partial_from = s.speech_from.or_else(|| (s.hold && s.audio.len() >= RATE / 2).then_some(0));
+            let partial_every = if s.audio.len() > RATE * 8 { PARTIAL_EVERY_LONG } else { PARTIAL_EVERY };
             if let Some(from) = partial_from.filter(|_| !done_talking && !too_long) {
-                if s.last_partial.elapsed() >= PARTIAL_EVERY && s.audio.len() > s.partial_len + RATE / 6 && asr.idle() {
+                if s.last_partial.elapsed() >= partial_every && s.audio.len() > s.partial_len + RATE / 6 && asr.idle() {
                     s.last_partial = Instant::now();
                     s.partial_len = s.audio.len();
                     asr.partial(s.target, s.audio[from..].to_vec());
@@ -480,6 +503,7 @@ fn mic_thread(app: AppHandle, rx: Receiver<Cmd>, stop: Arc<AtomicBool>) {
         }
         if kws_dirty {
             spotter.reset();
+            kws_agc.reset();
             kws_dirty = false;
         }
         let boosted = kws_agc.process(&samples);
@@ -491,6 +515,10 @@ fn mic_thread(app: AppHandle, rx: Receiver<Cmd>, stop: Arc<AtomicBool>) {
             asr.preload();
         }
     }
+    if let Some(s) = session.take() {
+        abandon(&app, s.target, None);
+    }
+    SESSION_ACTIVE.store(false, Ordering::Relaxed);
     set_status(false, "未开启");
 }
 
@@ -532,7 +560,7 @@ fn begin(
         chime_played,
         audio: if trigger == Trigger::Wake { Vec::new() } else { preroll.iter().copied().collect() },
         vad_pending: Vec::new(),
-        vad_agc: KwsAgc::new(),
+        vad_dc: DcBlocker::new(),
         speech_from: None,
         speech_started: now,
         last_voice: now,
@@ -603,41 +631,73 @@ fn rms(x: &[f32]) -> f32 {
     (x.iter().map(|v| v * v).sum::<f32>() / x.len() as f32).sqrt()
 }
 
-/// Streaming DC blocker + adaptive gain for quiet laptop microphones feeding the KWS engine.
-struct KwsAgc {
+/// Streaming 1-pole DC blocker with unity gain (safe for Silero VAD).
+struct DcBlocker {
     prev_in: f32,
     prev_out: f32,
+}
+
+impl DcBlocker {
+    fn new() -> Self {
+        Self { prev_in: 0.0, prev_out: 0.0 }
+    }
+
+    fn reset(&mut self) {
+        self.prev_in = 0.0;
+        self.prev_out = 0.0;
+    }
+
+    fn process(&mut self, samples: &[f32]) -> Vec<f32> {
+        let mut out = Vec::with_capacity(samples.len());
+        for &x in samples {
+            let y = x - self.prev_in + 0.995 * self.prev_out;
+            self.prev_in = x;
+            self.prev_out = y;
+            out.push(y);
+        }
+        out
+    }
+}
+
+/// Streaming DC blocker + adaptive gain for quiet laptop microphones feeding the KWS engine.
+/// Uses fast downward attack and a per-buffer clip guard so loud vowels never hard-clip.
+struct KwsAgc {
+    dc: DcBlocker,
     noise_floor: f32,
     gain: f32,
 }
 
 impl KwsAgc {
     fn new() -> Self {
-        Self { prev_in: 0.0, prev_out: 0.0, noise_floor: 0.004, gain: 1.0 }
+        Self { dc: DcBlocker::new(), noise_floor: 0.004, gain: 1.0 }
+    }
+
+    fn reset(&mut self) {
+        self.dc.reset();
+        self.noise_floor = 0.004;
+        self.gain = 1.0;
     }
 
     fn process(&mut self, samples: &[f32]) -> Vec<f32> {
         if samples.is_empty() {
             return Vec::new();
         }
-        let mut dc_clean = Vec::with_capacity(samples.len());
-        let mut peak = 0.0_f32;
-        for &x in samples {
-            let y = x - self.prev_in + 0.995 * self.prev_out;
-            self.prev_in = x;
-            self.prev_out = y;
-            peak = peak.max(y.abs());
-            dc_clean.push(y);
-        }
-        if peak > (self.noise_floor * 2.5).max(0.008) {
-            let target_gain = (0.55 / peak).clamp(1.0, 8.0);
-            self.gain = self.gain * 0.65 + target_gain * 0.35;
+        let mut dc_clean = self.dc.process(samples);
+        let peak = dc_clean.iter().fold(0.0_f32, |m, v| m.max(v.abs()));
+        if peak > (self.noise_floor * 3.0).max(0.014) {
+            let target_gain = (0.38 / peak).clamp(1.0, 4.0);
+            if target_gain < self.gain {
+                self.gain = self.gain * 0.2 + target_gain * 0.8;
+            } else {
+                self.gain = self.gain * 0.8 + target_gain * 0.2;
+            }
         } else {
-            self.noise_floor = (self.noise_floor * 0.95 + peak * 0.05).clamp(0.001, 0.02);
-            self.gain = self.gain * 0.95 + 1.0 * 0.05;
+            self.noise_floor = (self.noise_floor * 0.96 + peak * 0.04).clamp(0.001, 0.025);
+            self.gain = self.gain * 0.92 + 1.0 * 0.08;
         }
+        let applied = if peak > 1e-6 { self.gain.min(0.85 / peak) } else { 1.0 };
         for s in &mut dc_clean {
-            *s = (*s * self.gain).clamp(-0.98, 0.98);
+            *s = (*s * applied).clamp(-0.95, 0.95);
         }
         dc_clean
     }
@@ -892,12 +952,14 @@ fn asr_thread(app: AppHandle, rx: Receiver<Job>, busy: Arc<AtomicBool>) {
         match job {
             Job::Preload => {}
             Job::Partial { target, samples } => {
-                let seq = FINAL_SEQ.load(Ordering::Relaxed);
-                // Whisper is too slow to re-run while the user talks; it only does the final pass.
-                if let Some(r) = rec.as_ref().filter(|r| !r.id.contains("whisper")) {
-                    let text = clean_text(&r.decode(&normalize(&samples)));
-                    if !text.is_empty() && FINAL_SEQ.load(Ordering::Relaxed) == seq && SESSION_ACTIVE.load(Ordering::Relaxed) {
-                        emit(&app, event("listening", target, text));
+                if !matches!(deferred, Some(Job::Final { .. })) && SESSION_ACTIVE.load(Ordering::Relaxed) {
+                    let seq = FINAL_SEQ.load(Ordering::Relaxed);
+                    // Whisper is too slow to re-run while the user talks; it only does the final pass.
+                    if let Some(r) = rec.as_ref().filter(|r| !r.id.contains("whisper")) {
+                        let text = clean_text(&r.decode(&normalize(&samples)));
+                        if !text.is_empty() && FINAL_SEQ.load(Ordering::Relaxed) == seq && SESSION_ACTIVE.load(Ordering::Relaxed) {
+                            emit(&app, event("listening", target, text));
+                        }
                     }
                 }
                 busy.store(false, Ordering::Relaxed);
@@ -1258,6 +1320,31 @@ mod tests {
             let out = agc.process(&speech);
             speech_peak = out.iter().map(|v| v.abs()).fold(0.0_f32, f32::max);
         }
-        assert!(speech_peak > 0.25 && speech_peak < 0.98, "expected boosted speech peak, got {speech_peak}");
+        assert!(speech_peak > 0.12 && speech_peak <= 0.86, "expected boosted speech peak, got {speech_peak}");
+    }
+
+    #[test]
+    fn kws_agc_never_clips_loud_vowel_after_quiet_onset() {
+        let mut agc = KwsAgc::new();
+        let quiet_onset: Vec<f32> = (0..800).map(|i| 0.03 * ((i as f32 * 0.1).sin())).collect();
+        for _ in 0..6 {
+            agc.process(&quiet_onset);
+        }
+        let loud_vowel: Vec<f32> = (0..800).map(|i| 0.55 * ((i as f32 * 0.1).sin())).collect();
+        let out = agc.process(&loud_vowel);
+        let peak = out.iter().map(|v| v.abs()).fold(0.0_f32, f32::max);
+        assert!(peak <= 0.86, "loud vowel clipped at {peak}");
+    }
+
+    #[test]
+    fn dc_blocker_removes_offset_without_amplifying() {
+        let mut dc = DcBlocker::new();
+        let input: Vec<f32> = (0..2400).map(|i| 0.2 + 0.05 * ((i as f32 * 0.15).sin())).collect();
+        let out = dc.process(&input);
+        let tail = &out[1600..];
+        let mean = tail.iter().sum::<f32>() / tail.len() as f32;
+        let peak = tail.iter().map(|v| v.abs()).fold(0.0_f32, f32::max);
+        assert!(mean.abs() < 0.01, "expected DC removed, got mean={mean}");
+        assert!(peak <= 0.06, "expected unity gain, got peak={peak}");
     }
 }

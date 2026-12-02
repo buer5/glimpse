@@ -360,10 +360,10 @@ pub fn transducer_files(dir: &Path) -> Option<(PathBuf, PathBuf, PathBuf)> {
             encoders.push(p.to_path_buf());
         }
     });
-    // int8 encoders first, the larger chunk (better accuracy) before the smaller.
+    // FP32 encoders first for KWS accuracy, then larger chunk-16 before chunk-8.
     encoders.sort_by_key(|p| {
         let n = p.file_name().unwrap().to_string_lossy().to_string();
-        (!n.contains(".int8."), !n.contains("chunk-16"), n)
+        (n.contains(".int8."), !n.contains("chunk-16"), n)
     });
     for enc in encoders {
         let name = enc.file_name()?.to_string_lossy().to_string();
@@ -374,8 +374,7 @@ pub fn transducer_files(dir: &Path) -> Option<(PathBuf, PathBuf, PathBuf)> {
             let order = if int8_first { [q, f] } else { [f, q] };
             order.into_iter().find(|p| p.is_file())
         };
-        // The decoder is tiny and runs unquantised; encoder and joiner use int8 when shipped.
-        if let (Some(dec), Some(join)) = (find("decoder", false), find("joiner", true)) {
+        if let (Some(dec), Some(join)) = (find("decoder", false), find("joiner", false)) {
             return Some((enc, dec, join));
         }
     }
@@ -413,9 +412,9 @@ impl KeywordSpotter {
         let (c_cpu, c_unit) = (lit("cpu"), lit("cjkchar"));
         // Lower threshold = easier to trigger; the score boosts the keyword path.
         let (score, threshold) = match sensitivity {
-            "strict" => (1.5_f32, 0.28_f32),
-            "sensitive" => (3.0, 0.08),
-            _ => (2.2, 0.15),
+            "strict" => (1.6_f32, 0.24_f32),
+            "sensitive" => (3.2, 0.06),
+            _ => (2.4, 0.12),
         };
         unsafe {
             let mut cfg: KeywordSpotterConfig = std::mem::zeroed();
@@ -425,7 +424,7 @@ impl KeywordSpotter {
             cfg.model_config.num_threads = 1;
             cfg.model_config.provider = c_cpu.as_ptr();
             cfg.model_config.modeling_unit = c_unit.as_ptr();
-            cfg.max_active_paths = 4;
+            cfg.max_active_paths = 8;
             cfg.num_trailing_blanks = 1;
             cfg.keywords_score = score;
             cfg.keywords_threshold = threshold;
@@ -462,6 +461,12 @@ impl KeywordSpotter {
             }
             (self.api.kw_reset)(self.spotter, self.stream);
             Some(kw.replace('_', " "))
+        }
+    }
+
+    pub fn reset(&mut self) {
+        unsafe {
+            (self.api.kw_reset)(self.spotter, self.stream);
         }
     }
 }
@@ -628,5 +633,26 @@ impl Vad {
 impl Drop for Vad {
     fn drop(&mut self) {
         unsafe { (self.api.destroy_vad)(self.vad) }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[ignore]
+    fn kws_loads_fp32_model_on_disk() {
+        let model_dir = PathBuf::from(r"D:\GlimpseModels");
+        let kws_dir = crate::engine::voice::model_root(&model_dir, "kws-bilingual-std");
+        let (enc, dec, join) = transducer_files(&kws_dir).expect("transducer files");
+        println!("enc={}, dec={}, join={}", enc.display(), dec.display(), join.display());
+        assert!(!enc.to_string_lossy().contains(".int8."));
+        assert!(!join.to_string_lossy().contains(".int8."));
+        let compiled = crate::engine::voice_kws::compile_wake_keywords("嗨闪念, Hey Glimpse", &kws_dir).unwrap();
+        let kw_path = std::env::temp_dir().join("glimpse-kws-test-active.txt");
+        std::fs::write(&kw_path, &compiled.text).unwrap();
+        let _spotter = KeywordSpotter::new(&model_dir, &kws_dir, &kw_path, "balanced").unwrap();
+        let _ = std::fs::remove_file(&kw_path);
     }
 }

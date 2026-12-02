@@ -2206,8 +2206,12 @@ pub fn voice_cancel(app: AppHandle) {
 /// Reads a reply aloud when the request came by voice and reading is on.
 #[tauri::command]
 pub fn voice_speak(state: State<'_, AppState>, text: String) {
-    if state.runtime.lock().unwrap().config.voice.speak_replies {
-        crate::win::tts::speak(&text);
+    let (enabled, voice) = {
+        let rt = state.runtime.lock().unwrap();
+        (rt.config.voice.speak_replies, rt.config.voice.tts_voice.clone())
+    };
+    if enabled {
+        crate::win::tts::speak_with_voice(&text, &voice);
     }
 }
 

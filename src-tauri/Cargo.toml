@@ -1,6 +1,6 @@
 [package]
 name = "glimpse"
-version = "1.7.2"
+version = "1.7.3"
 description = "Glimpse — Windows Low-Distraction Proactive Visual AI Companion"
 authors = ["buer5"]
 edition = "2021"
@@ -27,6 +27,8 @@ auto-launch = "0.6"
 tauri-plugin-dialog = "2"
 regex = "1"
 pinyin = "0.10"
+msedge-tts = "0.4.1"
+symphonia = { version = "0.5", default-features = false, features = ["mp3"] }
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.58", features = [

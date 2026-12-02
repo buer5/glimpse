@@ -25,6 +25,7 @@ export interface VoiceConfigPayload {
   active_asr_id: string;
   /** Read answers aloud when the question came by voice. */
   speak_replies: boolean;
+  tts_voice?: string;
 }
 
 export interface VoiceModelEntry {

@@ -234,6 +234,13 @@ const SENSITIVITY = [
   { id: "sensitive", label: "更灵敏" },
 ];
 
+const TTS_VOICES = [
+  { id: "zh-CN-XiaoxiaoNeural", label: "晓晓" },
+  { id: "zh-CN-YunxiNeural", label: "云希" },
+  { id: "zh-CN-XiaoyiNeural", label: "晓伊" },
+  { id: "sapi", label: "系统音" },
+];
+
 /** Voice: how to start talking, reading answers aloud, and the local models. */
 function VoiceSettings() {
   const [view, setView] = useState<VoiceStatusView | null>(null);
@@ -401,6 +408,31 @@ function VoiceSettings() {
           checked={cfg.speak_replies}
           onChange={(v) => save({ speak_replies: v })}
         />
+        {cfg.speak_replies && (
+          <Row title="朗读音色" desc="默认微软晓晓神经语音，断网自动回退系统音">
+            <div className="flex items-center gap-1.5">
+              <div className="ui-seg shrink-0">
+                {TTS_VOICES.map((o) => (
+                  <button
+                    key={o.id}
+                    type="button"
+                    data-active={(cfg.tts_voice || "zh-CN-XiaoxiaoNeural") === o.id}
+                    onClick={() => save({ tts_voice: o.id })}
+                  >
+                    {o.label}
+                  </button>
+                ))}
+              </div>
+              <button
+                type="button"
+                onClick={() => api.voiceSpeak("你好，我是 Glimpse，随时帮你。").catch(() => {})}
+                className="h-7 px-2.5 win-btn text-[11.5px] text-[var(--text-primary)] cursor-pointer shrink-0"
+              >
+                试听
+              </button>
+            </div>
+          </Row>
+        )}
         <FluentToggle
           label="隐私模式和会议时不听唤醒词"
           checked={cfg.auto_pause_in_meeting}

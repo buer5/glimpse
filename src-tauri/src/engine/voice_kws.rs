@@ -104,6 +104,58 @@ fn bpe_encode_word(word: &str, tokens: &HashSet<String>) -> Vec<String> {
     out
 }
 
+fn third_tone_sandhi_variants(tone: &str) -> Vec<String> {
+    const MAP: &[(char, [char; 2])] = &[
+        ('ǎ', ['á', 'ā']),
+        ('ě', ['é', 'ē']),
+        ('ǐ', ['í', 'ī']),
+        ('ǒ', ['ó', 'ō']),
+        ('ǔ', ['ú', 'ū']),
+        ('ǚ', ['ǘ', 'ǖ']),
+    ];
+    let mut out = Vec::new();
+    for &(from, [second, first]) in MAP {
+        if tone.contains(from) {
+            out.push(tone.replace(from, &second.to_string()));
+            out.push(tone.replace(from, &first.to_string()));
+            break;
+        }
+    }
+    out
+}
+
+fn cjk_char_options(ch: char, is_last_char: bool, tokens: &HashSet<String>) -> Vec<Vec<String>> {
+    let mut candidates: Vec<String> = Vec::new();
+    match ch {
+        '嗨' => candidates.extend(["hāi", "hài", "hēi"].into_iter().map(str::to_string)),
+        '嘿' => candidates.extend(["hēi", "hèi"].into_iter().map(str::to_string)),
+        _ => {}
+    }
+    if let Some(multi) = ch.to_pinyin_multi() {
+        if let Some(primary) = multi.into_iter().next() {
+            let tone = primary.with_tone().to_string();
+            if !is_last_char {
+                for alt in third_tone_sandhi_variants(&tone) {
+                    if !candidates.contains(&alt) {
+                        candidates.push(alt);
+                    }
+                }
+            }
+            if !candidates.contains(&tone) {
+                candidates.insert(0, tone);
+            }
+        }
+    }
+    let mut char_options: Vec<Vec<String>> = Vec::new();
+    for cand in candidates {
+        let split = split_ppinyin_syllable(&cand, tokens);
+        if !split.is_empty() && !char_options.contains(&split) {
+            char_options.push(split);
+        }
+    }
+    char_options
+}
+
 fn compile_single_phrase(
     phrase: &str,
     tokens: &HashSet<String>,
@@ -133,13 +185,36 @@ fn compile_single_phrase(
             bpe_encode_word(&w, tokens)
         };
         if !pieces.is_empty() {
-            for v in vars.iter_mut() {
-                v.extend(pieces.clone());
+            let mut word_vars = vec![pieces.clone()];
+            // Spoken English frequently elides /p/ in consonant clusters like "Glimpse" (/mps/ -> /ms/).
+            if let Some(pos) = pieces.windows(3).position(|w| w == ["M", "P", "S"]) {
+                let mut elided = pieces.clone();
+                elided.remove(pos + 1);
+                if elided.iter().all(|t| tokens.contains(t)) {
+                    word_vars.push(elided);
+                }
+            }
+            let mut next_vars = Vec::new();
+            for existing in vars.iter() {
+                for wv in &word_vars {
+                    if next_vars.len() >= 8 {
+                        break;
+                    }
+                    let mut combined = existing.clone();
+                    combined.extend(wv.clone());
+                    if !next_vars.contains(&combined) {
+                        next_vars.push(combined);
+                    }
+                }
+            }
+            if !next_vars.is_empty() {
+                *vars = next_vars;
             }
         }
     };
 
-    for ch in phrase.trim().chars() {
+    let chars: Vec<char> = phrase.trim().chars().collect();
+    for (idx, &ch) in chars.iter().enumerate() {
         if ch.is_ascii_alphanumeric() || ch == '\'' {
             ascii_word.push(ch);
             continue;
@@ -148,30 +223,24 @@ fn compile_single_phrase(
         if ch.is_whitespace() {
             continue;
         }
-        if let Some(multi) = ch.to_pinyin_multi() {
-            let mut char_options: Vec<Vec<String>> = Vec::new();
-            for py in multi.into_iter().take(2) {
-                let tone = py.with_tone();
-                let split = split_ppinyin_syllable(tone, tokens);
-                if !split.is_empty() && !char_options.contains(&split) {
-                    char_options.push(split);
-                }
-            }
-            if !char_options.is_empty() {
-                let mut next_vars = Vec::new();
-                for existing in &variants {
-                    for opt in &char_options {
-                        if next_vars.len() >= 4 {
-                            break;
-                        }
-                        let mut combined = existing.clone();
-                        combined.extend(opt.clone());
+        let is_last = chars[idx + 1..].iter().all(|c| c.is_whitespace());
+        let char_options = cjk_char_options(ch, is_last, tokens);
+        if !char_options.is_empty() {
+            let mut next_vars = Vec::new();
+            for existing in &variants {
+                for opt in &char_options {
+                    if next_vars.len() >= 8 {
+                        break;
+                    }
+                    let mut combined = existing.clone();
+                    combined.extend(opt.clone());
+                    if !next_vars.contains(&combined) {
                         next_vars.push(combined);
                     }
                 }
-                variants = next_vars;
             }
-        } else {
+            variants = next_vars;
+        } else if ch.to_pinyin_multi().is_none() {
             let s = ch.to_string();
             if tokens.contains(&s) {
                 for v in variants.iter_mut() {
@@ -182,9 +251,10 @@ fn compile_single_phrase(
     }
     flush_ascii(&mut ascii_word, &mut variants);
 
+    let mut seen = HashSet::new();
     variants
         .into_iter()
-        .filter(|v| !v.is_empty())
+        .filter(|v| !v.is_empty() && seen.insert(v.clone()))
         .map(|v| format!("{} @{label}", v.join(" ")))
         .collect()
 }
@@ -229,17 +299,22 @@ mod tests {
         fs::create_dir_all(&dir).unwrap();
         fs::write(
             dir.join("tokens.txt"),
-            "<blk> 0\nh 1\nāi 2\nēi 3\nsh 4\nǎn 5\nn 6\niàn 7\nHH 8\nEY1 9\nG 10\nL 11\nIH1 12\nM 13\nP 14\nS 15\n",
+            "<blk> 0\nh 1\nāi 2\nài 3\nēi 4\nèi 5\nm 6\nò 7\nsh 8\nǎn 9\nán 10\nān 11\nn 12\niàn 13\nHH 14\nEY1 15\nG 16\nL 17\nIH1 18\nM 19\nP 20\nS 21\n",
         )
         .unwrap();
         fs::write(dir.join("en.phone"), "HEY HH EY1\nGLIMPSE G L IH1 M P S\n").unwrap();
 
-        let compiled = compile_wake_keywords("嗨闪念, Hey Glimpse, 嘿, Hey", &dir).unwrap();
+        let compiled = compile_wake_keywords("嗨闪念, 嘿闪念, Hey Glimpse, 嘿, Hey", &dir).unwrap();
         let text = compiled.text;
-        assert_eq!(compiled.labels.len(), 2);
+        assert_eq!(compiled.labels.len(), 3);
         assert_eq!(compiled.skipped, vec!["嘿", "Hey"]);
         assert!(text.contains("h āi sh ǎn n iàn @嗨闪念"));
+        assert!(text.contains("h āi sh án n iàn @嗨闪念"));
+        assert!(text.contains("h ài sh ǎn n iàn @嗨闪念"));
+        assert!(text.contains("h ēi sh ǎn n iàn @嘿闪念"));
+        assert!(!text.contains("m ò @嘿闪念"));
         assert!(text.contains("HH EY1 G L IH1 M P S @Hey_Glimpse"));
+        assert!(text.contains("HH EY1 G L IH1 M S @Hey_Glimpse"));
 
         let _ = fs::remove_dir_all(&dir);
     }

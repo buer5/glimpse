@@ -1,38 +1,56 @@
-//! Reads short replies aloud with the Windows speech engine (SAPI), on one COM thread that
-//! owns the voice. A Chinese voice is asked for first; machines without one use the default.
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
+//! Reads short replies aloud using Microsoft Edge Neural TTS (with MP3 decode + Win32 waveOut)
+//! and automatically falls back to the local Windows SAPI voice when offline or requested.
+use std::io::Cursor;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Mutex, OnceLock};
-use std::time::Duration;
+
+const DEFAULT_EDGE_VOICE: &str = "zh-CN-XiaoxiaoNeural";
+const EDGE_AUDIO_FORMAT: &str = "audio-24khz-48kbitrate-mono-mp3";
 
 enum Cmd {
-    Speak(String),
+    Speak { text: String, voice: String, gen: u64 },
     Stop,
 }
 
 static TX: OnceLock<Mutex<Option<Sender<Cmd>>>> = OnceLock::new();
 static SPEAKING: AtomicBool = AtomicBool::new(false);
+static GENERATION: AtomicU64 = AtomicU64::new(0);
 
 /// True while a reply is being read out; the wake-word listener stays deaf meanwhile so the
 /// speaker cannot wake it.
 pub fn is_speaking() -> bool {
-    SPEAKING.load(Ordering::Relaxed)
+    SPEAKING.load(Ordering::Acquire)
 }
 
+#[allow(dead_code)]
 pub fn speak(text: &str) {
+    speak_with_voice(text, DEFAULT_EDGE_VOICE);
+}
+
+pub fn speak_with_voice(text: &str, voice: &str) {
     let text = text.trim();
-    if !text.is_empty() {
-        send(Cmd::Speak(text.to_string()));
+    if text.is_empty() {
+        return;
     }
+    let gen = GENERATION.fetch_add(1, Ordering::AcqRel) + 1;
+    SPEAKING.store(true, Ordering::Release);
+    let voice = if voice.trim().is_empty() { DEFAULT_EDGE_VOICE } else { voice.trim() };
+    send(Cmd::Speak {
+        text: text.to_string(),
+        voice: voice.to_string(),
+        gen,
+    });
 }
 
 pub fn stop() {
+    GENERATION.fetch_add(1, Ordering::AcqRel);
+    SPEAKING.store(false, Ordering::Release);
     send(Cmd::Stop);
 }
 
 fn send(cmd: Cmd) {
     let mut slot = TX.get_or_init(|| Mutex::new(None)).lock().unwrap();
-    // A speech thread that died (no COM, no voice) is started again on the next request.
     let cmd = match slot.as_ref() {
         Some(tx) => match tx.send(cmd) {
             Ok(()) => return,
@@ -50,76 +68,326 @@ fn xml_escape(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
 }
 
+pub(crate) fn edge_voice_full_name(short: &str) -> String {
+    let s = short.trim();
+    if s.starts_with("Microsoft Server Speech Text to Speech Voice") {
+        return s.to_string();
+    }
+    if let Some((lang, region, name)) = split_short_voice(s) {
+        return format!("Microsoft Server Speech Text to Speech Voice ({lang}-{region}, {name})");
+    }
+    "Microsoft Server Speech Text to Speech Voice (zh-CN, XiaoxiaoNeural)".to_string()
+}
+
+fn split_short_voice(s: &str) -> Option<(&str, &str, &str)> {
+    let mut parts = s.splitn(3, '-');
+    let lang = parts.next()?;
+    let region = parts.next()?;
+    let name = parts.next()?;
+    if lang.is_empty() || region.is_empty() || name.is_empty() {
+        return None;
+    }
+    Some((lang, region, name))
+}
+
+fn synthesize_edge(text: &str, voice: &str) -> Result<Vec<u8>, String> {
+    use msedge_tts::tts::{client::connect, SpeechConfig};
+
+    let config = SpeechConfig {
+        voice_name: edge_voice_full_name(voice),
+        audio_format: EDGE_AUDIO_FORMAT.to_string(),
+        pitch: 0,
+        rate: 0,
+        volume: 0,
+    };
+    let mut client = connect().map_err(|e| format!("Edge TTS connect failed: {e}"))?;
+    let audio = client
+        .synthesize(text, &config)
+        .map_err(|e| format!("Edge TTS synthesize failed: {e}"))?;
+    if audio.audio_bytes.is_empty() {
+        return Err("Edge TTS returned empty audio".to_string());
+    }
+    Ok(audio.audio_bytes)
+}
+
+fn decode_mp3(bytes: &[u8]) -> Result<(Vec<i16>, u32, u16), String> {
+    use symphonia::core::audio::SampleBuffer;
+    use symphonia::core::codecs::DecoderOptions;
+    use symphonia::core::errors::Error;
+    use symphonia::core::formats::FormatOptions;
+    use symphonia::core::io::MediaSourceStream;
+    use symphonia::core::meta::MetadataOptions;
+    use symphonia::core::probe::Hint;
+
+    let cursor = Cursor::new(bytes.to_vec());
+    let mss = MediaSourceStream::new(Box::new(cursor), Default::default());
+    let mut hint = Hint::new();
+    hint.with_extension("mp3");
+    let probed = symphonia::default::get_probe()
+        .format(&hint, mss, &FormatOptions::default(), &MetadataOptions::default())
+        .map_err(|e| format!("MP3 probe failed: {e}"))?;
+    let mut format = probed.format;
+    let track = format
+        .default_track()
+        .ok_or_else(|| "No audio track in MP3".to_string())?;
+    let track_id = track.id;
+    let sample_rate = track.codec_params.sample_rate.unwrap_or(24_000);
+    let channels = track.codec_params.channels.map(|c| c.count() as u16).unwrap_or(1);
+    let mut decoder = symphonia::default::get_codecs()
+        .make(&track.codec_params, &DecoderOptions::default())
+        .map_err(|e| format!("MP3 decoder init failed: {e}"))?;
+
+    let mut pcm = Vec::new();
+    let mut sample_buf: Option<SampleBuffer<i16>> = None;
+    loop {
+        let packet = match format.next_packet() {
+            Ok(p) => p,
+            Err(Error::IoError(e)) if e.kind() == std::io::ErrorKind::UnexpectedEof => break,
+            Err(Error::ResetRequired) => continue,
+            Err(e) => return Err(format!("MP3 read failed: {e}")),
+        };
+        if packet.track_id() != track_id {
+            continue;
+        }
+        match decoder.decode(&packet) {
+            Ok(decoded) => {
+                if sample_buf.is_none() {
+                    sample_buf = Some(SampleBuffer::<i16>::new(decoded.capacity() as u64, *decoded.spec()));
+                }
+                if let Some(buf) = sample_buf.as_mut() {
+                    buf.copy_interleaved_ref(decoded);
+                    pcm.extend_from_slice(buf.samples());
+                }
+            }
+            Err(Error::DecodeError(_)) => continue,
+            Err(e) => return Err(format!("MP3 decode failed: {e}")),
+        }
+    }
+    if pcm.is_empty() {
+        return Err("MP3 decoded 0 samples".to_string());
+    }
+    Ok((pcm, sample_rate, channels))
+}
+
 #[cfg(windows)]
-fn run(rx: std::sync::mpsc::Receiver<Cmd>) {
+fn play_pcm_blocking(pcm: &[i16], sample_rate: u32, channels: u16, gen: u64) -> Result<(), String> {
+    use windows::core::PSTR;
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::Media::Audio::{
+        waveOutClose, waveOutOpen, waveOutPrepareHeader, waveOutReset, waveOutUnprepareHeader,
+        waveOutWrite, CALLBACK_EVENT, HWAVEOUT, WAVEFORMATEX, WAVEHDR, WAVE_FORMAT_PCM,
+        WAVE_MAPPER, WHDR_DONE,
+    };
+    use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
+
+    if pcm.is_empty() {
+        return Ok(());
+    }
+    if GENERATION.load(Ordering::Acquire) != gen {
+        return Ok(());
+    }
+
+    let event = unsafe { CreateEventW(None, false, false, None) }
+        .map_err(|e| format!("waveOut event failed: {e}"))?;
+    let block_align = channels.max(1) * 2;
+    let format = WAVEFORMATEX {
+        wFormatTag: WAVE_FORMAT_PCM as u16,
+        nChannels: channels.max(1),
+        nSamplesPerSec: sample_rate,
+        nAvgBytesPerSec: sample_rate * block_align as u32,
+        nBlockAlign: block_align,
+        wBitsPerSample: 16,
+        cbSize: 0,
+    };
+    let mut hwo = HWAVEOUT::default();
+    let open_res = unsafe {
+        waveOutOpen(
+            Some(&mut hwo),
+            WAVE_MAPPER,
+            &format,
+            event.0 as usize,
+            0,
+            CALLBACK_EVENT,
+        )
+    };
+    if open_res != 0 {
+        unsafe {
+            let _ = CloseHandle(event);
+        }
+        return Err(format!("waveOutOpen failed ({open_res})"));
+    }
+
+    let mut bytes: Vec<u8> = Vec::with_capacity(pcm.len() * 2);
+    for &s in pcm {
+        bytes.extend_from_slice(&s.to_le_bytes());
+    }
+    let mut hdr = Box::new(WAVEHDR {
+        lpData: PSTR(bytes.as_mut_ptr()),
+        dwBufferLength: bytes.len() as u32,
+        ..Default::default()
+    });
+    let hdr_size = std::mem::size_of::<WAVEHDR>() as u32;
+    unsafe {
+        let prep = waveOutPrepareHeader(hwo, hdr.as_mut(), hdr_size);
+        if prep != 0 {
+            let _ = waveOutClose(hwo);
+            let _ = CloseHandle(event);
+            return Err(format!("waveOutPrepareHeader failed ({prep})"));
+        }
+        let wr = waveOutWrite(hwo, hdr.as_mut(), hdr_size);
+        if wr != 0 {
+            let _ = waveOutUnprepareHeader(hwo, hdr.as_mut(), hdr_size);
+            let _ = waveOutClose(hwo);
+            let _ = CloseHandle(event);
+            return Err(format!("waveOutWrite failed ({wr})"));
+        }
+    }
+
+    loop {
+        if GENERATION.load(Ordering::Acquire) != gen {
+            unsafe {
+                let _ = waveOutReset(hwo);
+            }
+            break;
+        }
+        if (hdr.dwFlags & WHDR_DONE) != 0 {
+            break;
+        }
+        unsafe {
+            let _ = WaitForSingleObject(event, 50);
+        }
+    }
+
+    unsafe {
+        let _ = waveOutUnprepareHeader(hwo, hdr.as_mut(), hdr_size);
+        let _ = waveOutClose(hwo);
+        let _ = CloseHandle(event);
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn speak_sapi_blocking(voice: &windows::Win32::Media::Speech::ISpVoice, text: &str, gen: u64) {
     use windows::core::HSTRING;
     use windows::Win32::Foundation::WAIT_OBJECT_0;
-    use windows::Win32::Media::Speech::{ISpVoice, SpVoice, SPF_ASYNC, SPF_IS_XML, SPF_PURGEBEFORESPEAK};
-    use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CLSCTX_ALL, COINIT_MULTITHREADED};
+    use windows::Win32::Media::Speech::{SPF_ASYNC, SPF_IS_XML, SPF_PURGEBEFORESPEAK};
     use windows::Win32::System::Threading::WaitForSingleObject;
 
-    let voice: ISpVoice = unsafe {
-        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-        match CoCreateInstance(&SpVoice, None, CLSCTX_ALL) {
-            Ok(v) => v,
-            Err(_) => return,
-        }
-    };
     let flags = (SPF_ASYNC.0 | SPF_PURGEBEFORESPEAK.0) as u32;
-    loop {
-        let cmd = match rx.recv_timeout(Duration::from_millis(120)) {
-            Ok(c) => Some(c),
-            Err(RecvTimeoutError::Timeout) => None,
-            Err(RecvTimeoutError::Disconnected) => return,
-        };
-        unsafe {
-            match cmd {
-                Some(Cmd::Speak(text)) => {
-                    let xml = format!("<voice required=\"Language=804\">{}</voice>", xml_escape(&text));
-                    let ok = voice.Speak(&HSTRING::from(xml), flags | SPF_IS_XML.0 as u32, None).is_ok()
-                        || voice.Speak(&HSTRING::from(text.as_str()), flags, None).is_ok();
-                    SPEAKING.store(ok, Ordering::Relaxed);
-                }
-                Some(Cmd::Stop) => {
-                    let _ = voice.Speak(&HSTRING::new(), flags, None);
-                    SPEAKING.store(false, Ordering::Relaxed);
-                }
-                None => {}
+    let xml = format!("<voice required=\"Language=804\">{}</voice>", xml_escape(text));
+    unsafe {
+        let ok = voice
+            .Speak(&HSTRING::from(xml), flags | SPF_IS_XML.0 as u32, None)
+            .is_ok()
+            || voice.Speak(&HSTRING::from(text), flags, None).is_ok();
+        if !ok {
+            return;
+        }
+        loop {
+            if GENERATION.load(Ordering::Acquire) != gen {
+                let _ = voice.Speak(&HSTRING::new(), flags, None);
+                break;
             }
-            if SPEAKING.load(Ordering::Relaxed) && WaitForSingleObject(voice.SpeakCompleteEvent(), 0) == WAIT_OBJECT_0 {
-                SPEAKING.store(false, Ordering::Relaxed);
+            if WaitForSingleObject(voice.SpeakCompleteEvent(), 50) == WAIT_OBJECT_0 {
+                break;
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+fn run(rx: Receiver<Cmd>) {
+    use windows::core::HSTRING;
+    use windows::Win32::Media::Speech::{ISpVoice, SpVoice, SPF_ASYNC, SPF_PURGEBEFORESPEAK};
+    use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CLSCTX_ALL, COINIT_MULTITHREADED};
+
+    let sapi_voice: Option<ISpVoice> = unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        CoCreateInstance(&SpVoice, None, CLSCTX_ALL).ok()
+    };
+    let purge_flags = (SPF_ASYNC.0 | SPF_PURGEBEFORESPEAK.0) as u32;
+
+    while let Ok(mut cmd) = rx.recv() {
+        while let Ok(newer) = rx.try_recv() {
+            cmd = newer;
+        }
+        match cmd {
+            Cmd::Stop => {
+                if let Some(ref v) = sapi_voice {
+                    unsafe {
+                        let _ = v.Speak(&HSTRING::new(), purge_flags, None);
+                    }
+                }
+                SPEAKING.store(false, Ordering::Release);
+            }
+            Cmd::Speak { text, voice, gen } => {
+                if GENERATION.load(Ordering::Acquire) != gen {
+                    continue;
+                }
+                let use_edge = !voice.eq_ignore_ascii_case("sapi");
+                let mut played = false;
+                if use_edge {
+                    match synthesize_edge(&text, &voice)
+                        .and_then(|mp3| decode_mp3(&mp3))
+                        .and_then(|(pcm, sr, ch)| play_pcm_blocking(&pcm, sr, ch, gen))
+                    {
+                        Ok(()) => played = true,
+                        Err(e) => {
+                            crate::engine::voice::log_voice(&format!("edge tts fallback to sapi: {e}"));
+                        }
+                    }
+                }
+                if !played && GENERATION.load(Ordering::Acquire) == gen {
+                    if let Some(ref v) = sapi_voice {
+                        speak_sapi_blocking(v, &text, gen);
+                    }
+                }
+                if GENERATION.load(Ordering::Acquire) == gen {
+                    SPEAKING.store(false, Ordering::Release);
+                }
             }
         }
     }
 }
 
 #[cfg(not(windows))]
-fn run(_rx: std::sync::mpsc::Receiver<Cmd>) {}
+fn run(_rx: Receiver<Cmd>) {}
 
 #[cfg(test)]
 mod tests {
-    /// Speaks one short line through SAPI: `cargo test speaks_aloud -- --ignored --nocapture`
+    use super::*;
+
     #[test]
-    #[ignore]
-    fn speaks_aloud() {
-        super::speak("测试朗读");
-        let t = std::time::Instant::now();
-        let mut started = None;
-        while t.elapsed() < std::time::Duration::from_secs(8) {
-            if super::is_speaking() && started.is_none() {
-                started = Some(t.elapsed());
-            }
-            if started.is_some() && !super::is_speaking() {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(50));
-        }
-        println!("started {:?}, finished at {:?}, speaking now {}", started, t.elapsed(), super::is_speaking());
-        assert!(started.is_some() && !super::is_speaking());
+    fn maps_edge_voice_names() {
+        assert_eq!(
+            edge_voice_full_name("zh-CN-XiaoxiaoNeural"),
+            "Microsoft Server Speech Text to Speech Voice (zh-CN, XiaoxiaoNeural)"
+        );
+        assert_eq!(
+            edge_voice_full_name("zh-CN-YunxiNeural"),
+            "Microsoft Server Speech Text to Speech Voice (zh-CN, YunxiNeural)"
+        );
+        assert_eq!(
+            edge_voice_full_name("Microsoft Server Speech Text to Speech Voice (zh-CN, XiaoyiNeural)"),
+            "Microsoft Server Speech Text to Speech Voice (zh-CN, XiaoyiNeural)"
+        );
     }
 
     #[test]
     fn escapes_xml() {
-        assert_eq!(super::xml_escape("a<b>&c"), "a&lt;b&gt;&amp;c");
+        assert_eq!(xml_escape("a<b>&c"), "a&lt;b&gt;&amp;c");
+    }
+
+    #[test]
+    #[ignore]
+    fn edge_tts_live_synthesizes_and_decodes_mp3() {
+        let mp3 = synthesize_edge("你好，测试微软神经语音。", "zh-CN-XiaoxiaoNeural")
+            .expect("Edge TTS synthesis failed");
+        println!("mp3_bytes={}", mp3.len());
+        assert!(!mp3.is_empty());
+        let (pcm, sr, ch) = decode_mp3(&mp3).expect("MP3 decode failed");
+        println!("decoded_samples={}, sample_rate={}, channels={}", pcm.len(), sr, ch);
+        assert!(!pcm.is_empty());
+        assert_eq!(sr, 24_000);
     }
 }

@@ -330,6 +330,8 @@ fn mic_thread(app: AppHandle, rx: Receiver<Cmd>, stop: Arc<AtomicBool>) {
 
     let mut preroll: VecDeque<f32> = VecDeque::with_capacity(PREROLL);
     let mut session: Option<Session> = None;
+    let mut kws_agc = KwsAgc::new();
+    let mut kws_dirty = false;
     let mut last_level_emit = Instant::now();
     let mut idle_since = Instant::now();
     let mut inbox: VecDeque<Cmd> = VecDeque::new();
@@ -389,6 +391,7 @@ fn mic_thread(app: AppHandle, rx: Receiver<Cmd>, stop: Arc<AtomicBool>) {
         };
 
         if let Some(s) = session.as_mut() {
+            kws_dirty = true;
             idle_since = Instant::now();
             let level = rms(&samples);
             s.peak = s.peak.max(level);
@@ -464,11 +467,18 @@ fn mic_thread(app: AppHandle, rx: Receiver<Cmd>, stop: Arc<AtomicBool>) {
         }
         let Some(spotter) = kws.as_mut() else { continue };
         if standby_paused(&app) {
+            kws_dirty = true;
             continue;
         }
-        if let Some(word) = spotter.feed(&samples) {
+        if kws_dirty {
+            spotter.reset();
+            kws_dirty = false;
+        }
+        let boosted = kws_agc.process(&samples);
+        if let Some(word) = spotter.feed(&boosted) {
             crate::engine::voice::log_voice(&format!("wake word: {word}"));
             preroll.clear();
+            kws_dirty = true;
             session = Some(begin(&app, Target::Assistant, Trigger::Wake, &preroll, vad.as_mut()));
             asr.preload();
         }
@@ -580,6 +590,46 @@ fn rms(x: &[f32]) -> f32 {
         return 0.0;
     }
     (x.iter().map(|v| v * v).sum::<f32>() / x.len() as f32).sqrt()
+}
+
+/// Streaming DC blocker + adaptive gain for quiet laptop microphones feeding the KWS engine.
+struct KwsAgc {
+    prev_in: f32,
+    prev_out: f32,
+    noise_floor: f32,
+    gain: f32,
+}
+
+impl KwsAgc {
+    fn new() -> Self {
+        Self { prev_in: 0.0, prev_out: 0.0, noise_floor: 0.004, gain: 1.0 }
+    }
+
+    fn process(&mut self, samples: &[f32]) -> Vec<f32> {
+        if samples.is_empty() {
+            return Vec::new();
+        }
+        let mut dc_clean = Vec::with_capacity(samples.len());
+        let mut peak = 0.0_f32;
+        for &x in samples {
+            let y = x - self.prev_in + 0.995 * self.prev_out;
+            self.prev_in = x;
+            self.prev_out = y;
+            peak = peak.max(y.abs());
+            dc_clean.push(y);
+        }
+        if peak > (self.noise_floor * 2.5).max(0.008) {
+            let target_gain = (0.55 / peak).clamp(1.0, 8.0);
+            self.gain = self.gain * 0.65 + target_gain * 0.35;
+        } else {
+            self.noise_floor = (self.noise_floor * 0.95 + peak * 0.05).clamp(0.001, 0.02);
+            self.gain = self.gain * 0.95 + 1.0 * 0.05;
+        }
+        for s in &mut dc_clean {
+            *s = (*s * self.gain).clamp(-0.98, 0.98);
+        }
+        dc_clean
+    }
 }
 
 /// Removes DC offset and lifts quiet recordings, which helps far-field and laptop microphones.
@@ -1136,5 +1186,24 @@ mod tests {
         )
         .unwrap();
         assert!(!parsed.skip_append_user);
+    }
+
+    #[test]
+    fn kws_agc_removes_dc_boosts_quiet_speech_and_ignores_silence() {
+        let mut agc = KwsAgc::new();
+        let quiet_noise = vec![0.001_f32; 800];
+        let out_noise = agc.process(&quiet_noise);
+        let noise_peak = out_noise.iter().map(|v| v.abs()).fold(0.0_f32, f32::max);
+        assert!(noise_peak < 0.005, "noise should stay quiet, got {noise_peak}");
+
+        let speech: Vec<f32> = (0..800)
+            .map(|i| 0.05 + 0.04 * ((i as f32 * 0.1).sin()))
+            .collect();
+        let mut speech_peak = 0.0_f32;
+        for _ in 0..8 {
+            let out = agc.process(&speech);
+            speech_peak = out.iter().map(|v| v.abs()).fold(0.0_f32, f32::max);
+        }
+        assert!(speech_peak > 0.25 && speech_peak < 0.98, "expected boosted speech peak, got {speech_peak}");
     }
 }

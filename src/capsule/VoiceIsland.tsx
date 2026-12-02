@@ -15,7 +15,7 @@ function visibleReply(text: string): string {
 
 /** Room the orb takes at the island's bottom-left: the orb plus the island's padding. */
 export const ISLAND_PAD = 6;
-const HIDE_AFTER_MS = 4500;
+const HIDE_AFTER_MS = 6000;
 
 /**
  * The orb's voice island. While listening it is a pill growing out of the orb with the words
@@ -128,16 +128,8 @@ export function VoiceIsland({
       }
       setReply(replyRef.current);
     });
-    // Work the agent must do goes to the panel, where the approval card is.
-    const unAgent = api.onAgentRequest((req) => {
-      if (sessionRef.current && req.session_id === sessionRef.current) {
-        hideIsland();
-        api.togglePanel("chat").catch(() => {});
-      }
-    });
     return () => {
       unBrief.then((fn) => fn());
-      unAgent.then((fn) => fn());
       clearHide();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -152,10 +144,10 @@ export function VoiceIsland({
         .then((on) => {
           if (on) return;
           setSpeaking(false);
-          if (!hover) scheduleHide(2200);
+          if (!hover) scheduleHide();
         })
         .catch(() => setSpeaking(false));
-    }, 350);
+    }, 400);
     return () => window.clearInterval(id);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [speaking, hover]);
@@ -263,7 +255,7 @@ export function VoiceIsland({
       }}
       onMouseLeave={() => {
         setHover(false);
-        if (!answering && !speaking) scheduleHide(2500);
+        if (!answering && !speaking) scheduleHide(3000);
       }}
       onClick={openConversation}
       style={{ borderBottomLeftRadius: chatCornerRadius }}

@@ -325,17 +325,19 @@ fn speak_local_cached(
         return Err("未配置本地模型目录".into());
     }
     let dir = PathBuf::from(model_dir_str);
+    let effective_id = crate::engine::voice::resolve_installed_tts_id(&dir, active_tts_id)
+        .ok_or_else(|| "未安装本地朗读模型".to_string())?;
     let need_reload = cache
         .as_ref()
-        .map_or(true, |(d, t)| *d != dir || t.id != active_tts_id);
+        .map_or(true, |(d, t)| *d != dir || t.id != effective_id);
     if need_reload {
         *cache = None;
-        let loaded = crate::engine::voice_sherpa::LocalTts::new(&dir, active_tts_id)?;
+        let loaded = crate::engine::voice_sherpa::LocalTts::new(&dir, &effective_id)?;
         *cache = Some((dir, loaded));
     }
     *last_used = Instant::now();
     let tts = &cache.as_ref().expect("cache populated").1;
-    let sid = if active_tts_id.contains("kokoro") { 3 } else { 0 };
+    let sid = if effective_id.contains("kokoro") { 3 } else { 0 };
     let (pcm, sr) = tts.synthesize(text, sid, 1.0)?;
     play_pcm_blocking(&pcm, sr, 1, gen)
 }

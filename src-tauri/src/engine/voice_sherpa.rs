@@ -821,7 +821,6 @@ impl LocalTts {
 
         let tokens = find_file_recursive(&dir, |n| n == "tokens.txt")
             .ok_or("本地朗读模型缺少 tokens.txt")?;
-        let data_dir = find_dir_recursive(&dir, "espeak-ng-data");
         let mut fsts: Vec<PathBuf> = Vec::new();
         collect(&dir, &mut |p: &Path| {
             if p.extension().and_then(|s| s.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("fst")) {
@@ -838,7 +837,6 @@ impl LocalTts {
         let threads = std::thread::available_parallelism().map(|n| n.get().clamp(2, 4) as i32).unwrap_or(2);
         let c_cpu = lit("cpu");
         let c_tok = cstr(&tokens)?;
-        let c_data = data_dir.as_deref().map(cstr).transpose()?;
         let c_fsts = rule_fsts.as_deref().map(|s| CString::new(s).map_err(|e| e.to_string())).transpose()?;
         let mut keep: Vec<CString> = Vec::new();
 
@@ -860,21 +858,24 @@ impl LocalTts {
                     .ok_or("Matcha 声码器 vocos-16khz-univ.onnx 缺失，请重新下载模型")?;
                 let lexicon = find_file_recursive(&dir, |n| n == "lexicon.txt")
                     .ok_or("Matcha 词典 lexicon.txt 缺失")?;
-                let (c_ac, c_voc, c_lex) = (cstr(&acoustic)?, cstr(&vocoder)?, cstr(&lexicon)?);
+                let bilingual_lex = build_matcha_bilingual_lexicon(&dir, &lexicon, &tokens)?;
+                let (c_ac, c_voc, c_lex) = (cstr(&acoustic)?, cstr(&vocoder)?, cstr(&bilingual_lex)?);
                 cfg.model.matcha.acoustic_model = c_ac.as_ptr();
                 cfg.model.matcha.vocoder = c_voc.as_ptr();
                 cfg.model.matcha.tokens = c_tok.as_ptr();
                 cfg.model.matcha.lexicon = c_lex.as_ptr();
-                if let Some(ref d) = c_data {
-                    cfg.model.matcha.data_dir = d.as_ptr();
-                }
                 cfg.model.matcha.noise_scale = 0.667;
                 cfg.model.matcha.length_scale = 1.0;
                 keep.extend([c_ac, c_voc, c_lex]);
             } else {
-                let model = find_file_recursive(&dir, |n| n == "model.int8.onnx")
-                    .or_else(|| find_file_recursive(&dir, |n| n == "model.onnx"))
-                    .ok_or("Kokoro 模型文件缺失")?;
+                let model = if tts_id.contains("fp32") {
+                    find_file_recursive(&dir, |n| n == "model.onnx")
+                        .or_else(|| find_file_recursive(&dir, |n| n == "model.int8.onnx"))
+                } else {
+                    find_file_recursive(&dir, |n| n == "model.int8.onnx")
+                        .or_else(|| find_file_recursive(&dir, |n| n == "model.onnx"))
+                }
+                .ok_or("Kokoro 模型文件缺失")?;
                 let voices = find_file_recursive(&dir, |n| n == "voices.bin")
                     .ok_or("Kokoro 音色库 voices.bin 缺失")?;
                 let mut lexs: Vec<PathBuf> = Vec::new();
@@ -892,9 +893,6 @@ impl LocalTts {
                 cfg.model.kokoro.model = c_mod.as_ptr();
                 cfg.model.kokoro.voices = c_voi.as_ptr();
                 cfg.model.kokoro.tokens = c_tok.as_ptr();
-                if let Some(ref d) = c_data {
-                    cfg.model.kokoro.data_dir = d.as_ptr();
-                }
                 if !lex_joined.is_empty() {
                     let c_lex = CString::new(lex_joined).map_err(|e| e.to_string())?;
                     cfg.model.kokoro.lexicon = c_lex.as_ptr();
@@ -951,24 +949,118 @@ impl Drop for LocalTts {
     }
 }
 
-fn find_dir_recursive(root: &Path, name: &str) -> Option<PathBuf> {
-    let entries = std::fs::read_dir(root).ok()?;
-    let mut subdirs = Vec::new();
-    for entry in entries.flatten() {
-        let p = entry.path();
-        if p.is_dir() {
-            if p.file_name().and_then(|s| s.to_str()).is_some_and(|n| n == name) {
-                return Some(p);
+/// Builds a combined Chinese + English lexicon for Matcha (`sherpa-onnx v2.0.3` ignores
+/// `espeak-ng-data`, so English words need explicit entries matching `tokens.txt`).
+fn build_matcha_bilingual_lexicon(
+    dir: &Path,
+    base_lexicon: &Path,
+    tokens_path: &Path,
+) -> Result<PathBuf, String> {
+    use std::collections::HashSet;
+    use std::io::Write as _;
+
+    let en_lex = find_file_recursive(dir, |n| n == "lexicon-en-us.txt");
+    let out_path = base_lexicon.parent().unwrap_or(dir).join("lexicon-zh-en.txt");
+
+    let stale = if !out_path.is_file() {
+        true
+    } else {
+        let out_m = std::fs::metadata(&out_path).and_then(|m| m.modified()).ok();
+        let base_m = std::fs::metadata(base_lexicon).and_then(|m| m.modified()).ok();
+        let en_m = en_lex.as_deref().and_then(|p| std::fs::metadata(p).and_then(|m| m.modified()).ok());
+        match (out_m, base_m, en_m) {
+            (Some(om), Some(bm), Some(em)) => bm > om || em > om,
+            (Some(om), Some(bm), None) => bm > om,
+            _ => true,
+        }
+    };
+    if !stale {
+        return Ok(out_path);
+    }
+
+    let tok_raw = std::fs::read_to_string(tokens_path).map_err(|e| format!("读取 tokens.txt 失败：{e}"))?;
+    let tokens: HashSet<String> = tok_raw
+        .lines()
+        .filter_map(|l| l.split_whitespace().next().map(str::to_string))
+        .collect();
+    let base_raw = std::fs::read_to_string(base_lexicon).map_err(|e| format!("读取 lexicon.txt 失败：{e}"))?;
+
+    let mut out = String::with_capacity(base_raw.len() + if en_lex.is_some() { 4_500_000 } else { 1024 });
+    out.push_str(&base_raw);
+    if !out.ends_with('\n') {
+        out.push('\n');
+    }
+
+    let mut seen_en = HashSet::new();
+    if let Some(en_path) = en_lex {
+        if let Ok(en_raw) = std::fs::read_to_string(&en_path) {
+            for line in en_raw.lines() {
+                let t = line.trim();
+                if t.is_empty() || t.starts_with('#') {
+                    continue;
+                }
+                let Some((word, phones_raw)) = t.split_once("||") else {
+                    continue;
+                };
+                let w = word.trim().to_ascii_lowercase();
+                if w.is_empty() || w.contains(' ') || !seen_en.insert(w.clone()) {
+                    continue;
+                }
+                let mut mapped = Vec::new();
+                for p in phones_raw.split_whitespace() {
+                    if tokens.contains(p) {
+                        mapped.push(p.to_string());
+                    } else {
+                        for ch in p.chars() {
+                            let s = ch.to_string();
+                            if tokens.contains(&s) {
+                                mapped.push(s);
+                            }
+                        }
+                    }
+                }
+                if !mapped.is_empty() {
+                    out.push_str(&w);
+                    for tok in mapped {
+                        out.push(' ');
+                        out.push_str(&tok);
+                    }
+                    out.push('\n');
+                }
             }
-            subdirs.push(p);
         }
     }
-    for d in subdirs {
-        if let Some(found) = find_dir_recursive(&d, name) {
-            return Some(found);
+
+    // Ensure common tech terms like "glimpse" work even before lexicon-en-us.txt is present.
+    let builtins = [
+        ("glimpse", &["ɡ", "l", "ɪ", "m", "p", "s"][..]),
+        ("ai", &["ˈ", "e", "ɪ", "a", "ɪ"][..]),
+        ("api", &["ˈ", "e", "ɪ", "p", "iː", "a", "ɪ"][..]),
+        ("tts", &["t", "iː", "t", "iː", "ɛ", "s"][..]),
+        ("ui", &["j", "uː", "a", "ɪ"][..]),
+    ];
+    for (w, raw_toks) in builtins {
+        if !seen_en.insert(w.to_string()) {
+            continue;
+        }
+        let valid: Vec<&str> = raw_toks.iter().copied().filter(|t| tokens.contains(*t)).collect();
+        if !valid.is_empty() {
+            out.push_str(w);
+            for t in valid {
+                out.push(' ');
+                out.push_str(t);
+            }
+            out.push('\n');
         }
     }
-    None
+
+    let tmp_path = out_path.with_extension("txt.tmp");
+    {
+        let mut f = std::fs::File::create(&tmp_path).map_err(|e| format!("写入双语词典失败：{e}"))?;
+        f.write_all(out.as_bytes()).map_err(|e| format!("写入双语词典失败：{e}"))?;
+    }
+    let _ = std::fs::rename(&tmp_path, &out_path);
+    Ok(out_path)
 }
 
 #[cfg(test)]
@@ -989,5 +1081,16 @@ mod tests {
         std::fs::write(&kw_path, &compiled.text).unwrap();
         let _spotter = KeywordSpotter::new(&model_dir, &kws_dir, &kw_path, "balanced").unwrap();
         let _ = std::fs::remove_file(&kw_path);
+    }
+
+    #[test]
+    #[ignore]
+    fn local_matcha_pronounces_english_and_chinese() {
+        let model_dir = PathBuf::from(r"D:\GlimpseModels");
+        let tts = LocalTts::new(&model_dir, "tts-matcha-zh-en").expect("LocalTts load failed");
+        let (zh_only, sr1) = tts.synthesize("你好，我是，随时帮你。", 0, 1.0).unwrap();
+        let (mixed, sr2) = tts.synthesize("你好，我是 Glimpse，随时帮你。", 0, 1.0).unwrap();
+        println!("zh_only={} ({}Hz), mixed={} ({}Hz)", zh_only.len(), sr1, mixed.len(), sr2);
+        assert!(mixed.len() > zh_only.len() + 2000, "English word Glimpse was not synthesized");
     }
 }

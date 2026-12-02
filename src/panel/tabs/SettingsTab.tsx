@@ -423,27 +423,25 @@ function VoiceSettings() {
           onChange={(v) => save({ speak_replies: v })}
         />
         {cfg.speak_replies && (
-          <Row
-            title="朗读音色"
-            desc={
-              (cfg.tts_voice || "zh-CN-XiaoxiaoNeural") === "local" &&
-              !view.catalog.some((m) => m.kind === "tts" && view.installed_ids.includes(m.id))
-                ? "需先在下方下载本地朗读模型，未下载时自动回退系统音"
-                : "默认微软晓晓神经语音，断网优先回退已装本地模型或系统音"
-            }
-          >
-            <div className="flex items-center gap-1.5">
-              <div className="ui-seg shrink-0">
-                {TTS_VOICES.map((o) => (
-                  <button
-                    key={o.id}
-                    type="button"
-                    data-active={(cfg.tts_voice || "zh-CN-XiaoxiaoNeural") === o.id}
-                    onClick={() => save({ tts_voice: o.id })}
-                  >
-                    {o.label}
-                  </button>
-                ))}
+          <div className="ui-block space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <div className="text-[12.5px] font-medium text-[var(--text-primary)]">朗读音色</div>
+                <div className="text-[11px] text-[var(--text-muted)] truncate">
+                  {(() => {
+                    const activeVoice = cfg.tts_voice || "zh-CN-XiaoxiaoNeural";
+                    const hasLocalTts = view.catalog.some((m) => m.kind === "tts" && view.installed_ids.includes(m.id));
+                    if (activeVoice === "local") {
+                      return hasLocalTts
+                        ? "仅使用已选本地模型，不可用时回退系统音"
+                        : "需先在下方下载本地朗读模型，未下载时回退系统音";
+                    }
+                    if (activeVoice === "sapi") {
+                      return "仅使用 Windows 本地系统语音";
+                    }
+                    return "云端神经语音，不可用时自动回退本地模型 → 系统音";
+                  })()}
+                </div>
               </div>
               <button
                 type="button"
@@ -453,7 +451,19 @@ function VoiceSettings() {
                 试听
               </button>
             </div>
-          </Row>
+            <div className="ui-seg ui-seg-fill w-full">
+              {TTS_VOICES.map((o) => (
+                <button
+                  key={o.id}
+                  type="button"
+                  data-active={(cfg.tts_voice || "zh-CN-XiaoxiaoNeural") === o.id}
+                  onClick={() => save({ tts_voice: o.id })}
+                >
+                  {o.label}
+                </button>
+              ))}
+            </div>
+          </div>
         )}
         <FluentToggle
           label="隐私模式和会议时不听唤醒词"
@@ -1066,7 +1076,7 @@ export function SettingsTab({ initialSection = "model" }: { initialSection?: Set
             <Group title="自动处理">
               <FluentToggle
                 label="重复出现的问题交给 Agent"
-                desc="扫屏第一次发现本机故障时记进记忆本；同一个问题再出现，就直接交给 Agent 处理（默认模式：修改和命令先问你）"
+                desc="扫屏第一次发现本机故障时记进记忆本；同一个问题再出现，就直接交给 Agent 处理（默认模式：修改和命令先问你）；检测到正在用其他 AI Agent 推进项目时自动避让"
                 checked={cfg.auto_agent_on_repeat}
                 onChange={(v) => setCfg({ ...cfg, auto_agent_on_repeat: v })}
               />

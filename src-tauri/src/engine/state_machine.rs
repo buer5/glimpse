@@ -156,6 +156,37 @@ fn handle_scan_reminder(app: &AppHandle, when: &str, text: &str) {
     }
 }
 
+pub fn is_external_coding_agent_active(app_name: &str, window_title: &str) -> bool {
+    let app = app_name.trim().to_ascii_lowercase();
+    let app = app.strip_suffix(".exe").unwrap_or(&app);
+    let title = window_title.to_ascii_lowercase();
+    const AGENT_APPS: &[&str] = &[
+        "antigravity",
+        "cursor",
+        "windsurf",
+        "trae",
+        "kiro",
+        "claude",
+        "codex",
+    ];
+    if AGENT_APPS.iter().any(|p| app == *p || app.contains(p)) {
+        return true;
+    }
+    const TITLE_MARKERS: &[&str] = &[
+        "antigravity",
+        "claude code",
+        "codex",
+        "cursor",
+        "windsurf",
+        "cline",
+        "roo code",
+        "aider",
+        "openhands",
+        "copilot agent",
+    ];
+    TITLE_MARKERS.iter().any(|m| title.contains(m))
+}
+
 /// A problem a scan tagged with `ISSUE:<name>|<task>`. The first sighting goes into the memory
 /// book; a later one goes straight to the agent (in Default mode, so edits and commands still
 /// ask) when the setting is on, the panel is closed and nothing else is running.
@@ -714,7 +745,7 @@ fn spawn_proactive_eval(
                     handle_scan_reminder(&app_clone, &when, &text);
                 }
                 let (raw_text, issue) = extract_issue(&raw_text);
-                if let Some((name, task)) = issue {
+                if let Some((name, task)) = issue.filter(|_| !is_external_coding_agent_active(&frame_app, &frame_title)) {
                     match handle_scan_issue(&app_clone, &tracker, &name, &task, &frame_scene) {
                         IssueOutcome::HandedToAgent => {
                             tracker.lock().unwrap().record_tip_shown(frame_dhash, name);
@@ -968,5 +999,15 @@ mod tests {
         assert!(!is_in_penalty_cooldown(1095, 1000, 30, 60));
         // Zero penalty => not in penalty cooldown
         assert!(!is_in_penalty_cooldown(1010, 1000, 30, 0));
+    }
+
+    #[test]
+    fn detects_external_coding_agent_windows() {
+        assert!(is_external_coding_agent_active("Antigravity.exe", "247agent - Antigravity"));
+        assert!(is_external_coding_agent_active("Cursor.exe", "main.rs"));
+        assert!(is_external_coding_agent_active("WindowsTerminal.exe", "Claude Code - D:\\project"));
+        assert!(is_external_coding_agent_active("Code.exe", "Cline - Visual Studio Code"));
+        assert!(!is_external_coding_agent_active("Code.exe", "main.rs - Visual Studio Code"));
+        assert!(!is_external_coding_agent_active("msedge.exe", "GitHub"));
     }
 }

@@ -374,7 +374,9 @@ pub fn trigger_manual_scan(app: AppHandle, state: State<'_, AppState>) -> StateS
 
                 let (raw_text, issue) = crate::llm::prompts::extract_issue(&raw_text);
                 if let Some((name, task)) = issue {
-                    crate::engine::state_machine::note_scan_issue(&app_clone, &name, &task, &frame.scene_tag);
+                    if !crate::engine::state_machine::is_external_coding_agent_active(&frame.app_name, &frame.window_title) {
+                        crate::engine::state_machine::note_scan_issue(&app_clone, &name, &task, &frame.scene_tag);
+                    }
                 }
                 let (hook_opt, raw_body) = extract_hook_and_body(&raw_text);
                 let (action_opt, body) = parse_action_line(&raw_body);

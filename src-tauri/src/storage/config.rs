@@ -73,7 +73,7 @@ fn default_tts_voice() -> String {
 }
 
 fn default_active_tts_id() -> String {
-    "tts-matcha-zh-en".to_string()
+    "tts-kokoro-zh-en".to_string()
 }
 
 fn default_wake_phrases() -> String {

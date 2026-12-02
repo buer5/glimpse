@@ -28,6 +28,7 @@ pub struct VoiceModelEntry {
 pub const VOICE_RUNTIME_URL: &str = "https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.3/sherpa-onnx-v2.0.3-win-x64-shared-MT-MinSizeRel.tar.bz2";
 pub const VOICE_RUNTIME_SIZE_MB: f64 = 28.0;
 pub const VOCOS_16K_URL: &str = "https://github.com/k2-fsa/sherpa-onnx/releases/download/vocoder-models/vocos-16khz-univ.onnx";
+pub const LEXICON_EN_US_URL: &str = "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/lexicon-en-us.txt";
 
 pub const VOICE_MODELS: &[VoiceModelEntry] = &[
     VoiceModelEntry {
@@ -76,22 +77,31 @@ pub const VOICE_MODELS: &[VoiceModelEntry] = &[
         folder: "sherpa-onnx-whisper-turbo",
     },
     VoiceModelEntry {
-        id: "tts-matcha-zh-en",
-        kind: "tts",
-        name: "Matcha 中英女声",
-        note: "中英混读、CPU 合成快，纯离线",
-        size_mb: 127.0,
-        url: "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/matcha-icefall-zh-en.tar.bz2",
-        folder: "matcha-icefall-zh-en",
-    },
-    VoiceModelEntry {
         id: "tts-kokoro-zh-en",
         kind: "tts",
-        name: "Kokoro 多音色",
-        note: "中英混读更自然，纯离线",
+        name: "Kokoro 多音色（24kHz · 推荐）",
+        note: "中英混读自然清晰，103 音色量化版，纯离线",
         size_mb: 141.0,
         url: "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/kokoro-int8-multi-lang-v1_1.tar.bz2",
         folder: "kokoro-int8-multi-lang-v1_1",
+    },
+    VoiceModelEntry {
+        id: "tts-kokoro-fp32",
+        kind: "tts",
+        name: "Kokoro 高清原版（24kHz）",
+        note: "未量化原精度，本地最高音质，中英混读，纯离线",
+        size_mb: 348.0,
+        url: "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/kokoro-multi-lang-v1_1.tar.bz2",
+        folder: "kokoro-multi-lang-v1_1",
+    },
+    VoiceModelEntry {
+        id: "tts-matcha-zh-en",
+        kind: "tts",
+        name: "Matcha 中英轻量（16kHz）",
+        note: "体积小、CPU 合成最快，音质偏基础，纯离线",
+        size_mb: 133.0,
+        url: "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/matcha-icefall-zh-en.tar.bz2",
+        folder: "matcha-icefall-zh-en",
     },
 ];
 
@@ -182,17 +192,33 @@ pub fn scan_installed_models(model_dir: &Path) -> Vec<String> {
         .collect()
 }
 
-/// Installed models whose folder is not the catalog's export.
+/// Installed models whose folder is not the catalog's export or missing required TTS assets.
 pub fn outdated_models(model_dir: &Path) -> Vec<String> {
     VOICE_MODELS
         .iter()
         .filter(|m| {
             let dir = model_dir.join(m.id);
-            dir.is_dir() && !dir.join(m.folder).is_dir()
+            let wrong_folder = dir.is_dir() && !dir.join(m.folder).is_dir();
+            let missing_matcha_en = m.id == "tts-matcha-zh-en"
+                && dir.join(m.folder).is_dir()
+                && !dir.join(m.folder).join("lexicon-en-us.txt").is_file();
+            wrong_folder || missing_matcha_en
         })
         .filter(|m| scan_installed_models(model_dir).iter().any(|id| id == m.id))
         .map(|m| m.id.to_string())
         .collect()
+}
+
+pub fn resolve_installed_tts_id(model_dir: &Path, preferred_id: &str) -> Option<String> {
+    let installed = scan_installed_models(model_dir);
+    if !preferred_id.is_empty() && installed.iter().any(|id| id == preferred_id) {
+        return Some(preferred_id.to_string());
+    }
+    VOICE_MODELS
+        .iter()
+        .filter(|m| m.kind == "tts")
+        .find(|m| installed.iter().any(|id| id == m.id))
+        .map(|m| m.id.to_string())
 }
 
 /// The folder a model is loaded from: the catalog's export when present.
@@ -441,9 +467,14 @@ pub async fn download_model(app: AppHandle, model_id: String) -> Result<VoiceSta
     }
 
     if entry.id == "tts-matcha-zh-en" {
-        let vocoder_dest = target_dir.join(entry.folder).join("vocos-16khz-univ.onnx");
+        let model_folder = target_dir.join(entry.folder);
+        let vocoder_dest = model_folder.join("vocos-16khz-univ.onnx");
         if !vocoder_dest.is_file() {
             stream_to_file(&app, &client, VOCOS_16K_URL, &vocoder_dest, &model_id, 52.0).await?;
+        }
+        let en_lex_dest = model_folder.join("lexicon-en-us.txt");
+        if !en_lex_dest.is_file() {
+            stream_to_file(&app, &client, LEXICON_EN_US_URL, &en_lex_dest, &model_id, 6.0).await?;
         }
     }
 
@@ -718,7 +749,7 @@ mod tests {
     fn catalog_lists_wake_and_speech_models() {
         assert_eq!(VOICE_MODELS.iter().filter(|m| m.kind == "kws").count(), 2);
         assert_eq!(VOICE_MODELS.iter().filter(|m| m.kind == "asr").count(), 3);
-        assert_eq!(VOICE_MODELS.iter().filter(|m| m.kind == "tts").count(), 2);
+        assert_eq!(VOICE_MODELS.iter().filter(|m| m.kind == "tts").count(), 3);
         assert!(VOICE_MODELS.iter().all(|m| m.url.ends_with(&format!("{}.tar.bz2", m.folder)) || m.kind == "tts"));
     }
 

@@ -50,6 +50,7 @@ export interface VoiceStatusView {
   meeting_paused: boolean;
   kws_running: boolean;
   kws_status: string;
+  active_downloads?: Record<string, number>;
 }
 
 export interface VoiceDownloadEvent {

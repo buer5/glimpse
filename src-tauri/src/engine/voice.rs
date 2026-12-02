@@ -5,9 +5,11 @@ use base64::Engine as _;
 use futures_util::StreamExt;
 use serde::Serialize;
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::fs;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
 use tauri::{AppHandle, Emitter, Manager};
 
 #[derive(Debug, Clone, Copy, Serialize)]
@@ -119,6 +121,25 @@ pub struct VoiceStatusView {
     pub meeting_paused: bool,
     pub kws_running: bool,
     pub kws_status: String,
+    pub active_downloads: HashMap<String, u8>,
+}
+
+static ACTIVE_DOWNLOADS: OnceLock<Mutex<HashMap<String, u8>>> = OnceLock::new();
+
+fn active_downloads_map() -> &'static Mutex<HashMap<String, u8>> {
+    ACTIVE_DOWNLOADS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+pub fn active_downloads_snapshot() -> HashMap<String, u8> {
+    active_downloads_map().lock().unwrap().clone()
+}
+
+fn set_download_pct(id: &str, pct: u8) {
+    active_downloads_map().lock().unwrap().insert(id.to_string(), pct);
+}
+
+fn clear_download(id: &str) {
+    active_downloads_map().lock().unwrap().remove(id);
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -326,6 +347,7 @@ pub fn build_status_view(state: &AppState) -> VoiceStatusView {
         meeting_paused,
         kws_running: kws_live.running,
         kws_status: kws_live.status,
+        active_downloads: active_downloads_snapshot(),
     }
 }
 
@@ -377,17 +399,6 @@ async fn stream_to_file(
             Ok(c) => c,
             Err(e) => {
                 let _ = fs::remove_file(dest_file);
-                let _ = app.emit(
-                    "glimpse://voice-download",
-                    VoiceDownloadEvent {
-                        model_id: event_id.to_string(),
-                        pct: last_pct,
-                        downloaded_bytes: downloaded,
-                        total_bytes,
-                        done: true,
-                        error: Some(format!("下载中断：{e}")),
-                    },
-                );
                 return Err(format!("下载中断：{e}"));
             }
         };
@@ -396,6 +407,7 @@ async fn stream_to_file(
         let pct = ((downloaded.saturating_mul(100)) / total_bytes.max(1)).min(99) as u8;
         if pct >= last_pct.saturating_add(2) || last_pct == 0 {
             last_pct = pct;
+            set_download_pct(event_id, pct);
             let _ = app.emit(
                 "glimpse://voice-download",
                 VoiceDownloadEvent {
@@ -412,24 +424,19 @@ async fn stream_to_file(
     Ok(downloaded)
 }
 
-pub async fn download_model(app: AppHandle, model_id: String) -> Result<VoiceStatusView, String> {
-    let entry = find_model(&model_id).ok_or_else(|| format!("未知语音模型：{model_id}"))?;
-    let (model_dir_str, client) = {
-        let st = app.state::<AppState>();
-        let rt = st.runtime.lock().unwrap();
-        (rt.config.voice.model_dir.clone(), st.http_client.clone())
-    };
-    let model_dir = PathBuf::from(&model_dir_str);
+async fn run_download_job(
+    app: &AppHandle,
+    entry: &'static VoiceModelEntry,
+    model_dir: PathBuf,
+    client: reqwest::Client,
+) -> Result<u64, String> {
     let need_runtime = !runtime_dll_present(&model_dir) || (entry.kind == "tts" && !runtime_supports_tts(&model_dir));
-    let total_needed_mb = entry.size_mb + if need_runtime { VOICE_RUNTIME_SIZE_MB } else { 0.0 };
-    check_space_for_download(disk_free_mb(&model_dir), total_needed_mb)?;
-
     let tmp_dir = temp_download_dir(&model_dir);
     fs::create_dir_all(&tmp_dir).map_err(|e| format!("创建模型缓存目录失败：{e}"))?;
 
     if need_runtime {
         let rt_archive = tmp_dir.join("runtime.tar.bz2");
-        stream_to_file(&app, &client, VOICE_RUNTIME_URL, &rt_archive, &model_id, VOICE_RUNTIME_SIZE_MB).await?;
+        stream_to_file(app, &client, VOICE_RUNTIME_URL, &rt_archive, entry.id, VOICE_RUNTIME_SIZE_MB).await?;
         let rt_dest = model_dir.join("runtime");
         let rt_dest_clean = rt_dest.clone();
         tokio::task::spawn_blocking(move || extract_tar_bz2(&rt_archive, &rt_dest))
@@ -449,7 +456,7 @@ pub async fn download_model(app: AppHandle, model_id: String) -> Result<VoiceSta
     }
 
     let part_path = tmp_dir.join(format!("{}.tar.bz2", entry.id));
-    let downloaded = stream_to_file(&app, &client, entry.url, &part_path, &model_id, entry.size_mb).await?;
+    let downloaded = stream_to_file(app, &client, entry.url, &part_path, entry.id, entry.size_mb).await?;
 
     let target_dir = model_dir.join(entry.id);
     let part_clone = part_path.clone();
@@ -470,11 +477,11 @@ pub async fn download_model(app: AppHandle, model_id: String) -> Result<VoiceSta
         let model_folder = target_dir.join(entry.folder);
         let vocoder_dest = model_folder.join("vocos-16khz-univ.onnx");
         if !vocoder_dest.is_file() {
-            stream_to_file(&app, &client, VOCOS_16K_URL, &vocoder_dest, &model_id, 52.0).await?;
+            stream_to_file(app, &client, VOCOS_16K_URL, &vocoder_dest, entry.id, 52.0).await?;
         }
         let en_lex_dest = model_folder.join("lexicon-en-us.txt");
         if !en_lex_dest.is_file() {
-            stream_to_file(&app, &client, LEXICON_EN_US_URL, &en_lex_dest, &model_id, 6.0).await?;
+            stream_to_file(app, &client, LEXICON_EN_US_URL, &en_lex_dest, entry.id, 6.0).await?;
         }
     }
 
@@ -505,20 +512,66 @@ pub async fn download_model(app: AppHandle, model_id: String) -> Result<VoiceSta
         save_config_to_disk(&rt.config)?;
     }
 
-    let _ = app.emit(
-        "glimpse://voice-download",
-        VoiceDownloadEvent {
-            model_id,
-            pct: 100,
-            downloaded_bytes: downloaded,
-            total_bytes: downloaded,
-            done: true,
-            error: None,
-        },
-    );
+    crate::engine::voice_live::sync(app);
+    Ok(downloaded)
+}
 
-    crate::engine::voice_live::sync(&app);
-    Ok(build_status_view(&st))
+pub async fn download_model(app: AppHandle, model_id: String) -> Result<VoiceStatusView, String> {
+    let entry = find_model(&model_id).ok_or_else(|| format!("未知语音模型：{model_id}"))?;
+    let (model_dir_str, client) = {
+        let st = app.state::<AppState>();
+        let rt = st.runtime.lock().unwrap();
+        (rt.config.voice.model_dir.clone(), st.http_client.clone())
+    };
+    let model_dir = PathBuf::from(&model_dir_str);
+    let need_runtime = !runtime_dll_present(&model_dir) || (entry.kind == "tts" && !runtime_supports_tts(&model_dir));
+    let total_needed_mb = entry.size_mb + if need_runtime { VOICE_RUNTIME_SIZE_MB } else { 0.0 };
+    check_space_for_download(disk_free_mb(&model_dir), total_needed_mb)?;
+
+    {
+        let mut active = active_downloads_map().lock().unwrap();
+        if active.contains_key(&model_id) {
+            return Ok(build_status_view(&app.state::<AppState>()));
+        }
+        active.insert(model_id.clone(), 0);
+    }
+
+    let app_bg = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let res = run_download_job(&app_bg, entry, model_dir, client).await;
+        clear_download(entry.id);
+        match res {
+            Ok(downloaded) => {
+                let _ = app_bg.emit(
+                    "glimpse://voice-download",
+                    VoiceDownloadEvent {
+                        model_id: entry.id.to_string(),
+                        pct: 100,
+                        downloaded_bytes: downloaded,
+                        total_bytes: downloaded,
+                        done: true,
+                        error: None,
+                    },
+                );
+            }
+            Err(err) => {
+                log_voice(&format!("download {} failed: {err}", entry.id));
+                let _ = app_bg.emit(
+                    "glimpse://voice-download",
+                    VoiceDownloadEvent {
+                        model_id: entry.id.to_string(),
+                        pct: 0,
+                        downloaded_bytes: 0,
+                        total_bytes: 0,
+                        done: true,
+                        error: Some(err),
+                    },
+                );
+            }
+        }
+    });
+
+    Ok(build_status_view(&app.state::<AppState>()))
 }
 
 async fn transcribe_via_cloud_fallback(
@@ -800,5 +853,13 @@ mod tests {
         let found = find_file_recursive(&base, |n| n == "tokens.txt");
         assert!(found.is_some());
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn tracks_and_clears_active_downloads() {
+        set_download_pct("tts-kokoro-zh-en", 42);
+        assert_eq!(active_downloads_snapshot().get("tts-kokoro-zh-en"), Some(&42));
+        clear_download("tts-kokoro-zh-en");
+        assert!(!active_downloads_snapshot().contains_key("tts-kokoro-zh-en"));
     }
 }

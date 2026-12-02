@@ -253,6 +253,7 @@ function VoiceSettings() {
     const apply = (v: VoiceStatusView) => {
       setView(v);
       setPhrases(v.config.wake_phrases);
+      setDownloading(v.active_downloads ?? {});
     };
     api.getVoiceStatus().then(apply).catch((e) => setMsg(String(e)));
     const un = api.onVoiceDownload((ev) => {
@@ -265,8 +266,15 @@ function VoiceSettings() {
         delete next[ev.model_id];
         return next;
       });
-      if (ev.error) setMsg(ev.error);
-      else api.getVoiceStatus().then(apply).catch(() => {});
+      if (ev.error) {
+        setMsg(ev.error);
+      } else {
+        api.getVoiceStatus().then((v) => {
+          apply(v);
+          const m = v.catalog.find((item) => item.id === ev.model_id);
+          if (m) setMsg(`${m.name} 已就绪`);
+        }).catch(() => {});
+      }
     });
     return () => {
       un.then((fn) => fn());
@@ -296,7 +304,7 @@ function VoiceSettings() {
       .downloadVoiceModel(m.id)
       .then((v) => {
         setView(v);
-        setMsg(`${m.name} 已就绪`);
+        setDownloading(v.active_downloads ?? { [m.id]: 0 });
       })
       .catch((e) => {
         setMsg(String(e));

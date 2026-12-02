@@ -40,7 +40,9 @@ import {
   ChangesCard,
   RunBar,
   ToolActivity,
+  VoiceBriefFold,
   displayText,
+  splitVoiceBrief,
   todoItems,
   toolIcon,
 } from "./agentUi";
@@ -590,18 +592,28 @@ export function ChatTab() {
         {turn.parts.map((p) =>
           p.kind === "tools" ? (
             <ToolActivity key={p.key} cards={p.cards} />
-          ) : (
-            <div key={p.message.id} className="space-y-1">
-              {p.message.webSteps && p.message.webSteps.length > 0 && (
-                <ChatWebTrace steps={p.message.webSteps} live={live && !displayText(p.message.content)} />
-              )}
-              {displayText(p.message.content) && (
-                <div className="text-[13px] leading-[1.75] text-[var(--text-primary)]">
-                  <MarkdownView content={displayText(p.message.content)} />
-                </div>
-              )}
-            </div>
-          )
+          ) : (() => {
+            const { brief, pending, body } = splitVoiceBrief(p.message.content);
+            const cleanBody = displayText(body);
+            return (
+              <div key={p.message.id} className="space-y-1">
+                {p.message.webSteps && p.message.webSteps.length > 0 && (
+                  <ChatWebTrace steps={p.message.webSteps} live={live && !displayText(p.message.content)} />
+                )}
+                {brief && <VoiceBriefFold brief={brief} />}
+                {cleanBody ? (
+                  <div className="text-[13px] leading-[1.75] text-[var(--text-primary)]">
+                    <MarkdownView content={cleanBody} />
+                  </div>
+                ) : pending ? (
+                  <div className="inline-flex items-center gap-1.5 text-[12px] text-[var(--text-muted)]">
+                    <span>正在补全完整回答</span>
+                    <span className="voice-dots" aria-hidden="true" />
+                  </div>
+                ) : null}
+              </div>
+            );
+          })()
         )}
         {live && !agentWaiting && lastPart.kind === "tools" && (
           <span className="typing-dots block h-5 pt-1.5" aria-hidden="true">

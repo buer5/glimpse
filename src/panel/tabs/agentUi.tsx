@@ -40,8 +40,28 @@ export const AGENT_MODES: {
   { v: "Turbo", label: "Turbo", desc: "所有操作直接执行", color: "#f97316", Icon: TurboModeIcon },
 ];
 
-/** Hides the agent protocol from the reader: tool blocks, structured JSON entry plans, and inline protocol lines. */
-export function displayText(content: string): string {
+const VOICE_BRIEF_START = "<!--voice-brief-->";
+const VOICE_BRIEF_END = "<!--/voice-brief-->";
+const VOICE_PENDING_TAG = "<!--voice-pending-->";
+
+export function splitVoiceBrief(content: string): { brief: string | null; pending: boolean; body: string } {
+  const start = content.indexOf(VOICE_BRIEF_START);
+  if (start < 0) {
+    return { brief: null, pending: false, body: content };
+  }
+  const afterStart = content.slice(start + VOICE_BRIEF_START.length);
+  const end = afterStart.indexOf(VOICE_BRIEF_END);
+  if (end < 0) {
+    return { brief: null, pending: false, body: content };
+  }
+  const brief = afterStart.slice(0, end).trim() || null;
+  const rawRest = afterStart.slice(end + VOICE_BRIEF_END.length);
+  const pending = rawRest.includes(VOICE_PENDING_TAG);
+  const body = rawRest.replace(VOICE_PENDING_TAG, "").trim();
+  return { brief, pending, body };
+}
+
+function cleanProtocolText(content: string): string {
   return content
     .replace(/```tool[\s\S]*?```/g, "")
     .replace(/```tool[\s\S]*$/, "")
@@ -53,6 +73,37 @@ export function displayText(content: string): string {
     .filter((l) => !/^(AGENT|REMIND|INFO|WEB|LIFE|FOLLOWUP):/.test(l.trim().replace(/^`+/, "")))
     .join("\n")
     .trim();
+}
+
+/** Hides the agent protocol from the reader: tool blocks, structured JSON entry plans, and inline protocol lines. */
+export function displayText(content: string): string {
+  const { brief, body } = splitVoiceBrief(content);
+  const cleanedBody = cleanProtocolText(body);
+  if (cleanedBody) return cleanedBody;
+  return brief ? cleanProtocolText(brief) : "";
+}
+
+/** Default-collapsed spoken brief shown above the full answer in voice-originated turns. */
+export function VoiceBriefFold({ brief }: { brief: string }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <div className="mb-1">
+      <button
+        type="button"
+        onClick={() => setOpen((v) => !v)}
+        className="w-full flex items-center gap-1.5 text-left text-[11.5px] text-[var(--text-muted)] hover:text-[var(--text-secondary)] cursor-pointer transition-colors"
+      >
+        <ChevronRightIcon className={`w-3 h-3 shrink-0 transition-transform ${open ? "rotate-90" : ""}`} />
+        <span className="shrink-0">语音简答</span>
+        {!open && <span className="min-w-0 truncate opacity-80">· {brief}</span>}
+      </button>
+      <Collapse open={open}>
+        <div className="ml-[18px] mt-1 pl-2.5 border-l border-[var(--border-hairline)] text-[12px] leading-relaxed text-[var(--text-secondary)]">
+          {brief}
+        </div>
+      </Collapse>
+    </div>
+  );
 }
 
 /** Extracts silent follow-up suggestion chips from `FOLLOWUP: a | b` lines. */

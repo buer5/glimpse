@@ -366,6 +366,8 @@ export const api = {
     safeListen<AgentRequest>("glimpse://agent-request", cb),
   onOpenSession: (cb: (sessionId: string) => void): Promise<UnlistenFn> =>
     safeListen<string>("glimpse://open-session", cb),
+  onSessionUpdated: (cb: (sessionId: string) => void): Promise<UnlistenFn> =>
+    isTauriRuntime() ? safeListen<string>("glimpse://session-updated", cb) : Promise.resolve(() => {}),
   onScanError: (cb: (err: string) => void): Promise<UnlistenFn> =>
     safeListen<string>("glimpse://scan-error", cb),
   onCaptureAttached: (cb: (ev: CaptureAttachedEvent) => void): Promise<UnlistenFn> =>

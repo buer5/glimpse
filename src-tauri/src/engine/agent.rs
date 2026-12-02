@@ -109,7 +109,7 @@ pub fn to_llm_messages(items: &[MessageItem]) -> Vec<ChatMessageInput> {
                 }
                 Err(_) => continue,
             },
-            "assistant" => ("assistant", collapse_repeats(&m.content)),
+            "assistant" => ("assistant", collapse_repeats(&crate::storage::history::strip_voice_brief_meta(&m.content))),
             _ => ("user", m.content.clone()),
         };
         match out.last_mut() {

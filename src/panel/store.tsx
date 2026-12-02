@@ -360,6 +360,9 @@ export function PanelProvider({ children }: { children: ReactNode }) {
       });
     });
     const unStream = api.onChatStream((ev) => {
+      if (activeSessionIdRef.current && ev.session_id && ev.session_id !== activeSessionIdRef.current) {
+        return;
+      }
       if (ev.reset) {
         streamBufRef.current = "";
         setMessages((prev) =>
@@ -502,6 +505,17 @@ export function PanelProvider({ children }: { children: ReactNode }) {
     const unAgentReq = api.onAgentRequest((req) => {
       if (req.session_id === activeSessionIdRef.current) setAgentRequest(req);
     });
+    const unSessionUpdated = api.onSessionUpdated((sid) => {
+      if (sid !== activeSessionIdRef.current || streamingRef.current) return;
+      api
+        .getSessionMessages(sid)
+        .then((list) => {
+          if (sid === activeSessionIdRef.current && !streamingRef.current) {
+            setMessages(list.filter((m) => m.role !== "context").map(toUiMessage));
+          }
+        })
+        .catch(() => {});
+    });
 
     return () => {
       window.clearInterval(updateTimer);
@@ -512,6 +526,7 @@ export function PanelProvider({ children }: { children: ReactNode }) {
       unWeb.then((fn) => fn());
       unAgent.then((fn) => fn());
       unAgentReq.then((fn) => fn());
+      unSessionUpdated.then((fn) => fn());
       unState.then((fn) => fn());
       unTab.then((fn) => fn());
       unSession.then((fn) => fn());

@@ -8,6 +8,37 @@ pub const ORIGIN_USER: &str = "user";
 /// Session started by the background scanner: a proactive tip or a small-talk line.
 pub const ORIGIN_AUTO: &str = "auto";
 
+pub const VOICE_BRIEF_START: &str = "<!--voice-brief-->";
+pub const VOICE_BRIEF_END: &str = "<!--/voice-brief-->";
+pub const VOICE_PENDING_TAG: &str = "<!--voice-pending-->";
+
+pub fn format_voice_reply(brief: &str, full_body: Option<&str>) -> String {
+    let b = brief.trim();
+    match full_body.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(body) => format!("{VOICE_BRIEF_START}\n{b}\n{VOICE_BRIEF_END}\n\n{body}"),
+        None => format!("{VOICE_BRIEF_START}\n{b}\n{VOICE_BRIEF_END}\n{VOICE_PENDING_TAG}"),
+    }
+}
+
+pub fn strip_voice_brief_meta(content: &str) -> String {
+    let Some(start) = content.find(VOICE_BRIEF_START) else {
+        return content.to_string();
+    };
+    let after_start = &content[start + VOICE_BRIEF_START.len()..];
+    let Some(end_rel) = after_start.find(VOICE_BRIEF_END) else {
+        return content.to_string();
+    };
+    let brief = after_start[..end_rel].trim();
+    let rest = after_start[end_rel + VOICE_BRIEF_END.len()..]
+        .replace(VOICE_PENDING_TAG, "");
+    let body = rest.trim();
+    if body.is_empty() {
+        brief.to_string()
+    } else {
+        body.to_string()
+    }
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct SessionItem {
     pub id: String,
@@ -90,6 +121,26 @@ pub fn append_message(
         content: content.to_string(),
         created_at: now,
     })
+}
+
+pub fn update_message_content(
+    conn: &Connection,
+    id: &str,
+    session_id: &str,
+    content: &str,
+) -> Result<(), String> {
+    let now = Utc::now().timestamp();
+    conn.execute(
+        "UPDATE messages SET content = ?1 WHERE id = ?2",
+        params![content, id],
+    )
+    .map_err(|e| format!("Failed to update message content: {e}"))?;
+    conn.execute(
+        "UPDATE sessions SET updated_at = ?1 WHERE id = ?2",
+        params![now, session_id],
+    )
+    .map_err(|e| format!("Failed to update session timestamp: {e}"))?;
+    Ok(())
 }
 
 pub fn get_session_messages(conn: &Connection, session_id: &str) -> Result<Vec<MessageItem>, String> {
@@ -371,4 +422,37 @@ pub fn sync_session_on_user_turn(
         .map_err(|e| format!("Failed to update session: {e}"))?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn formats_and_strips_voice_brief_metadata() {
+        let pending = format_voice_reply("简短回答", None);
+        assert!(pending.contains(VOICE_BRIEF_START));
+        assert!(pending.contains(VOICE_PENDING_TAG));
+        assert_eq!(strip_voice_brief_meta(&pending), "简短回答");
+
+        let full = format_voice_reply("简短回答", Some("这是完整回答内容。"));
+        assert!(!full.contains(VOICE_PENDING_TAG));
+        assert_eq!(strip_voice_brief_meta(&full), "这是完整回答内容。");
+        assert_eq!(strip_voice_brief_meta("普通文本"), "普通文本");
+    }
+
+    #[test]
+    fn update_message_content_updates_row_and_fts() {
+        let conn = Connection::open_in_memory().unwrap();
+        crate::storage::db::init_schema(&conn).unwrap();
+        let sid = create_session_with_message(&conn, "t", "杂活", "Glimpse", ORIGIN_USER, "user", "问题", 1).unwrap();
+        let msg = append_message(&conn, &sid, "assistant", &format_voice_reply("短答", None)).unwrap();
+        let full = format_voice_reply("短答", Some("完整详细回答关键词"));
+        update_message_content(&conn, &msg.id, &sid, &full).unwrap();
+
+        let msgs = get_session_messages(&conn, &sid).unwrap();
+        assert_eq!(msgs.last().unwrap().content, full);
+        let found = list_sessions(&conn, None, Some("详细回答"), None).unwrap();
+        assert_eq!(found.len(), 1);
+    }
 }

@@ -1002,21 +1002,6 @@ fn deliver(app: &AppHandle, target: Target, text: String) {
             });
         }
 
-        // Launch Stage 2 (full normal answer saved silently to SQLite session) in parallel so it
-        // finishes into history without ever being read aloud on the orb.
-        let full_input = SendChatInput {
-            session_id: Some(sid_brief.clone()),
-            text: user_text.clone(),
-            attach_screen: false,
-            image_base64: None,
-            image_mime: None,
-            display_text: None,
-            suppress_auto_side_effects: false,
-            allow_web: true,
-            skip_append_user: true,
-        };
-        let _ = crate::commands::send_chat_message(app_brief.clone(), app_brief.state::<AppState>(), full_input);
-
         let sid_emit = sid_brief.clone();
         let app_delta = app_brief.clone();
         let res = crate::llm::provider::stream_completion_thinking(
@@ -1043,17 +1028,61 @@ fn deliver(app: &AppHandle, target: Target, text: String) {
         .await;
 
         match res {
-            Ok((_reply, usage)) => {
-                let _ = crate::llm::quota::record_usage(&st.db.lock().unwrap(), &usage, false);
+            Ok((reply, usage)) => {
+                let brief = reply.trim().to_string();
+                let placeholder = crate::storage::history::format_voice_reply(&brief, None);
+                let msg_id = {
+                    let conn = st.db.lock().unwrap();
+                    let _ = crate::llm::quota::record_usage(&conn, &usage, false);
+                    crate::storage::history::append_message(&conn, &sid_brief, "assistant", &placeholder)
+                        .ok()
+                        .map(|m| m.id)
+                };
+                let _ = app_brief.emit("glimpse://session-updated", sid_brief.clone());
+                let _ = app_brief.emit("glimpse://life-updated", ());
                 let _ = app_brief.emit(
                     "glimpse://voice-brief",
                     VoiceBriefEvent {
-                        session_id: sid_brief,
+                        session_id: sid_brief.clone(),
                         delta: String::new(),
                         done: true,
                         error: None,
                     },
                 );
+
+                // Launch Stage 2 (full normal answer) sequentially after Stage 1 finishes so two
+                // streams never compete on the provider's QPS limit.
+                if let Some(mid) = msg_id {
+                    let full_input = SendChatInput {
+                        session_id: Some(sid_brief.clone()),
+                        text: user_text.clone(),
+                        attach_screen: false,
+                        image_base64: None,
+                        image_mime: None,
+                        display_text: None,
+                        suppress_auto_side_effects: false,
+                        allow_web: true,
+                        skip_append_user: true,
+                        voice_brief_msg_id: Some(mid.clone()),
+                        voice_brief_text: Some(brief.clone()),
+                    };
+                    if let Err(e) = crate::commands::send_chat_message(
+                        app_brief.clone(),
+                        app_brief.state::<AppState>(),
+                        full_input,
+                    ) {
+                        crate::engine::voice::log_voice(&format!("voice stage2 launch failed: {e}"));
+                        let fallback = crate::storage::history::format_voice_reply(&brief, Some(&brief));
+                        let _ = crate::storage::history::update_message_content(
+                            &st.db.lock().unwrap(),
+                            &mid,
+                            &sid_brief,
+                            &fallback,
+                        );
+                        let _ = app_brief.emit("glimpse://session-updated", sid_brief.clone());
+                        let _ = app_brief.emit("glimpse://life-updated", ());
+                    }
+                }
                 // Safety-net reset: ensure the orb never remains stuck in `Chatting` even if the
                 // island hides early or TTS finishes later.
                 let app_reset = app_brief.clone();

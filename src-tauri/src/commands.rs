@@ -62,6 +62,12 @@ pub struct SendChatInput {
     /// When true, the user turn was already stored in `session_id`; skip appending a duplicate.
     #[serde(default)]
     pub skip_append_user: bool,
+    /// When set, update this placeholder voice-brief assistant message with the full answer
+    /// quietly in the background without emitting `glimpse://chat-stream`.
+    #[serde(default)]
+    pub voice_brief_msg_id: Option<String>,
+    #[serde(default)]
+    pub voice_brief_text: Option<String>,
 }
 
 pub(crate) fn resolve_model_and_key(state: &AppState) -> Result<(crate::storage::config::AppConfig, String, String), String> {
@@ -483,7 +489,10 @@ pub fn send_chat_message(
 
     let suppress_side_effects = input.suppress_auto_side_effects;
     let allow_web = input.allow_web;
-    let is_new_session = input
+    let voice_brief_msg_id = input.voice_brief_msg_id.clone();
+    let voice_brief_text = input.voice_brief_text.clone();
+    let is_voice_background = voice_brief_msg_id.is_some();
+    let mut is_new_session = input
         .session_id
         .as_deref()
         .map(str::trim)
@@ -518,7 +527,13 @@ pub fn send_chat_message(
                 Utc::now().timestamp(),
             )?
         };
-        let msgs = get_session_messages(&conn, &sid)?;
+        let mut msgs = get_session_messages(&conn, &sid)?;
+        if let Some(ref mid) = voice_brief_msg_id {
+            msgs.retain(|m| m.id != *mid);
+        }
+        if is_voice_background && msgs.len() <= 1 {
+            is_new_session = true;
+        }
         let mems = list_memories(&conn, None).unwrap_or_default();
         let ctx = if suppress_side_effects {
             String::new()
@@ -583,7 +598,7 @@ pub fn send_chat_message(
         frame.burn();
     }
 
-    {
+    if !is_voice_background {
         let mut rt = state.runtime.lock().unwrap();
         if let Some(prev) = rt.active_stream_task.take() {
             prev.abort();
@@ -618,7 +633,10 @@ pub fn send_chat_message(
         let mut llm_messages = llm_messages;
         crate::engine::agent_tools::attach_linked_pages(&mut llm_messages).await;
 
-        let emit_delta =|delta: &str| {
+        let emit_delta = |delta: &str| {
+            if is_voice_background {
+                return;
+            }
             let _ = app_clone.emit(
                 "glimpse://chat-stream",
                 StreamEventPayload {
@@ -726,6 +744,15 @@ pub fn send_chat_message(
                         ),
                         Err(err) => {
                             let _ = record_usage(&st.db.lock().unwrap(), &usage, has_vision);
+                            if let Some(ref mid) = voice_brief_msg_id {
+                                crate::engine::voice::log_voice(&format!("voice stage2 full answer failed: {err}"));
+                                let brief = voice_brief_text.as_deref().unwrap_or("");
+                                let fallback = crate::storage::history::format_voice_reply(brief, Some(brief));
+                                let _ = crate::storage::history::update_message_content(&st.db.lock().unwrap(), mid, &sid_clone, &fallback);
+                                let _ = app_clone.emit("glimpse://session-updated", sid_clone.clone());
+                                let _ = app_clone.emit("glimpse://life-updated", ());
+                                return;
+                            }
                             let _ = app_clone.emit(
                                 "glimpse://chat-stream",
                                 StreamEventPayload {
@@ -766,42 +793,61 @@ pub fn send_chat_message(
                 let clean_db_text = strip_silent_lines(&full_text);
                 {
                     let conn = st.db.lock().unwrap();
-                    let _ = append_message(&conn, &sid_clone, "assistant", &clean_db_text);
+                    if let Some(ref mid) = voice_brief_msg_id {
+                        let brief = voice_brief_text.as_deref().unwrap_or("");
+                        let combined = crate::storage::history::format_voice_reply(brief, Some(&clean_db_text));
+                        let _ = crate::storage::history::update_message_content(&conn, mid, &sid_clone, &combined);
+                    } else {
+                        let _ = append_message(&conn, &sid_clone, "assistant", &clean_db_text);
+                    }
                     if let Ok(summary) =
                         record_usage(&conn, &usage, has_vision)
                     {
                         maybe_auto_downgrade(&app_clone, &st, &summary);
                     }
                 }
+                let _ = app_clone.emit("glimpse://session-updated", sid_clone.clone());
+                let _ = app_clone.emit("glimpse://life-updated", ());
                 if is_new_session && !suppress_side_effects {
                     spawn_auto_title(app_clone.clone(), sid_clone.clone(), asked_text.clone(), clean_db_text.clone());
                 }
                 spawn_auto_memory_extract(app_clone.clone(), sid_clone.clone());
                 // The model may only ask; the panel shows an approval card before any agent runs.
-                if let Some(task) = agent_task {
+                if !is_voice_background {
+                    if let Some(task) = agent_task {
+                        let _ = app_clone.emit(
+                            "glimpse://agent-request",
+                            serde_json::json!({ "session_id": sid_clone, "task": task }),
+                        );
+                    }
+
                     let _ = app_clone.emit(
-                        "glimpse://agent-request",
-                        serde_json::json!({ "session_id": sid_clone, "task": task }),
+                        "glimpse://chat-stream",
+                        StreamEventPayload {
+                            request_id: req_id_clone,
+                            session_id: sid_clone,
+                            delta: String::new(),
+                            done: true,
+                            error: None,
+                            privacy_blocked: false,
+                            hook_phrase: None,
+                            usage: Some(usage.clone()),
+                            reset: false,
+                            retry_notice: None,
+                        },
                     );
                 }
-
-                let _ = app_clone.emit(
-                    "glimpse://chat-stream",
-                    StreamEventPayload {
-                        request_id: req_id_clone,
-                        session_id: sid_clone,
-                        delta: String::new(),
-                        done: true,
-                        error: None,
-                        privacy_blocked: false,
-                        hook_phrase: None,
-                        usage: Some(usage.clone()),
-                        reset: false,
-                        retry_notice: None,
-                    },
-                );
             }
             Err(err) => {
+                if let Some(ref mid) = voice_brief_msg_id {
+                    crate::engine::voice::log_voice(&format!("voice stage2 full answer failed: {err}"));
+                    let brief = voice_brief_text.as_deref().unwrap_or("");
+                    let fallback = crate::storage::history::format_voice_reply(brief, Some(brief));
+                    let _ = crate::storage::history::update_message_content(&st.db.lock().unwrap(), mid, &sid_clone, &fallback);
+                    let _ = app_clone.emit("glimpse://session-updated", sid_clone.clone());
+                    let _ = app_clone.emit("glimpse://life-updated", ());
+                    return;
+                }
                 let _ = app_clone.emit(
                     "glimpse://chat-stream",
                     StreamEventPayload {
@@ -821,7 +867,7 @@ pub fn send_chat_message(
         }
     });
 
-    {
+    if !is_voice_background {
         let mut rt = state.runtime.lock().unwrap();
         rt.active_stream_task = Some(handle);
     }

@@ -94,6 +94,8 @@ pub struct VoiceBriefEvent {
     pub error: Option<String>,
     #[serde(default)]
     pub spoken_by_backend: bool,
+    #[serde(default)]
+    pub should_speak: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -1301,6 +1303,7 @@ fn emit_local_receipt(app: &AppHandle, target: Target, user_text: &str, receipt:
             done: true,
             error: None,
             spoken_by_backend: false,
+            should_speak: false,
         },
     );
     let app_reset = app.clone();
@@ -1595,7 +1598,8 @@ fn deliver(app: &AppHandle, target: Target, text: String) {
             });
         }
 
-        let use_streaming_tts = vcfg.speak_replies && !vcfg.silent_subtitle && vcfg.sentence_streaming_tts;
+        let should_speak = vcfg.speak_replies && !vcfg.silent_subtitle;
+        let use_streaming_tts = should_speak && vcfg.sentence_streaming_tts;
         let tts_opts = crate::win::tts::TtsOptions {
             voice: vcfg.tts_voice.clone(),
             model_dir: vcfg.model_dir.clone(),
@@ -1640,6 +1644,7 @@ fn deliver(app: &AppHandle, target: Target, text: String) {
                         done: false,
                         error: None,
                         spoken_by_backend: use_streaming_tts,
+                        should_speak,
                     },
                 );
             },
@@ -1674,6 +1679,7 @@ fn deliver(app: &AppHandle, target: Target, text: String) {
                         done: true,
                         error: None,
                         spoken_by_backend: use_streaming_tts,
+                        should_speak,
                     },
                 );
 
@@ -1749,6 +1755,7 @@ fn deliver(app: &AppHandle, target: Target, text: String) {
                         done: true,
                         error: Some(err),
                         spoken_by_backend: false,
+                        should_speak: false,
                     },
                 );
                 clear_chatting_visual(&app_brief);

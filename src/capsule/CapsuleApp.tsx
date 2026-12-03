@@ -166,8 +166,9 @@ export function CapsuleApp() {
   const [dockPeek, setDockPeek] = useState(false);
   const [dragOver, setDragOver] = useState(false);
   const [island, setIsland] = useState<{ w: number; h: number } | null>(null);
-  const [orbAnchor, setOrbAnchor] = useState<string>("bottom-left");
+  const [localAnchor, setLocalAnchor] = useState<string>("bottom-left");
   const voice = useVoice();
+  const orbAnchor = snap?.orb_anchor || localAnchor;
 
   const lastLayoutRef = useRef<string>("");
   const hoverTimerRef = useRef<number | null>(null);
@@ -181,7 +182,7 @@ export function CapsuleApp() {
     api
       .getVoiceStatus()
       .then((v) => {
-        if (v.config.orb_anchor) setOrbAnchor(v.config.orb_anchor);
+        if (v.config.orb_anchor) setLocalAnchor(v.config.orb_anchor);
       })
       .catch(() => {});
     const unState = api.onState(setSnap);
@@ -486,7 +487,7 @@ export function CapsuleApp() {
       onClick: () => {
         const order = ["bottom-left", "bottom-right", "mid-left"];
         const next = order[(order.indexOf(orbAnchor) + 1) % order.length];
-        setOrbAnchor(next);
+        setLocalAnchor(next);
         api.setOrbAnchor(next).catch(() => {});
       },
     },

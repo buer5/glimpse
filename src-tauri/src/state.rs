@@ -70,6 +70,7 @@ pub struct StateSnapshot {
     pub thinking_level: Option<crate::llm::provider::ThinkingLevel>,
     pub focus_until: Option<i64>,
     pub focus_label: Option<String>,
+    pub orb_anchor: String,
 }
 
 pub struct RuntimeState {
@@ -226,6 +227,7 @@ impl AppState {
             thinking_level: rt.config.thinking_level,
             focus_until: rt.focus_until,
             focus_label: rt.focus_label.clone(),
+            orb_anchor: rt.config.voice.orb_anchor.clone(),
         }
     }
 }

@@ -811,6 +811,8 @@ html.dark select.ui-input option {
 
 .ui-seg-fill > button {
   flex: 1 1 0;
+  min-width: 0;
+  padding: 0 6px;
 }
 
 /* Settings group: one surface, rows separated by hairlines (no nested cards) */

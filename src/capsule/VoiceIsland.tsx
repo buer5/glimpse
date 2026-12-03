@@ -127,7 +127,7 @@ export function VoiceIsland({
           if (!hover) scheduleHide(3500);
         } else {
           const shown = visibleReply(replyRef.current);
-          if (shown) {
+          if (shown && ev.should_speak !== false) {
             if (ev.spoken_by_backend) {
               setSpeaking(true);
             } else {

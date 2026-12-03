@@ -177,6 +177,7 @@ export interface StateSnapshot {
   thinking_level: ThinkingLevel | null;
   focus_until?: number | null;
   focus_label?: string | null;
+  orb_anchor?: string;
 }
 
 export type ThinkingLevel = "low" | "medium" | "high";
@@ -508,6 +509,7 @@ export interface VoiceBriefEvent {
   done: boolean;
   error: string | null;
   spoken_by_backend?: boolean;
+  should_speak?: boolean;
 }
 
 export interface MicCalibrationResult {

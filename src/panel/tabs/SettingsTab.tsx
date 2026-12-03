@@ -854,9 +854,13 @@ function VoiceSettings() {
       </Group>
 
       <Group title="本地模型与存储">
+        <div className="px-3 pt-2.5 pb-1 text-[10.5px] font-medium text-[var(--text-muted)]">识别模型 · ASR</div>
         {view.catalog.filter((m) => m.kind === "asr").map(modelRow)}
+        <div className="px-3 pt-2.5 pb-1 border-t border-[var(--border-hairline)] text-[10.5px] font-medium text-[var(--text-muted)]">唤醒模型 · KWS</div>
         {view.catalog.filter((m) => m.kind === "kws").map(modelRow)}
+        <div className="px-3 pt-2.5 pb-1 border-t border-[var(--border-hairline)] text-[10.5px] font-medium text-[var(--text-muted)]">朗读模型 · TTS</div>
         {view.catalog.filter((m) => m.kind === "tts").map(modelRow)}
+        <div className="px-3 pt-2.5 pb-1 border-t border-[var(--border-hairline)] text-[10.5px] font-medium text-[var(--text-muted)]">存储位置</div>
         <Row title={cfg.model_dir} desc={`所在磁盘还剩 ${(view.free_mb / 1024).toFixed(1)} GB`}>
           <div className="flex items-center gap-1">
             <button
@@ -1577,6 +1581,7 @@ export function SettingsTab({ initialSection = "model" }: { initialSection?: Set
         )}
       </div>
 
+      {(section !== "voice" || isDirty) && (
       <div className="h-11 px-3 border-t border-[var(--border-hairline)] bg-[var(--bg-surface)] flex items-center justify-between gap-2 shrink-0">
         <span
           className={`text-[11px] truncate ${
@@ -1598,6 +1603,7 @@ export function SettingsTab({ initialSection = "model" }: { initialSection?: Set
           {saving ? "保存中…" : "保存"}
         </button>
       </div>
+      )}
 
       {drawer && (
         <div className="absolute inset-0 z-20 flex flex-col justify-end">

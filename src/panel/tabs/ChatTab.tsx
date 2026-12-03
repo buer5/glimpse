@@ -1318,15 +1318,7 @@ export function ChatTab() {
               ) : (
                 <>
                   <span className="flex items-center gap-2 min-w-0 text-[var(--text-secondary)]">
-                    <span className="inline-flex items-center gap-[2px] h-3" aria-hidden="true">
-                      {[0.5, 0.85, 1, 0.7, 0.45].map((k, i) => (
-                        <span
-                          key={i}
-                          className="w-[2px] rounded-full bg-[var(--accent)] transition-[height] duration-75"
-                          style={{ height: `${Math.max(3, Math.round(12 * Math.min(1, 0.15 + voice.level * k)))}px` }}
-                        />
-                      ))}
-                    </span>
+                    <MicIcon className="w-3.5 h-3.5 text-[var(--accent)] shrink-0" />
                     <span className="truncate">
                       {voice.phase === "thinking"
                         ? "正在识别…"

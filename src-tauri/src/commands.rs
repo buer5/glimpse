@@ -2218,6 +2218,7 @@ pub fn save_voice_config(
         if let Some(panel) = app.get_webview_window("panel") {
             crate::win::overlay::position_panel_above_capsule(&panel);
         }
+        crate::state::emit_state(&app);
     }
     if needs_mic_sync {
         crate::engine::voice_live::sync(&app);
@@ -2379,6 +2380,7 @@ pub fn set_orb_anchor(
     if let Some(panel) = app.get_webview_window("panel") {
         crate::win::overlay::position_panel_above_capsule(&panel);
     }
+    crate::state::emit_state(&app);
     Ok(normalized)
 }
 

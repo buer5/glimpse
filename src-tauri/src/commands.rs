@@ -2342,6 +2342,11 @@ pub fn set_voice_duplex(app: AppHandle, active: bool) -> bool {
 }
 
 #[tauri::command]
+pub fn voice_continue_duplex(app: AppHandle) {
+    crate::engine::voice_live::continue_duplex(&app);
+}
+
+#[tauri::command]
 pub fn start_live_transcript(app: AppHandle, source: String) -> Result<String, String> {
     crate::engine::live_transcript::start(&app, source)
 }

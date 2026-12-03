@@ -221,10 +221,30 @@ pub fn calibrate_microphone(device_name: &str) -> Result<MicCalibrationResult, S
 }
 
 #[cfg(windows)]
+fn open_clipboard_with_retry() -> Result<(), String> {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::System::DataExchange::OpenClipboard;
+
+    let mut last_err = String::new();
+    for attempt in 0..5 {
+        match unsafe { OpenClipboard(HWND::default()) } {
+            Ok(()) => return Ok(()),
+            Err(e) => {
+                last_err = e.to_string();
+                if attempt < 4 {
+                    std::thread::sleep(std::time::Duration::from_millis(15));
+                }
+            }
+        }
+    }
+    Err(format!("打开剪贴板失败：{last_err}"))
+}
+
+#[cfg(windows)]
 pub fn read_clipboard_text() -> Option<String> {
-    use windows::Win32::Foundation::{HANDLE, HGLOBAL, HWND};
+    use windows::Win32::Foundation::{HANDLE, HGLOBAL};
     use windows::Win32::System::DataExchange::{
-        CloseClipboard, GetClipboardData, IsClipboardFormatAvailable, OpenClipboard,
+        CloseClipboard, GetClipboardData, IsClipboardFormatAvailable,
     };
     use windows::Win32::System::Memory::{GlobalLock, GlobalUnlock};
 
@@ -233,7 +253,7 @@ pub fn read_clipboard_text() -> Option<String> {
         if IsClipboardFormatAvailable(CF_UNICODETEXT).is_err() {
             return None;
         }
-        if OpenClipboard(HWND::default()).is_err() {
+        if open_clipboard_with_retry().is_err() {
             return None;
         }
         let result = (|| -> Option<String> {
@@ -268,9 +288,9 @@ pub fn read_clipboard_text() -> Option<String> {
 
 #[cfg(windows)]
 pub fn write_clipboard_text(text: &str) -> Result<(), String> {
-    use windows::Win32::Foundation::{HANDLE, HWND};
+    use windows::Win32::Foundation::HANDLE;
     use windows::Win32::System::DataExchange::{
-        CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
+        CloseClipboard, EmptyClipboard, SetClipboardData,
     };
     use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
 
@@ -278,7 +298,7 @@ pub fn write_clipboard_text(text: &str) -> Result<(), String> {
     let utf16: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
     let bytes = utf16.len() * 2;
     unsafe {
-        OpenClipboard(HWND::default()).map_err(|e| format!("打开剪贴板失败：{e}"))?;
+        open_clipboard_with_retry()?;
         let res = (|| -> Result<(), String> {
             EmptyClipboard().map_err(|e| format!("清空剪贴板失败：{e}"))?;
             let hglobal = GlobalAlloc(GMEM_MOVEABLE, bytes).map_err(|e| format!("分配剪贴板内存失败：{e}"))?;
@@ -305,8 +325,9 @@ pub fn write_clipboard_text(_text: &str) -> Result<(), String> {
 #[cfg(windows)]
 fn send_ctrl_chord(vk_code: u16) {
     use windows::Win32::UI::Input::KeyboardAndMouse::{
-        SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP,
-        VIRTUAL_KEY, VK_CONTROL,
+        GetAsyncKeyState, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS,
+        KEYEVENTF_KEYUP, VIRTUAL_KEY, VK_CONTROL, VK_LMENU, VK_LSHIFT, VK_MENU, VK_RMENU,
+        VK_RSHIFT,
     };
 
     let make = |vk: u16, flags: KEYBD_EVENT_FLAGS| INPUT {
@@ -322,12 +343,18 @@ fn send_ctrl_chord(vk_code: u16) {
         },
     };
 
-    let inputs = [
-        make(VK_CONTROL.0, KEYBD_EVENT_FLAGS(0)),
-        make(vk_code, KEYBD_EVENT_FLAGS(0)),
-        make(vk_code, KEYEVENTF_KEYUP),
-        make(VK_CONTROL.0, KEYEVENTF_KEYUP),
-    ];
+    let mut inputs: Vec<INPUT> = Vec::with_capacity(9);
+    // Release Alt/Shift keys if physically held from global shortcut (e.g. Alt+D) so Ctrl+C/V lands cleanly.
+    for mod_vk in [VK_LMENU, VK_RMENU, VK_MENU, VK_LSHIFT, VK_RSHIFT] {
+        let down = unsafe { (GetAsyncKeyState(mod_vk.0 as i32) as u16 & 0x8000) != 0 };
+        if down {
+            inputs.push(make(mod_vk.0, KEYEVENTF_KEYUP));
+        }
+    }
+    inputs.push(make(VK_CONTROL.0, KEYBD_EVENT_FLAGS(0)));
+    inputs.push(make(vk_code, KEYBD_EVENT_FLAGS(0)));
+    inputs.push(make(vk_code, KEYEVENTF_KEYUP));
+    inputs.push(make(VK_CONTROL.0, KEYEVENTF_KEYUP));
     unsafe {
         let _ = SendInput(&inputs, std::mem::size_of::<INPUT>() as i32);
     }
@@ -340,7 +367,7 @@ pub fn capture_selection_text() -> Option<String> {
     let prev = read_clipboard_text();
     let _ = write_clipboard_text("");
     send_ctrl_chord(0x43); // 'C'
-    std::thread::sleep(std::time::Duration::from_millis(90));
+    std::thread::sleep(std::time::Duration::from_millis(110));
     let selected = read_clipboard_text();
     if let Some(old) = prev {
         let _ = write_clipboard_text(&old);

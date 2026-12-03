@@ -13,6 +13,7 @@ export function LiveTranscriptView({ onClose }: { onClose: () => void }) {
   const tauri = isTauriRuntime();
   const [recording, setRecording] = useState(true);
   const [source, setSource] = useState<SourceFilter>("both");
+  const [captureSource, setCaptureSource] = useState<"both" | "system" | "mic">("both");
   const [shownCount, setShownCount] = useState(4);
   const [liveLines, setLiveLines] = useState<LiveTranscriptLine[]>([]);
   const [statusNote, setStatusNote] = useState<string | null>(null);
@@ -48,7 +49,7 @@ export function LiveTranscriptView({ onClose }: { onClose: () => void }) {
       return;
     }
     api
-      .startLiveTranscript("mic")
+      .startLiveTranscript(captureSource)
       .then((msg) => setStatusNote(msg))
       .catch((e) => {
         setStatusNote(String(e));
@@ -57,7 +58,7 @@ export function LiveTranscriptView({ onClose }: { onClose: () => void }) {
     return () => {
       api.stopLiveTranscript().catch(() => {});
     };
-  }, [tauri, recording]);
+  }, [tauri, recording, captureSource]);
 
   useEffect(() => {
     if (!recording) return;
@@ -151,18 +152,26 @@ export function LiveTranscriptView({ onClose }: { onClose: () => void }) {
 
       <div className="px-4 py-2 border-b border-[var(--border-hairline)] flex flex-wrap items-center justify-between gap-2 shrink-0">
         <div className="ui-seg shrink-0">
-          {(tauri
-            ? ([
-                { id: "both", label: "全部" },
-                { id: "starred", label: `仅标星 (${starred.length})` },
-              ] as { id: SourceFilter; label: string }[])
-            : ([
-                { id: "both", label: "双路" },
-                { id: "system", label: "仅系统" },
-                { id: "mic", label: "仅麦克风" },
-              ] as { id: SourceFilter; label: string }[])
+          {(
+            [
+              { id: "both", label: "双路" },
+              { id: "system", label: "仅系统" },
+              { id: "mic", label: "仅麦克风" },
+              ...(tauri ? [{ id: "starred" as const, label: `标星 (${starred.length})` }] : []),
+            ] as { id: SourceFilter; label: string }[]
           ).map((s) => (
-            <button key={s.id} type="button" data-active={source === s.id} onClick={() => setSource(s.id)} className="whitespace-nowrap">
+            <button
+              key={s.id}
+              type="button"
+              data-active={source === s.id}
+              onClick={() => {
+                setSource(s.id);
+                if (s.id !== "starred") {
+                  setCaptureSource(s.id);
+                }
+              }}
+              className="whitespace-nowrap"
+            >
               {s.label}
             </button>
           ))}
@@ -178,7 +187,7 @@ export function LiveTranscriptView({ onClose }: { onClose: () => void }) {
         )}
         {tauri && (
           <span className="text-[10.5px] text-[var(--text-muted)] truncate min-w-0">
-            {statusNote || "本机麦克风实时转写"}
+            {statusNote || "双路通道就绪"}
           </span>
         )}
       </div>

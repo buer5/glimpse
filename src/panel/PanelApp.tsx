@@ -215,7 +215,27 @@ function PanelShell() {
     if (!streaming && speakRef.current === "streaming") {
       speakRef.current = "idle";
       const last = [...messages].reverse().find((m) => m.role === "assistant" && displayText(m.content));
-      if (last) api.voiceSpeak(speechText(displayText(last.content), 68)).catch(() => {});
+      if (last) {
+        api
+          .voiceSpeak(speechText(displayText(last.content), 68))
+          .then(() => {
+            if (!duplexShown) return;
+            const poll = window.setInterval(() => {
+              api
+                .voiceIsSpeaking()
+                .then((on) => {
+                  if (!on) {
+                    window.clearInterval(poll);
+                    api.voiceContinueDuplex().catch(() => {});
+                  }
+                })
+                .catch(() => window.clearInterval(poll));
+            }, 300);
+          })
+          .catch(() => {});
+      } else if (duplexShown) {
+        api.voiceContinueDuplex().catch(() => {});
+      }
       return;
     }
     if (!streaming && speakRef.current === "sent") {

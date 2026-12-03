@@ -74,7 +74,8 @@ export function VoiceIsland({
       case "listening":
         setSpeaking(false);
         setRewriteCard(null);
-        if (!awaitingRef.current && !answering) {
+        // Preserve the reply card & quick actions while waiting silently in follow-up window until user speaks.
+        if (voice.meta !== "followup" && !awaitingRef.current && !answering) {
           replyRef.current = "";
           setReply("");
           sessionRef.current = null;
@@ -192,6 +193,7 @@ export function VoiceIsland({
 
   const listening = voice.phase === "listening";
   const shownReply = visibleReply(reply);
+  const keepFollowUpCard = listening && voice.meta === "followup" && !voice.text && Boolean(shownReply);
   const expanded = Boolean(shownReply) || Boolean(rewriteCard) || voice.phase === "error";
   const orbRoom = orbSize + ISLAND_PAD * 2;
   // Concentric with .orb[data-mood="chat"] (14% of 34px ≈ 4.8px) + ISLAND_PAD (6px) => 11px
@@ -250,7 +252,7 @@ export function VoiceIsland({
     ? { borderBottomRightRadius: chatCornerRadius }
     : { borderBottomLeftRadius: chatCornerRadius };
 
-  if (!expanded) {
+  if (!expanded || (listening && !keepFollowUpCard)) {
     const line = voice.text;
     return (
       <div

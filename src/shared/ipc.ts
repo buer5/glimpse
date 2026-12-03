@@ -658,6 +658,8 @@ export const api = {
     isTauriRuntime() ? invoke<void>("voice_retranscribe") : Promise.resolve(),
   setVoiceDuplex: (active: boolean): Promise<boolean> =>
     isTauriRuntime() ? invoke<boolean>("set_voice_duplex", { active }) : Promise.resolve(active),
+  voiceContinueDuplex: (): Promise<void> =>
+    isTauriRuntime() ? invoke<void>("voice_continue_duplex") : Promise.resolve(),
   startLiveTranscript: (source: string): Promise<string> =>
     isTauriRuntime() ? invoke<string>("start_live_transcript", { source }) : Promise.resolve("预览模式"),
   stopLiveTranscript: (): Promise<void> =>

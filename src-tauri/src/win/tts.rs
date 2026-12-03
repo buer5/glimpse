@@ -154,9 +154,12 @@ pub fn speak_with_options(text: &str, opts: TtsOptions) {
 }
 
 /// Starts a sentence-streaming TTS session, cancelling any prior playback.
+/// Does not mark `SPEAKING = true` until a non-empty sentence is actually enqueued.
 pub fn start_stream() -> u64 {
     let gen = GENERATION.fetch_add(1, Ordering::AcqRel) + 1;
-    SPEAKING.store(true, Ordering::Release);
+    if SPEAKING.swap(false, Ordering::AcqRel) {
+        mark_speak_ended();
+    }
     gen
 }
 
@@ -478,13 +481,33 @@ fn speak_sapi_blocking(
 }
 
 #[cfg(windows)]
-fn speak_local_cached(
+enum PlayItem {
+    Pcm {
+        pcm: Vec<i16>,
+        sr: u32,
+        ch: u16,
+        gen: u64,
+        finish_gen: bool,
+    },
+    Sapi {
+        text: String,
+        speed: f32,
+        gen: u64,
+        finish_gen: bool,
+    },
+    EndStream {
+        gen: u64,
+    },
+    Stop,
+}
+
+#[cfg(windows)]
+fn synthesize_local_cached(
     cache: &mut Option<(PathBuf, crate::engine::voice_sherpa::LocalTts)>,
     last_used: &mut Instant,
     opts: &TtsOptions,
     text: &str,
-    gen: u64,
-) -> Result<(), String> {
+) -> Result<(Vec<i16>, u32), String> {
     if opts.model_dir.is_empty() {
         return Err("未配置本地模型目录".into());
     }
@@ -506,55 +529,55 @@ fn speak_local_cached(
     } else {
         0
     };
-    let (pcm, sr) = tts.synthesize(text, sid, opts.speed)?;
-    play_pcm_blocking(&pcm, sr, 1, gen)
+    tts.synthesize(text, sid, opts.speed)
 }
 
 #[cfg(windows)]
-fn play_utterance(
-    sapi_voice: &Option<windows::Win32::Media::Speech::ISpVoice>,
+fn synthesize_utterance(
     local_cache: &mut Option<(PathBuf, crate::engine::voice_sherpa::LocalTts)>,
     last_local_use: &mut Instant,
     text: &str,
     opts: &TtsOptions,
     gen: u64,
-) {
+    finish_gen: bool,
+) -> PlayItem {
     if GENERATION.load(Ordering::Acquire) != gen {
-        return;
+        return PlayItem::EndStream { gen };
     }
-    let mut played = false;
     if opts.voice.eq_ignore_ascii_case("local") {
-        match speak_local_cached(local_cache, last_local_use, opts, text, gen) {
-            Ok(()) => played = true,
+        match synthesize_local_cached(local_cache, last_local_use, opts, text) {
+            Ok((pcm, sr)) => {
+                return PlayItem::Pcm { pcm, sr, ch: 1, gen, finish_gen };
+            }
             Err(e) => {
                 crate::engine::voice::log_voice(&format!("local tts fallback to sapi: {e}"));
             }
         }
     } else if !opts.voice.eq_ignore_ascii_case("sapi") {
-        match synthesize_edge(text, &opts.voice, opts.speed)
-            .and_then(|mp3| decode_mp3(&mp3))
-            .and_then(|(pcm, sr, ch)| play_pcm_blocking(&pcm, sr, ch, gen))
-        {
-            Ok(()) => played = true,
+        match synthesize_edge(text, &opts.voice, opts.speed).and_then(|mp3| decode_mp3(&mp3)) {
+            Ok((pcm, sr, ch)) => {
+                return PlayItem::Pcm { pcm, sr, ch, gen, finish_gen };
+            }
             Err(e) => {
                 crate::engine::voice::log_voice(&format!("edge tts failed: {e}"));
                 if !opts.model_dir.is_empty() && GENERATION.load(Ordering::Acquire) == gen {
-                    if let Ok(()) = speak_local_cached(local_cache, last_local_use, opts, text, gen) {
-                        played = true;
+                    if let Ok((pcm, sr)) = synthesize_local_cached(local_cache, last_local_use, opts, text) {
+                        return PlayItem::Pcm { pcm, sr, ch: 1, gen, finish_gen };
                     }
                 }
             }
         }
     }
-    if !played && GENERATION.load(Ordering::Acquire) == gen {
-        if let Some(ref v) = sapi_voice {
-            speak_sapi_blocking(v, text, opts.speed, gen);
-        }
+    PlayItem::Sapi {
+        text: text.to_string(),
+        speed: opts.speed,
+        gen,
+        finish_gen,
     }
 }
 
 #[cfg(windows)]
-fn run(rx: Receiver<Cmd>) {
+fn player_loop(play_rx: Receiver<PlayItem>) {
     use windows::core::HSTRING;
     use windows::Win32::Media::Speech::{ISpVoice, SpVoice, SPF_ASYNC, SPF_PURGEBEFORESPEAK};
     use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CLSCTX_ALL, COINIT_MULTITHREADED};
@@ -564,6 +587,63 @@ fn run(rx: Receiver<Cmd>) {
         CoCreateInstance(&SpVoice, None, CLSCTX_ALL).ok()
     };
     let purge_flags = (SPF_ASYNC.0 | SPF_PURGEBEFORESPEAK.0) as u32;
+
+    while let Ok(item) = play_rx.recv() {
+        match item {
+            PlayItem::Stop => {
+                if let Some(ref v) = sapi_voice {
+                    unsafe {
+                        let _ = v.Speak(&HSTRING::new(), purge_flags, None);
+                    }
+                }
+                if SPEAKING.swap(false, Ordering::AcqRel) {
+                    mark_speak_ended();
+                }
+            }
+            PlayItem::Pcm { pcm, sr, ch, gen, finish_gen } => {
+                if GENERATION.load(Ordering::Acquire) != gen {
+                    continue;
+                }
+                SPEAKING.store(true, Ordering::Release);
+                let _ = play_pcm_blocking(&pcm, sr, ch, gen);
+                if finish_gen && GENERATION.load(Ordering::Acquire) == gen {
+                    if SPEAKING.swap(false, Ordering::AcqRel) {
+                        mark_speak_ended();
+                    }
+                }
+            }
+            PlayItem::Sapi { text, speed, gen, finish_gen } => {
+                if GENERATION.load(Ordering::Acquire) != gen {
+                    continue;
+                }
+                if let Some(ref v) = sapi_voice {
+                    SPEAKING.store(true, Ordering::Release);
+                    speak_sapi_blocking(v, &text, speed, gen);
+                }
+                if finish_gen && GENERATION.load(Ordering::Acquire) == gen {
+                    if SPEAKING.swap(false, Ordering::AcqRel) {
+                        mark_speak_ended();
+                    }
+                }
+            }
+            PlayItem::EndStream { gen } => {
+                if GENERATION.load(Ordering::Acquire) == gen {
+                    if SPEAKING.swap(false, Ordering::AcqRel) {
+                        mark_speak_ended();
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+fn run(rx: Receiver<Cmd>) {
+    use std::sync::mpsc::sync_channel;
+
+    let (play_tx, play_rx) = sync_channel::<PlayItem>(4);
+    std::thread::spawn(move || player_loop(play_rx));
+
     let mut local_cache: Option<(PathBuf, crate::engine::voice_sherpa::LocalTts)> = None;
     let mut last_local_use = Instant::now();
     let mut queue: VecDeque<Cmd> = VecDeque::new();
@@ -597,36 +677,29 @@ fn run(rx: Receiver<Cmd>) {
         };
         match cmd {
             Cmd::Stop => {
-                if let Some(ref v) = sapi_voice {
-                    unsafe {
-                        let _ = v.Speak(&HSTRING::new(), purge_flags, None);
-                    }
-                }
-                if SPEAKING.swap(false, Ordering::AcqRel) {
-                    mark_speak_ended();
-                }
+                let _ = play_tx.send(PlayItem::Stop);
             }
             Cmd::Speak { text, opts, gen } => {
                 if GENERATION.load(Ordering::Acquire) != gen {
                     continue;
                 }
-                play_utterance(&sapi_voice, &mut local_cache, &mut last_local_use, &text, &opts, gen);
+                let item = synthesize_utterance(&mut local_cache, &mut last_local_use, &text, &opts, gen, true);
                 if GENERATION.load(Ordering::Acquire) == gen {
-                    SPEAKING.store(false, Ordering::Release);
-                    mark_speak_ended();
+                    let _ = play_tx.send(item);
                 }
             }
             Cmd::Enqueue { text, opts, gen } => {
                 if GENERATION.load(Ordering::Acquire) != gen {
                     continue;
                 }
-                play_utterance(&sapi_voice, &mut local_cache, &mut last_local_use, &text, &opts, gen);
+                let item = synthesize_utterance(&mut local_cache, &mut last_local_use, &text, &opts, gen, false);
+                if GENERATION.load(Ordering::Acquire) == gen {
+                    let _ = play_tx.send(item);
+                }
             }
             Cmd::FinishStream { gen } => {
                 if GENERATION.load(Ordering::Acquire) == gen {
-                    if SPEAKING.swap(false, Ordering::AcqRel) {
-                        mark_speak_ended();
-                    }
+                    let _ = play_tx.send(PlayItem::EndStream { gen });
                 }
             }
         }
@@ -687,6 +760,14 @@ mod tests {
         assert_eq!(edge_rate_percent(1.0), 0);
         assert_eq!(edge_rate_percent(1.15), 15);
         assert_eq!(edge_rate_percent(0.85), -15);
+    }
+
+    #[test]
+    fn start_stream_does_not_mark_speaking_before_enqueue() {
+        stop();
+        let g = start_stream();
+        assert!(g > 0);
+        assert!(!is_speaking());
     }
 
     #[test]

@@ -15,6 +15,8 @@ pub enum LocalVoiceCmd {
     ManualScan,
     ToggleDuplex(bool),
     OpenTranscript,
+    AddNote(String),
+    AddReminder { when: String, text: String },
 }
 
 impl LocalVoiceCmd {
@@ -30,6 +32,8 @@ impl LocalVoiceCmd {
             Self::ToggleDuplex(true) => "已进入自由语音对讲".to_string(),
             Self::ToggleDuplex(false) => "已结束自由语音对讲".to_string(),
             Self::OpenTranscript => "已打开实时转录".to_string(),
+            Self::AddNote(content) => format!("已记入随手记：{content}"),
+            Self::AddReminder { when, text } => format!("已设好提醒（{when}）：{text}"),
         }
     }
 }
@@ -108,7 +112,55 @@ pub fn parse_local_voice_command(text: &str) -> Option<LocalVoiceCmd> {
         return Some(LocalVoiceCmd::OpenTranscript);
     }
 
+    static RE_NOTE: OnceLock<Regex> = OnceLock::new();
+    let re_note = RE_NOTE.get_or_init(|| Regex::new(r"^(?:记一下|随手记|帮我记|备忘)[:：，,\s]*(.+)$").unwrap());
+    if let Some(caps) = re_note.captures(t) {
+        let body = caps.get(1).map(|m| m.as_str().trim()).unwrap_or("");
+        if !body.is_empty() {
+            return Some(LocalVoiceCmd::AddNote(body.to_string()));
+        }
+    }
+
+    static RE_REMIND_A: OnceLock<Regex> = OnceLock::new();
+    let re_remind_a = RE_REMIND_A.get_or_init(|| {
+        Regex::new(r"^((?:\d+\s*(?:分钟|分|小时|秒钟|秒)后?)|(?:明天|后天|今天|今晚)\s*\d{0,2}(?:[:：点]\d{0,2}|点半?)?|(?:\d{1,2}[:：点]\d{0,2}|点半?))\s*(?:提醒我|帮我提醒)[:：，,\s]*(.+)$").unwrap()
+    });
+    if let Some(caps) = re_remind_a.captures(t) {
+        let when_raw = caps.get(1).map(|m| m.as_str().trim()).unwrap_or("");
+        let body = caps.get(2).map(|m| m.as_str().trim()).unwrap_or("");
+        if !when_raw.is_empty() && !body.is_empty() {
+            let when = normalize_voice_when(when_raw);
+            return Some(LocalVoiceCmd::AddReminder {
+                when,
+                text: body.to_string(),
+            });
+        }
+    }
+
+    static RE_REMIND_B: OnceLock<Regex> = OnceLock::new();
+    let re_remind_b = RE_REMIND_B.get_or_init(|| {
+        Regex::new(r"^(?:提醒我|帮我提醒)[:：，,\s]*((?:\d+\s*(?:分钟|分|小时|秒钟|秒)后)|(?:明天|后天|今天|今晚)\s*\d{1,2}(?:[:：点]\d{0,2}|点半?)|(?:\d{1,2}[:：点]\d{1,2}))[:：，,\s]*(.+)$").unwrap()
+    });
+    if let Some(caps) = re_remind_b.captures(t) {
+        let when_raw = caps.get(1).map(|m| m.as_str().trim()).unwrap_or("");
+        let body = caps.get(2).map(|m| m.as_str().trim()).unwrap_or("");
+        if !when_raw.is_empty() && !body.is_empty() {
+            let when = normalize_voice_when(when_raw);
+            return Some(LocalVoiceCmd::AddReminder {
+                when,
+                text: body.to_string(),
+            });
+        }
+    }
+
     None
+}
+
+fn normalize_voice_when(raw: &str) -> String {
+    let s = raw.trim().trim_end_matches('后').trim();
+    s.replace("点半", ":30")
+        .replace('点', ":00")
+        .replace('：', ":")
 }
 
 pub fn parse_approval_voice(text: &str) -> Option<bool> {
@@ -261,6 +313,24 @@ mod tests {
         assert_eq!(parse_local_voice_command("进入自由对讲"), Some(LocalVoiceCmd::ToggleDuplex(true)));
         assert_eq!(parse_local_voice_command("挂断"), Some(LocalVoiceCmd::ToggleDuplex(false)));
         assert_eq!(parse_local_voice_command("打开实时转录"), Some(LocalVoiceCmd::OpenTranscript));
+        assert_eq!(
+            parse_local_voice_command("记一下买牛奶和咖啡"),
+            Some(LocalVoiceCmd::AddNote("买牛奶和咖啡".to_string()))
+        );
+        assert_eq!(
+            parse_local_voice_command("10分钟后提醒我开会"),
+            Some(LocalVoiceCmd::AddReminder {
+                when: "10分钟".to_string(),
+                text: "开会".to_string()
+            })
+        );
+        assert_eq!(
+            parse_local_voice_command("提醒我明天9点提交周报"),
+            Some(LocalVoiceCmd::AddReminder {
+                when: "明天9:00".to_string(),
+                text: "提交周报".to_string()
+            })
+        );
         assert_eq!(parse_local_voice_command("帮我写一段 Rust 代码"), None);
     }
 

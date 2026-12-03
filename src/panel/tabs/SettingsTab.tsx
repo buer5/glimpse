@@ -255,7 +255,13 @@ const TTS_VOICES = [
 ];
 
 /** Voice: how to start talking, reading answers aloud, and the local models. */
-function VoiceSettings() {
+function VoiceSettings({
+  voiceModelLabel,
+  onJumpToModel,
+}: {
+  voiceModelLabel: string;
+  onJumpToModel: () => void;
+}) {
   const [view, setView] = useState<VoiceStatusView | null>(null);
   const [phrases, setPhrases] = useState("");
   const [downloading, setDownloading] = useState<Record<string, number>>({});
@@ -455,6 +461,15 @@ function VoiceSettings() {
           ) : undefined
         }
       >
+        <Row title="语音档处理模型" desc={voiceModelLabel}>
+          <button
+            type="button"
+            onClick={onJumpToModel}
+            className="h-7 px-2.5 win-btn text-[11.5px] text-[var(--text-primary)] cursor-pointer shrink-0"
+          >
+            更改
+          </button>
+        </Row>
         <FluentToggle
           label="快捷键说话"
           desc={`按住 ${cfg.ptt_hotkey} 说话松开发送；轻按说完自动发送`}
@@ -836,21 +851,87 @@ function VoiceSettings() {
             ))}
           </div>
         </div>
-        <Row title="划词改写 / 直输听写" desc="选中外部文本按住改写，未选中直输光标处">
-          <span className="font-mono-num text-[11px] text-[var(--text-primary)]">
-            {tauri ? cfg.hotkey_rewrite || "Alt+D" : v180.voiceHotkeys.rewrite}
-          </span>
-        </Row>
-        <Row title="自由语音对讲" desc="开启或挂断免唤醒连续通话">
-          <span className="font-mono-num text-[11px] text-[var(--text-primary)]">
-            {tauri ? cfg.hotkey_duplex || "Alt+C" : v180.voiceHotkeys.duplex}
-          </span>
-        </Row>
-        <Row title="实时语音转录" desc="打开实时转写与待办提炼">
-          <span className="font-mono-num text-[11px] text-[var(--text-primary)]">
-            {tauri ? cfg.hotkey_transcript || "Alt+M" : v180.voiceHotkeys.transcript}
-          </span>
-        </Row>
+        <div className="ui-block space-y-2">
+          <div>
+            <div className="text-[12.5px] font-medium text-[var(--text-primary)]">划词改写 / 直输听写</div>
+            <div className="text-[11px] text-[var(--text-muted)]">选中外部文本按住改写，未选中直输光标处</div>
+          </div>
+          <div className="ui-seg ui-seg-fill w-full">
+            {[
+              { id: "Alt+D", label: "Alt+D" },
+              { id: "Ctrl+Alt+D", label: "Ctrl+Alt+D" },
+              { id: "", label: "关闭" },
+            ].map((opt) => (
+              <button
+                key={opt.label}
+                type="button"
+                data-active={(cfg.hotkey_rewrite ?? "Alt+D") === opt.id}
+                onClick={() =>
+                  tauri
+                    ? save({ hotkey_rewrite: opt.id })
+                    : patchV180State({ voiceHotkeys: { ...v180.voiceHotkeys, rewrite: opt.id || "关闭" } })
+                }
+                className={opt.id ? "font-mono-num" : ""}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+        </div>
+        <div className="ui-block space-y-2">
+          <div>
+            <div className="text-[12.5px] font-medium text-[var(--text-primary)]">自由语音对讲</div>
+            <div className="text-[11px] text-[var(--text-muted)]">开启或挂断免唤醒连续通话</div>
+          </div>
+          <div className="ui-seg ui-seg-fill w-full">
+            {[
+              { id: "Alt+C", label: "Alt+C" },
+              { id: "Ctrl+Alt+C", label: "Ctrl+Alt+C" },
+              { id: "", label: "关闭" },
+            ].map((opt) => (
+              <button
+                key={opt.label}
+                type="button"
+                data-active={(cfg.hotkey_duplex ?? "Alt+C") === opt.id}
+                onClick={() =>
+                  tauri
+                    ? save({ hotkey_duplex: opt.id })
+                    : patchV180State({ voiceHotkeys: { ...v180.voiceHotkeys, duplex: opt.id || "关闭" } })
+                }
+                className={opt.id ? "font-mono-num" : ""}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+        </div>
+        <div className="ui-block space-y-2">
+          <div>
+            <div className="text-[12.5px] font-medium text-[var(--text-primary)]">实时语音转录</div>
+            <div className="text-[11px] text-[var(--text-muted)]">打开双路实时转写与待办提炼</div>
+          </div>
+          <div className="ui-seg ui-seg-fill w-full">
+            {[
+              { id: "Alt+M", label: "Alt+M" },
+              { id: "Ctrl+Alt+M", label: "Ctrl+Alt+M" },
+              { id: "", label: "关闭" },
+            ].map((opt) => (
+              <button
+                key={opt.label}
+                type="button"
+                data-active={(cfg.hotkey_transcript ?? "Alt+M") === opt.id}
+                onClick={() =>
+                  tauri
+                    ? save({ hotkey_transcript: opt.id })
+                    : patchV180State({ voiceHotkeys: { ...v180.voiceHotkeys, transcript: opt.id || "关闭" } })
+                }
+                className={opt.id ? "font-mono-num" : ""}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+        </div>
       </Group>
 
       <Group title="本地模型与存储">
@@ -1434,7 +1515,16 @@ export function SettingsTab({ initialSection = "model" }: { initialSection?: Set
           </>
         )}
 
-        {section === "voice" && <VoiceSettings />}
+        {section === "voice" && (
+          <VoiceSettings
+            voiceModelLabel={
+              cfg.voice_model?.trim()
+                ? `独立语音档 · ${cfg.voice_model.trim()}`
+                : `沿用轻量档 · ${cfg.light_model}`
+            }
+            onJumpToModel={() => setSection("model")}
+          />
+        )}
 
         {section === "agents" && (
           <>

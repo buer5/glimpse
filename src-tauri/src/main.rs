@@ -454,6 +454,7 @@ fn main() {
             commands::calibrate_microphone,
             commands::voice_retranscribe,
             commands::set_voice_duplex,
+            commands::voice_continue_duplex,
             commands::start_live_transcript,
             commands::stop_live_transcript,
             commands::read_clipboard_text,

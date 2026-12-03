@@ -61,6 +61,7 @@ pub enum Trigger {
     Button,
     FollowUp,
     Duplex,
+    BargeIn,
 }
 
 /// `glimpse://voice`, the one event both the orb and the panel follow.
@@ -192,6 +193,13 @@ pub fn toggle_duplex(app: &AppHandle) -> bool {
     set_duplex_mode(app, next)
 }
 
+pub fn continue_duplex(app: &AppHandle) {
+    if is_duplex_active() && !SESSION_ACTIVE.load(Ordering::Relaxed) {
+        emit_duplex(app, "listening");
+        send(app, Cmd::StartFollowUp { timeout_secs: 18 });
+    }
+}
+
 pub fn hotkey_rewrite_down(app: &AppHandle) {
     {
         let mut c = ctrl().lock().unwrap();
@@ -204,9 +212,12 @@ pub fn hotkey_rewrite_down(app: &AppHandle) {
         send(app, Cmd::Finish);
     } else {
         crate::win::tts::stop();
-        let selected = crate::win::audio_tools::capture_selection_text();
-        *pending_rewrite_store().lock().unwrap() = selected;
-        send(app, Cmd::Start { target: Target::Rewrite, trigger: Trigger::Hotkey });
+        let app_c = app.clone();
+        std::thread::spawn(move || {
+            let selected = crate::win::audio_tools::capture_selection_text();
+            *pending_rewrite_store().lock().unwrap() = selected;
+            send(&app_c, Cmd::Start { target: Target::Rewrite, trigger: Trigger::Hotkey });
+        });
     }
 }
 
@@ -313,10 +324,12 @@ pub fn sync(app: &AppHandle) {
         let _ = h.join();
     }
     let wake = app.state::<AppState>().runtime.lock().unwrap().config.voice.wake_enabled;
-    if wake {
+    if wake && !crate::engine::live_transcript::is_running() {
         let (ready_tx, ready_rx) = channel::<()>();
         ensure_thread_with_ready(app, Some(ready_tx));
         let _ = ready_rx.recv_timeout(Duration::from_millis(2000));
+    } else if crate::engine::live_transcript::is_running() {
+        set_status(false, "实时转录占用中");
     } else {
         set_status(false, "未开启");
     }
@@ -690,6 +703,7 @@ fn mic_thread(app: AppHandle, rx: Receiver<Cmd>, stop: Arc<AtomicBool>, mut read
 
         // Barge-In: if TTS is speaking and user speaks loudly/sustained, stop TTS and listen immediately.
         if crate::win::tts::is_speaking() {
+            idle_since = Instant::now();
             let barge_enabled = {
                 let st = app.state::<AppState>();
                 let rt = st.runtime.lock().unwrap();
@@ -725,7 +739,7 @@ fn mic_thread(app: AppHandle, rx: Receiver<Cmd>, stop: Arc<AtomicBool>, mut read
                         session = Some(begin(
                             &app,
                             Target::Assistant,
-                            Trigger::FollowUp,
+                            Trigger::BargeIn,
                             &preroll,
                             vad.as_mut(),
                             NO_SPEECH_TIMEOUT,
@@ -1360,6 +1374,40 @@ fn execute_local_command(app: &AppHandle, cmd: crate::engine::voice_text::LocalV
             crate::state::open_panel_window(app, Some("chat"));
             let _ = app.emit("glimpse://open-transcript", ());
         }
+        LocalVoiceCmd::AddNote(content) => {
+            let st = app.state::<AppState>();
+            let res = {
+                let conn = st.db.lock().unwrap();
+                crate::storage::life::add_note(&conn, &content)
+            };
+            match res {
+                Ok(_) => {
+                    let _ = app.emit("glimpse://life-updated", ());
+                }
+                Err(e) => {
+                    emit_local_receipt(app, Target::Assistant, user_text, &format!("随手记保存失败：{e}"), "local_cmd");
+                    return;
+                }
+            }
+        }
+        LocalVoiceCmd::AddReminder { when, text } => {
+            let st = app.state::<AppState>();
+            let res = {
+                let conn = st.db.lock().unwrap();
+                crate::engine::reminders::add(&conn, &when, &text, None)
+            };
+            match res {
+                Ok(msg) => {
+                    let _ = app.emit("glimpse://life-updated", ());
+                    emit_local_receipt(app, Target::Assistant, user_text, &msg, "local_cmd");
+                    return;
+                }
+                Err(e) => {
+                    emit_local_receipt(app, Target::Assistant, user_text, &format!("提醒时间未识别：{e}"), "local_cmd");
+                    return;
+                }
+            }
+        }
     }
     emit_local_receipt(app, Target::Assistant, user_text, &receipt, "local_cmd");
 }
@@ -1435,7 +1483,7 @@ fn deliver(app: &AppHandle, target: Target, text: String) {
                 &voice_model,
                 sys,
                 &msgs,
-                None,
+                Some(crate::llm::provider::ThinkingLevel::Low),
                 |_| {},
             )
             .await
@@ -1471,14 +1519,26 @@ fn deliver(app: &AppHandle, target: Target, text: String) {
 
     if target == Target::Assistant {
         if let Some(cmd) = crate::engine::voice_text::parse_local_voice_command(&text) {
-            execute_local_command(app, cmd, &text);
-            return;
+            let valid = match &cmd {
+                crate::engine::voice_text::LocalVoiceCmd::AddReminder { when, .. } => {
+                    crate::engine::reminders::parse_when(when, chrono::Local::now()).is_ok()
+                }
+                _ => true,
+            };
+            if valid {
+                execute_local_command(app, cmd, &text);
+                return;
+            }
         }
     }
 
     let panel_open = app.state::<AppState>().runtime.lock().unwrap().panel_open;
-    if target == Target::Dictation || (panel_open && !is_duplex_active()) {
+    if target == Target::Dictation || panel_open {
         set_visual(app, None);
+        if panel_open && is_duplex_active() {
+            DUPLEX_TURNS.fetch_add(1, Ordering::Relaxed);
+            emit_duplex(app, "speaking");
+        }
         let mut ev = event("final", target, text);
         ev.deliver = (target == Target::Assistant).then_some("panel");
         emit(app, ev);
@@ -1627,7 +1687,7 @@ fn deliver(app: &AppHandle, target: Target, text: String) {
             &voice_model,
             voice_sys,
             &brief_msgs,
-            None,
+            Some(crate::llm::provider::ThinkingLevel::Low),
             move |delta| {
                 if let Some(gen) = stream_gen {
                     let mut buf = tts_buf_cb.lock().unwrap();
@@ -1721,21 +1781,31 @@ fn deliver(app: &AppHandle, target: Target, text: String) {
                 let app_reset = app_brief.clone();
                 let follow_up_secs = vcfg.follow_up_secs;
                 tauri::async_runtime::spawn(async move {
-                    tokio::time::sleep(Duration::from_millis(650)).await;
-                    let start = Instant::now();
-                    while crate::win::tts::is_speaking() && start.elapsed() < Duration::from_secs(35) {
-                        tokio::time::sleep(Duration::from_millis(250)).await;
-                    }
-                    if REPLY_SEQ.load(Ordering::Relaxed) == reply_seq && !SESSION_ACTIVE.load(Ordering::Relaxed) {
-                        if is_duplex_active() {
-                            emit_duplex(&app_reset, "listening");
-                            send(&app_reset, Cmd::StartFollowUp { timeout_secs: 18 });
-                            return;
+                    if should_speak {
+                        tokio::time::sleep(Duration::from_millis(750)).await;
+                        let start = Instant::now();
+                        while crate::win::tts::is_speaking() && start.elapsed() < Duration::from_secs(35) {
+                            tokio::time::sleep(Duration::from_millis(250)).await;
                         }
-                        if follow_up_secs > 0 {
-                            send(&app_reset, Cmd::StartFollowUp { timeout_secs: follow_up_secs });
-                            return;
+                        if REPLY_SEQ.load(Ordering::Relaxed) == reply_seq && !SESSION_ACTIVE.load(Ordering::Relaxed) {
+                            if is_duplex_active() {
+                                emit_duplex(&app_reset, "listening");
+                                send(&app_reset, Cmd::StartFollowUp { timeout_secs: 18 });
+                                return;
+                            }
+                            if follow_up_secs > 0 {
+                                send(&app_reset, Cmd::StartFollowUp { timeout_secs: follow_up_secs });
+                                return;
+                            }
                         }
+                    } else if is_duplex_active()
+                        && REPLY_SEQ.load(Ordering::Relaxed) == reply_seq
+                        && !SESSION_ACTIVE.load(Ordering::Relaxed)
+                    {
+                        tokio::time::sleep(Duration::from_millis(1800)).await;
+                        emit_duplex(&app_reset, "listening");
+                        send(&app_reset, Cmd::StartFollowUp { timeout_secs: 18 });
+                        return;
                     }
                     tokio::time::sleep(Duration::from_secs(6)).await;
                     if REPLY_SEQ.load(Ordering::Relaxed) == reply_seq {

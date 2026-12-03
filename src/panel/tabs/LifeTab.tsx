@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { CustomSelect } from "../../shared/CustomSelect";
 import { api } from "../../shared/ipc";
 import { ChatIcon, CheckIcon, ClockIcon, CloseIcon, EditIcon, RefreshIcon } from "../../shared/icons";
 import { daysUntil, formatDaysLeft, shortMonthDay } from "../../shared/lifeParser";
@@ -672,18 +673,20 @@ export function LifeTab() {
           <div className="px-0.5 text-[11px] text-[var(--text-muted)] truncate">{statusTip}</div>
         )}
         <div className="flex items-center gap-1.5">
-          <select
-            aria-label="添加到"
+          <CustomSelect
+            ariaLabel="添加到"
+            placement="up"
             value={targetKind}
-            onChange={(e) => setTargetKind(e.target.value as EntryTargetKind)}
-            className="ui-input !w-auto !px-2 shrink-0 text-[11.5px] cursor-pointer"
-          >
-            <option value="auto">自动</option>
-            <option value="note">随手记</option>
-            <option value="habit">习惯</option>
-            <option value="countdown">日子</option>
-            <option value="reminder">提醒</option>
-          </select>
+            onChange={(val) => setTargetKind(val as EntryTargetKind)}
+            className="!w-[74px] shrink-0 text-[11.5px]"
+            options={[
+              { value: "auto", label: "自动" },
+              { value: "note", label: "随手记" },
+              { value: "habit", label: "习惯" },
+              { value: "countdown", label: "日子" },
+              { value: "reminder", label: "提醒" },
+            ]}
+          />
           <input
             type="text"
             value={input}

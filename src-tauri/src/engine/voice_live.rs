@@ -144,6 +144,40 @@ static DUPLEX_ACTIVE: AtomicBool = AtomicBool::new(false);
 static DUPLEX_TURNS: AtomicU64 = AtomicU64::new(0);
 static LAST_AUDIO: OnceLock<Mutex<Option<(Instant, Target, Vec<f32>)>>> = OnceLock::new();
 static PENDING_REWRITE_SELECTION: OnceLock<Mutex<Option<String>>> = OnceLock::new();
+static LATEST_PARTIAL: OnceLock<Mutex<String>> = OnceLock::new();
+static LAST_ASR_MS: AtomicU64 = AtomicU64::new(0);
+
+fn latest_partial_store() -> &'static Mutex<String> {
+    LATEST_PARTIAL.get_or_init(|| Mutex::new(String::new()))
+}
+
+pub fn last_asr_ms() -> u64 {
+    LAST_ASR_MS.load(Ordering::Relaxed)
+}
+
+pub(crate) fn adaptive_end_silence(target: Target, speech_dur: Duration, partial_text: &str) -> Duration {
+    if target == Target::Dictation {
+        return Duration::from_millis(1550);
+    }
+    let pt = partial_text.trim();
+    if !pt.is_empty() {
+        let is_closed_cmd = crate::engine::voice_text::parse_local_voice_command(pt).is_some_and(|cmd| {
+            !matches!(
+                cmd,
+                crate::engine::voice_text::LocalVoiceCmd::AddNote(_)
+                    | crate::engine::voice_text::LocalVoiceCmd::AddReminder { .. }
+            )
+        });
+        if is_closed_cmd || crate::engine::voice_text::parse_approval_voice(pt).is_some() {
+            return Duration::from_millis(520);
+        }
+    }
+    if speech_dur < Duration::from_millis(1800) {
+        Duration::from_millis(720)
+    } else {
+        Duration::from_millis(950)
+    }
+}
 
 fn last_audio_store() -> &'static Mutex<Option<(Instant, Target, Vec<f32>)>> {
     LAST_AUDIO.get_or_init(|| Mutex::new(None))
@@ -238,7 +272,7 @@ pub fn retranscribe_last(app: &AppHandle) -> Result<(), String> {
         .into_iter()
         .map(|v| (v * 1.35).clamp(-1.0, 1.0))
         .collect();
-    asr.finish(target, boosted);
+    asr.finish(target, boosted, rms(&audio));
     Ok(())
 }
 
@@ -507,6 +541,7 @@ fn mic_thread(app: AppHandle, rx: Receiver<Cmd>, stop: Arc<AtomicBool>, mut read
     let mut barge_hits = 0usize;
     let mut barge_vad_pending: Vec<f32> = Vec::new();
     let mut barge_dc = DcBlocker::new();
+    let mut barge_echo_floor: f32 = 0.012;
 
     loop {
         if stop.load(Ordering::Relaxed) {
@@ -658,7 +693,14 @@ fn mic_thread(app: AppHandle, rx: Receiver<Cmd>, stop: Arc<AtomicBool>, mut read
             }
 
             let max = if s.target == Target::Dictation { MAX_DICTATION } else { MAX_SESSION };
-            let end_silence = if s.target == Target::Dictation { END_SILENCE_DICTATION } else { END_SILENCE };
+            let end_silence = if s.speech_from.is_some() {
+                let pt = latest_partial_store().lock().unwrap().clone();
+                adaptive_end_silence(s.target, s.last_voice.duration_since(s.speech_started), &pt)
+            } else if s.target == Target::Dictation {
+                END_SILENCE_DICTATION
+            } else {
+                END_SILENCE
+            };
             let mut done_talking = !s.hold && s.speech_from.is_some() && s.last_voice.elapsed() >= end_silence;
             if done_talking && s.last_voice.duration_since(s.speech_started) < MIN_SPEECH {
                 s.speech_from = None;
@@ -701,7 +743,7 @@ fn mic_thread(app: AppHandle, rx: Receiver<Cmd>, stop: Arc<AtomicBool>, mut read
             preroll.push_back(x);
         }
 
-        // Barge-In: if TTS is speaking and user speaks loudly/sustained, stop TTS and listen immediately.
+        // Barge-In: if TTS is speaking and user speaks loudly/sustained above speaker echo, stop TTS and listen immediately.
         if crate::win::tts::is_speaking() {
             idle_since = Instant::now();
             let barge_enabled = {
@@ -711,7 +753,9 @@ fn mic_thread(app: AppHandle, rx: Receiver<Cmd>, stop: Arc<AtomicBool>, mut read
                     && rt.config.mode != AppMode::PrivacyClosed
                     && !(rt.config.voice.auto_pause_in_meeting && rt.auto_privacy_closed)
             };
-            if barge_enabled && rms(&samples) > 0.032 {
+            let frame_rms = rms(&samples);
+            let barge_thresh = (barge_echo_floor * 1.85).clamp(0.030, 0.14);
+            if barge_enabled && frame_rms > barge_thresh {
                 let vad_hit = match vad.as_mut() {
                     Some(v) => {
                         let clean = barge_dc.process(&samples);
@@ -731,6 +775,7 @@ fn mic_thread(app: AppHandle, rx: Receiver<Cmd>, stop: Arc<AtomicBool>, mut read
                         barge_hits = 0;
                         barge_vad_pending.clear();
                         barge_dc.reset();
+                        barge_echo_floor = 0.012;
                         crate::win::tts::stop();
                         kws_dirty = true;
                         if is_duplex_active() {
@@ -753,6 +798,7 @@ fn mic_thread(app: AppHandle, rx: Receiver<Cmd>, stop: Arc<AtomicBool>, mut read
                     barge_hits = 0;
                 }
             } else {
+                barge_echo_floor = (barge_echo_floor * 0.90 + frame_rms * 0.10).clamp(0.008, 0.08);
                 barge_hits = 0;
                 barge_vad_pending.clear();
                 barge_dc.reset();
@@ -761,6 +807,7 @@ fn mic_thread(app: AppHandle, rx: Receiver<Cmd>, stop: Arc<AtomicBool>, mut read
             continue;
         }
         barge_hits = 0;
+        barge_echo_floor = 0.012;
 
         let Some(spotter) = kws.as_mut() else { continue };
         if standby_paused(&app) {
@@ -820,6 +867,7 @@ fn begin(
     meta: Option<String>,
 ) -> Session {
     SESSION_ACTIVE.store(true, Ordering::Relaxed);
+    latest_partial_store().lock().unwrap().clear();
     crate::win::tts::stop();
     if let Some(v) = vad {
         v.reset();
@@ -887,11 +935,12 @@ fn end(app: &AppHandle, s: Session, asr: &AsrWorker) {
     *last_audio_store().lock().unwrap() = Some((Instant::now(), s.target, slice.clone()));
     set_visual(app, Some(VisualState::Transcribing));
     emit(app, event("thinking", s.target, ""));
-    asr.finish(s.target, slice);
+    asr.finish(s.target, slice, s.peak);
 }
 
 fn abandon(app: &AppHandle, target: Target, why: Option<&str>) {
     SESSION_ACTIVE.store(false, Ordering::Relaxed);
+    latest_partial_store().lock().unwrap().clear();
     set_visual(app, None);
     match why {
         Some(msg) => emit(app, event("error", target, msg)),
@@ -996,18 +1045,45 @@ impl KwsAgc {
     }
 }
 
-/// Removes DC offset and lifts quiet recordings, which helps far-field and laptop microphones.
+/// Removes DC offset and lifts quiet recordings using 99th-percentile robust peak + soft limiter
+/// so single transient clicks never crush speech volume and loud vowels never hard-clip.
 pub fn normalize(samples: &[f32]) -> Vec<f32> {
     if samples.is_empty() {
         return Vec::new();
     }
     let mean = samples.iter().sum::<f32>() / samples.len() as f32;
-    let peak = samples.iter().map(|v| (v - mean).abs()).fold(0.0_f32, f32::max);
-    let gain = if peak > 0.003 && peak < 0.6 { (0.8 / peak).min(10.0) } else { 1.0 };
-    samples.iter().map(|v| ((v - mean) * gain).clamp(-1.0, 1.0)).collect()
+    let mut mags: Vec<f32> = samples
+        .iter()
+        .map(|v| (v - mean).abs())
+        .filter(|v| v.is_finite())
+        .collect();
+    if mags.is_empty() {
+        return vec![0.0; samples.len()];
+    }
+    let idx = ((mags.len() - 1) * 99) / 100;
+    let p99 = *mags
+        .select_nth_unstable_by(idx, |a, b| a.total_cmp(b))
+        .1;
+    let gain = if p99 > 0.0025 && p99 < 0.55 {
+        (0.72 / p99).min(10.0)
+    } else {
+        1.0
+    };
+    samples
+        .iter()
+        .map(|v| {
+            let y = (v - mean) * gain;
+            let abs_y = y.abs();
+            if abs_y <= 0.88 {
+                y
+            } else {
+                y.signum() * (0.88 + 0.12 * ((abs_y - 0.88) / 0.12).tanh())
+            }
+        })
+        .collect()
 }
 
-/// SenseVoice tags, stray spaces between Chinese characters and empty punctuation-only output.
+/// SenseVoice tags, stray spaces between Chinese characters, repeated punctuation and empty output.
 pub fn clean_text(raw: &str) -> String {
     let mut s = String::new();
     let mut rest = raw;
@@ -1032,6 +1108,9 @@ pub fn clean_text(raw: &str) -> String {
             if prev.is_some_and(cjk) || next.is_some_and(cjk) || prev == Some(' ') {
                 continue;
             }
+        }
+        if matches!(c, '。' | '，') && out.chars().last() == Some(c) {
+            continue;
         }
         out.push(c);
     }
@@ -1149,7 +1228,7 @@ impl Drop for Mic {
 enum Job {
     Preload,
     Partial { target: Target, samples: Vec<f32> },
-    Final { target: Target, samples: Vec<f32> },
+    Final { target: Target, samples: Vec<f32>, peak_rms: f32 },
 }
 
 struct AsrWorker {
@@ -1185,9 +1264,9 @@ impl AsrWorker {
         let _ = self.tx.send(Job::Partial { target, samples });
     }
 
-    fn finish(&self, target: Target, samples: Vec<f32>) {
+    fn finish(&self, target: Target, samples: Vec<f32>, peak_rms: f32) {
         FINAL_SEQ.fetch_add(1, Ordering::Relaxed);
-        let _ = self.tx.send(Job::Final { target, samples });
+        let _ = self.tx.send(Job::Final { target, samples, peak_rms });
     }
 }
 
@@ -1252,13 +1331,14 @@ fn asr_thread(app: AppHandle, rx: Receiver<Job>, busy: Arc<AtomicBool>) {
                     if let Some(r) = rec.as_ref().filter(|r| !r.id.contains("whisper")) {
                         let text = clean_text(&r.decode(&normalize(&samples)));
                         if !text.is_empty() && FINAL_SEQ.load(Ordering::Relaxed) == seq && SESSION_ACTIVE.load(Ordering::Relaxed) {
+                            *latest_partial_store().lock().unwrap() = text.clone();
                             emit(&app, event("listening", target, text));
                         }
                     }
                 }
                 busy.store(false, Ordering::Relaxed);
             }
-            Job::Final { target, samples } => {
+            Job::Final { target, samples, peak_rms } => {
                 let t0 = Instant::now();
                 let secs = samples.len() as f32 / RATE as f32;
                 let (source, text) = match rec.as_ref() {
@@ -1267,8 +1347,12 @@ fn asr_thread(app: AppHandle, rx: Receiver<Job>, busy: Arc<AtomicBool>) {
                     None if local_ready => ("local", Err(load_error.clone().unwrap_or_else(|| "语音识别模型没能加载".into()))),
                     None => ("cloud", tauri::async_runtime::block_on(crate::engine::voice::transcribe_cloud(&app, &samples))),
                 };
+                let elapsed_ms = t0.elapsed().as_millis() as u64;
+                if text.is_ok() {
+                    LAST_ASR_MS.store(elapsed_ms, Ordering::Relaxed);
+                }
                 crate::engine::voice::log_voice(&match &text {
-                    Ok(t) => format!("final {secs:.1}s audio, {source}, {} ms: {} chars", t0.elapsed().as_millis(), t.chars().count()),
+                    Ok(t) => format!("final {secs:.1}s audio, {source}, {elapsed_ms} ms: {} chars", t.chars().count()),
                     Err(e) => format!("final {secs:.1}s audio, {source}, failed: {e}"),
                 });
                 match text {
@@ -1279,7 +1363,11 @@ fn asr_thread(app: AppHandle, rx: Receiver<Job>, busy: Arc<AtomicBool>) {
                         if vcfg.filler_cleanup {
                             text = crate::engine::voice_text::clean_filler_words(&text);
                         }
-                        if text.is_empty() {
+                        if crate::engine::voice_text::is_noise_hallucination(&text, secs, peak_rms) {
+                            crate::engine::voice::log_voice("ignored short noise hallucination");
+                            set_visual(&app, None);
+                            emit(&app, event("idle", target, ""));
+                        } else if text.is_empty() {
                             set_visual(&app, None);
                             emit(&app, event("error", target, "没听清，再说一次"));
                         } else {
@@ -1337,6 +1425,9 @@ fn execute_local_command(app: &AppHandle, cmd: crate::engine::voice_text::LocalV
         LocalVoiceCmd::PrivacyClosed => {
             let _ = crate::commands::set_mode(app.clone(), app.state::<AppState>(), AppMode::PrivacyClosed);
         }
+        LocalVoiceCmd::ResumeScan => {
+            let _ = crate::commands::set_mode(app.clone(), app.state::<AppState>(), AppMode::NormalScan);
+        }
         LocalVoiceCmd::PauseWake => {
             let st = app.state::<AppState>();
             {
@@ -1354,8 +1445,14 @@ fn execute_local_command(app: &AppHandle, cmd: crate::engine::voice_text::LocalV
                 Some("专注".to_string()),
             );
         }
+        LocalVoiceCmd::ClearFocus => {
+            let _ = crate::commands::set_focus_timer(app.clone(), app.state::<AppState>(), None, None);
+        }
         LocalVoiceCmd::OpenPanel => {
             crate::state::open_panel_window(app, None);
+        }
+        LocalVoiceCmd::ClosePanel => {
+            crate::state::close_panel_window(app);
         }
         LocalVoiceCmd::NewChat => {
             crate::state::open_panel_window(app, Some("chat"));
@@ -1366,6 +1463,9 @@ fn execute_local_command(app: &AppHandle, cmd: crate::engine::voice_text::LocalV
         }
         LocalVoiceCmd::ManualScan => {
             let _ = crate::commands::trigger_manual_scan(app.clone(), app.state::<AppState>());
+        }
+        LocalVoiceCmd::SwitchTier(tier) => {
+            let _ = crate::commands::set_model_tier(app.clone(), app.state::<AppState>(), tier);
         }
         LocalVoiceCmd::ToggleDuplex(active) => {
             set_duplex_mode(app, active);
@@ -1979,5 +2079,35 @@ mod tests {
         let peak = tail.iter().map(|v| v.abs()).fold(0.0_f32, f32::max);
         assert!(mean.abs() < 0.01, "expected DC removed, got mean={mean}");
         assert!(peak <= 0.06, "expected unity gain, got peak={peak}");
+    }
+
+    #[test]
+    fn normalize_resists_single_click_outlier() {
+        let mut samples: Vec<f32> = (0..1600).map(|i| 0.04 * ((i as f32 * 0.1).sin())).collect();
+        samples[400] = 0.95; // single transient click
+        let out = normalize(&samples);
+        assert!(out.iter().all(|v| v.is_finite() && *v >= -1.0 && *v <= 1.0));
+        let speech_rms = rms(&out[600..1500]);
+        assert!(speech_rms > 0.25, "expected speech lifted despite click outlier, got {speech_rms}");
+    }
+
+    #[test]
+    fn adaptive_end_silence_shortens_for_commands_and_short_speech() {
+        assert_eq!(
+            adaptive_end_silence(Target::Dictation, Duration::from_millis(800), "闭眼"),
+            Duration::from_millis(1550)
+        );
+        assert_eq!(
+            adaptive_end_silence(Target::Assistant, Duration::from_millis(700), "闭眼"),
+            Duration::from_millis(520)
+        );
+        assert_eq!(
+            adaptive_end_silence(Target::Assistant, Duration::from_millis(900), "记一下买菜"),
+            Duration::from_millis(720)
+        );
+        assert_eq!(
+            adaptive_end_silence(Target::Assistant, Duration::from_millis(2500), "帮我查一下今天的工作安排"),
+            Duration::from_millis(950)
+        );
     }
 }

@@ -326,6 +326,26 @@ fn main() {
             engine::updater::spawn_startup_check(app_handle.clone());
             engine::voice_live::sync(&app_handle);
             {
+                let handle = app_handle.clone();
+                tauri::async_runtime::spawn(async move {
+                    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+                    let (speak_ready, dir, tts_id) = {
+                        let st = handle.state::<AppState>();
+                        let rt = st.runtime.lock().unwrap();
+                        (
+                            rt.config.voice.speak_replies
+                                && !rt.config.voice.silent_subtitle
+                                && !rt.config.voice.model_dir.trim().is_empty(),
+                            rt.config.voice.model_dir.clone(),
+                            rt.config.voice.active_tts_id.clone(),
+                        )
+                    };
+                    if speak_ready {
+                        crate::win::tts::preload_local(&dir, &tts_id);
+                    }
+                });
+            }
+            {
                 // Installs made before in-process recognition lack the speech-end detector.
                 let handle = app_handle.clone();
                 tauri::async_runtime::spawn(async move {
@@ -447,6 +467,7 @@ fn main() {
             commands::voice_finish,
             commands::voice_cancel,
             commands::voice_speak,
+            commands::voice_preview_tts,
             commands::voice_stop_speaking,
             commands::voice_is_speaking,
             commands::voice_end_visual,

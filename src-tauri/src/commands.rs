@@ -2187,7 +2187,7 @@ pub fn save_voice_config(
     state: State<'_, AppState>,
     voice: crate::storage::config::VoiceConfig,
 ) -> Result<crate::engine::voice::VoiceStatusView, String> {
-    let (shortcuts_changed, needs_mic_sync, anchor_changed, docked) = {
+    let (shortcuts_changed, needs_mic_sync, anchor_changed, docked, tts_changed, should_preload_tts) = {
         let mut rt = state.runtime.lock().unwrap();
         let prev = &rt.config.voice;
         let mic_changed = prev.wake_enabled != voice.wake_enabled
@@ -2203,10 +2203,21 @@ pub fn save_voice_config(
             || prev.hotkey_duplex != voice.hotkey_duplex
             || prev.hotkey_transcript != voice.hotkey_transcript;
         let anchor_diff = prev.orb_anchor != voice.orb_anchor;
+        let tts_diff = prev.tts_voice != voice.tts_voice || prev.active_tts_id != voice.active_tts_id;
+        let preload_tts = voice.speak_replies
+            && !voice.silent_subtitle
+            && !voice.model_dir.trim().is_empty()
+            && (voice.tts_voice.eq_ignore_ascii_case("local") || prev.active_tts_id != voice.active_tts_id);
         rt.config.voice = voice.clone();
         save_config_to_disk(&rt.config)?;
-        (hk_changed, mic_changed, anchor_diff, rt.docked)
+        (hk_changed, mic_changed, anchor_diff, rt.docked, tts_diff, preload_tts)
     };
+    if tts_changed {
+        crate::win::tts::reset_cloud_cooldown();
+    }
+    if should_preload_tts {
+        crate::win::tts::preload_local(&voice.model_dir, &voice.active_tts_id);
+    }
     if shortcuts_changed {
         crate::register_all_shortcuts(&app);
     }
@@ -2287,6 +2298,23 @@ pub fn voice_speak(state: State<'_, AppState>, text: String) {
         if !rt.config.voice.speak_replies || rt.config.voice.silent_subtitle {
             return;
         }
+        crate::win::tts::TtsOptions {
+            voice: rt.config.voice.tts_voice.clone(),
+            model_dir: rt.config.voice.model_dir.clone(),
+            active_tts_id: rt.config.voice.active_tts_id.clone(),
+            kokoro_speaker: rt.config.voice.kokoro_speaker.clone(),
+            speed: rt.config.voice.tts_speed,
+        }
+    };
+    crate::win::tts::speak_with_options(&text, opts);
+}
+
+/// Tests the currently configured TTS voice immediately, bypassing cooldown and silent-subtitle guard.
+#[tauri::command]
+pub fn voice_preview_tts(state: State<'_, AppState>, text: String) {
+    crate::win::tts::reset_cloud_cooldown();
+    let opts = {
+        let rt = state.runtime.lock().unwrap();
         crate::win::tts::TtsOptions {
             voice: rt.config.voice.tts_voice.clone(),
             model_dir: rt.config.voice.model_dir.clone(),

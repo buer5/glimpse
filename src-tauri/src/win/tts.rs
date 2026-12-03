@@ -11,6 +11,16 @@ use std::time::{Duration, Instant};
 const DEFAULT_EDGE_VOICE: &str = "zh-CN-XiaoxiaoNeural";
 const EDGE_AUDIO_FORMAT: &str = "audio-24khz-48kbitrate-mono-mp3";
 const LOCAL_TTS_IDLE: Duration = Duration::from_secs(15 * 60);
+const EDGE_TTS_TIMEOUT: Duration = Duration::from_millis(3500);
+const CLOUD_COOLDOWN_MS: u64 = 60_000;
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct TtsRouteStatus {
+    pub last_route: String,
+    pub last_detail: String,
+    pub fallback_active: bool,
+    pub cloud_cooldown_secs: u64,
+}
 
 #[derive(Debug, Clone)]
 pub struct TtsOptions {
@@ -85,6 +95,10 @@ enum Cmd {
     FinishStream {
         gen: u64,
     },
+    PreloadLocal {
+        model_dir: String,
+        active_tts_id: String,
+    },
     Stop,
 }
 
@@ -92,6 +106,70 @@ static TX: OnceLock<Mutex<Option<Sender<Cmd>>>> = OnceLock::new();
 static SPEAKING: AtomicBool = AtomicBool::new(false);
 static GENERATION: AtomicU64 = AtomicU64::new(0);
 static LAST_SPEAK_END_MS: AtomicU64 = AtomicU64::new(0);
+static CLOUD_COOLDOWN_UNTIL_MS: AtomicU64 = AtomicU64::new(0);
+static CLOUD_LAST_REASON: OnceLock<Mutex<String>> = OnceLock::new();
+static ROUTE_STATUS: OnceLock<Mutex<TtsRouteStatus>> = OnceLock::new();
+
+fn route_store() -> &'static Mutex<TtsRouteStatus> {
+    ROUTE_STATUS.get_or_init(|| {
+        Mutex::new(TtsRouteStatus {
+            last_route: "idle".to_string(),
+            last_detail: String::new(),
+            fallback_active: false,
+            cloud_cooldown_secs: 0,
+        })
+    })
+}
+
+fn cloud_reason_store() -> &'static Mutex<String> {
+    CLOUD_LAST_REASON.get_or_init(|| Mutex::new(String::new()))
+}
+
+fn set_route_status(route: &str, detail: impl Into<String>, fallback_active: bool) {
+    let mut st = route_store().lock().unwrap();
+    st.last_route = route.to_string();
+    st.last_detail = detail.into();
+    st.fallback_active = fallback_active;
+}
+
+pub fn route_status() -> TtsRouteStatus {
+    let mut st = route_store().lock().unwrap().clone();
+    let until = CLOUD_COOLDOWN_UNTIL_MS.load(Ordering::Acquire);
+    let now = now_epoch_ms();
+    st.cloud_cooldown_secs = if until > now { (until - now + 999) / 1000 } else { 0 };
+    st
+}
+
+pub fn reset_cloud_cooldown() {
+    CLOUD_COOLDOWN_UNTIL_MS.store(0, Ordering::Release);
+    *cloud_reason_store().lock().unwrap() = String::new();
+}
+
+fn trip_cloud_cooldown(reason: &str) {
+    CLOUD_COOLDOWN_UNTIL_MS.store(now_epoch_ms().saturating_add(CLOUD_COOLDOWN_MS), Ordering::Release);
+    *cloud_reason_store().lock().unwrap() = reason.to_string();
+}
+
+fn active_cloud_cooldown_reason() -> Option<String> {
+    let until = CLOUD_COOLDOWN_UNTIL_MS.load(Ordering::Acquire);
+    if until > now_epoch_ms() {
+        let r = cloud_reason_store().lock().unwrap().clone();
+        Some(if r.is_empty() { "云端冷却中".to_string() } else { r })
+    } else {
+        None
+    }
+}
+
+pub fn preload_local(model_dir: &str, active_tts_id: &str) {
+    let dir = model_dir.trim();
+    if dir.is_empty() {
+        return;
+    }
+    send(Cmd::PreloadLocal {
+        model_dir: dir.to_string(),
+        active_tts_id: active_tts_id.trim().to_string(),
+    });
+}
 
 fn now_epoch_ms() -> u64 {
     std::time::SystemTime::now()
@@ -252,6 +330,53 @@ fn synthesize_edge(text: &str, voice: &str, speed: f32) -> Result<Vec<u8>, Strin
         return Err("Edge TTS returned empty audio".to_string());
     }
     Ok(audio.audio_bytes)
+}
+
+fn run_with_timeout<T: Send + 'static>(
+    timeout: Duration,
+    f: impl FnOnce() -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    let (tx, rx) = channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(f());
+    });
+    match rx.recv_timeout(timeout) {
+        Ok(res) => res,
+        Err(RecvTimeoutError::Timeout) => Err(format!("云端超时（>{}ms）", timeout.as_millis())),
+        Err(RecvTimeoutError::Disconnected) => Err("云端合成线程异常中断".to_string()),
+    }
+}
+
+fn synthesize_edge_with_timeout(
+    text: &str,
+    voice: &str,
+    speed: f32,
+    timeout: Duration,
+) -> Result<(Vec<i16>, u32, u16), String> {
+    let t = text.to_string();
+    let v = voice.to_string();
+    run_with_timeout(timeout, move || {
+        let mp3 = synthesize_edge(&t, &v, speed)?;
+        decode_mp3(&mp3)
+    })
+}
+
+pub(crate) fn summarize_cloud_error(err: &str) -> String {
+    let lower = err.to_lowercase();
+    if lower.contains("超时") || lower.contains("timeout") || lower.contains("timed out") {
+        "请求超时".to_string()
+    } else if lower.contains("403") || lower.contains("401") || lower.contains("forbidden") || lower.contains("unauthorized") {
+        "鉴权/403 拒绝".to_string()
+    } else if lower.contains("429") || lower.contains("too many") || lower.contains("rate") {
+        "限流 429".to_string()
+    } else if lower.contains("mp3") || lower.contains("decode") || lower.contains("empty audio") || lower.contains("0 samples") {
+        "音频解码异常".to_string()
+    } else if lower.contains("connect") || lower.contains("dns") || lower.contains("tls") || lower.contains("websocket") || lower.contains("reset") {
+        "连接失败".to_string()
+    } else {
+        let short: String = err.trim().chars().take(24).collect();
+        if short.is_empty() { "云端异常".to_string() } else { short }
+    }
 }
 
 fn decode_mp3(bytes: &[u8]) -> Result<(Vec<i16>, u32, u16), String> {
@@ -502,17 +627,17 @@ enum PlayItem {
 }
 
 #[cfg(windows)]
-fn synthesize_local_cached(
+fn ensure_local_loaded(
     cache: &mut Option<(PathBuf, crate::engine::voice_sherpa::LocalTts)>,
     last_used: &mut Instant,
-    opts: &TtsOptions,
-    text: &str,
-) -> Result<(Vec<i16>, u32), String> {
-    if opts.model_dir.is_empty() {
+    model_dir: &str,
+    active_tts_id: &str,
+) -> Result<String, String> {
+    if model_dir.is_empty() {
         return Err("未配置本地模型目录".into());
     }
-    let dir = PathBuf::from(&opts.model_dir);
-    let effective_id = crate::engine::voice::resolve_installed_tts_id(&dir, &opts.active_tts_id)
+    let dir = PathBuf::from(model_dir);
+    let effective_id = crate::engine::voice::resolve_installed_tts_id(&dir, active_tts_id)
         .ok_or_else(|| "未安装本地朗读模型".to_string())?;
     let need_reload = cache
         .as_ref()
@@ -523,13 +648,25 @@ fn synthesize_local_cached(
         *cache = Some((dir, loaded));
     }
     *last_used = Instant::now();
+    Ok(effective_id)
+}
+
+#[cfg(windows)]
+fn synthesize_local_cached(
+    cache: &mut Option<(PathBuf, crate::engine::voice_sherpa::LocalTts)>,
+    last_used: &mut Instant,
+    opts: &TtsOptions,
+    text: &str,
+) -> Result<(Vec<i16>, u32, String), String> {
+    let effective_id = ensure_local_loaded(cache, last_used, &opts.model_dir, &opts.active_tts_id)?;
     let tts = &cache.as_ref().expect("cache populated").1;
     let sid = if effective_id.contains("kokoro") {
         kokoro_speaker_sid(&opts.kokoro_speaker)
     } else {
         0
     };
-    tts.synthesize(text, sid, opts.speed)
+    let (pcm, sr) = tts.synthesize(text, sid, opts.speed)?;
+    Ok((pcm, sr, effective_id))
 }
 
 #[cfg(windows)]
@@ -546,27 +683,42 @@ fn synthesize_utterance(
     }
     if opts.voice.eq_ignore_ascii_case("local") {
         match synthesize_local_cached(local_cache, last_local_use, opts, text) {
-            Ok((pcm, sr)) => {
+            Ok((pcm, sr, id)) => {
+                set_route_status("local", id, false);
                 return PlayItem::Pcm { pcm, sr, ch: 1, gen, finish_gen };
             }
             Err(e) => {
                 crate::engine::voice::log_voice(&format!("local tts fallback to sapi: {e}"));
+                set_route_status("sapi", format!("本地模型异常，已回退系统音：{e}"), true);
             }
         }
-    } else if !opts.voice.eq_ignore_ascii_case("sapi") {
-        match synthesize_edge(text, &opts.voice, opts.speed).and_then(|mp3| decode_mp3(&mp3)) {
-            Ok((pcm, sr, ch)) => {
-                return PlayItem::Pcm { pcm, sr, ch, gen, finish_gen };
-            }
-            Err(e) => {
-                crate::engine::voice::log_voice(&format!("edge tts failed: {e}"));
-                if !opts.model_dir.is_empty() && GENERATION.load(Ordering::Acquire) == gen {
-                    if let Ok((pcm, sr)) = synthesize_local_cached(local_cache, last_local_use, opts, text) {
-                        return PlayItem::Pcm { pcm, sr, ch: 1, gen, finish_gen };
-                    }
+    } else if opts.voice.eq_ignore_ascii_case("sapi") {
+        set_route_status("sapi", "Windows 系统音", false);
+    } else {
+        let mut fallback_reason = active_cloud_cooldown_reason();
+        if fallback_reason.is_none() {
+            match synthesize_edge_with_timeout(text, &opts.voice, opts.speed, EDGE_TTS_TIMEOUT) {
+                Ok((pcm, sr, ch)) => {
+                    reset_cloud_cooldown();
+                    set_route_status("cloud", &opts.voice, false);
+                    return PlayItem::Pcm { pcm, sr, ch, gen, finish_gen };
+                }
+                Err(e) => {
+                    let reason = summarize_cloud_error(&e);
+                    trip_cloud_cooldown(&reason);
+                    crate::engine::voice::log_voice(&format!("edge tts error -> fallback ({reason}): {e}"));
+                    fallback_reason = Some(reason);
                 }
             }
         }
+        let reason = fallback_reason.unwrap_or_else(|| "云端异常".to_string());
+        if !opts.model_dir.is_empty() && GENERATION.load(Ordering::Acquire) == gen {
+            if let Ok((pcm, sr, id)) = synthesize_local_cached(local_cache, last_local_use, opts, text) {
+                set_route_status("local", format!("云端异常，已自动回退本地 {id}（{reason}）"), true);
+                return PlayItem::Pcm { pcm, sr, ch: 1, gen, finish_gen };
+            }
+        }
+        set_route_status("sapi", format!("云端异常，已自动回退系统音（{reason}）"), true);
     }
     PlayItem::Sapi {
         text: text.to_string(),
@@ -667,7 +819,7 @@ fn run(rx: Receiver<Cmd>) {
                     queue.clear();
                     queue.push_back(newer);
                 }
-                Cmd::Enqueue { .. } | Cmd::FinishStream { .. } => {
+                Cmd::Enqueue { .. } | Cmd::FinishStream { .. } | Cmd::PreloadLocal { .. } => {
                     queue.push_back(newer);
                 }
             }
@@ -678,6 +830,9 @@ fn run(rx: Receiver<Cmd>) {
         match cmd {
             Cmd::Stop => {
                 let _ = play_tx.send(PlayItem::Stop);
+            }
+            Cmd::PreloadLocal { model_dir, active_tts_id } => {
+                let _ = ensure_local_loaded(&mut local_cache, &mut last_local_use, &model_dir, &active_tts_id);
             }
             Cmd::Speak { text, opts, gen } => {
                 if GENERATION.load(Ordering::Acquire) != gen {
@@ -768,6 +923,43 @@ mod tests {
         let g = start_stream();
         assert!(g > 0);
         assert!(!is_speaking());
+    }
+
+    #[test]
+    fn summarize_cloud_error_classifies_common_failures() {
+        assert_eq!(summarize_cloud_error("云端超时（>3500ms）"), "请求超时");
+        assert_eq!(summarize_cloud_error("Edge TTS connect failed: HTTP 403 Forbidden"), "鉴权/403 拒绝");
+        assert_eq!(summarize_cloud_error("HTTP 429 too many requests"), "限流 429");
+        assert_eq!(summarize_cloud_error("MP3 decode failed: invalid header"), "音频解码异常");
+        assert_eq!(summarize_cloud_error("Edge TTS connect failed: dns error"), "连接失败");
+    }
+
+    #[test]
+    fn cloud_cooldown_trips_and_resets() {
+        reset_cloud_cooldown();
+        assert!(active_cloud_cooldown_reason().is_none());
+        assert_eq!(route_status().cloud_cooldown_secs, 0);
+
+        trip_cloud_cooldown("鉴权/403 拒绝");
+        assert_eq!(active_cloud_cooldown_reason().as_deref(), Some("鉴权/403 拒绝"));
+        assert!(route_status().cloud_cooldown_secs > 0);
+
+        reset_cloud_cooldown();
+        assert!(active_cloud_cooldown_reason().is_none());
+        assert_eq!(route_status().cloud_cooldown_secs, 0);
+    }
+
+    #[test]
+    fn run_with_timeout_enforces_deadline() {
+        let fast = run_with_timeout(Duration::from_millis(200), || Ok::<_, String>(42));
+        assert_eq!(fast.unwrap(), 42);
+
+        let slow = run_with_timeout(Duration::from_millis(40), || {
+            std::thread::sleep(Duration::from_millis(200));
+            Ok::<_, String>(7)
+        });
+        assert!(slow.is_err());
+        assert!(slow.unwrap_err().contains("云端超时"));
     }
 
     #[test]

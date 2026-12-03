@@ -3,6 +3,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import { getVersion } from "@tauri-apps/api/app";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { CloseIcon } from "../../shared/icons";
+import { CustomSelect } from "../../shared/CustomSelect";
 import { api } from "../../shared/ipc";
 import { isTauriRuntime } from "../../shared/lifePreview";
 import { MarkdownView } from "../../shared/MarkdownView";
@@ -587,13 +588,18 @@ function VoiceSettings({
                     if (activeVoice === "sapi") {
                       return "仅使用 Windows 本地系统语音";
                     }
-                    return "云端神经语音，断网自动回退本地模型或系统音";
+                    return "云端神经语音，云端异常或报错时自动回退本地模型 → 系统音";
                   })()}
                 </div>
               </div>
               <button
                 type="button"
-                onClick={() => api.voiceSpeak("你好，我是 Glimpse，随时帮你。").catch(() => {})}
+                onClick={() => {
+                  api.voicePreviewTts("你好，我是 Glimpse，随时帮你。").catch(() => {});
+                  window.setTimeout(() => {
+                    api.getVoiceStatus().then(setView).catch(() => {});
+                  }, 900);
+                }}
                 className="h-7 px-2.5 win-btn text-[11.5px] text-[var(--text-primary)] cursor-pointer shrink-0"
               >
                 试听
@@ -643,6 +649,26 @@ function VoiceSettings({
                     </button>
                   ))}
                 </div>
+              </div>
+            )}
+            {((view.tts_route && view.tts_route.last_route !== "idle") || (view.last_asr_ms ?? 0) > 0) && (
+              <div className="pt-1 border-t border-[var(--border-hairline)] text-[10.5px] font-mono-num truncate">
+                <span className={view.tts_route?.fallback_active ? "text-[var(--accent)]" : "text-[var(--text-muted)]"}>
+                  {[
+                    view.tts_route && view.tts_route.last_route !== "idle"
+                      ? `当前通道：${
+                          view.tts_route.last_route === "cloud"
+                            ? "云端神经语音"
+                            : view.tts_route.last_route === "local"
+                              ? "本地模型"
+                              : "Windows 系统音"
+                        }${view.tts_route.fallback_active ? `（${view.tts_route.last_detail}）` : ""}`
+                      : null,
+                    (view.last_asr_ms ?? 0) > 0 ? `上次识别 ${view.last_asr_ms} ms` : null,
+                  ]
+                    .filter(Boolean)
+                    .join(" · ")}
+                </span>
               </div>
             )}
           </div>
@@ -703,10 +729,11 @@ function VoiceSettings({
       <Group title="麦克风与词典">
         <div className="ui-block space-y-2">
           <div className="flex items-center justify-between gap-2">
-            <select
+            <CustomSelect
+              ariaLabel="选择麦克风"
               value={effectiveMic}
-              onChange={(e) => {
-                const val = e.target.value;
+              options={deviceOptions.map((d) => ({ value: d, label: d }))}
+              onChange={(val) => {
                 setCalibResult(null);
                 if (tauri) {
                   save({ mic_device: val === "系统默认麦克风" ? "" : val });
@@ -714,14 +741,8 @@ function VoiceSettings({
                   patchV180State({ micDevice: val });
                 }
               }}
-              className="ui-input flex-1 min-w-0 !h-7 text-[11.5px]"
-            >
-              {deviceOptions.map((d) => (
-                <option key={d} value={d}>
-                  {d}
-                </option>
-              ))}
-            </select>
+              className="flex-1 min-w-0 !h-7 text-[11.5px]"
+            />
             <button
               type="button"
               disabled={calibrating}

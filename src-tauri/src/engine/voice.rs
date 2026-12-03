@@ -122,6 +122,8 @@ pub struct VoiceStatusView {
     pub kws_running: bool,
     pub kws_status: String,
     pub active_downloads: HashMap<String, u8>,
+    pub tts_route: crate::win::tts::TtsRouteStatus,
+    pub last_asr_ms: u64,
 }
 
 static ACTIVE_DOWNLOADS: OnceLock<Mutex<HashMap<String, u8>>> = OnceLock::new();
@@ -348,6 +350,8 @@ pub fn build_status_view(state: &AppState) -> VoiceStatusView {
         kws_running: kws_live.running,
         kws_status: kws_live.status,
         active_downloads: active_downloads_snapshot(),
+        tts_route: crate::win::tts::route_status(),
+        last_asr_ms: crate::engine::voice_live::last_asr_ms(),
     }
 }
 

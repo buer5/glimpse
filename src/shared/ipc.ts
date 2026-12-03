@@ -620,6 +620,14 @@ export const api = {
     }, 1600);
     return Promise.resolve();
   },
+  voicePreviewTts: (text: string): Promise<void> => {
+    if (isTauriRuntime()) return invoke<void>("voice_preview_tts", { text });
+    previewSpeaking = true;
+    window.setTimeout(() => {
+      previewSpeaking = false;
+    }, 1600);
+    return Promise.resolve();
+  },
   voiceIsSpeaking: (): Promise<boolean> =>
     isTauriRuntime() ? invoke<boolean>("voice_is_speaking") : Promise.resolve(previewSpeaking),
   voiceStopSpeaking: (): Promise<void> => {

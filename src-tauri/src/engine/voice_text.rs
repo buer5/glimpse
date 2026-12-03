@@ -7,12 +7,16 @@ use std::sync::OnceLock;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LocalVoiceCmd {
     PrivacyClosed,
+    ResumeScan,
     PauseWake,
     Focus(u32),
+    ClearFocus,
     OpenPanel,
+    ClosePanel,
     NewChat,
     StopTts,
     ManualScan,
+    SwitchTier(crate::storage::config::ModelTier),
     ToggleDuplex(bool),
     OpenTranscript,
     AddNote(String),
@@ -23,12 +27,17 @@ impl LocalVoiceCmd {
     pub fn receipt(&self) -> String {
         match self {
             Self::PrivacyClosed => "已切换为彻底闭眼隐私模式".to_string(),
+            Self::ResumeScan => "已恢复正常屏幕扫描模式".to_string(),
             Self::PauseWake => "已暂停语音唤醒监听".to_string(),
             Self::Focus(m) => format!("已开启 {m} 分钟专注计时"),
+            Self::ClearFocus => "已结束当前专注计时".to_string(),
             Self::OpenPanel => "已展开 Glimpse 主面板".to_string(),
+            Self::ClosePanel => "已收起主面板".to_string(),
             Self::NewChat => "已新建空白对话".to_string(),
             Self::StopTts => "已停止朗读".to_string(),
             Self::ManualScan => "已触发单次屏幕扫描".to_string(),
+            Self::SwitchTier(crate::storage::config::ModelTier::Deep) => "已切换到深度档模型".to_string(),
+            Self::SwitchTier(crate::storage::config::ModelTier::Light) => "已切换到轻量档模型".to_string(),
             Self::ToggleDuplex(true) => "已进入自由语音对讲".to_string(),
             Self::ToggleDuplex(false) => "已结束自由语音对讲".to_string(),
             Self::OpenTranscript => "已打开实时转录".to_string(),
@@ -60,9 +69,37 @@ pub fn parse_local_voice_command(text: &str) -> Option<LocalVoiceCmd> {
         return Some(LocalVoiceCmd::PrivacyClosed);
     }
 
+    static RE_RESUME_SCAN: OnceLock<Regex> = OnceLock::new();
+    let re_resume_scan = RE_RESUME_SCAN
+        .get_or_init(|| Regex::new(r"^(?:睁眼|恢复扫描|退出隐私|正常模式|开启扫描)$").unwrap());
+    if re_resume_scan.is_match(t) {
+        return Some(LocalVoiceCmd::ResumeScan);
+    }
+
+    static RE_TIER_DEEP: OnceLock<Regex> = OnceLock::new();
+    let re_tier_deep = RE_TIER_DEEP
+        .get_or_init(|| Regex::new(r"^(?:切到?|切换(?:到|为)?)?深度(?:档|模式)$").unwrap());
+    if re_tier_deep.is_match(t) {
+        return Some(LocalVoiceCmd::SwitchTier(crate::storage::config::ModelTier::Deep));
+    }
+
+    static RE_TIER_LIGHT: OnceLock<Regex> = OnceLock::new();
+    let re_tier_light = RE_TIER_LIGHT
+        .get_or_init(|| Regex::new(r"^(?:切到?|切换(?:到|为)?)?轻[量度](?:档|模式)$").unwrap());
+    if re_tier_light.is_match(t) {
+        return Some(LocalVoiceCmd::SwitchTier(crate::storage::config::ModelTier::Light));
+    }
+
     let re_pause = RE_PAUSE.get_or_init(|| Regex::new(r"^(?:暂停唤醒|别听我|闭嘴|安静一下)$").unwrap());
     if re_pause.is_match(t) {
         return Some(LocalVoiceCmd::PauseWake);
+    }
+
+    static RE_CLEAR_FOCUS: OnceLock<Regex> = OnceLock::new();
+    let re_clear_focus = RE_CLEAR_FOCUS
+        .get_or_init(|| Regex::new(r"^(?:结束|取消|停止)专注(?:计时)?$").unwrap());
+    if re_clear_focus.is_match(t) {
+        return Some(LocalVoiceCmd::ClearFocus);
     }
 
     let re_focus = RE_FOCUS.get_or_init(|| Regex::new(r"^(?:开启?|开始)?专注\s*(\d+)?\s*(?:分钟|min)?$").unwrap());
@@ -80,6 +117,13 @@ pub fn parse_local_voice_command(text: &str) -> Option<LocalVoiceCmd> {
     let re_open_panel = RE_OPEN_PANEL.get_or_init(|| Regex::new(r"^(?:打开|展开)主?面板|回到对话$").unwrap());
     if re_open_panel.is_match(t) {
         return Some(LocalVoiceCmd::OpenPanel);
+    }
+
+    static RE_CLOSE_PANEL: OnceLock<Regex> = OnceLock::new();
+    let re_close_panel = RE_CLOSE_PANEL
+        .get_or_init(|| Regex::new(r"^(?:关闭|收起|隐藏)主?面板$").unwrap());
+    if re_close_panel.is_match(t) {
+        return Some(LocalVoiceCmd::ClosePanel);
     }
 
     let re_new_chat = RE_NEW_CHAT.get_or_init(|| Regex::new(r"^(?:新建|开始)新?对话$").unwrap());
@@ -297,6 +341,23 @@ pub fn extract_transcript_action_item(text: &str) -> Option<String> {
     }
 }
 
+/// Detects short single-syllable cough/sigh ASR hallucinations on low-energy short clips.
+pub fn is_noise_hallucination(text: &str, audio_secs: f32, peak_rms: f32) -> bool {
+    let trimmed = text
+        .trim()
+        .trim_matches(|c: char| c.is_whitespace() || "。！？，、,.!?".contains(c));
+    if trimmed.is_empty() {
+        return true;
+    }
+    if audio_secs >= 1.2 || peak_rms >= 0.08 {
+        return false;
+    }
+    matches!(
+        trimmed.to_lowercase().as_str(),
+        "嗯" | "啊" | "呃" | "哦" | "唉" | "哈" | "呢" | "吧" | "吗" | "呵" | "uh" | "um" | "ah" | "oh" | "hmm" | "the" | "a"
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -374,5 +435,30 @@ mod tests {
         let sentences = drain_complete_sentences(&mut buf, 4);
         assert_eq!(sentences, vec!["好的，我马上处理。"]);
         assert_eq!(buf, "接下来我会");
+    }
+
+    #[test]
+    fn parses_v183_local_commands() {
+        assert_eq!(parse_local_voice_command("睁眼"), Some(LocalVoiceCmd::ResumeScan));
+        assert_eq!(parse_local_voice_command("恢复扫描"), Some(LocalVoiceCmd::ResumeScan));
+        assert_eq!(
+            parse_local_voice_command("切到深度档"),
+            Some(LocalVoiceCmd::SwitchTier(crate::storage::config::ModelTier::Deep))
+        );
+        assert_eq!(
+            parse_local_voice_command("切换轻量档"),
+            Some(LocalVoiceCmd::SwitchTier(crate::storage::config::ModelTier::Light))
+        );
+        assert_eq!(parse_local_voice_command("收起面板"), Some(LocalVoiceCmd::ClosePanel));
+        assert_eq!(parse_local_voice_command("取消专注"), Some(LocalVoiceCmd::ClearFocus));
+    }
+
+    #[test]
+    fn filters_short_noise_hallucinations_only() {
+        assert!(is_noise_hallucination("嗯。", 0.5, 0.02));
+        assert!(is_noise_hallucination("um", 0.4, 0.015));
+        assert!(!is_noise_hallucination("停", 0.5, 0.02));
+        assert!(!is_noise_hallucination("嗯，好的帮我查一下", 1.5, 0.03));
+        assert!(!is_noise_hallucination("嗯", 0.5, 0.12));
     }
 }

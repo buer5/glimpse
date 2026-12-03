@@ -51,6 +51,13 @@ export interface VoiceModelEntry {
   size_mb: number;
 }
 
+export interface TtsRouteStatus {
+  last_route: "idle" | "cloud" | "local" | "sapi" | string;
+  last_detail: string;
+  fallback_active: boolean;
+  cloud_cooldown_secs: number;
+}
+
 export interface VoiceStatusView {
   config: VoiceConfigPayload;
   catalog: VoiceModelEntry[];
@@ -65,6 +72,8 @@ export interface VoiceStatusView {
   kws_running: boolean;
   kws_status: string;
   active_downloads?: Record<string, number>;
+  tts_route?: TtsRouteStatus;
+  last_asr_ms?: number;
 }
 
 export interface VoiceDownloadEvent {

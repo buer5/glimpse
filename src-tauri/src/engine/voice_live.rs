@@ -1423,12 +1423,13 @@ fn deliver(app: &AppHandle, target: Target, text: String) {
                 content: format!("【改写指令】{instruction}\n\n【原文】\n{orig}"),
                 image: None,
             }];
+            let voice_model = cfg.effective_voice_model();
             match crate::llm::provider::stream_completion_thinking(
                 &st.http_client,
                 cfg.provider,
                 &cfg.base_url,
                 &api_key,
-                &cfg.light_model,
+                &voice_model,
                 sys,
                 &msgs,
                 None,
@@ -1613,12 +1614,13 @@ fn deliver(app: &AppHandle, target: Target, text: String) {
 
         let sid_emit = sid_brief.clone();
         let app_delta = app_brief.clone();
+        let voice_model = cfg.effective_voice_model();
         let res = crate::llm::provider::stream_completion_thinking(
             &st.http_client,
             cfg.provider,
             &cfg.base_url,
             &api_key,
-            &cfg.light_model,
+            &voice_model,
             voice_sys,
             &brief_msgs,
             None,
@@ -1690,6 +1692,7 @@ fn deliver(app: &AppHandle, target: Target, text: String) {
                         skip_append_user: true,
                         voice_brief_msg_id: Some(mid.clone()),
                         voice_brief_text: Some(brief.clone()),
+                        use_voice_model: true,
                     };
                     if let Err(e) = crate::commands::send_chat_message(
                         app_brief.clone(),

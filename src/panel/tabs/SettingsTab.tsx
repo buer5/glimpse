@@ -340,9 +340,6 @@ function VoiceSettings() {
   const effectiveBargeIn = tauri ? cfg.barge_in_enabled ?? true : v180.bargeInEnabled;
   const effectiveSilent = tauri ? cfg.silent_subtitle ?? false : v180.silentSubtitle;
   const effectiveVision = tauri ? cfg.screen_vision_auto ?? true : v180.screenVisionAuto;
-  const effectiveStreamingFiller = tauri
-    ? (cfg.sentence_streaming_tts ?? true) && (cfg.filler_cleanup ?? true)
-    : v180.sentenceStreamingTts && v180.fillerCleanup;
   const effectiveMic = tauri ? cfg.mic_device || "系统默认麦克风" : v180.micDevice;
   const effectiveLexicon = tauri ? lexiconDraft : v180.lexiconRules;
   const deviceOptions = tauri ? micDevices : MIC_DEVICES;
@@ -432,16 +429,24 @@ function VoiceSettings() {
   };
 
   const asrReady = view.installed_ids.includes(cfg.active_asr_id);
+  const replyMode: "speak" | "silent" | "off" = !cfg.speak_replies
+    ? "off"
+    : effectiveSilent
+      ? "silent"
+      : "speak";
+  const effectiveStreamTts = tauri ? cfg.sentence_streaming_tts ?? true : v180.sentenceStreamingTts;
+  const effectiveFillerCleanup = tauri ? cfg.filler_cleanup ?? true : v180.fillerCleanup;
+  const showKokoroSpeakers = cfg.tts_voice === "local" && (cfg.active_tts_id ?? "").includes("kokoro");
 
   return (
     <>
       {!asrReady && (
         <p className="px-1 text-[11.5px] text-[var(--text-secondary)]">
-          先在下面下载 SenseVoice（155 MB），语音只在本机识别。
+          先在下方下载 SenseVoice（155 MB），语音只在本机识别。
         </p>
       )}
       <Group
-        title="说话方式"
+        title="说话与播报"
         aside={
           msg ? (
             <span className={`text-[10.5px] truncate max-w-[200px] ${msg.tone === "error" ? "text-[var(--danger)]" : "text-[var(--accent)]"}`}>
@@ -452,24 +457,31 @@ function VoiceSettings() {
       >
         <FluentToggle
           label="快捷键说话"
-          desc={`按住 ${cfg.ptt_hotkey} 说话，松开就发送；轻按一下，说完停一会儿也会自动发送`}
+          desc={`按住 ${cfg.ptt_hotkey} 说话松开发送；轻按说完自动发送`}
           checked={cfg.ptt_enabled}
           onChange={(v) => save({ ptt_enabled: v })}
         />
         {cfg.ptt_enabled && (
-          <Row title="快捷键">
-            <div className="ui-seg">
+          <div className="ui-block space-y-2">
+            <div className="text-[12.5px] font-medium text-[var(--text-primary)]">说话快捷键</div>
+            <div className="ui-seg ui-seg-fill w-full">
               {PTT_KEYS.map((k) => (
-                <button key={k} type="button" data-active={cfg.ptt_hotkey === k} onClick={() => save({ ptt_hotkey: k })}>
+                <button
+                  key={k}
+                  type="button"
+                  data-active={cfg.ptt_hotkey === k}
+                  onClick={() => save({ ptt_hotkey: k })}
+                  className="font-mono-num"
+                >
                   {k}
                 </button>
               ))}
             </div>
-          </Row>
+          </div>
         )}
         <FluentToggle
           label="唤醒词"
-          desc="说出唤醒词，接着直接说要做的事；麦克风的声音只在本机处理"
+          desc="说出唤醒词后直接提问，音频仅在本机处理"
           checked={cfg.wake_enabled}
           onChange={(v) => save({ wake_enabled: v })}
         />
@@ -498,14 +510,53 @@ function VoiceSettings() {
             </div>
           </div>
         )}
-        <FluentToggle
-          label="朗读回答"
-          desc="用语音提问时，把回答的前几句读出来"
-          checked={cfg.speak_replies}
-          onChange={(v) => save({ speak_replies: v })}
-        />
-        {cfg.speak_replies && (
-          <div className="ui-block space-y-2">
+        <div className="ui-block space-y-2">
+          <div className="flex items-center justify-between gap-2">
+            <div className="min-w-0">
+              <div className="text-[12.5px] font-medium text-[var(--text-primary)]">回复呈现</div>
+              <div className="text-[11px] text-[var(--text-muted)] truncate">
+                {replyMode === "speak"
+                  ? "播报语音简答并显示悬浮字幕"
+                  : replyMode === "silent"
+                    ? "只显示悬浮字幕，不发出朗读音频"
+                    : "仅保存对话内容，不播报也不显示字幕"}
+              </div>
+            </div>
+          </div>
+          <div className="ui-seg ui-seg-fill w-full">
+            {(
+              [
+                { id: "speak", label: "语音播报" },
+                { id: "silent", label: "仅静默字幕" },
+                { id: "off", label: "关闭" },
+              ] as const
+            ).map((m) => (
+              <button
+                key={m.id}
+                type="button"
+                data-active={replyMode === m.id}
+                onClick={() => {
+                  const patch =
+                    m.id === "speak"
+                      ? { speak_replies: true, silent_subtitle: false }
+                      : m.id === "silent"
+                        ? { speak_replies: true, silent_subtitle: true }
+                        : { speak_replies: false, silent_subtitle: false };
+                  if (tauri) {
+                    save(patch);
+                  } else {
+                    save({ speak_replies: patch.speak_replies });
+                    patchV180State({ silentSubtitle: patch.silent_subtitle });
+                  }
+                }}
+              >
+                {m.label}
+              </button>
+            ))}
+          </div>
+        </div>
+        {replyMode === "speak" && (
+          <div className="ui-block space-y-2.5">
             <div className="flex items-center justify-between gap-2">
               <div className="min-w-0">
                 <div className="text-[12.5px] font-medium text-[var(--text-primary)]">朗读音色</div>
@@ -515,13 +566,13 @@ function VoiceSettings() {
                     const hasLocalTts = view.catalog.some((m) => m.kind === "tts" && view.installed_ids.includes(m.id));
                     if (activeVoice === "local") {
                       return hasLocalTts
-                        ? "仅使用已选本地模型，不可用时回退系统音"
-                        : "需先在下方下载本地朗读模型，未下载时回退系统音";
+                        ? "使用本地模型，不可用时回退系统音"
+                        : "需先下载本地朗读模型，未下载时回退系统音";
                     }
                     if (activeVoice === "sapi") {
                       return "仅使用 Windows 本地系统语音";
                     }
-                    return "云端神经语音，不可用时自动回退本地模型 → 系统音";
+                    return "云端神经语音，断网自动回退本地模型或系统音";
                   })()}
                 </div>
               </div>
@@ -545,9 +596,9 @@ function VoiceSettings() {
                 </button>
               ))}
             </div>
-            <div className="pt-1 flex items-center justify-between gap-2">
-              <span className="text-[11px] text-[var(--text-muted)]">朗读倍速</span>
-              <div className="ui-seg">
+            <div className="space-y-1.5">
+              <div className="text-[11px] text-[var(--text-muted)]">朗读倍速</div>
+              <div className="ui-seg ui-seg-fill w-full">
                 {TTS_SPEEDS.map((sp) => (
                   <button
                     key={sp}
@@ -561,25 +612,35 @@ function VoiceSettings() {
                 ))}
               </div>
             </div>
-            {(cfg.tts_voice === "local" || cfg.active_tts_id?.includes("kokoro")) && (
-              <div className="pt-1 flex flex-wrap gap-1">
-                {KOKORO_SPEAKERS.map((spk) => (
-                  <button
-                    key={spk.id}
-                    type="button"
-                    data-active={effectiveKokoro === spk.id}
-                    onClick={() => (tauri ? save({ kokoro_speaker: spk.id }) : patchV180State({ kokoroSpeaker: spk.id }))}
-                    className="ui-chip !h-6 !px-2 text-[10.5px]"
-                  >
-                    {spk.label}
-                  </button>
-                ))}
+            {showKokoroSpeakers && (
+              <div className="space-y-1.5">
+                <div className="text-[11px] text-[var(--text-muted)]">本地 Kokoro 音色</div>
+                <div className="flex flex-wrap gap-1">
+                  {KOKORO_SPEAKERS.map((spk) => (
+                    <button
+                      key={spk.id}
+                      type="button"
+                      data-active={effectiveKokoro === spk.id}
+                      onClick={() => (tauri ? save({ kokoro_speaker: spk.id }) : patchV180State({ kokoroSpeaker: spk.id }))}
+                      className="ui-chip !h-6 !px-2 text-[10.5px]"
+                    >
+                      {spk.label}
+                    </button>
+                  ))}
+                </div>
               </div>
             )}
           </div>
         )}
-        <Row title="连续免唤醒追问窗" desc="播报结束后保持监听，无需重复说唤醒词">
-          <div className="ui-seg">
+      </Group>
+
+      <Group title="对话增强">
+        <div className="ui-block space-y-2">
+          <div>
+            <div className="text-[12.5px] font-medium text-[var(--text-primary)]">连续免唤醒追问窗</div>
+            <div className="text-[11px] text-[var(--text-muted)]">播报结束后保持监听，无需重复唤醒</div>
+          </div>
+          <div className="ui-seg ui-seg-fill w-full">
             {[0, 4, 6, 10].map((sec) => (
               <button
                 key={sec}
@@ -592,18 +653,12 @@ function VoiceSettings() {
               </button>
             ))}
           </div>
-        </Row>
+        </div>
         <FluentToggle
           label="说话即打断朗读 (Barge-In)"
           desc="播报回复时直接开口，立即停播并接收新指令"
           checked={effectiveBargeIn}
           onChange={(v) => (tauri ? save({ barge_in_enabled: v }) : patchV180State({ bargeInEnabled: v }))}
-        />
-        <FluentToggle
-          label="静默字幕模式（只出字不出声）"
-          desc="只显示悬浮球简答字幕，不发出朗读音频"
-          checked={effectiveSilent}
-          onChange={(v) => (tauri ? save({ silent_subtitle: v }) : patchV180State({ silentSubtitle: v }))}
         />
         <FluentToggle
           label="视觉意图自动看屏"
@@ -612,14 +667,16 @@ function VoiceSettings() {
           onChange={(v) => (tauri ? save({ screen_vision_auto: v }) : patchV180State({ screenVisionAuto: v }))}
         />
         <FluentToggle
-          label="分段流式朗读与口语去水词"
-          desc="首句 < 0.8s 即播，自动清理「嗯 / 那个 / 就是说」"
-          checked={effectiveStreamingFiller}
-          onChange={(v) =>
-            tauri
-              ? save({ sentence_streaming_tts: v, filler_cleanup: v })
-              : patchV180State({ sentenceStreamingTts: v, fillerCleanup: v })
-          }
+          label="分段流式朗读"
+          desc="简答按句切分，首句完成即刻开始播报"
+          checked={effectiveStreamTts}
+          onChange={(v) => (tauri ? save({ sentence_streaming_tts: v }) : patchV180State({ sentenceStreamingTts: v }))}
+        />
+        <FluentToggle
+          label="口语去水词"
+          desc="自动清理句首及停顿中的「嗯 / 那个 / 就是说」"
+          checked={effectiveFillerCleanup}
+          onChange={(v) => (tauri ? save({ filler_cleanup: v }) : patchV180State({ fillerCleanup: v }))}
         />
         <FluentToggle
           label="隐私模式和会议时不听唤醒词"
@@ -628,7 +685,7 @@ function VoiceSettings() {
         />
       </Group>
 
-      <Group title="麦克风与声学自检">
+      <Group title="麦克风与词典">
         <div className="ui-block space-y-2">
           <div className="flex items-center justify-between gap-2">
             <select
@@ -678,7 +735,7 @@ function VoiceSettings() {
               }}
               className="h-7 px-2.5 win-btn text-[11.5px] text-[var(--text-primary)] cursor-pointer shrink-0 disabled:opacity-50"
             >
-              {calibrating ? "检测中…" : "3 秒声学自检"}
+              {calibrating ? "检测中…" : "声学自检"}
             </button>
           </div>
           {calibResult && (
@@ -703,10 +760,8 @@ function VoiceSettings() {
             </div>
           )}
         </div>
-      </Group>
-
-      <Group title="个人语音词典与热词">
         <div className="ui-block space-y-2">
+          <div className="text-[12.5px] font-medium text-[var(--text-primary)]">个人语音词典</div>
           <textarea
             rows={3}
             value={effectiveLexicon}
@@ -750,9 +805,13 @@ function VoiceSettings() {
         </div>
       </Group>
 
-      <Group title="语音快捷键与悬浮球位置">
-        <Row title="悬浮球停靠位置" desc="支持左下、右下或左侧中段贴边">
-          <div className="ui-seg">
+      <Group title="快捷键与位置">
+        <div className="ui-block space-y-2">
+          <div>
+            <div className="text-[12.5px] font-medium text-[var(--text-primary)]">悬浮球停靠位置</div>
+            <div className="text-[11px] text-[var(--text-muted)]">切换屏幕贴边锚点，气泡同步镜像展开</div>
+          </div>
+          <div className="ui-seg ui-seg-fill w-full">
             {(
               [
                 { id: "bottom-left", label: "左下" },
@@ -776,34 +835,28 @@ function VoiceSettings() {
               </button>
             ))}
           </div>
-        </Row>
-        <Row title="按住 / 轻按说话" desc="全局语音对话入口">
-          <span className="font-mono-num text-[11px] text-[var(--text-primary)]">
-            {tauri ? cfg.ptt_hotkey : v180.voiceHotkeys.ptt}
-          </span>
-        </Row>
-        <Row title="选中即说 · 语音改写" desc="全系统划词后按住改写或直输听写">
+        </div>
+        <Row title="划词改写 / 直输听写" desc="选中外部文本按住改写，未选中直输光标处">
           <span className="font-mono-num text-[11px] text-[var(--text-primary)]">
             {tauri ? cfg.hotkey_rewrite || "Alt+D" : v180.voiceHotkeys.rewrite}
           </span>
         </Row>
-        <Row title="自由语音对讲" desc="开启/挂断免唤醒连续通话">
+        <Row title="自由语音对讲" desc="开启或挂断免唤醒连续通话">
           <span className="font-mono-num text-[11px] text-[var(--text-primary)]">
             {tauri ? cfg.hotkey_duplex || "Alt+C" : v180.voiceHotkeys.duplex}
           </span>
         </Row>
-        <Row title="双路实时转录" desc="采集我与系统音频并提炼待办">
+        <Row title="实时语音转录" desc="打开实时转写与待办提炼">
           <span className="font-mono-num text-[11px] text-[var(--text-primary)]">
             {tauri ? cfg.hotkey_transcript || "Alt+M" : v180.voiceHotkeys.transcript}
           </span>
         </Row>
       </Group>
 
-      <Group title="识别模型">{view.catalog.filter((m) => m.kind === "asr").map(modelRow)}</Group>
-      <Group title="唤醒词模型">{view.catalog.filter((m) => m.kind === "kws").map(modelRow)}</Group>
-      <Group title="本地朗读模型">{view.catalog.filter((m) => m.kind === "tts").map(modelRow)}</Group>
-
-      <Group title="模型位置">
+      <Group title="本地模型与存储">
+        {view.catalog.filter((m) => m.kind === "asr").map(modelRow)}
+        {view.catalog.filter((m) => m.kind === "kws").map(modelRow)}
+        {view.catalog.filter((m) => m.kind === "tts").map(modelRow)}
         <Row title={cfg.model_dir} desc={`所在磁盘还剩 ${(view.free_mb / 1024).toFixed(1)} GB`}>
           <div className="flex items-center gap-1">
             <button
@@ -875,6 +928,7 @@ function snapshotConfig(c: ConfigView, procText: string, kwText: string): string
     base_url: c.base_url.trim(),
     light_model: c.light_model.trim(),
     deep_model: c.deep_model.trim(),
+    voice_model: (c.voice_model ?? "").trim(),
     daily_token_limit: Number(c.daily_token_limit) || 200000,
     daily_call_limit: Number(c.daily_call_limit) || 120,
     auto_downgrade_on_limit: c.auto_downgrade_on_limit,
@@ -1044,6 +1098,7 @@ export function SettingsTab({ initialSection = "model" }: { initialSection?: Set
         base_url: cfg.base_url,
         light_model: cfg.light_model,
         deep_model: cfg.deep_model,
+        voice_model: (cfg.voice_model ?? "").trim(),
         api_key: apiKeyInput.trim() ? apiKeyInput.trim() : null,
         clear_api_key: clearKey,
         daily_token_limit: Number(cfg.daily_token_limit) || 200000,
@@ -1165,6 +1220,18 @@ export function SettingsTab({ initialSection = "model" }: { initialSection?: Set
                     />
                   </label>
                 </div>
+
+                <label className="block">
+                  <span className="ui-label">语音档模型</span>
+                  <input
+                    type="text"
+                    spellCheck={false}
+                    value={cfg.voice_model ?? ""}
+                    onChange={(e) => setCfg({ ...cfg, voice_model: e.target.value })}
+                    placeholder="留空默认沿用轻量档 · 专用于语音唤起回答与改写"
+                    className="ui-input font-mono-num"
+                  />
+                </label>
               </div>
 
               <div className="ui-block">

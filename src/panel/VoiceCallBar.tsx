@@ -60,7 +60,7 @@ export function VoiceCallBar() {
   };
 
   return (
-    <div className="mx-3 mt-2 px-3 py-2 rounded-[8px] border border-[var(--border-hairline)] bg-[var(--bg-elevated)] flex items-center justify-between gap-2 shrink-0">
+    <div className="mx-3 mt-2 px-3 py-1.5 rounded-[8px] border border-[var(--border-hairline)] bg-[var(--bg-surface)] flex items-center justify-between gap-2 shrink-0">
       <div className="flex items-center gap-2 min-w-0">
         <MicIcon className="w-3.5 h-3.5 text-[var(--accent)] shrink-0" />
         <div className="min-w-0">
@@ -76,7 +76,7 @@ export function VoiceCallBar() {
           <button
             type="button"
             onClick={triggerNextRound}
-            className="h-6 px-2 rounded-[5px] border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[10.5px] text-[var(--text-primary)] hover:border-[var(--accent)] hover:text-[var(--accent)] cursor-pointer"
+            className="h-6 px-2 rounded-[5px] border border-[var(--border-hairline)] bg-[var(--bg-subtle)] text-[10.5px] text-[var(--text-primary)] hover:border-[var(--accent)] hover:text-[var(--accent)] cursor-pointer whitespace-nowrap"
           >
             模拟说话
           </button>
@@ -91,7 +91,7 @@ export function VoiceCallBar() {
               patchV180State({ duplexPhase: "interrupted", bargeInSpeaking: false });
             }
           }}
-          className="h-6 px-2 rounded-[5px] border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[10.5px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
+          className="h-6 px-2 rounded-[5px] border border-[var(--border-hairline)] bg-[var(--bg-subtle)] text-[10.5px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer whitespace-nowrap"
         >
           打断
         </button>

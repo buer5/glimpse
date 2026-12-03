@@ -4,9 +4,11 @@
  */
 import {
   ArrowUp,
+  AudioLines,
   BookOpen,
   Bot,
   CalendarDays,
+  Captions,
   NotebookPen,
   Cloud,
   CloudDrizzle,
@@ -50,6 +52,8 @@ import {
   MicOff,
   Moon,
   PanelBottom,
+  PanelLeft,
+  PanelRight,
   Pencil,
   Pin,
   Plus,
@@ -138,6 +142,10 @@ export const MicOffIcon = icon(MicOff);
 export const HardDriveIcon = icon(HardDrive);
 export const FolderOpenIcon = icon(FolderOpen);
 export const VolumeIcon = icon(Volume2);
+export const VoiceWaveIcon = icon(AudioLines);
+export const CaptionsIcon = icon(Captions);
+export const AnchorLeftIcon = icon(PanelLeft);
+export const AnchorRightIcon = icon(PanelRight);
 
 /** The glyph for a WMO weather code, as Open-Meteo reports it. */
 export function WeatherIcon({ code, day = true, ...props }: LucideProps & { code: number; day?: boolean }) {

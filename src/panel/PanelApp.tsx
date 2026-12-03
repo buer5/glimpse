@@ -6,11 +6,13 @@ import {
   ArrowUpIcon,
   ClockIcon,
   BookIcon,
+  CaptionsIcon,
   ChatIcon,
   ChevronLeftIcon,
   CloseIcon,
   HistoryIcon,
   MenuIcon,
+  MicIcon,
   MoonIcon,
   NoteIcon,
   PinIcon,
@@ -19,6 +21,7 @@ import {
   SettingsIcon,
   SunIcon,
   TodayIcon,
+  VoiceWaveIcon,
   WeatherIcon,
 } from "../shared/icons";
 import type { FocusTimerState, PanelTab } from "../shared/types";
@@ -170,7 +173,18 @@ function PanelShell() {
   const [v180, setV180] = useState(getV180State);
   const [liveTranscriptOpen, setLiveTranscriptOpen] = useState(false);
   const [liveDuplexActive, setLiveDuplexActive] = useState(false);
+  const [voiceMenuOpen, setVoiceMenuOpen] = useState(false);
+  const voiceMenuRef = useRef<HTMLDivElement>(null);
   const inTauri = isTauriRuntime();
+
+  useEffect(() => {
+    if (!voiceMenuOpen) return;
+    const onDown = (e: MouseEvent) => {
+      if (!voiceMenuRef.current?.contains(e.target as Node)) setVoiceMenuOpen(false);
+    };
+    window.addEventListener("mousedown", onDown);
+    return () => window.removeEventListener("mousedown", onDown);
+  }, [voiceMenuOpen]);
 
   useEffect(() => subscribeV180State(() => setV180(getV180State())), []);
 
@@ -186,7 +200,7 @@ function PanelShell() {
     setTodayOpen(false);
     setTab("chat");
     speakRef.current = "sent";
-    void sendMessage(voice.text);
+    void sendMessage(voice.text, undefined, true);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [voice.seq]);
   useEffect(() => {
@@ -398,31 +412,67 @@ function PanelShell() {
 
         <div className="flex items-center gap-0.5 shrink-0">
           {tab === "chat" && (
-            <button
-              type="button"
-              title={duplexShown ? "关闭自由语音对讲" : "进入自由语音对讲 (Alt+C)"}
-              data-active={duplexShown}
-              onClick={() => {
-                if (inTauri) {
-                  api.setVoiceDuplex(!liveDuplexActive).then(setLiveDuplexActive).catch(() => {});
-                } else {
-                  patchV180State({ duplexActive: !v180.duplexActive, duplexPhase: "listening" });
-                }
-              }}
-              className={`ui-icon-btn !w-8 !h-8 ${duplexShown ? "bg-[var(--accent-soft)]" : ""}`}
-            >
-              <ChatIcon className="w-4 h-4" />
-            </button>
-          )}
-          {tab === "chat" && (
-            <button
-              type="button"
-              title="双路实时转录 (Alt+M)"
-              onClick={() => (inTauri ? setLiveTranscriptOpen(true) : patchV180State({ transcriptOpen: true }))}
-              className="ui-icon-btn !w-8 !h-8"
-            >
-              <NoteIcon className="w-4 h-4" />
-            </button>
+            <div ref={voiceMenuRef} className="relative shrink-0">
+              <button
+                type="button"
+                title={duplexShown ? "语音工具 · 自由对讲进行中" : "语音工具（对讲 / 转录 / 设置）"}
+                data-active={duplexShown || voiceMenuOpen}
+                onClick={() => setVoiceMenuOpen((v) => !v)}
+                className={`ui-icon-btn !w-8 !h-8 ${duplexShown ? "bg-[var(--accent-soft)] !text-[var(--accent)]" : ""}`}
+              >
+                <VoiceWaveIcon className="w-4 h-4" />
+              </button>
+              {voiceMenuOpen && (
+                <div className="menu-pop absolute right-0 top-full mt-1.5 w-48 p-1 rounded-[8px] border border-[var(--border-hairline)] bg-[var(--bg-elevated)] shadow-[0_8px_24px_rgba(0,0,0,0.22)] z-30 text-[12px]">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setVoiceMenuOpen(false);
+                      if (inTauri) {
+                        api.setVoiceDuplex(!liveDuplexActive).then(setLiveDuplexActive).catch(() => {});
+                      } else {
+                        patchV180State({ duplexActive: !v180.duplexActive, duplexPhase: "listening" });
+                      }
+                    }}
+                    className="w-full h-8 px-2.5 rounded-[6px] hover:bg-[var(--bg-subtle)] flex items-center justify-between gap-2 cursor-pointer text-left"
+                  >
+                    <span className="flex items-center gap-2 min-w-0">
+                      <MicIcon className="w-3.5 h-3.5 text-[var(--accent)] shrink-0" />
+                      <span className="truncate">{duplexShown ? "挂断自由对讲" : "自由语音对讲"}</span>
+                    </span>
+                    <span className="font-mono-num text-[10px] text-[var(--text-muted)] shrink-0">Alt+C</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setVoiceMenuOpen(false);
+                      if (inTauri) setLiveTranscriptOpen(true);
+                      else patchV180State({ transcriptOpen: true });
+                    }}
+                    className="w-full h-8 px-2.5 rounded-[6px] hover:bg-[var(--bg-subtle)] flex items-center justify-between gap-2 cursor-pointer text-left"
+                  >
+                    <span className="flex items-center gap-2 min-w-0">
+                      <CaptionsIcon className="w-3.5 h-3.5 text-[var(--text-secondary)] shrink-0" />
+                      <span className="truncate">实时语音转录</span>
+                    </span>
+                    <span className="font-mono-num text-[10px] text-[var(--text-muted)] shrink-0">Alt+M</span>
+                  </button>
+                  <div className="my-1 mx-1.5 border-t border-[var(--border-hairline)]" />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setVoiceMenuOpen(false);
+                      setSettingsSection("voice");
+                      setTab("settings");
+                    }}
+                    className="w-full h-8 px-2.5 rounded-[6px] hover:bg-[var(--bg-subtle)] flex items-center gap-2 cursor-pointer text-left"
+                  >
+                    <SettingsIcon className="w-3.5 h-3.5 text-[var(--text-secondary)] shrink-0" />
+                    <span>语音设置</span>
+                  </button>
+                </div>
+              )}
+            </div>
           )}
           {tab === "chat" && focusTimer && (
             <FocusBadge timer={focusTimer} onExtend={extendFocus} onStop={stopFocus} />

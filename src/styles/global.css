@@ -751,6 +751,28 @@ textarea.ui-input {
   resize: none;
 }
 
+select.ui-input {
+  color-scheme: light;
+  background-color: var(--bg-surface);
+  color: var(--text-primary);
+}
+
+select.ui-input option {
+  background-color: #ffffff;
+  color: #18181b;
+}
+
+html.dark select.ui-input {
+  color-scheme: dark;
+  background-color: rgba(34, 34, 38, 0.92);
+  color: var(--text-primary);
+}
+
+html.dark select.ui-input option {
+  background-color: #1e1e22;
+  color: #f4f4f5;
+}
+
 /* Segmented control */
 .ui-seg {
   display: inline-flex;
@@ -1207,6 +1229,10 @@ html.dark .today-drawer {
   transform-origin: left bottom;
   animation: voice-island-in 220ms cubic-bezier(0.16, 1, 0.3, 1) both;
   transition: border-radius 260ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.voice-island[data-align="right"] {
+  transform-origin: right bottom;
 }
 
 @keyframes voice-island-in {

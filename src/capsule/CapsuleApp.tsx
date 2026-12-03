@@ -58,15 +58,19 @@ function fullRect(w: number, h: number): LogicalRect[] {
   return [{ x: 0, y: 0, width: w, height: h }];
 }
 
-function orbRect(h: number): LogicalRect[] {
-  return [{ x: MARGIN - 4, y: h - MARGIN - ORB - 4, width: ORB + 8, height: ORB + 8 }];
+function orbRect(w: number, h: number, isRight: boolean): LogicalRect[] {
+  return [{ x: isRight ? w - MARGIN - ORB - 4 : MARGIN - 4, y: h - MARGIN - ORB - 4, width: ORB + 8, height: ORB + 8 }];
 }
 
-function arcPoint(idx: number, h: number) {
-  const rad = (ARC_ANGLES[idx] * Math.PI) / 180;
+const ARC_ANGLES_RIGHT = [96, 128, 160, 180];
+
+function arcPoint(idx: number, w: number, h: number, isRight: boolean) {
+  const angle = isRight ? ARC_ANGLES_RIGHT[idx] : ARC_ANGLES[idx];
+  const rad = (angle * Math.PI) / 180;
+  const cx = isRight ? w - MARGIN - ORB / 2 : ORB_CENTER_X;
   const cy = h - MARGIN - ORB / 2;
   return {
-    x: ORB_CENTER_X + ARC_RADIUS * Math.cos(rad),
+    x: cx + ARC_RADIUS * Math.cos(rad),
     y: cy - ARC_RADIUS * Math.sin(rad),
     dx: -ARC_RADIUS * Math.cos(rad),
     dy: ARC_RADIUS * Math.sin(rad),
@@ -74,12 +78,18 @@ function arcPoint(idx: number, h: number) {
 }
 
 // Label sits just beyond the action, pushed outward along the same ray so it never covers a neighbour.
-function tipPlacement(idx: number, h: number): { left: number; top: number; transform: string } {
-  const angle = ARC_ANGLES[idx];
+function tipPlacement(idx: number, w: number, h: number, isRight: boolean): { left: number; top: number; transform: string } {
+  const angle = isRight ? ARC_ANGLES_RIGHT[idx] : ARC_ANGLES[idx];
   const rad = (angle * Math.PI) / 180;
   const r = ARC_RADIUS + ACTION / 2 + 6;
-  const left = ORB_CENTER_X + r * Math.cos(rad);
+  const cx = isRight ? w - MARGIN - ORB / 2 : ORB_CENTER_X;
+  const left = cx + r * Math.cos(rad);
   const top = h - MARGIN - ORB / 2 - r * Math.sin(rad);
+  if (isRight) {
+    if (angle <= 100) return { left, top, transform: "translate(-50%, -100%)" };
+    if (angle >= 170) return { left, top, transform: "translate(-100%, -50%)" };
+    return { left, top, transform: "translate(-100%, -70%)" };
+  }
   if (angle >= 80) return { left, top, transform: "translate(-50%, -100%)" };
   if (angle <= 10) return { left, top, transform: "translate(0, -50%)" };
   return { left, top, transform: "translate(0, -70%)" };
@@ -189,6 +199,8 @@ export function CapsuleApp() {
   const hasSide = Boolean(displayPhrase || approval) && !voiceOn;
   const hidden = !snap || snap.stealth_hidden || Boolean(snap.auto_stealth_reason) || snap.game_suppressed;
 
+  const isRight = orbAnchor === "bottom-right";
+
   const computeLayout = useCallback((): Layout | null => {
     if (!snap || hidden) return null;
     if (island) {
@@ -210,8 +222,8 @@ export function CapsuleApp() {
     if (arcActive) {
       return { w: ARC_SIZE[0], h: ARC_SIZE[1], rects: fullRect(ARC_SIZE[0], ARC_SIZE[1]) };
     }
-    return { w: REST_SIZE[0], h: REST_SIZE[1], rects: orbRect(REST_SIZE[1]) };
-  }, [snap, hidden, island, dockPeek, menuOpen, hasSide, displayPhrase, approval, arcActive]);
+    return { w: REST_SIZE[0], h: REST_SIZE[1], rects: orbRect(REST_SIZE[0], REST_SIZE[1], isRight) };
+  }, [snap, hidden, island, dockPeek, menuOpen, hasSide, displayPhrase, approval, arcActive, isRight]);
 
   useLayoutEffect(() => {
     const layout = computeLayout();
@@ -355,10 +367,20 @@ export function CapsuleApp() {
   // The bubble stays mounted in every state so a request is followed from start to finish.
   const voiceLayer = (
     <div
-      style={{ left: MARGIN - ISLAND_PAD, bottom: MARGIN - ISLAND_PAD, display: !snap || hidden ? "none" : undefined }}
+      style={{
+        ...(isRight ? { right: MARGIN - ISLAND_PAD } : { left: MARGIN - ISLAND_PAD }),
+        bottom: MARGIN - ISLAND_PAD,
+        display: !snap || hidden ? "none" : undefined,
+      }}
       className="absolute z-10"
     >
-      <VoiceIsland voice={voice} orbSize={ORB} orbMood={mood} onSize={setIsland} />
+      <VoiceIsland
+        voice={voice}
+        orbSize={ORB}
+        orbMood={mood}
+        align={isRight ? "right" : "left"}
+        onSize={setIsland}
+      />
     </div>
   );
 
@@ -368,7 +390,7 @@ export function CapsuleApp() {
     return (
       <>
         {voiceLayer}
-        <div className="w-full h-full flex items-end justify-start pb-2">
+        <div className={`w-full h-full flex items-end pb-2 ${isRight ? "justify-end" : "justify-start"}`}>
           <button
             type="button"
             aria-label="展开 Glimpse"
@@ -388,7 +410,9 @@ export function CapsuleApp() {
       : mood === "unread" || snap.agent_status === "WaitingApproval"
         ? "dot"
         : null;
-  const winH = computeLayout()?.h ?? REST_SIZE[1];
+  const curLayout = computeLayout();
+  const winW = curLayout?.w ?? REST_SIZE[0];
+  const winH = curLayout?.h ?? REST_SIZE[1];
   const arcOpen = arcStage === "open" && !menuOpen && !hasSide && !voiceOn;
 
   const actions = [
@@ -491,7 +515,7 @@ export function CapsuleApp() {
       {menuOpen && (
         <div
           role="menu"
-          style={{ left: MARGIN, bottom: MARGIN + ORB + 8 }}
+          style={{ ...(isRight ? { right: MARGIN } : { left: MARGIN }), bottom: MARGIN + ORB + 8 }}
           className="orb-surface orb-pop-up absolute w-[184px] rounded-[10px] p-1 text-[12px]"
         >
           {menuItems.map((item, i) => (
@@ -518,8 +542,12 @@ export function CapsuleApp() {
       {/* Side column: approval request and/or hook phrase, aligned to the orb's row */}
       {hasSide && !menuOpen && (
         <div
-          style={{ left: SIDE_LEFT, bottom: MARGIN, maxWidth: SIDE_WIDTH - SIDE_LEFT - 8 }}
-          className="absolute flex flex-col items-start gap-2"
+          style={{
+            ...(isRight ? { right: SIDE_LEFT } : { left: SIDE_LEFT }),
+            bottom: MARGIN,
+            maxWidth: SIDE_WIDTH - SIDE_LEFT - 8,
+          }}
+          className={`absolute flex flex-col gap-2 ${isRight ? "items-end" : "items-start"}`}
         >
           {approval && (
             <div className="orb-surface orb-pop h-[34px] flex items-center gap-2.5 rounded-full pl-3.5 pr-1">
@@ -567,11 +595,11 @@ export function CapsuleApp() {
         !hasSide &&
         !voiceOn &&
         actions.map((a, idx) => {
-          const p = arcPoint(idx, winH);
+          const p = arcPoint(idx, winW, winH, isRight);
           return (
             <div key={a.title}>
               {hoveredIdx === idx && arcOpen && (
-                <div style={tipPlacement(idx, winH)} className="orb-tip absolute pointer-events-none">
+                <div style={tipPlacement(idx, winW, winH, isRight)} className="orb-tip absolute pointer-events-none">
                   {a.title}
                 </div>
               )}
@@ -604,7 +632,7 @@ export function CapsuleApp() {
         onClick={handleOrbClick}
         onContextMenu={handleContextMenu}
         style={{
-          left: MARGIN,
+          ...(isRight ? { right: MARGIN } : { left: MARGIN }),
           bottom: MARGIN,
           width: ORB,
           height: ORB,

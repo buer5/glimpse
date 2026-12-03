@@ -6,7 +6,7 @@ import type { LiveTranscriptLine } from "../shared/types";
 import { LIVE_TRANSCRIPT_SCRIPT } from "../shared/v180Preview";
 import { usePanelStore } from "./store";
 
-type SourceFilter = "both" | "system" | "mic";
+type SourceFilter = "both" | "system" | "mic" | "starred";
 
 export function LiveTranscriptView({ onClose }: { onClose: () => void }) {
   const { setTab, sendMessage, addNotice } = usePanelStore();
@@ -48,7 +48,7 @@ export function LiveTranscriptView({ onClose }: { onClose: () => void }) {
       return;
     }
     api
-      .startLiveTranscript(source)
+      .startLiveTranscript("mic")
       .then((msg) => setStatusNote(msg))
       .catch((e) => {
         setStatusNote(String(e));
@@ -57,7 +57,7 @@ export function LiveTranscriptView({ onClose }: { onClose: () => void }) {
     return () => {
       api.stopLiveTranscript().catch(() => {});
     };
-  }, [tauri, recording, source]);
+  }, [tauri, recording]);
 
   useEffect(() => {
     if (!recording) return;
@@ -72,15 +72,18 @@ export function LiveTranscriptView({ onClose }: { onClose: () => void }) {
   }, [tauri, recording, shownCount]);
 
   const lines = useMemo(() => {
-    const base: Array<{ time: string; speaker: string; text: string; action_item?: string | null }> = tauri
-      ? liveLines
-      : LIVE_TRANSCRIPT_SCRIPT.slice(0, shownCount);
+    const base: Array<{ time: string; speaker: string; text: string; action_item?: string | null; origIdx: number }> =
+      (tauri ? liveLines : LIVE_TRANSCRIPT_SCRIPT.slice(0, shownCount)).map((item, origIdx) => ({
+        ...item,
+        origIdx,
+      }));
     return base.filter((item) => {
+      if (source === "starred") return starred.includes(item.origIdx);
       if (source === "system") return item.speaker === "系统音频";
       if (source === "mic") return item.speaker === "我";
       return true;
     });
-  }, [tauri, liveLines, shownCount, source]);
+  }, [tauri, liveLines, shownCount, source, starred]);
 
   const actionItems = useMemo(() => {
     if (tauri) {
@@ -146,16 +149,20 @@ export function LiveTranscriptView({ onClose }: { onClose: () => void }) {
         </div>
       </header>
 
-      <div className="px-4 py-2 border-b border-[var(--border-hairline)] flex items-center justify-between gap-2 shrink-0">
-        <div className="ui-seg">
-          {(
-            [
-              { id: "both", label: "双路（我 + 系统）" },
-              { id: "system", label: "仅系统" },
-              { id: "mic", label: "仅麦克风" },
-            ] as { id: SourceFilter; label: string }[]
+      <div className="px-4 py-2 border-b border-[var(--border-hairline)] flex flex-wrap items-center justify-between gap-2 shrink-0">
+        <div className="ui-seg shrink-0">
+          {(tauri
+            ? ([
+                { id: "both", label: "全部" },
+                { id: "starred", label: `仅标星 (${starred.length})` },
+              ] as { id: SourceFilter; label: string }[])
+            : ([
+                { id: "both", label: "双路" },
+                { id: "system", label: "仅系统" },
+                { id: "mic", label: "仅麦克风" },
+              ] as { id: SourceFilter; label: string }[])
           ).map((s) => (
-            <button key={s.id} type="button" data-active={source === s.id} onClick={() => setSource(s.id)}>
+            <button key={s.id} type="button" data-active={source === s.id} onClick={() => setSource(s.id)} className="whitespace-nowrap">
               {s.label}
             </button>
           ))}
@@ -164,29 +171,35 @@ export function LiveTranscriptView({ onClose }: { onClose: () => void }) {
           <button
             type="button"
             onClick={() => setShownCount((c) => Math.min(LIVE_TRANSCRIPT_SCRIPT.length, c + 1))}
-            className="text-[11px] text-[var(--accent)] hover:underline cursor-pointer shrink-0"
+            className="text-[11px] text-[var(--accent)] hover:underline cursor-pointer shrink-0 whitespace-nowrap"
           >
             + 下一句
           </button>
         )}
-        {tauri && statusNote && (
-          <span className="text-[10.5px] text-[var(--text-muted)] truncate max-w-[160px]">{statusNote}</span>
+        {tauri && (
+          <span className="text-[10.5px] text-[var(--text-muted)] truncate min-w-0">
+            {statusNote || "本机麦克风实时转写"}
+          </span>
         )}
       </div>
 
       <div className="flex-1 min-h-0 overflow-y-auto glass-scroll px-4 py-2.5 space-y-2">
         {lines.length === 0 && (
           <div className="py-10 text-center text-[12px] text-[var(--text-muted)]">
-            {recording ? "正在等待语音输入，开始说话后将实时转写…" : "已暂停采集，点击右上角「继续」恢复。"}
+            {source === "starred"
+              ? "还没有标星的句子，点击任意转写卡片即可标星。"
+              : recording
+                ? "正在等待语音输入，开始说话后将实时转写…"
+                : "已暂停采集，点击右上角「继续」恢复。"}
           </div>
         )}
-        {lines.map((line, idx) => {
-          const isStar = starred.includes(idx);
+        {lines.map((line) => {
+          const isStar = starred.includes(line.origIdx);
           return (
             <button
-              key={`${line.time}-${idx}`}
+              key={`${line.time}-${line.origIdx}`}
               type="button"
-              onClick={() => toggleStar(idx)}
+              onClick={() => toggleStar(line.origIdx)}
               title="点击标星重点句子"
               className={`w-full text-left p-2.5 rounded-[8px] border transition-colors cursor-pointer ${
                 isStar
@@ -231,16 +244,16 @@ export function LiveTranscriptView({ onClose }: { onClose: () => void }) {
         <button
           type="button"
           onClick={handleCopyAll}
-          className="h-7 px-2.5 win-btn text-[11.5px] text-[var(--text-secondary)] flex items-center gap-1 cursor-pointer"
+          className="h-7 px-2.5 win-btn text-[11.5px] text-[var(--text-secondary)] flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0"
         >
           {copied ? <CheckIcon className="w-3.5 h-3.5 text-[var(--accent)]" /> : <CopyIcon className="w-3.5 h-3.5" />}
           <span>{copied ? "已复制" : "复制全文"}</span>
         </button>
-        <div className="flex items-center gap-1.5">
+        <div className="flex items-center gap-1.5 shrink-0">
           <button
             type="button"
             onClick={() => void handleSaveNotes()}
-            className="h-7 px-2.5 win-btn text-[11.5px] text-[var(--text-primary)] flex items-center gap-1 cursor-pointer"
+            className="h-7 px-2.5 win-btn text-[11.5px] text-[var(--text-primary)] flex items-center gap-1 cursor-pointer whitespace-nowrap"
           >
             <NoteIcon className="w-3.5 h-3.5" />
             <span>存入随手记</span>
@@ -248,7 +261,7 @@ export function LiveTranscriptView({ onClose }: { onClose: () => void }) {
           <button
             type="button"
             onClick={handleSendSummary}
-            className="ui-btn-primary !h-7 !px-3 text-[11.5px] cursor-pointer"
+            className="ui-btn-primary !h-7 !px-3 text-[11.5px] cursor-pointer whitespace-nowrap"
           >
             生成纪要进对话
           </button>

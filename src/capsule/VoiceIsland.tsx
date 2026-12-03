@@ -27,11 +27,13 @@ export function VoiceIsland({
   voice,
   orbSize,
   orbMood = "idle",
+  align = "left",
   onSize,
 }: {
   voice: VoiceUi;
   orbSize: number;
   orbMood?: string;
+  align?: "left" | "right";
   onSize: (size: { w: number; h: number } | null) => void;
 }) {
   const [reply, setReply] = useState("");
@@ -242,12 +244,18 @@ export function VoiceIsland({
     </button>
   );
 
-  // The pill: one row the height of the orb, text to its right.
+  // The pill: one row the height of the orb, text to its right (or left when right-anchored).
+  const isRight = align === "right";
+  const cornerStyle = isRight
+    ? { borderBottomRightRadius: chatCornerRadius }
+    : { borderBottomLeftRadius: chatCornerRadius };
+
   if (!expanded) {
     const line = voice.text;
     return (
       <div
         ref={boxRef}
+        data-align={align}
         onMouseEnter={() => {
           setHover(true);
           clearHide();
@@ -257,14 +265,15 @@ export function VoiceIsland({
         title={listening ? "点击结束说话并发送" : undefined}
         style={{
           height: orbRoom,
-          paddingLeft: orbRoom,
-          borderBottomLeftRadius: chatCornerRadius,
+          paddingLeft: isRight ? 10 : orbRoom,
+          paddingRight: isRight ? orbRoom : 6,
+          ...cornerStyle,
         }}
-        className={`voice-island orb-surface inline-flex items-center gap-2 pr-1.5 rounded-full text-zinc-100 max-w-[300px] ${
-          listening ? "cursor-pointer" : ""
-        }`}
+        className={`voice-island orb-surface inline-flex items-center gap-2 rounded-full text-zinc-100 max-w-[300px] ${
+          isRight ? "flex-row-reverse" : ""
+        } ${listening ? "cursor-pointer" : ""}`}
       >
-        <div className="min-w-0 flex flex-col justify-center">
+        <div className={`min-w-0 flex flex-col justify-center ${isRight ? "text-right" : ""}`}>
           {line ? (
             <span className="text-[13px] leading-tight truncate">{line}</span>
           ) : (
@@ -282,6 +291,7 @@ export function VoiceIsland({
   return (
     <div
       ref={boxRef}
+      data-align={align}
       onMouseEnter={() => {
         setHover(true);
         clearHide();
@@ -291,7 +301,7 @@ export function VoiceIsland({
         if (!answering && !speaking) scheduleHide(3000);
       }}
       onClick={!rewriteCard ? openConversation : undefined}
-      style={{ borderBottomLeftRadius: chatCornerRadius }}
+      style={cornerStyle}
       className={`voice-island orb-surface w-[300px] rounded-[20px] text-zinc-100 ${sessionRef.current && !rewriteCard ? "cursor-pointer" : ""}`}
     >
       <div className="px-3.5 pt-3">
@@ -344,7 +354,7 @@ export function VoiceIsland({
             {voice.text && <div className="text-[11.5px] leading-snug text-zinc-400 line-clamp-2">{voice.text}</div>}
             <div className="mt-1.5 text-[13px] leading-relaxed text-zinc-50 line-clamp-6">{shownReply}</div>
             {!answering && shownReply && (
-              <div className="mt-2 flex items-center gap-1.5 text-[10.5px]">
+              <div className="mt-2 pt-1.5 border-t border-white/10 flex items-center gap-1.5 text-[10.5px]">
                 <button
                   type="button"
                   onClick={(e) => {
@@ -352,7 +362,7 @@ export function VoiceIsland({
                     setSpeaking(true);
                     api.voiceSpeak(speechText(shownReply, 68)).catch(() => setSpeaking(false));
                   }}
-                  className="h-5 px-2 rounded-full bg-white/10 hover:bg-white/20 text-zinc-300 cursor-pointer"
+                  className="h-6 px-2.5 rounded-full bg-white/10 hover:bg-white/20 text-zinc-200 cursor-pointer"
                 >
                   重播
                 </button>
@@ -364,7 +374,7 @@ export function VoiceIsland({
                     setCopiedFlag(true);
                     window.setTimeout(() => setCopiedFlag(false), 1200);
                   }}
-                  className="h-5 px-2 rounded-full bg-white/10 hover:bg-white/20 text-zinc-300 cursor-pointer"
+                  className="h-6 px-2.5 rounded-full bg-white/10 hover:bg-white/20 text-zinc-200 cursor-pointer"
                 >
                   {copiedFlag ? "已复制" : "复制"}
                 </button>
@@ -374,7 +384,7 @@ export function VoiceIsland({
                     e.stopPropagation();
                     api.voiceStart("assistant").catch(() => {});
                   }}
-                  className="h-5 px-2 rounded-full bg-white/10 hover:bg-white/20 text-zinc-300 cursor-pointer"
+                  className="h-6 px-2.5 rounded-full bg-white/10 hover:bg-white/20 text-zinc-200 cursor-pointer"
                 >
                   追问
                 </button>
@@ -383,7 +393,14 @@ export function VoiceIsland({
           </>
         )}
       </div>
-      <div style={{ height: orbRoom, paddingLeft: orbRoom }} className="flex items-center justify-between gap-2 pr-1.5">
+      <div
+        style={{
+          height: orbRoom,
+          paddingLeft: isRight ? 8 : orbRoom,
+          paddingRight: isRight ? orbRoom : 6,
+        }}
+        className={`flex items-center justify-between gap-2 ${isRight ? "flex-row-reverse" : ""}`}
+      >
         <span className="text-[11px] text-zinc-500 truncate">
           {rewriteCard ? "Alt+D 划词改写" : voice.phase === "error" ? "再说一次或点重译" : status}
         </span>

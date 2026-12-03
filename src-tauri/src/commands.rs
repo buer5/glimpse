@@ -68,6 +68,8 @@ pub struct SendChatInput {
     pub voice_brief_msg_id: Option<String>,
     #[serde(default)]
     pub voice_brief_text: Option<String>,
+    #[serde(default)]
+    pub use_voice_model: bool,
 }
 
 pub(crate) fn resolve_model_and_key(state: &AppState) -> Result<(crate::storage::config::AppConfig, String, String), String> {
@@ -469,7 +471,12 @@ pub fn send_chat_message(
         return Err("消息内容不能为空".to_string());
     }
 
-    let (cfg, model, api_key) = resolve_model_and_key(&state)?;
+    let (cfg, tier_model, api_key) = resolve_model_and_key(&state)?;
+    let model = if input.use_voice_model {
+        cfg.effective_voice_model()
+    } else {
+        tier_model
+    };
 
     let mut attached_frame = if input.attach_screen {
         match capture_on_demand_with_mode(&cfg.blacklist_processes, &cfg.blacklist_keywords, true)? {

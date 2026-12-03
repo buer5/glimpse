@@ -78,7 +78,7 @@ interface PanelContextValue {
   openSession: (sid: string) => void;
   deleteSession: (id: string) => Promise<void>;
   startNewChat: () => void;
-  sendMessage: (promptOverride?: string, attachScreenOverride?: boolean) => Promise<void>;
+  sendMessage: (promptOverride?: string, attachScreenOverride?: boolean, useVoiceModel?: boolean) => Promise<void>;
   regenerateLastReply: () => Promise<void>;
   editUserMessage: (msgId: string) => void;
   stopStream: () => void;
@@ -772,7 +772,7 @@ export function PanelProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const sendMessage = useCallback(
-    async (promptOverride?: string, attachScreenOverride?: boolean) => {
+    async (promptOverride?: string, attachScreenOverride?: boolean, useVoiceModel?: boolean) => {
       if (streamingRef.current) return;
       if (agentEnabled) {
         // Attached files reach the agent as @path references it opens itself.
@@ -912,6 +912,7 @@ export function PanelProvider({ children }: { children: ReactNode }) {
           allow_web: true,
           image_base64: image?.base64 ?? null,
           image_mime: image?.mime ?? null,
+          use_voice_model: Boolean(useVoiceModel),
         });
         if (sid && sid !== activeSessionId) {
           setActiveSessionId(sid);

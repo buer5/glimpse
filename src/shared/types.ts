@@ -127,6 +127,7 @@ export interface SendChatInput {
   display_text?: string | null;
   suppress_auto_side_effects?: boolean;
   allow_web?: boolean;
+  use_voice_model?: boolean;
 }
 
 export interface ChatStreamEvent {
@@ -219,6 +220,7 @@ export interface ConfigView {
   base_url: string;
   light_model: string;
   deep_model: string;
+  voice_model?: string;
   has_api_key: boolean;
   api_key_masked: string | null;
   daily_token_limit: number;
@@ -248,6 +250,7 @@ export interface SaveConfigInput {
   base_url: string;
   light_model: string;
   deep_model: string;
+  voice_model?: string;
   api_key: string | null;
   clear_api_key?: boolean;
   daily_token_limit: number;

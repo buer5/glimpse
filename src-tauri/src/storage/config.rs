@@ -217,6 +217,8 @@ pub struct AppConfig {
     pub base_url: String,
     pub light_model: String,
     pub deep_model: String,
+    #[serde(default)]
+    pub voice_model: String,
     pub api_key_encrypted: Option<String>,
     pub daily_token_limit: u64,
     pub daily_call_limit: u32,
@@ -301,6 +303,7 @@ impl Default for AppConfig {
             base_url: "https://api.openai.com/v1".to_string(),
             light_model: "gpt-4o-mini".to_string(),
             deep_model: "gpt-4o".to_string(),
+            voice_model: String::new(),
             api_key_encrypted: None,
             daily_token_limit: 200_000,
             daily_call_limit: 120,
@@ -352,6 +355,8 @@ pub struct ConfigView {
     pub base_url: String,
     pub light_model: String,
     pub deep_model: String,
+    #[serde(default)]
+    pub voice_model: String,
     pub has_api_key: bool,
     pub api_key_masked: Option<String>,
     pub daily_token_limit: u64,
@@ -389,6 +394,8 @@ pub struct SaveConfigInput {
     pub base_url: String,
     pub light_model: String,
     pub deep_model: String,
+    #[serde(default)]
+    pub voice_model: String,
     /// If `Some(non_empty)`, encrypts and replaces the stored API key; if `None` or empty, keeps existing.
     pub api_key: Option<String>,
     pub clear_api_key: Option<bool>,
@@ -420,6 +427,16 @@ pub struct SaveConfigInput {
 }
 
 impl AppConfig {
+    /// Returns the dedicated voice-tier model when configured, falling back to `light_model`.
+    pub fn effective_voice_model(&self) -> String {
+        let trimmed = self.voice_model.trim();
+        if trimmed.is_empty() {
+            self.light_model.clone()
+        } else {
+            trimmed.to_string()
+        }
+    }
+
     pub fn to_view(&self) -> ConfigView {
         let masked = self
             .api_key_encrypted
@@ -435,6 +452,7 @@ impl AppConfig {
             base_url: self.base_url.clone(),
             light_model: self.light_model.clone(),
             deep_model: self.deep_model.clone(),
+            voice_model: self.voice_model.clone(),
             has_api_key: masked.is_some(),
             api_key_masked: masked,
             daily_token_limit: self.daily_token_limit,
@@ -464,6 +482,7 @@ impl AppConfig {
         self.base_url = input.base_url.trim().to_string();
         self.light_model = input.light_model.trim().to_string();
         self.deep_model = input.deep_model.trim().to_string();
+        self.voice_model = input.voice_model.trim().to_string();
         self.daily_token_limit = input.daily_token_limit;
         self.daily_call_limit = input.daily_call_limit;
         self.auto_downgrade_on_limit = input.auto_downgrade_on_limit;
@@ -579,6 +598,7 @@ mod tests {
             base_url: cfg.base_url.clone(),
             light_model: cfg.light_model.clone(),
             deep_model: cfg.deep_model.clone(),
+            voice_model: cfg.voice_model.clone(),
             api_key: Some("sk-secret-key-987654321".to_string()),
             clear_api_key: None,
             daily_token_limit: cfg.daily_token_limit,
@@ -640,5 +660,13 @@ mod tests {
         assert_eq!(parsed.hotkey_duplex, "Alt+C");
         assert_eq!(parsed.hotkey_transcript, "Alt+M");
         assert_eq!(parsed.orb_anchor, "bottom-left");
+    }
+
+    #[test]
+    fn effective_voice_model_falls_back_to_light_model() {
+        let mut cfg = AppConfig::default();
+        assert_eq!(cfg.effective_voice_model(), "gpt-4o-mini");
+        cfg.voice_model = "  gpt-4o-realtime-preview  ".to_string();
+        assert_eq!(cfg.effective_voice_model(), "gpt-4o-realtime-preview");
     }
 }

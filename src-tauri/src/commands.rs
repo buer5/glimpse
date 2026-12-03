@@ -1684,6 +1684,7 @@ pub fn save_config(
                 return Err(format!("隐身热键注册失败: {e}"));
             }
         }
+        crate::register_all_shortcuts(&app);
     }
 
     if let Some(capsule) = app.get_webview_window("capsule") {
@@ -1775,7 +1776,7 @@ pub fn set_focus_timer(
         let app_clone = app.clone();
         tauri::async_runtime::spawn(async move {
             tokio::time::sleep(std::time::Duration::from_secs((mins as u64) * 60)).await;
-            let (should_notify, chime) = {
+            let (should_notify, chime, speak_opts) = {
                 let st = app_clone.state::<AppState>();
                 let mut rt = st.runtime.lock().unwrap();
                 if rt.focus_seq == seq {
@@ -1785,15 +1786,26 @@ pub fn set_focus_timer(
                         && !rt.stealth_hidden
                         && rt.auto_stealth_reason.is_none()
                         && !rt.game_suppressed;
-                    (true, sound)
+                    let opts = (rt.config.voice.speak_replies && !rt.config.voice.silent_subtitle && sound)
+                        .then(|| crate::win::tts::TtsOptions {
+                            voice: rt.config.voice.tts_voice.clone(),
+                            model_dir: rt.config.voice.model_dir.clone(),
+                            active_tts_id: rt.config.voice.active_tts_id.clone(),
+                            kokoro_speaker: rt.config.voice.kokoro_speaker.clone(),
+                            speed: rt.config.voice.tts_speed,
+                        });
+                    (true, sound, opts)
                 } else {
-                    (false, false)
+                    (false, false, None)
                 }
             };
             if should_notify {
                 show_hook_phrase(&app_clone, format!("{clean_label}结束 · 起来活动下"), 12);
                 if chime {
                     crate::win::sound::play_soft_chime();
+                }
+                if let Some(opts) = speak_opts {
+                    crate::win::tts::speak_with_options(&format!("{clean_label}结束，起来活动一下。"), opts);
                 }
                 emit_state(&app_clone);
             }
@@ -2168,7 +2180,7 @@ pub fn save_voice_config(
     state: State<'_, AppState>,
     voice: crate::storage::config::VoiceConfig,
 ) -> Result<crate::engine::voice::VoiceStatusView, String> {
-    let (old_ptt_enabled, old_ptt_hk, summon_hk, stealth_hk, needs_mic_sync) = {
+    let (shortcuts_changed, needs_mic_sync, anchor_changed, docked) = {
         let mut rt = state.runtime.lock().unwrap();
         let prev = &rt.config.voice;
         let mic_changed = prev.wake_enabled != voice.wake_enabled
@@ -2176,30 +2188,28 @@ pub fn save_voice_config(
             || prev.sensitivity != voice.sensitivity
             || prev.active_kws_id != voice.active_kws_id
             || prev.active_asr_id != voice.active_asr_id
-            || prev.model_dir != voice.model_dir;
-        let old_enabled = prev.ptt_enabled;
-        let old_hk = prev.ptt_hotkey.clone();
+            || prev.model_dir != voice.model_dir
+            || prev.mic_device != voice.mic_device;
+        let hk_changed = prev.ptt_enabled != voice.ptt_enabled
+            || prev.ptt_hotkey != voice.ptt_hotkey
+            || prev.hotkey_rewrite != voice.hotkey_rewrite
+            || prev.hotkey_duplex != voice.hotkey_duplex
+            || prev.hotkey_transcript != voice.hotkey_transcript;
+        let anchor_diff = prev.orb_anchor != voice.orb_anchor;
         rt.config.voice = voice.clone();
         save_config_to_disk(&rt.config)?;
-        (
-            old_enabled,
-            old_hk,
-            rt.config.hotkey_summon.clone(),
-            rt.config.hotkey_stealth.clone(),
-            mic_changed,
-        )
+        (hk_changed, mic_changed, anchor_diff, rt.docked)
     };
-    if old_ptt_enabled != voice.ptt_enabled || old_ptt_hk != voice.ptt_hotkey {
-        let gs = app.global_shortcut();
-        let _ = gs.unregister_all();
-        if !summon_hk.is_empty() {
-            let _ = gs.register(summon_hk.as_str());
+    if shortcuts_changed {
+        crate::register_all_shortcuts(&app);
+    }
+    if anchor_changed {
+        crate::win::overlay::set_orb_anchor_mode(&voice.orb_anchor);
+        if let Some(capsule) = app.get_webview_window("capsule") {
+            crate::win::overlay::position_capsule_bottom_left(&capsule, docked);
         }
-        if !stealth_hk.is_empty() {
-            let _ = gs.register(stealth_hk.as_str());
-        }
-        if voice.ptt_enabled && voice.ptt_hotkey.contains('+') {
-            let _ = gs.register(voice.ptt_hotkey.as_str());
+        if let Some(panel) = app.get_webview_window("panel") {
+            crate::win::overlay::position_panel_above_capsule(&panel);
         }
     }
     if needs_mic_sync {
@@ -2264,18 +2274,20 @@ pub fn voice_cancel(app: AppHandle) {
 /// Reads a reply aloud when the request came by voice and reading is on.
 #[tauri::command]
 pub fn voice_speak(state: State<'_, AppState>, text: String) {
-    let (enabled, voice, model_dir, active_tts_id) = {
+    let opts = {
         let rt = state.runtime.lock().unwrap();
-        (
-            rt.config.voice.speak_replies,
-            rt.config.voice.tts_voice.clone(),
-            rt.config.voice.model_dir.clone(),
-            rt.config.voice.active_tts_id.clone(),
-        )
+        if !rt.config.voice.speak_replies || rt.config.voice.silent_subtitle {
+            return;
+        }
+        crate::win::tts::TtsOptions {
+            voice: rt.config.voice.tts_voice.clone(),
+            model_dir: rt.config.voice.model_dir.clone(),
+            active_tts_id: rt.config.voice.active_tts_id.clone(),
+            kokoro_speaker: rt.config.voice.kokoro_speaker.clone(),
+            speed: rt.config.voice.tts_speed,
+        }
     };
-    if enabled {
-        crate::win::tts::speak_configured(&text, &voice, &model_dir, &active_tts_id);
-    }
+    crate::win::tts::speak_with_options(&text, opts);
 }
 
 #[tauri::command]
@@ -2291,4 +2303,79 @@ pub fn voice_stop_speaking() {
 #[tauri::command]
 pub fn voice_end_visual(app: AppHandle) {
     crate::engine::voice_live::clear_chatting_visual(&app);
+}
+
+#[tauri::command]
+pub fn list_mic_devices() -> Vec<String> {
+    crate::win::audio_tools::list_mic_devices()
+}
+
+#[tauri::command]
+pub async fn calibrate_microphone(
+    state: State<'_, AppState>,
+    device_name: Option<String>,
+) -> Result<crate::win::audio_tools::MicCalibrationResult, String> {
+    let dev = device_name
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| state.runtime.lock().unwrap().config.voice.mic_device.clone());
+    tokio::task::spawn_blocking(move || crate::win::audio_tools::calibrate_microphone(&dev))
+        .await
+        .map_err(|e| format!("声学自检任务异常：{e}"))?
+}
+
+#[tauri::command]
+pub fn voice_retranscribe(app: AppHandle) -> Result<(), String> {
+    crate::engine::voice_live::retranscribe_last(&app)
+}
+
+#[tauri::command]
+pub fn set_voice_duplex(app: AppHandle, active: bool) -> bool {
+    crate::engine::voice_live::set_duplex_mode(&app, active)
+}
+
+#[tauri::command]
+pub fn start_live_transcript(app: AppHandle, source: String) -> Result<String, String> {
+    crate::engine::live_transcript::start(&app, source)
+}
+
+#[tauri::command]
+pub fn stop_live_transcript(app: AppHandle) {
+    crate::engine::live_transcript::stop(&app);
+}
+
+#[tauri::command]
+pub fn read_clipboard_text() -> Option<String> {
+    crate::win::audio_tools::read_clipboard_text()
+}
+
+#[tauri::command]
+pub fn set_orb_anchor(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    anchor: String,
+) -> Result<String, String> {
+    let normalized = match anchor.trim() {
+        "bottom-right" => "bottom-right".to_string(),
+        "mid-left" => "mid-left".to_string(),
+        _ => "bottom-left".to_string(),
+    };
+    let docked = {
+        let mut rt = state.runtime.lock().unwrap();
+        rt.config.voice.orb_anchor = normalized.clone();
+        save_config_to_disk(&rt.config)?;
+        rt.docked
+    };
+    crate::win::overlay::set_orb_anchor_mode(&normalized);
+    if let Some(capsule) = app.get_webview_window("capsule") {
+        crate::win::overlay::position_capsule_bottom_left(&capsule, docked);
+    }
+    if let Some(panel) = app.get_webview_window("panel") {
+        crate::win::overlay::position_panel_above_capsule(&panel);
+    }
+    Ok(normalized)
+}
+
+#[tauri::command]
+pub fn voice_rewrite_apply(text: String) -> Result<(), String> {
+    crate::win::audio_tools::paste_text_into_active_window(&text)
 }

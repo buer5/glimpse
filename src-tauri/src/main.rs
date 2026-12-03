@@ -20,9 +20,43 @@ use crate::win::overlay::{
 use tauri::{
     menu::{MenuBuilder, MenuItemBuilder, PredefinedMenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
-    Manager, WindowEvent,
+    Emitter, Manager, WindowEvent,
 };
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
+
+pub fn register_all_shortcuts(app: &tauri::AppHandle) {
+    let (summon, stealth, ptt_enabled, ptt_hk, rewrite_hk, duplex_hk, transcript_hk) = {
+        let st = app.state::<AppState>();
+        let rt = st.runtime.lock().unwrap();
+        (
+            rt.config.hotkey_summon.clone(),
+            rt.config.hotkey_stealth.clone(),
+            rt.config.voice.ptt_enabled,
+            rt.config.voice.ptt_hotkey.clone(),
+            rt.config.voice.hotkey_rewrite.clone(),
+            rt.config.voice.hotkey_duplex.clone(),
+            rt.config.voice.hotkey_transcript.clone(),
+        )
+    };
+    let gs = app.global_shortcut();
+    let _ = gs.unregister_all();
+    let try_reg = |label: &str, hk: &str| {
+        let clean = hk.trim();
+        if clean.contains('+') {
+            if let Err(e) = gs.register(clean) {
+                engine::voice::log_voice(&format!("shortcut register skipped ({label}={clean}): {e}"));
+            }
+        }
+    };
+    try_reg("summon", &summon);
+    try_reg("stealth", &stealth);
+    if ptt_enabled {
+        try_reg("ptt", &ptt_hk);
+    }
+    try_reg("rewrite", &rewrite_hk);
+    try_reg("duplex", &duplex_hk);
+    try_reg("transcript", &transcript_hk);
+}
 
 fn normalize_shortcut(s: &str) -> String {
     let mut parts: Vec<String> = s
@@ -174,7 +208,7 @@ fn main() {
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
                 .with_handler(|app, shortcut, event| {
-                    let (summon, stealth, ptt_enabled, ptt_hk) = {
+                    let (summon, stealth, ptt_enabled, ptt_hk, rewrite_hk, duplex_hk, transcript_hk) = {
                         let st = app.state::<AppState>();
                         let rt = st.runtime.lock().unwrap();
                         (
@@ -182,12 +216,22 @@ fn main() {
                             rt.config.hotkey_stealth.to_lowercase(),
                             rt.config.voice.ptt_enabled,
                             rt.config.voice.ptt_hotkey.to_lowercase(),
+                            rt.config.voice.hotkey_rewrite.to_lowercase(),
+                            rt.config.voice.hotkey_duplex.to_lowercase(),
+                            rt.config.voice.hotkey_transcript.to_lowercase(),
                         )
                     };
                     let pressed = normalize_shortcut(&shortcut.to_string());
                     if ptt_enabled && ptt_hk.contains('+') && pressed == normalize_shortcut(&ptt_hk) {
                         match event.state {
                             ShortcutState::Pressed => engine::voice_live::hotkey_down(app),
+                            ShortcutState::Released => engine::voice_live::hotkey_up(app),
+                        }
+                        return;
+                    }
+                    if rewrite_hk.contains('+') && pressed == normalize_shortcut(&rewrite_hk) {
+                        match event.state {
+                            ShortcutState::Pressed => engine::voice_live::hotkey_rewrite_down(app),
                             ShortcutState::Released => engine::voice_live::hotkey_up(app),
                         }
                         return;
@@ -205,6 +249,11 @@ fn main() {
                         } else {
                             open_panel_window(app, None);
                         }
+                    } else if duplex_hk.contains('+') && pressed == normalize_shortcut(&duplex_hk) {
+                        engine::voice_live::toggle_duplex(app);
+                    } else if transcript_hk.contains('+') && pressed == normalize_shortcut(&transcript_hk) {
+                        open_panel_window(app, Some("chat"));
+                        let _ = app.emit("glimpse://open-transcript", ());
                     }
                 })
                 .build(),
@@ -213,19 +262,19 @@ fn main() {
             setup_tray(app)?;
 
             let app_handle = app.handle().clone();
-            let (exclude, autostart, theme_is_dark, summon_hk, stealth_hk, hit_rects, alt_passthrough) = {
+            let (exclude, autostart, theme_is_dark, orb_anchor, hit_rects, alt_passthrough) = {
                 let st = app.state::<AppState>();
                 let rt = st.runtime.lock().unwrap();
                 (
                     rt.config.exclude_from_capture,
                     rt.config.autostart_silent,
                     rt.config.theme != "light",
-                    rt.config.hotkey_summon.clone(),
-                    rt.config.hotkey_stealth.clone(),
+                    rt.config.voice.orb_anchor.clone(),
                     st.hit_rects.clone(),
                     st.alt_passthrough.clone(),
                 )
             };
+            win::overlay::set_orb_anchor_mode(&orb_anchor);
 
             if let Some(capsule) = app.get_webview_window("capsule") {
                 configure_capsule_window(&app_handle, &capsule);
@@ -294,19 +343,7 @@ fn main() {
                 });
             }
 
-            let ptt_hk = {
-                let st = app.state::<AppState>();
-                let rt = st.runtime.lock().unwrap();
-                (rt.config.voice.ptt_enabled && rt.config.voice.ptt_hotkey.contains('+'))
-                    .then(|| rt.config.voice.ptt_hotkey.clone())
-            };
-
-            let gs = app.global_shortcut();
-            let _ = gs.register(summon_hk.as_str());
-            let _ = gs.register(stealth_hk.as_str());
-            if let Some(hk) = ptt_hk {
-                let _ = gs.register(hk.as_str());
-            }
+            register_all_shortcuts(&app_handle);
 
             Ok(())
         })
@@ -413,6 +450,15 @@ fn main() {
             commands::voice_stop_speaking,
             commands::voice_is_speaking,
             commands::voice_end_visual,
+            commands::list_mic_devices,
+            commands::calibrate_microphone,
+            commands::voice_retranscribe,
+            commands::set_voice_duplex,
+            commands::start_live_transcript,
+            commands::stop_live_transcript,
+            commands::read_clipboard_text,
+            commands::set_orb_anchor,
+            commands::voice_rewrite_apply,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Glimpse");

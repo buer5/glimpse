@@ -50,6 +50,8 @@ pub enum Target {
     Assistant,
     /// Type into the composer: the text is only handed back.
     Dictation,
+    /// Global select-to-rewrite or external-window voice dictation.
+    Rewrite,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -57,6 +59,8 @@ pub enum Trigger {
     Wake,
     Hotkey,
     Button,
+    FollowUp,
+    Duplex,
 }
 
 /// `glimpse://voice`, the one event both the orb and the panel follow.
@@ -76,6 +80,9 @@ pub struct VoiceEvent {
     pub session_id: Option<String>,
     /// The hotkey is being held: release to send.
     pub hold: bool,
+    /// Optional metadata tag (`followup`, `barge_in`, `local_cmd`, `retranscribe`, etc.).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub meta: Option<String>,
 }
 
 /// `glimpse://voice-brief`, streamed short spoken reply shown on the orb island.
@@ -85,6 +92,23 @@ pub struct VoiceBriefEvent {
     pub delta: String,
     pub done: bool,
     pub error: Option<String>,
+    #[serde(default)]
+    pub spoken_by_backend: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct VoiceDuplexEvent {
+    pub active: bool,
+    pub phase: String,
+    pub turns: u32,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct VoiceRewriteEvent {
+    pub original: String,
+    pub instruction: String,
+    pub rewritten: String,
+    pub mode: String,
 }
 
 #[derive(Debug, Clone)]
@@ -95,6 +119,7 @@ pub struct LiveStatus {
 
 enum Cmd {
     Start { target: Target, trigger: Trigger },
+    StartFollowUp { timeout_secs: u8 },
     Finish,
     Cancel,
     HotkeyUp { held: Duration },
@@ -112,6 +137,97 @@ struct Controller {
 static CTRL: OnceLock<Mutex<Controller>> = OnceLock::new();
 static SESSION_ACTIVE: AtomicBool = AtomicBool::new(false);
 static REPLY_SEQ: AtomicU64 = AtomicU64::new(0);
+static DUPLEX_ACTIVE: AtomicBool = AtomicBool::new(false);
+static DUPLEX_TURNS: AtomicU64 = AtomicU64::new(0);
+static LAST_AUDIO: OnceLock<Mutex<Option<(Instant, Target, Vec<f32>)>>> = OnceLock::new();
+static PENDING_REWRITE_SELECTION: OnceLock<Mutex<Option<String>>> = OnceLock::new();
+
+fn last_audio_store() -> &'static Mutex<Option<(Instant, Target, Vec<f32>)>> {
+    LAST_AUDIO.get_or_init(|| Mutex::new(None))
+}
+
+fn pending_rewrite_store() -> &'static Mutex<Option<String>> {
+    PENDING_REWRITE_SELECTION.get_or_init(|| Mutex::new(None))
+}
+
+pub fn is_duplex_active() -> bool {
+    DUPLEX_ACTIVE.load(Ordering::Acquire)
+}
+
+fn emit_duplex(app: &AppHandle, phase: &str) {
+    let _ = app.emit(
+        "glimpse://voice-duplex",
+        VoiceDuplexEvent {
+            active: is_duplex_active(),
+            phase: phase.to_string(),
+            turns: DUPLEX_TURNS.load(Ordering::Relaxed) as u32,
+        },
+    );
+}
+
+pub fn set_duplex_mode(app: &AppHandle, active: bool) -> bool {
+    let prev = DUPLEX_ACTIVE.swap(active, Ordering::AcqRel);
+    if active {
+        if !prev {
+            DUPLEX_TURNS.store(0, Ordering::Relaxed);
+        }
+        emit_duplex(app, "listening");
+        if !SESSION_ACTIVE.load(Ordering::Relaxed) {
+            send(app, Cmd::StartFollowUp { timeout_secs: 18 });
+        }
+    } else {
+        crate::win::tts::stop();
+        if SESSION_ACTIVE.load(Ordering::Relaxed) {
+            send(app, Cmd::Cancel);
+        }
+        emit_duplex(app, "idle");
+    }
+    active
+}
+
+pub fn toggle_duplex(app: &AppHandle) -> bool {
+    let next = !is_duplex_active();
+    set_duplex_mode(app, next)
+}
+
+pub fn hotkey_rewrite_down(app: &AppHandle) {
+    {
+        let mut c = ctrl().lock().unwrap();
+        if c.hotkey_pressed_at.is_some() {
+            return;
+        }
+        c.hotkey_pressed_at = Some(Instant::now());
+    }
+    if SESSION_ACTIVE.load(Ordering::Relaxed) {
+        send(app, Cmd::Finish);
+    } else {
+        crate::win::tts::stop();
+        let selected = crate::win::audio_tools::capture_selection_text();
+        *pending_rewrite_store().lock().unwrap() = selected;
+        send(app, Cmd::Start { target: Target::Rewrite, trigger: Trigger::Hotkey });
+    }
+}
+
+pub fn retranscribe_last(app: &AppHandle) -> Result<(), String> {
+    let entry = last_audio_store().lock().unwrap().clone();
+    let Some((at, target, audio)) = entry else {
+        return Err("没有可重译的最近语音录音".into());
+    };
+    if at.elapsed() > Duration::from_secs(30) {
+        return Err("最近录音已超过 30 秒缓存窗口".into());
+    }
+    let asr = AsrWorker::get(app);
+    set_visual(app, Some(VisualState::Transcribing));
+    let mut ev = event("thinking", target, "");
+    ev.meta = Some("retranscribe".to_string());
+    emit(app, ev);
+    let boosted: Vec<f32> = normalize(&audio)
+        .into_iter()
+        .map(|v| (v * 1.35).clamp(-1.0, 1.0))
+        .collect();
+    asr.finish(target, boosted);
+    Ok(())
+}
 
 fn ctrl() -> &'static Mutex<Controller> {
     CTRL.get_or_init(|| {
@@ -237,7 +353,16 @@ fn emit(app: &AppHandle, ev: VoiceEvent) {
 }
 
 fn event(phase: &'static str, target: Target, text: impl Into<String>) -> VoiceEvent {
-    VoiceEvent { phase, target, text: text.into(), level: 0.0, deliver: None, session_id: None, hold: false }
+    VoiceEvent {
+        phase,
+        target,
+        text: text.into(),
+        level: 0.0,
+        deliver: None,
+        session_id: None,
+        hold: false,
+        meta: None,
+    }
 }
 
 fn set_visual(app: &AppHandle, vs: Option<VisualState>) {
@@ -278,6 +403,9 @@ struct Session {
     trigger: Trigger,
     hold: bool,
     chime_played: bool,
+    no_speech_timeout: Duration,
+    silent_on_timeout: bool,
+    meta: Option<String>,
     audio: Vec<f32>,
     vad_pending: Vec<f32>,
     vad_dc: DcBlocker,
@@ -325,7 +453,7 @@ fn mic_thread(app: AppHandle, rx: Receiver<Cmd>, stop: Arc<AtomicBool>, mut read
         }
     };
 
-    let mut mic = match Mic::open() {
+    let mut mic = match Mic::open(&cfg.mic_device) {
         Ok(m) => {
             if let Some(tx) = ready.take() {
                 let _ = tx.send(());
@@ -360,6 +488,10 @@ fn mic_thread(app: AppHandle, rx: Receiver<Cmd>, stop: Arc<AtomicBool>, mut read
     let mut last_level_emit = Instant::now();
     let mut idle_since = Instant::now();
     let mut inbox: VecDeque<Cmd> = VecDeque::new();
+    let mut read_timeouts = 0usize;
+    let mut barge_hits = 0usize;
+    let mut barge_vad_pending: Vec<f32> = Vec::new();
+    let mut barge_dc = DcBlocker::new();
 
     loop {
         if stop.load(Ordering::Relaxed) {
@@ -371,7 +503,33 @@ fn mic_thread(app: AppHandle, rx: Receiver<Cmd>, stop: Arc<AtomicBool>, mut read
             match cmd {
                 Cmd::Start { target, trigger } => {
                     if session.is_none() {
-                        session = Some(begin(&app, target, trigger, &preroll, vad.as_mut()));
+                        session = Some(begin(
+                            &app,
+                            target,
+                            trigger,
+                            &preroll,
+                            vad.as_mut(),
+                            NO_SPEECH_TIMEOUT,
+                            false,
+                            None,
+                        ));
+                        asr.preload();
+                    }
+                }
+                Cmd::StartFollowUp { timeout_secs } => {
+                    if session.is_none() && timeout_secs > 0 {
+                        let trig = if is_duplex_active() { Trigger::Duplex } else { Trigger::FollowUp };
+                        let tag = if is_duplex_active() { Some("duplex".to_string()) } else { Some("followup".to_string()) };
+                        session = Some(begin(
+                            &app,
+                            Target::Assistant,
+                            trig,
+                            &preroll,
+                            vad.as_mut(),
+                            Duration::from_secs(timeout_secs as u64),
+                            true,
+                            tag,
+                        ));
                         asr.preload();
                     }
                 }
@@ -403,8 +561,9 @@ fn mic_thread(app: AppHandle, rx: Receiver<Cmd>, stop: Arc<AtomicBool>, mut read
         }
 
         let Some(samples) = mic.read(150) else {
+            read_timeouts += 1;
             // Without wake word and request, the microphone is let go after a short while.
-            if kws.is_none() && session.is_none() && idle_since.elapsed() > Duration::from_secs(3) {
+            if kws.is_none() && session.is_none() && !is_duplex_active() && idle_since.elapsed() > Duration::from_secs(3) {
                 // Under the lock no new request can be queued while we decide to leave.
                 let mut c = ctrl().lock().unwrap();
                 inbox.extend(rx.try_iter());
@@ -415,8 +574,30 @@ fn mic_thread(app: AppHandle, rx: Receiver<Cmd>, stop: Arc<AtomicBool>, mut read
                     break;
                 }
             }
+            // Auto-recover from sleep/device hot-swap when audio stops arriving.
+            if (kws.is_some() || session.is_some()) && read_timeouts >= 14 {
+                read_timeouts = 0;
+                let dev_name = app.state::<AppState>().runtime.lock().unwrap().config.voice.mic_device.clone();
+                drop(mic);
+                match Mic::open(&dev_name) {
+                    Ok(reopened) => {
+                        mic = reopened;
+                        kws_dirty = true;
+                        crate::engine::voice::log_voice("mic hot-swap recovered");
+                    }
+                    Err(e) => {
+                        crate::engine::voice::log_voice(&format!("mic reopen failed: {e}"));
+                        std::thread::sleep(Duration::from_secs(2));
+                        match Mic::open(&dev_name) {
+                            Ok(reopened) => mic = reopened,
+                            Err(_) => break,
+                        }
+                    }
+                }
+            }
             continue;
         };
+        read_timeouts = 0;
 
         if let Some(s) = session.as_mut() {
             kws_dirty = true;
@@ -428,6 +609,7 @@ fn mic_thread(app: AppHandle, rx: Receiver<Cmd>, stop: Arc<AtomicBool>, mut read
                 let mut ev = event("listening", s.target, "");
                 ev.level = (level * 9.0).sqrt().min(1.0);
                 ev.hold = s.hold;
+                ev.meta = s.meta.clone();
                 emit(&app, ev);
             }
             let offset = s.audio.len();
@@ -468,7 +650,7 @@ fn mic_thread(app: AppHandle, rx: Receiver<Cmd>, stop: Arc<AtomicBool>, mut read
                 done_talking = false;
             }
             let too_long = s.started.elapsed() >= max;
-            let nothing_said = s.speech_from.is_none() && !s.hold && s.started.elapsed() >= NO_SPEECH_TIMEOUT;
+            let nothing_said = s.speech_from.is_none() && !s.hold && s.started.elapsed() >= s.no_speech_timeout;
             let partial_from = s.speech_from.or_else(|| (s.hold && s.audio.len() >= RATE / 2).then_some(0));
             let partial_every = if s.audio.len() > RATE * 8 { PARTIAL_EVERY_LONG } else { PARTIAL_EVERY };
             if let Some(from) = partial_from.filter(|_| !done_talking && !too_long) {
@@ -484,7 +666,14 @@ fn mic_thread(app: AppHandle, rx: Receiver<Cmd>, stop: Arc<AtomicBool>, mut read
             } else if nothing_said {
                 let s = session.take().expect("session is set");
                 log_session(&s, "nothing heard");
-                abandon(&app, s.target, Some("没听到声音"));
+                if s.silent_on_timeout {
+                    if is_duplex_active() {
+                        set_duplex_mode(&app, false);
+                    }
+                    abandon(&app, s.target, None);
+                } else {
+                    abandon(&app, s.target, Some("没听到声音"));
+                }
             }
             continue;
         }
@@ -496,6 +685,67 @@ fn mic_thread(app: AppHandle, rx: Receiver<Cmd>, stop: Arc<AtomicBool>, mut read
             }
             preroll.push_back(x);
         }
+
+        // Barge-In: if TTS is speaking and user speaks loudly/sustained, stop TTS and listen immediately.
+        if crate::win::tts::is_speaking() {
+            let barge_enabled = {
+                let st = app.state::<AppState>();
+                let rt = st.runtime.lock().unwrap();
+                rt.config.voice.barge_in_enabled
+                    && rt.config.mode != AppMode::PrivacyClosed
+                    && !(rt.config.voice.auto_pause_in_meeting && rt.auto_privacy_closed)
+            };
+            if barge_enabled && rms(&samples) > 0.032 {
+                let vad_hit = match vad.as_mut() {
+                    Some(v) => {
+                        let clean = barge_dc.process(&samples);
+                        barge_vad_pending.extend_from_slice(&clean);
+                        let mut any = false;
+                        while barge_vad_pending.len() >= crate::engine::voice_sherpa::VAD_WINDOW {
+                            let w: Vec<f32> = barge_vad_pending.drain(..crate::engine::voice_sherpa::VAD_WINDOW).collect();
+                            any |= v.speaking(&w);
+                        }
+                        any
+                    }
+                    None => true,
+                };
+                if vad_hit {
+                    barge_hits += 1;
+                    if barge_hits >= 4 {
+                        barge_hits = 0;
+                        barge_vad_pending.clear();
+                        barge_dc.reset();
+                        crate::win::tts::stop();
+                        kws_dirty = true;
+                        if is_duplex_active() {
+                            emit_duplex(&app, "interrupted");
+                        }
+                        session = Some(begin(
+                            &app,
+                            Target::Assistant,
+                            Trigger::FollowUp,
+                            &preroll,
+                            vad.as_mut(),
+                            NO_SPEECH_TIMEOUT,
+                            false,
+                            Some("barge_in".to_string()),
+                        ));
+                        asr.preload();
+                        continue;
+                    }
+                } else {
+                    barge_hits = 0;
+                }
+            } else {
+                barge_hits = 0;
+                barge_vad_pending.clear();
+                barge_dc.reset();
+            }
+            kws_dirty = true;
+            continue;
+        }
+        barge_hits = 0;
+
         let Some(spotter) = kws.as_mut() else { continue };
         if standby_paused(&app) {
             kws_dirty = true;
@@ -511,7 +761,16 @@ fn mic_thread(app: AppHandle, rx: Receiver<Cmd>, stop: Arc<AtomicBool>, mut read
             crate::engine::voice::log_voice(&format!("wake word: {word}"));
             preroll.clear();
             kws_dirty = true;
-            session = Some(begin(&app, Target::Assistant, Trigger::Wake, &preroll, vad.as_mut()));
+            session = Some(begin(
+                &app,
+                Target::Assistant,
+                Trigger::Wake,
+                &preroll,
+                vad.as_mut(),
+                NO_SPEECH_TIMEOUT,
+                false,
+                None,
+            ));
             asr.preload();
         }
     }
@@ -523,7 +782,10 @@ fn mic_thread(app: AppHandle, rx: Receiver<Cmd>, stop: Arc<AtomicBool>, mut read
 }
 
 fn standby_paused(app: &AppHandle) -> bool {
-    if crate::win::tts::is_speaking() || crate::win::tts::recently_spoke(Duration::from_millis(350)) {
+    if crate::engine::live_transcript::is_running()
+        || crate::win::tts::is_speaking()
+        || crate::win::tts::recently_spoke(Duration::from_millis(350))
+    {
         return true;
     }
     let st = app.state::<AppState>();
@@ -537,6 +799,9 @@ fn begin(
     trigger: Trigger,
     preroll: &VecDeque<f32>,
     vad: Option<&mut crate::engine::voice_sherpa::Vad>,
+    no_speech_timeout: Duration,
+    silent_on_timeout: bool,
+    meta: Option<String>,
 ) -> Session {
     SESSION_ACTIVE.store(true, Ordering::Relaxed);
     crate::win::tts::stop();
@@ -544,13 +809,16 @@ fn begin(
         v.reset();
     }
     let sound = app.state::<AppState>().runtime.lock().unwrap().config.sound_enabled;
-    let chime_played = sound && target == Target::Assistant;
+    let chime_played = sound
+        && target == Target::Assistant
+        && !matches!(trigger, Trigger::FollowUp | Trigger::Duplex);
     if chime_played {
         crate::win::sound::play_soft_chime();
     }
     set_visual(app, Some(VisualState::Listening));
     let mut ev = event("listening", target, "");
     ev.hold = trigger == Trigger::Hotkey;
+    ev.meta = meta.clone();
     emit(app, ev);
     let now = Instant::now();
     Session {
@@ -558,7 +826,14 @@ fn begin(
         trigger,
         hold: trigger == Trigger::Hotkey,
         chime_played,
-        audio: if trigger == Trigger::Wake { Vec::new() } else { preroll.iter().copied().collect() },
+        no_speech_timeout,
+        silent_on_timeout,
+        meta,
+        audio: if matches!(trigger, Trigger::Wake | Trigger::FollowUp | Trigger::Duplex) {
+            Vec::new()
+        } else {
+            preroll.iter().copied().collect()
+        },
         vad_pending: Vec::new(),
         vad_dc: DcBlocker::new(),
         speech_from: None,
@@ -592,9 +867,11 @@ fn end(app: &AppHandle, s: Session, asr: &AsrWorker) {
         abandon(app, s.target, Some("没听到声音"));
         return;
     }
+    let slice = s.audio[from.min(s.audio.len())..].to_vec();
+    *last_audio_store().lock().unwrap() = Some((Instant::now(), s.target, slice.clone()));
     set_visual(app, Some(VisualState::Transcribing));
     emit(app, event("thinking", s.target, ""));
-    asr.finish(s.target, s.audio[from.min(s.audio.len())..].to_vec());
+    asr.finish(s.target, slice);
 }
 
 fn abandon(app: &AppHandle, target: Target, why: Option<&str>) {
@@ -763,7 +1040,7 @@ struct Mic {
 impl Mic {
     const BUFS: usize = 8;
 
-    fn open() -> Result<Self, String> {
+    fn open(device_name: &str) -> Result<Self, String> {
         use windows::Win32::Media::Audio::*;
         use windows::Win32::System::Threading::CreateEventW;
         let event = unsafe { CreateEventW(None, false, false, None) }.map_err(|e| format!("麦克风事件创建失败：{e}"))?;
@@ -776,8 +1053,9 @@ impl Mic {
             wBitsPerSample: 16,
             cbSize: 0,
         };
+        let dev_id = crate::win::audio_tools::find_mic_device_id(device_name);
         let mut hwi = HWAVEIN::default();
-        let res = unsafe { waveInOpen(Some(&mut hwi), WAVE_MAPPER, &format, event.0 as usize, 0, CALLBACK_EVENT) };
+        let res = unsafe { waveInOpen(Some(&mut hwi), dev_id, &format, event.0 as usize, 0, CALLBACK_EVENT) };
         if res != 0 {
             unsafe {
                 let _ = windows::Win32::Foundation::CloseHandle(event);
@@ -978,7 +1256,20 @@ fn asr_thread(app: AppHandle, rx: Receiver<Job>, busy: Arc<AtomicBool>) {
                     Err(e) => format!("final {secs:.1}s audio, {source}, failed: {e}"),
                 });
                 match text {
-                    Ok(text) if !text.is_empty() => deliver(&app, target, text),
+                    Ok(raw_text) if !raw_text.is_empty() => {
+                        let vcfg = app.state::<AppState>().runtime.lock().unwrap().config.voice.clone();
+                        let mut text = crate::engine::voice_text::strip_wake_prefix(&raw_text, &vcfg.wake_phrases);
+                        text = crate::engine::voice_text::apply_personal_lexicon(&text, &vcfg.lexicon_rules);
+                        if vcfg.filler_cleanup {
+                            text = crate::engine::voice_text::clean_filler_words(&text);
+                        }
+                        if text.is_empty() {
+                            set_visual(&app, None);
+                            emit(&app, event("error", target, "没听清，再说一次"));
+                        } else {
+                            deliver(&app, target, text);
+                        }
+                    }
                     Ok(_) => {
                         set_visual(&app, None);
                         emit(&app, event("error", target, "没听清，再说一次"));
@@ -993,12 +1284,196 @@ fn asr_thread(app: AppHandle, rx: Receiver<Job>, busy: Arc<AtomicBool>) {
     }
 }
 
-/// A finished request: dictation goes back to the composer; a question goes to the open panel,
-/// or is sent from here with a fast concise spoken brief next to the orb followed by a silent
-/// full answer saved into the conversation.
+/// Emits an immediate local receipt on the orb island without hitting any cloud LLM.
+fn emit_local_receipt(app: &AppHandle, target: Target, user_text: &str, receipt: &str, meta: &str) {
+    let sid = format!("local-{}", uuid::Uuid::new_v4());
+    set_visual(app, Some(VisualState::Chatting));
+    let mut ev = event("final", target, user_text);
+    ev.deliver = Some("orb");
+    ev.session_id = Some(sid.clone());
+    ev.meta = Some(meta.to_string());
+    emit(app, ev);
+    let _ = app.emit(
+        "glimpse://voice-brief",
+        VoiceBriefEvent {
+            session_id: sid,
+            delta: receipt.to_string(),
+            done: true,
+            error: None,
+            spoken_by_backend: false,
+        },
+    );
+    let app_reset = app.clone();
+    let seq = REPLY_SEQ.fetch_add(1, Ordering::Relaxed) + 1;
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(Duration::from_secs(4)).await;
+        if REPLY_SEQ.load(Ordering::Relaxed) == seq {
+            clear_chatting_visual(&app_reset);
+        }
+    });
+}
+
+fn execute_local_command(app: &AppHandle, cmd: crate::engine::voice_text::LocalVoiceCmd, user_text: &str) {
+    use crate::engine::voice_text::LocalVoiceCmd;
+    let receipt = cmd.receipt();
+    match cmd {
+        LocalVoiceCmd::PrivacyClosed => {
+            let _ = crate::commands::set_mode(app.clone(), app.state::<AppState>(), AppMode::PrivacyClosed);
+        }
+        LocalVoiceCmd::PauseWake => {
+            let st = app.state::<AppState>();
+            {
+                let mut rt = st.runtime.lock().unwrap();
+                rt.config.voice.wake_enabled = false;
+                let _ = crate::storage::config::save_config_to_disk(&rt.config);
+            }
+            sync(app);
+        }
+        LocalVoiceCmd::Focus(mins) => {
+            let _ = crate::commands::set_focus_timer(
+                app.clone(),
+                app.state::<AppState>(),
+                Some(mins),
+                Some("专注".to_string()),
+            );
+        }
+        LocalVoiceCmd::OpenPanel => {
+            crate::state::open_panel_window(app, None);
+        }
+        LocalVoiceCmd::NewChat => {
+            crate::state::open_panel_window(app, Some("chat"));
+            let _ = app.emit("glimpse://new-chat", ());
+        }
+        LocalVoiceCmd::StopTts => {
+            crate::win::tts::stop();
+        }
+        LocalVoiceCmd::ManualScan => {
+            let _ = crate::commands::trigger_manual_scan(app.clone(), app.state::<AppState>());
+        }
+        LocalVoiceCmd::ToggleDuplex(active) => {
+            set_duplex_mode(app, active);
+        }
+        LocalVoiceCmd::OpenTranscript => {
+            crate::state::open_panel_window(app, Some("chat"));
+            let _ = app.emit("glimpse://open-transcript", ());
+        }
+    }
+    emit_local_receipt(app, Target::Assistant, user_text, &receipt, "local_cmd");
+}
+
+fn try_voice_approval(app: &AppHandle, text: &str) -> bool {
+    let Some(approve) = crate::engine::voice_text::parse_approval_voice(text) else {
+        return false;
+    };
+    let pending_proposal = {
+        let st = app.state::<AppState>();
+        let rt = st.runtime.lock().unwrap();
+        rt.pending_approval.as_ref().map(|p| p.id.clone())
+    };
+    if let Some(id) = pending_proposal {
+        let _ = crate::commands::respond_approval(app.clone(), app.state::<AppState>(), id, approve);
+        let msg = if approve { "已批准当前建议操作" } else { "已拒绝当前建议操作" };
+        emit_local_receipt(app, Target::Assistant, text, msg, "approval");
+        return true;
+    }
+    let agent_id = {
+        let st = app.state::<AppState>();
+        let rt = st.runtime.lock().unwrap();
+        rt.agent_approvals.keys().next().cloned()
+    };
+    if let Some(id) = agent_id {
+        let _ = crate::commands::respond_agent_tool(app.clone(), id, approve);
+        let msg = if approve { "已批准 Agent 执行该操作" } else { "已拒绝 Agent 操作" };
+        emit_local_receipt(app, Target::Assistant, text, msg, "approval");
+        return true;
+    }
+    false
+}
+
+/// A finished request: rewrite/dictate goes to the active window or composer; a question goes
+/// to the open panel, or is sent from here with a fast concise spoken brief next to the orb
+/// followed by a silent full answer saved into the conversation.
 fn deliver(app: &AppHandle, target: Target, text: String) {
+    if target == Target::Rewrite {
+        let selected = pending_rewrite_store().lock().unwrap().take();
+        let Some(orig) = selected.filter(|s| !s.trim().is_empty()) else {
+            let res = crate::win::audio_tools::paste_text_into_active_window(&text);
+            match res {
+                Ok(()) => emit_local_receipt(app, Target::Rewrite, &text, "已直输听写到当前光标处", "dictate"),
+                Err(e) => {
+                    set_visual(app, None);
+                    emit(app, event("error", Target::Rewrite, e));
+                }
+            }
+            return;
+        };
+        let app_rw = app.clone();
+        let instruction = text.clone();
+        set_visual(app, Some(VisualState::Chatting));
+        tauri::async_runtime::spawn(async move {
+            let st = app_rw.state::<AppState>();
+            let Ok((cfg, _tier, api_key)) = crate::commands::resolve_model_and_key(&st) else {
+                set_visual(&app_rw, None);
+                emit(&app_rw, event("error", Target::Rewrite, "未配置模型密钥，无法改写"));
+                return;
+            };
+            let sys = "你是文本改写助手。请严格按用户的语音指令改写给定原文，只输出改写后的最终正文，不要解释、不要引号、不要客套。";
+            let msgs = vec![crate::llm::provider::ChatMessageInput {
+                role: "user".to_string(),
+                content: format!("【改写指令】{instruction}\n\n【原文】\n{orig}"),
+                image: None,
+            }];
+            match crate::llm::provider::stream_completion_thinking(
+                &st.http_client,
+                cfg.provider,
+                &cfg.base_url,
+                &api_key,
+                &cfg.light_model,
+                sys,
+                &msgs,
+                None,
+                |_| {},
+            )
+            .await
+            {
+                Ok((rewritten, usage)) => {
+                    {
+                        let conn = st.db.lock().unwrap();
+                        let _ = crate::llm::quota::record_usage(&conn, &usage, false);
+                    }
+                    let clean = rewritten.trim().to_string();
+                    let _ = app_rw.emit(
+                        "glimpse://voice-rewrite",
+                        VoiceRewriteEvent {
+                            original: orig,
+                            instruction,
+                            rewritten: clean,
+                            mode: "rewrite".to_string(),
+                        },
+                    );
+                }
+                Err(e) => {
+                    set_visual(&app_rw, None);
+                    emit(&app_rw, event("error", Target::Rewrite, e));
+                }
+            }
+        });
+        return;
+    }
+
+    if target == Target::Assistant && try_voice_approval(app, &text) {
+        return;
+    }
+
+    if target == Target::Assistant {
+        if let Some(cmd) = crate::engine::voice_text::parse_local_voice_command(&text) {
+            execute_local_command(app, cmd, &text);
+            return;
+        }
+    }
+
     let panel_open = app.state::<AppState>().runtime.lock().unwrap().panel_open;
-    if target == Target::Dictation || panel_open {
+    if target == Target::Dictation || (panel_open && !is_duplex_active()) {
         set_visual(app, None);
         let mut ev = event("final", target, text);
         ev.deliver = (target == Target::Assistant).then_some("panel");
@@ -1054,11 +1529,22 @@ fn deliver(app: &AppHandle, target: Target, text: String) {
 
     ctrl().lock().unwrap().voice_session = Some((session_id.clone(), Instant::now()));
     let reply_seq = REPLY_SEQ.fetch_add(1, Ordering::Relaxed) + 1;
+    let duplex_now = is_duplex_active();
+    if duplex_now {
+        DUPLEX_TURNS.fetch_add(1, Ordering::Relaxed);
+        emit_duplex(app, "speaking");
+    }
+
+    let vcfg = cfg.voice.clone();
+    let attach_screen = vcfg.screen_vision_auto && crate::engine::voice_text::detect_screen_vision_intent(&text);
 
     set_visual(app, Some(VisualState::Chatting));
     let mut ev = event("final", target, text.clone());
     ev.deliver = Some("orb");
     ev.session_id = Some(session_id.clone());
+    if attach_screen {
+        ev.meta = Some("vision".to_string());
+    }
     emit(app, ev);
 
     let app_brief = app.clone();
@@ -1089,6 +1575,42 @@ fn deliver(app: &AppHandle, target: Target, text: String) {
             });
         }
 
+        let captured_screen = if attach_screen {
+            match crate::win::capture::capture_on_demand(&cfg.blacklist_processes, &cfg.blacklist_keywords) {
+                Ok(crate::win::capture::CaptureOutcome::Captured(frame)) => Some(frame),
+                _ => None,
+            }
+        } else {
+            None
+        };
+        if let (Some(last_msg), Some(cap)) = (brief_msgs.last_mut(), captured_screen.as_ref()) {
+            last_msg.content = format!(
+                "{}\n[当前窗口：{} — {}]",
+                last_msg.content, cap.app_name, cap.window_title
+            );
+            last_msg.image = Some(crate::llm::provider::ImageInput {
+                mime_type: "image/jpeg".to_string(),
+                base64_data: cap.jpeg_base64.clone(),
+            });
+        }
+
+        let use_streaming_tts = vcfg.speak_replies && !vcfg.silent_subtitle && vcfg.sentence_streaming_tts;
+        let tts_opts = crate::win::tts::TtsOptions {
+            voice: vcfg.tts_voice.clone(),
+            model_dir: vcfg.model_dir.clone(),
+            active_tts_id: vcfg.active_tts_id.clone(),
+            kokoro_speaker: vcfg.kokoro_speaker.clone(),
+            speed: vcfg.tts_speed,
+        };
+        let stream_gen = if use_streaming_tts {
+            Some(crate::win::tts::start_stream())
+        } else {
+            None
+        };
+        let tts_buf = Arc::new(Mutex::new(String::new()));
+        let tts_buf_cb = tts_buf.clone();
+        let tts_opts_cb = tts_opts.clone();
+
         let sid_emit = sid_brief.clone();
         let app_delta = app_brief.clone();
         let res = crate::llm::provider::stream_completion_thinking(
@@ -1101,6 +1623,13 @@ fn deliver(app: &AppHandle, target: Target, text: String) {
             &brief_msgs,
             None,
             move |delta| {
+                if let Some(gen) = stream_gen {
+                    let mut buf = tts_buf_cb.lock().unwrap();
+                    buf.push_str(delta);
+                    for sentence in crate::engine::voice_text::drain_complete_sentences(&mut buf, 4) {
+                        crate::win::tts::enqueue_sentence(gen, &sentence, tts_opts_cb.clone());
+                    }
+                }
                 let _ = app_delta.emit(
                     "glimpse://voice-brief",
                     VoiceBriefEvent {
@@ -1108,6 +1637,7 @@ fn deliver(app: &AppHandle, target: Target, text: String) {
                         delta: delta.to_string(),
                         done: false,
                         error: None,
+                        spoken_by_backend: use_streaming_tts,
                     },
                 );
             },
@@ -1116,6 +1646,13 @@ fn deliver(app: &AppHandle, target: Target, text: String) {
 
         match res {
             Ok((reply, usage)) => {
+                if let Some(gen) = stream_gen {
+                    let rem = tts_buf.lock().unwrap().trim().to_string();
+                    if !rem.is_empty() {
+                        crate::win::tts::enqueue_sentence(gen, &rem, tts_opts.clone());
+                    }
+                    crate::win::tts::finish_stream(gen);
+                }
                 let brief = reply.trim().to_string();
                 let placeholder = crate::storage::history::format_voice_reply(&brief, None);
                 let msg_id = {
@@ -1134,6 +1671,7 @@ fn deliver(app: &AppHandle, target: Target, text: String) {
                         delta: String::new(),
                         done: true,
                         error: None,
+                        spoken_by_backend: use_streaming_tts,
                     },
                 );
 
@@ -1143,7 +1681,7 @@ fn deliver(app: &AppHandle, target: Target, text: String) {
                     let full_input = SendChatInput {
                         session_id: Some(sid_brief.clone()),
                         text: user_text.clone(),
-                        attach_screen: false,
+                        attach_screen,
                         image_base64: None,
                         image_mime: None,
                         display_text: None,
@@ -1170,14 +1708,25 @@ fn deliver(app: &AppHandle, target: Target, text: String) {
                         let _ = app_brief.emit("glimpse://life-updated", ());
                     }
                 }
-                // Safety-net reset: ensure the orb never remains stuck in `Chatting` even if the
-                // island hides early or TTS finishes later.
+                // Wait for TTS playback to finish, then optionally enter follow-up / duplex listening.
                 let app_reset = app_brief.clone();
+                let follow_up_secs = vcfg.follow_up_secs;
                 tauri::async_runtime::spawn(async move {
-                    tokio::time::sleep(Duration::from_millis(800)).await;
+                    tokio::time::sleep(Duration::from_millis(650)).await;
                     let start = Instant::now();
                     while crate::win::tts::is_speaking() && start.elapsed() < Duration::from_secs(35) {
-                        tokio::time::sleep(Duration::from_millis(300)).await;
+                        tokio::time::sleep(Duration::from_millis(250)).await;
+                    }
+                    if REPLY_SEQ.load(Ordering::Relaxed) == reply_seq && !SESSION_ACTIVE.load(Ordering::Relaxed) {
+                        if is_duplex_active() {
+                            emit_duplex(&app_reset, "listening");
+                            send(&app_reset, Cmd::StartFollowUp { timeout_secs: 18 });
+                            return;
+                        }
+                        if follow_up_secs > 0 {
+                            send(&app_reset, Cmd::StartFollowUp { timeout_secs: follow_up_secs });
+                            return;
+                        }
                     }
                     tokio::time::sleep(Duration::from_secs(6)).await;
                     if REPLY_SEQ.load(Ordering::Relaxed) == reply_seq {
@@ -1186,6 +1735,9 @@ fn deliver(app: &AppHandle, target: Target, text: String) {
                 });
             }
             Err(err) => {
+                if let Some(gen) = stream_gen {
+                    crate::win::tts::finish_stream(gen);
+                }
                 let _ = app_brief.emit(
                     "glimpse://voice-brief",
                     VoiceBriefEvent {
@@ -1193,6 +1745,7 @@ fn deliver(app: &AppHandle, target: Target, text: String) {
                         delta: String::new(),
                         done: true,
                         error: Some(err),
+                        spoken_by_backend: false,
                     },
                 );
                 clear_chatting_visual(&app_brief);

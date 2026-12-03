@@ -11,6 +11,7 @@ export interface VoiceUi {
   hold: boolean;
   deliver?: VoiceEvent["deliver"];
   sessionId?: string;
+  meta?: string;
   /** Bumped per event, so effects can react to a repeated final with the same text. */
   seq: number;
 }
@@ -32,15 +33,16 @@ function reduce(prev: VoiceUi, ev: VoiceEvent): VoiceUi {
         hold: ev.text ? prev.hold : ev.hold,
         deliver: undefined,
         sessionId: undefined,
+        meta: ev.meta ?? prev.meta,
         seq,
       };
     }
     case "thinking":
-      return { ...prev, phase: "thinking", target: ev.target, level: 0, hold: false, seq };
+      return { ...prev, phase: "thinking", target: ev.target, level: 0, hold: false, meta: ev.meta, seq };
     case "final":
-      return { ...prev, phase: "final", target: ev.target, text: ev.text, deliver: ev.deliver, sessionId: ev.session_id, level: 0, hold: false, seq };
+      return { ...prev, phase: "final", target: ev.target, text: ev.text, deliver: ev.deliver, sessionId: ev.session_id, level: 0, hold: false, meta: ev.meta, seq };
     case "error":
-      return { ...prev, phase: "error", target: ev.target, text: ev.text, level: 0, hold: false, seq };
+      return { ...prev, phase: "error", target: ev.target, text: ev.text, level: 0, hold: false, meta: ev.meta, seq };
     default:
       return { ...OFF, seq };
   }

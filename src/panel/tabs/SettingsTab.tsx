@@ -6,8 +6,20 @@ import { CloseIcon } from "../../shared/icons";
 import { api } from "../../shared/ipc";
 import { isTauriRuntime } from "../../shared/lifePreview";
 import { MarkdownView } from "../../shared/MarkdownView";
+import {
+  getV180State,
+  KOKORO_SPEAKERS,
+  MIC_DEVICES,
+  patchV180State,
+  simulateMicCalibration,
+  subscribeV180State,
+  TECH_LEXICON_PACKS,
+  TTS_SPEEDS,
+  type V180DemoState,
+} from "../../shared/v180Preview";
 import type {
   ConfigView,
+  MicCalibrationResult,
   Place,
   PlaceInfo,
   ProviderKind,
@@ -249,6 +261,28 @@ function VoiceSettings() {
   const [downloading, setDownloading] = useState<Record<string, number>>({});
   const [savingVoice, setSavingVoice] = useState(false);
   const [msg, setMsg] = useState<{ text: string; tone: "info" | "error" } | null>(null);
+  const [v180, setV180] = useState<V180DemoState>(getV180State);
+  const [calibrating, setCalibrating] = useState(false);
+  const [calibResult, setCalibResult] = useState<{
+    noiseFloor: number;
+    speechPeak: number;
+    snrDb: number;
+    recommendedSensitivity: "strict" | "balanced" | "sensitive";
+    summary: string;
+  } | null>(null);
+  const [micDevices, setMicDevices] = useState<string[]>(["系统默认麦克风"]);
+  const [lexiconDraft, setLexiconDraft] = useState("");
+  const tauri = isTauriRuntime();
+
+  useEffect(() => subscribeV180State(() => setV180(getV180State())), []);
+
+  useEffect(() => {
+    if (!tauri) return;
+    api
+      .listMicDevices()
+      .then((list) => setMicDevices(["系统默认麦克风", ...list]))
+      .catch(() => {});
+  }, [tauri]);
 
   const showInfo = (text: string) => setMsg({ text, tone: "info" });
   const showErr = (text: string) => setMsg({ text, tone: "error" });
@@ -263,6 +297,7 @@ function VoiceSettings() {
     const apply = (v: VoiceStatusView) => {
       setView(v);
       setPhrases(v.config.wake_phrases);
+      setLexiconDraft(v.config.lexicon_rules ?? "");
       setDownloading(v.active_downloads ?? {});
     };
     api.getVoiceStatus().then(apply).catch((e) => showErr(String(e)));
@@ -299,6 +334,18 @@ function VoiceSettings() {
     );
   }
   const cfg = view.config;
+  const effectiveSpeed = tauri ? cfg.tts_speed ?? 1.0 : v180.ttsSpeed;
+  const effectiveKokoro = tauri ? cfg.kokoro_speaker || "zf_xiaobei" : v180.kokoroSpeaker;
+  const effectiveFollowUp = tauri ? cfg.follow_up_secs ?? 6 : v180.followUpSecs;
+  const effectiveBargeIn = tauri ? cfg.barge_in_enabled ?? true : v180.bargeInEnabled;
+  const effectiveSilent = tauri ? cfg.silent_subtitle ?? false : v180.silentSubtitle;
+  const effectiveVision = tauri ? cfg.screen_vision_auto ?? true : v180.screenVisionAuto;
+  const effectiveStreamingFiller = tauri
+    ? (cfg.sentence_streaming_tts ?? true) && (cfg.filler_cleanup ?? true)
+    : v180.sentenceStreamingTts && v180.fillerCleanup;
+  const effectiveMic = tauri ? cfg.mic_device || "系统默认麦克风" : v180.micDevice;
+  const effectiveLexicon = tauri ? lexiconDraft : v180.lexiconRules;
+  const deviceOptions = tauri ? micDevices : MIC_DEVICES;
 
   const save = (patch: Partial<VoiceConfigPayload>) => {
     const next = { ...cfg, ...patch };
@@ -498,13 +545,258 @@ function VoiceSettings() {
                 </button>
               ))}
             </div>
+            <div className="pt-1 flex items-center justify-between gap-2">
+              <span className="text-[11px] text-[var(--text-muted)]">朗读倍速</span>
+              <div className="ui-seg">
+                {TTS_SPEEDS.map((sp) => (
+                  <button
+                    key={sp}
+                    type="button"
+                    data-active={Math.abs(effectiveSpeed - sp) < 0.03}
+                    onClick={() => (tauri ? save({ tts_speed: sp }) : patchV180State({ ttsSpeed: sp }))}
+                    className="font-mono-num"
+                  >
+                    {sp}×
+                  </button>
+                ))}
+              </div>
+            </div>
+            {(cfg.tts_voice === "local" || cfg.active_tts_id?.includes("kokoro")) && (
+              <div className="pt-1 flex flex-wrap gap-1">
+                {KOKORO_SPEAKERS.map((spk) => (
+                  <button
+                    key={spk.id}
+                    type="button"
+                    data-active={effectiveKokoro === spk.id}
+                    onClick={() => (tauri ? save({ kokoro_speaker: spk.id }) : patchV180State({ kokoroSpeaker: spk.id }))}
+                    className="ui-chip !h-6 !px-2 text-[10.5px]"
+                  >
+                    {spk.label}
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
         )}
+        <Row title="连续免唤醒追问窗" desc="播报结束后保持监听，无需重复说唤醒词">
+          <div className="ui-seg">
+            {[0, 4, 6, 10].map((sec) => (
+              <button
+                key={sec}
+                type="button"
+                data-active={effectiveFollowUp === sec}
+                onClick={() => (tauri ? save({ follow_up_secs: sec }) : patchV180State({ followUpSecs: sec }))}
+                className="font-mono-num"
+              >
+                {sec === 0 ? "关闭" : `${sec}s`}
+              </button>
+            ))}
+          </div>
+        </Row>
+        <FluentToggle
+          label="说话即打断朗读 (Barge-In)"
+          desc="播报回复时直接开口，立即停播并接收新指令"
+          checked={effectiveBargeIn}
+          onChange={(v) => (tauri ? save({ barge_in_enabled: v }) : patchV180State({ bargeInEnabled: v }))}
+        />
+        <FluentToggle
+          label="静默字幕模式（只出字不出声）"
+          desc="只显示悬浮球简答字幕，不发出朗读音频"
+          checked={effectiveSilent}
+          onChange={(v) => (tauri ? save({ silent_subtitle: v }) : patchV180State({ silentSubtitle: v }))}
+        />
+        <FluentToggle
+          label="视觉意图自动看屏"
+          desc="说出「看下屏幕」「这个报错」时自动附带当前窗口截图"
+          checked={effectiveVision}
+          onChange={(v) => (tauri ? save({ screen_vision_auto: v }) : patchV180State({ screenVisionAuto: v }))}
+        />
+        <FluentToggle
+          label="分段流式朗读与口语去水词"
+          desc="首句 < 0.8s 即播，自动清理「嗯 / 那个 / 就是说」"
+          checked={effectiveStreamingFiller}
+          onChange={(v) =>
+            tauri
+              ? save({ sentence_streaming_tts: v, filler_cleanup: v })
+              : patchV180State({ sentenceStreamingTts: v, fillerCleanup: v })
+          }
+        />
         <FluentToggle
           label="隐私模式和会议时不听唤醒词"
           checked={cfg.auto_pause_in_meeting}
           onChange={(v) => save({ auto_pause_in_meeting: v })}
         />
+      </Group>
+
+      <Group title="麦克风与声学自检">
+        <div className="ui-block space-y-2">
+          <div className="flex items-center justify-between gap-2">
+            <select
+              value={effectiveMic}
+              onChange={(e) => {
+                const val = e.target.value;
+                setCalibResult(null);
+                if (tauri) {
+                  save({ mic_device: val === "系统默认麦克风" ? "" : val });
+                } else {
+                  patchV180State({ micDevice: val });
+                }
+              }}
+              className="ui-input flex-1 min-w-0 !h-7 text-[11.5px]"
+            >
+              {deviceOptions.map((d) => (
+                <option key={d} value={d}>
+                  {d}
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              disabled={calibrating}
+              onClick={() => {
+                setCalibrating(true);
+                if (tauri) {
+                  api
+                    .calibrateMicrophone(effectiveMic === "系统默认麦克风" ? "" : effectiveMic)
+                    .then((res: MicCalibrationResult) => {
+                      setCalibResult({
+                        noiseFloor: res.noise_floor,
+                        speechPeak: res.speech_peak,
+                        snrDb: res.snr_db,
+                        recommendedSensitivity: (res.recommended_sensitivity as "strict" | "balanced" | "sensitive") || "balanced",
+                        summary: res.summary,
+                      });
+                    })
+                    .catch((e) => showErr(String(e)))
+                    .finally(() => setCalibrating(false));
+                } else {
+                  window.setTimeout(() => {
+                    setCalibResult(simulateMicCalibration(v180.micDevice));
+                    setCalibrating(false);
+                  }, 650);
+                }
+              }}
+              className="h-7 px-2.5 win-btn text-[11.5px] text-[var(--text-primary)] cursor-pointer shrink-0 disabled:opacity-50"
+            >
+              {calibrating ? "检测中…" : "3 秒声学自检"}
+            </button>
+          </div>
+          {calibResult && (
+            <div className="pt-1.5 border-t border-[var(--border-hairline)] space-y-1.5 text-[11px]">
+              <div className="flex items-center justify-between font-mono-num text-[var(--text-secondary)]">
+                <span>底噪 {calibResult.noiseFloor} · 峰值 {calibResult.speechPeak}</span>
+                <span className="text-[var(--accent)]">SNR {calibResult.snrDb} dB</span>
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[var(--text-muted)] truncate">{calibResult.summary}</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    save({ sensitivity: calibResult.recommendedSensitivity });
+                    showInfo("已套用推荐灵敏度");
+                  }}
+                  className="text-[var(--accent)] hover:underline cursor-pointer shrink-0"
+                >
+                  套用推荐
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+      </Group>
+
+      <Group title="个人语音词典与热词">
+        <div className="ui-block space-y-2">
+          <textarea
+            rows={3}
+            value={effectiveLexicon}
+            onChange={(e) => {
+              if (tauri) {
+                setLexiconDraft(e.target.value);
+              } else {
+                patchV180State({ lexiconRules: e.target.value });
+              }
+            }}
+            onBlur={() => {
+              if (tauri && lexiconDraft !== (cfg.lexicon_rules ?? "")) {
+                save({ lexicon_rules: lexiconDraft });
+              }
+            }}
+            placeholder="原词 => 目标词（每行一条）"
+            className="ui-input !h-auto py-1.5 font-mono-num text-[11.5px]"
+          />
+          <div className="flex flex-wrap gap-1">
+            {TECH_LEXICON_PACKS.map((p) => (
+              <button
+                key={p.id}
+                type="button"
+                onClick={() => {
+                  const cur = effectiveLexicon.trim();
+                  const next = cur ? `${cur}\n${p.rules}` : p.rules;
+                  if (tauri) {
+                    setLexiconDraft(next);
+                    save({ lexicon_rules: next });
+                  } else {
+                    patchV180State({ lexiconRules: next });
+                  }
+                  showInfo(`已追加 ${p.label.replace("+ ", "")} 词典`);
+                }}
+                className="ui-chip !h-6 !px-2 text-[10.5px]"
+              >
+                {p.label}
+              </button>
+            ))}
+          </div>
+        </div>
+      </Group>
+
+      <Group title="语音快捷键与悬浮球位置">
+        <Row title="悬浮球停靠位置" desc="支持左下、右下或左侧中段贴边">
+          <div className="ui-seg">
+            {(
+              [
+                { id: "bottom-left", label: "左下" },
+                { id: "bottom-right", label: "右下" },
+                { id: "mid-left", label: "左侧中段" },
+              ] as const
+            ).map((pos) => (
+              <button
+                key={pos.id}
+                type="button"
+                data-active={(cfg.orb_anchor || "bottom-left") === pos.id}
+                onClick={() => {
+                  if (tauri) {
+                    save({ orb_anchor: pos.id });
+                  } else {
+                    patchV180State({ orbAnchor: pos.id });
+                  }
+                }}
+              >
+                {pos.label}
+              </button>
+            ))}
+          </div>
+        </Row>
+        <Row title="按住 / 轻按说话" desc="全局语音对话入口">
+          <span className="font-mono-num text-[11px] text-[var(--text-primary)]">
+            {tauri ? cfg.ptt_hotkey : v180.voiceHotkeys.ptt}
+          </span>
+        </Row>
+        <Row title="选中即说 · 语音改写" desc="全系统划词后按住改写或直输听写">
+          <span className="font-mono-num text-[11px] text-[var(--text-primary)]">
+            {tauri ? cfg.hotkey_rewrite || "Alt+D" : v180.voiceHotkeys.rewrite}
+          </span>
+        </Row>
+        <Row title="自由语音对讲" desc="开启/挂断免唤醒连续通话">
+          <span className="font-mono-num text-[11px] text-[var(--text-primary)]">
+            {tauri ? cfg.hotkey_duplex || "Alt+C" : v180.voiceHotkeys.duplex}
+          </span>
+        </Row>
+        <Row title="双路实时转录" desc="采集我与系统音频并提炼待办">
+          <span className="font-mono-num text-[11px] text-[var(--text-primary)]">
+            {tauri ? cfg.hotkey_transcript || "Alt+M" : v180.voiceHotkeys.transcript}
+          </span>
+        </Row>
       </Group>
 
       <Group title="识别模型">{view.catalog.filter((m) => m.kind === "asr").map(modelRow)}</Group>

@@ -6,6 +6,7 @@ import { CheckIcon, CopyIcon } from "./icons";
 function CodeBlock({ lang, code }: { lang: string; code: string }) {
   const [copied, setCopied] = useState(false);
   const [wrap, setWrap] = useState(false);
+  const [collapsed, setCollapsed] = useState(false);
   const lineCount = code ? code.split("\n").length : 1;
 
   const handleCopy = () => {
@@ -27,6 +28,15 @@ function CodeBlock({ lang, code }: { lang: string; code: string }) {
           {lang || "code"} · {lineCount} 行
         </span>
         <div className="flex items-center gap-2.5">
+          {lineCount > 14 && (
+            <button
+              type="button"
+              onClick={() => setCollapsed((v) => !v)}
+              className="hover:text-[var(--text-primary)] transition-colors cursor-pointer"
+            >
+              {collapsed ? "展开" : "折叠"}
+            </button>
+          )}
           <button
             type="button"
             onClick={() => setWrap((v) => !v)}
@@ -44,13 +54,23 @@ function CodeBlock({ lang, code }: { lang: string; code: string }) {
           </button>
         </div>
       </div>
-      <pre
-        className={`p-2.5 text-[11px] leading-relaxed font-mono-num text-[var(--text-primary)] ${
-          wrap ? "whitespace-pre-wrap break-all" : "overflow-x-auto glass-scroll"
-        }`}
-      >
-        <code>{code}</code>
-      </pre>
+      {collapsed ? (
+        <button
+          type="button"
+          onClick={() => setCollapsed(false)}
+          className="w-full px-2.5 py-1.5 text-left text-[11px] font-mono-num text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+        >
+          已折叠 {lineCount} 行代码 · 点击展开
+        </button>
+      ) : (
+        <pre
+          className={`p-2.5 text-[11px] leading-relaxed font-mono-num text-[var(--text-primary)] ${
+            wrap ? "whitespace-pre-wrap break-all" : "overflow-x-auto glass-scroll"
+          }`}
+        >
+          <code>{code}</code>
+        </pre>
+      )}
     </div>
   );
 }

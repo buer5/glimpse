@@ -66,6 +66,48 @@ pub struct VoiceConfig {
     pub tts_voice: String,
     #[serde(default = "default_active_tts_id")]
     pub active_tts_id: String,
+    /// Continuous wake-free follow-up window after a voice reply (seconds; 0 disables).
+    #[serde(default = "default_follow_up_secs")]
+    pub follow_up_secs: u8,
+    /// Allow speaking directly to interrupt active TTS playback.
+    #[serde(default = "default_true")]
+    pub barge_in_enabled: bool,
+    /// Show voice island subtitles silently without playing TTS audio.
+    #[serde(default)]
+    pub silent_subtitle: bool,
+    /// Automatically attach active window screenshot when visual cues are spoken.
+    #[serde(default = "default_true")]
+    pub screen_vision_auto: bool,
+    /// Stream Stage-1 reply sentences directly into TTS for low first-audio latency.
+    #[serde(default = "default_true")]
+    pub sentence_streaming_tts: bool,
+    /// Remove spoken filler words such as "嗯 / 那个 / 就是说" from ASR output.
+    #[serde(default = "default_true")]
+    pub filler_cleanup: bool,
+    /// TTS playback speed multiplier (`0.85..=1.3`).
+    #[serde(default = "default_tts_speed")]
+    pub tts_speed: f32,
+    /// Kokoro speaker preset ID (`zf_xiaobei`, `zf_xiaoni`, `zm_yunjian`, `zm_yunxi`, `af_heart`).
+    #[serde(default = "default_kokoro_speaker")]
+    pub kokoro_speaker: String,
+    /// Preferred microphone device name (empty uses Windows `WAVE_MAPPER`).
+    #[serde(default)]
+    pub mic_device: String,
+    /// Personal voice lexicon rules (`from => to`, one per line).
+    #[serde(default)]
+    pub lexicon_rules: String,
+    /// Global shortcut for select-to-rewrite / external dictation.
+    #[serde(default = "default_hotkey_rewrite")]
+    pub hotkey_rewrite: String,
+    /// Global shortcut to toggle full-duplex voice call mode.
+    #[serde(default = "default_hotkey_duplex")]
+    pub hotkey_duplex: String,
+    /// Global shortcut to open live dual-channel transcript view.
+    #[serde(default = "default_hotkey_transcript")]
+    pub hotkey_transcript: String,
+    /// Capsule orb anchor position (`bottom-left`, `bottom-right`, `mid-left`).
+    #[serde(default = "default_orb_anchor")]
+    pub orb_anchor: String,
 }
 
 fn default_tts_voice() -> String {
@@ -74,6 +116,34 @@ fn default_tts_voice() -> String {
 
 fn default_active_tts_id() -> String {
     "tts-kokoro-zh-en".to_string()
+}
+
+fn default_follow_up_secs() -> u8 {
+    6
+}
+
+fn default_tts_speed() -> f32 {
+    1.0
+}
+
+fn default_kokoro_speaker() -> String {
+    "zf_xiaobei".to_string()
+}
+
+fn default_hotkey_rewrite() -> String {
+    "Alt+D".to_string()
+}
+
+fn default_hotkey_duplex() -> String {
+    "Alt+C".to_string()
+}
+
+fn default_hotkey_transcript() -> String {
+    "Alt+M".to_string()
+}
+
+fn default_orb_anchor() -> String {
+    "bottom-left".to_string()
 }
 
 fn default_wake_phrases() -> String {
@@ -121,6 +191,20 @@ impl Default for VoiceConfig {
             speak_replies: true,
             tts_voice: default_tts_voice(),
             active_tts_id: default_active_tts_id(),
+            follow_up_secs: default_follow_up_secs(),
+            barge_in_enabled: true,
+            silent_subtitle: false,
+            screen_vision_auto: true,
+            sentence_streaming_tts: true,
+            filler_cleanup: true,
+            tts_speed: default_tts_speed(),
+            kokoro_speaker: default_kokoro_speaker(),
+            mic_device: String::new(),
+            lexicon_rules: String::new(),
+            hotkey_rewrite: default_hotkey_rewrite(),
+            hotkey_duplex: default_hotkey_duplex(),
+            hotkey_transcript: default_hotkey_transcript(),
+            orb_anchor: default_orb_anchor(),
         }
     }
 }
@@ -520,5 +604,41 @@ mod tests {
         assert!(view.has_api_key);
         let serialized = serde_json::to_string(&view).unwrap();
         assert!(!serialized.contains("sk-secret-key-987654321"));
+    }
+
+    #[test]
+    fn voice_config_migrates_from_v179_json_with_defaults() {
+        let legacy_json = r#"{
+            "wake_enabled": true,
+            "wake_phrases": "嗨闪念",
+            "sensitivity": "balanced",
+            "ptt_enabled": true,
+            "ptt_hotkey": "Alt+V",
+            "asr_idle_unload": true,
+            "auto_pause_in_meeting": true,
+            "voice_safe_guard": true,
+            "model_dir": "D:\\GlimpseModels",
+            "active_kws_id": "kws-bilingual-std",
+            "active_asr_id": "asr-sensevoice-small",
+            "speak_replies": true,
+            "tts_voice": "zh-CN-XiaoxiaoNeural",
+            "active_tts_id": "tts-kokoro-zh-en"
+        }"#;
+        let parsed: VoiceConfig = serde_json::from_str(legacy_json).unwrap();
+        assert!(parsed.wake_enabled);
+        assert_eq!(parsed.follow_up_secs, 6);
+        assert!(parsed.barge_in_enabled);
+        assert!(!parsed.silent_subtitle);
+        assert!(parsed.screen_vision_auto);
+        assert!(parsed.sentence_streaming_tts);
+        assert!(parsed.filler_cleanup);
+        assert!((parsed.tts_speed - 1.0).abs() < f32::EPSILON);
+        assert_eq!(parsed.kokoro_speaker, "zf_xiaobei");
+        assert_eq!(parsed.mic_device, "");
+        assert_eq!(parsed.lexicon_rules, "");
+        assert_eq!(parsed.hotkey_rewrite, "Alt+D");
+        assert_eq!(parsed.hotkey_duplex, "Alt+C");
+        assert_eq!(parsed.hotkey_transcript, "Alt+M");
+        assert_eq!(parsed.orb_anchor, "bottom-left");
     }
 }

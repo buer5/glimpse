@@ -41,7 +41,7 @@ const SIDE_LEFT = MARGIN + ORB + 8;
 const REST_SIZE: [number, number] = [84, 88];
 // Extra width leaves room for labels that extend outward past the rightmost action.
 const ARC_SIZE: [number, number] = [230, 150];
-const MENU_SIZE: [number, number] = [220, 220];
+const MENU_SIZE: [number, number] = [220, 250];
 const SIDE_WIDTH = 320;
 const DOCK_SIZE: [number, number] = [14, 72];
 
@@ -156,6 +156,7 @@ export function CapsuleApp() {
   const [dockPeek, setDockPeek] = useState(false);
   const [dragOver, setDragOver] = useState(false);
   const [island, setIsland] = useState<{ w: number; h: number } | null>(null);
+  const [orbAnchor, setOrbAnchor] = useState<string>("bottom-left");
   const voice = useVoice();
 
   const lastLayoutRef = useRef<string>("");
@@ -167,6 +168,12 @@ export function CapsuleApp() {
 
   useEffect(() => {
     api.getState().then(setSnap).catch(() => {});
+    api
+      .getVoiceStatus()
+      .then((v) => {
+        if (v.config.orb_anchor) setOrbAnchor(v.config.orb_anchor);
+      })
+      .catch(() => {});
     const unState = api.onState(setSnap);
     const unAlt = api.onAltPassthrough(setAltPassthrough);
     return () => {
@@ -445,6 +452,18 @@ export function CapsuleApp() {
       onClick: () => {
         setDockPeek(false);
         api.setDocked(!snap.docked);
+      },
+    },
+    {
+      key: "anchor",
+      icon: <ChevronRightIcon className="w-3.5 h-3.5" />,
+      label: "切换悬浮位置",
+      hint: orbAnchor === "bottom-right" ? "右下" : orbAnchor === "mid-left" ? "左中" : "左下",
+      onClick: () => {
+        const order = ["bottom-left", "bottom-right", "mid-left"];
+        const next = order[(order.indexOf(orbAnchor) + 1) % order.length];
+        setOrbAnchor(next);
+        api.setOrbAnchor(next).catch(() => {});
       },
     },
     {

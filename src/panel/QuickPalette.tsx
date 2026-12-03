@@ -19,8 +19,36 @@ import {
 } from "../shared/icons";
 import { REPEAT_LABEL, shortMonthDay } from "../shared/lifeParser";
 import type { LifeOverview, MemoryItem, ReminderItem, SessionItem } from "../shared/types";
+import {
+  evaluatePaletteMath,
+  evaluatePaletteUnitOrCurrency,
+  patchV180State,
+} from "../shared/v180Preview";
 import { usePanelStore } from "./store";
 import { reminderTime } from "./tabs/RemindersTab";
+
+const MRU_STORAGE_KEY = "glimpse.palette.mru";
+
+function loadMruIds(): string[] {
+  try {
+    const raw = window.localStorage.getItem(MRU_STORAGE_KEY);
+    const parsed = raw ? (JSON.parse(raw) as unknown) : [];
+    return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === "string").slice(0, 3) : [];
+  } catch {
+    return [];
+  }
+}
+
+function recordMruId(id: string) {
+  if (!id.startsWith("act-")) return;
+  try {
+    const next = [id, ...loadMruIds().filter((x) => x !== id)].slice(0, 3);
+    window.localStorage.setItem(MRU_STORAGE_KEY, JSON.stringify(next));
+    patchV180State({ mruActions: next });
+  } catch {
+    // ignore
+  }
+}
 
 type PaletteScope = "all" | "sessions" | "life" | "memory" | "actions";
 
@@ -71,11 +99,13 @@ export function QuickPalette({ onClose }: { onClose: () => void }) {
     exportChatMarkdown,
     sendMessage,
     submitAssistantEntry,
+    addNotice,
   } = usePanelStore();
 
   const [query, setQuery] = useState("");
   const [scope, setScope] = useState<PaletteScope>("all");
   const [idx, setIdx] = useState(0);
+  const [mruIds] = useState<string[]>(loadMruIds);
   const [sessions, setSessions] = useState<SessionItem[]>([]);
   const [memories, setMemories] = useState<MemoryItem[]>([]);
   const [life, setLife] = useState<LifeOverview | null>(null);
@@ -141,6 +171,43 @@ export function QuickPalette({ onClose }: { onClose: () => void }) {
     const q = query.trim().toLowerCase();
     const out: PaletteItem[] = [];
     const want = (s: Exclude<PaletteScope, "all">) => scope === "all" || scope === s;
+
+    // Inline math & unit/currency evaluation at the very top when query matches.
+    const mathHit = evaluatePaletteMath(query);
+    const unitHit = !mathHit.valid ? evaluatePaletteUnitOrCurrency(query) : { valid: false, label: "", result: null };
+    if (mathHit.valid && mathHit.result !== null) {
+      const res = mathHit.result;
+      out.push({
+        id: "calc-math",
+        group: "行内即算",
+        scope: "actions",
+        icon: <ArrowUpIcon className="w-3.5 h-3.5" />,
+        title: `= ${res}`,
+        meta: mathHit.expression,
+        hint: "Enter 复制结果",
+        run: () => {
+          navigator.clipboard?.writeText(res).catch(() => {});
+          addNotice(`已复制计算结果：${mathHit.expression} = ${res}`);
+          onClose();
+        },
+      });
+    } else if (unitHit.valid && unitHit.result !== null) {
+      const res = unitHit.result;
+      out.push({
+        id: "calc-unit",
+        group: "行内即算",
+        scope: "actions",
+        icon: <ArrowUpIcon className="w-3.5 h-3.5" />,
+        title: `= ${res}`,
+        meta: unitHit.label,
+        hint: "Enter 复制结果",
+        run: () => {
+          navigator.clipboard?.writeText(res).catch(() => {});
+          addNotice(`已复制换算结果：${res}`);
+          onClose();
+        },
+      });
+    }
 
     if (want("sessions")) {
       const cap = scope === "sessions" || q ? 8 : 3;
@@ -298,6 +365,51 @@ export function QuickPalette({ onClose }: { onClose: () => void }) {
           },
         },
         {
+          id: "act-voice-duplex",
+          group: "快捷指令",
+          scope: "actions",
+          icon: <MicIcon className="w-3.5 h-3.5" />,
+          title: "进入自由语音对讲（免唤醒多轮）",
+          hint: "Alt+C",
+          run: () => {
+            onClose();
+            window.dispatchEvent(new CustomEvent("glimpse:toggle-duplex", { detail: { active: true } }));
+          },
+        },
+        {
+          id: "act-voice-transcript",
+          group: "快捷指令",
+          scope: "actions",
+          icon: <NoteIcon className="w-3.5 h-3.5" />,
+          title: "开启会议 / 视频双路实时转录",
+          hint: "Alt+M",
+          run: () => {
+            onClose();
+            window.dispatchEvent(new CustomEvent("glimpse:open-transcript"));
+          },
+        },
+        {
+          id: "act-voice-rewrite",
+          group: "快捷指令",
+          scope: "actions",
+          icon: <MicIcon className="w-3.5 h-3.5" />,
+          title: "全系统选中即说 · 语音改写",
+          hint: "Alt+D",
+          run: () => {
+            onClose();
+            patchV180State({
+              islandCard: {
+                kind: "rewrite",
+                title: "选区语音改写",
+                appName: "微信",
+                before: "这个需求今天做不完，明天再说",
+                after: "收到，这个需求我今天先把核心链路联调完，细节明天上午一早同步给你。",
+                meta: "口令：帮我回得委婉一点",
+              },
+            });
+          },
+        },
+        {
           id: "act-voice-settings",
           group: "快捷指令",
           scope: "actions",
@@ -347,6 +459,13 @@ export function QuickPalette({ onClose }: { onClose: () => void }) {
           },
         },
       ];
+      if (!q && scope === "all") {
+        const mruItems = mruIds
+          .map((id) => actions.find((a) => a.id === id))
+          .filter((a): a is PaletteItem => Boolean(a))
+          .map((a) => ({ ...a, group: "最近常用" }));
+        out.unshift(...mruItems);
+      }
       for (const a of actions) {
         if (!q || a.title.toLowerCase().includes(q) || (a.hint?.toLowerCase().includes(q) ?? false)) {
           out.push(a);
@@ -408,6 +527,8 @@ export function QuickPalette({ onClose }: { onClose: () => void }) {
     openSession,
     sendMessage,
     submitAssistantEntry,
+    addNotice,
+    mruIds,
   ]);
 
   useEffect(() => {
@@ -468,7 +589,11 @@ export function QuickPalette({ onClose }: { onClose: () => void }) {
                 cycleScope(e.shiftKey ? -1 : 1);
               } else if (e.key === "Enter") {
                 e.preventDefault();
-                items[activeIdx]?.run();
+                const hit = items[activeIdx];
+                if (hit) {
+                  recordMruId(hit.id);
+                  hit.run();
+                }
               }
             }}
             placeholder="搜索会话、记忆、生活，或直接输入想法…"
@@ -526,7 +651,10 @@ export function QuickPalette({ onClose }: { onClose: () => void }) {
                         }}
                         type="button"
                         onMouseEnter={() => setIdx(flatIdx)}
-                        onClick={item.run}
+                        onClick={() => {
+                          recordMruId(item.id);
+                          item.run();
+                        }}
                         className={`w-full px-2 py-1.5 rounded-[6px] text-left flex items-center gap-2.5 cursor-pointer transition-colors ${
                           selected ? "bg-[var(--accent-soft)]" : "hover:bg-[var(--bg-subtle)]"
                         }`}

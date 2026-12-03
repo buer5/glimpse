@@ -32,9 +32,11 @@ import { LifeTab } from "./tabs/LifeTab";
 import { MemoryTab } from "./tabs/MemoryTab";
 import { RemindersTab } from "./tabs/RemindersTab";
 import { SettingsTab, type SettingsSection } from "./tabs/SettingsTab";
+import { LiveTranscriptView } from "./LiveTranscriptView";
 import { TodayView } from "./TodayView";
 import { displayText } from "./tabs/agentUi";
 import { speechText, useVoice } from "../shared/useVoice";
+import { getV180State, patchV180State, subscribeV180State } from "../shared/v180Preview";
 
 const NAV: { id: PanelTab; label: string; icon: ReactNode }[] = [
   { id: "chat", label: "对话", icon: <ChatIcon className="w-4 h-4" /> },
@@ -165,7 +167,15 @@ function PanelShell() {
   const [closing, setClosing] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [settingsSection, setSettingsSection] = useState<SettingsSection>("model");
+  const [v180, setV180] = useState(getV180State);
+  const [liveTranscriptOpen, setLiveTranscriptOpen] = useState(false);
+  const [liveDuplexActive, setLiveDuplexActive] = useState(false);
   const inTauri = isTauriRuntime();
+
+  useEffect(() => subscribeV180State(() => setV180(getV180State())), []);
+
+  const transcriptShown = inTauri ? liveTranscriptOpen : v180.transcriptOpen;
+  const duplexShown = inTauri ? liveDuplexActive : v180.duplexActive;
 
   // A question spoken while the panel is open lands in the conversation on screen, whatever tab
   // was showing, and its answer is read aloud.
@@ -225,20 +235,55 @@ function PanelShell() {
       setSettingsSection("voice");
       setTab("settings");
     };
+    const openTranscript = () => {
+      setTodayOpen(false);
+      if (inTauri) setLiveTranscriptOpen(true);
+      else patchV180State({ transcriptOpen: true });
+    };
+    const toggleDuplex = (e: Event) => {
+      const detail = (e as CustomEvent<{ active?: boolean }>).detail;
+      setTodayOpen(false);
+      setTab("chat");
+      if (inTauri) {
+        const next = detail?.active ?? !liveDuplexActive;
+        api.setVoiceDuplex(next).then(setLiveDuplexActive).catch(() => {});
+      } else {
+        const next = detail?.active ?? !getV180State().duplexActive;
+        patchV180State({ duplexActive: next, duplexPhase: "listening" });
+      }
+    };
+    const unOpenTranscript = api.onOpenTranscript(() => {
+      setTodayOpen(false);
+      setLiveTranscriptOpen(true);
+    });
+    const unNewChat = api.onNewChat(() => {
+      setTodayOpen(false);
+      setDrawerOpen(false);
+      startNewChat();
+      setTab("chat");
+    });
+    const unDuplex = api.onVoiceDuplex((ev) => setLiveDuplexActive(ev.active));
     window.addEventListener("glimpse:open-today", openToday);
     window.addEventListener("glimpse:open-palette", openPalette);
     window.addEventListener("glimpse:trigger-voice", openVoice);
     window.addEventListener("glimpse:cancel-voice", cancelVoice);
     window.addEventListener("glimpse:open-voice-settings", openVoiceSettings);
+    window.addEventListener("glimpse:open-transcript", openTranscript);
+    window.addEventListener("glimpse:toggle-duplex", toggleDuplex);
     return () => {
       unAnim.then((fn) => fn());
+      unOpenTranscript.then((fn) => fn());
+      unNewChat.then((fn) => fn());
+      unDuplex.then((fn) => fn());
       window.removeEventListener("glimpse:open-today", openToday);
       window.removeEventListener("glimpse:open-palette", openPalette);
       window.removeEventListener("glimpse:trigger-voice", openVoice);
       window.removeEventListener("glimpse:cancel-voice", cancelVoice);
       window.removeEventListener("glimpse:open-voice-settings", openVoiceSettings);
+      window.removeEventListener("glimpse:open-transcript", openTranscript);
+      window.removeEventListener("glimpse:toggle-duplex", toggleDuplex);
     };
-  }, [setPaletteOpen, setTab, setTodayOpen]);
+  }, [inTauri, liveDuplexActive, setPaletteOpen, setTab, setTodayOpen, startNewChat]);
 
   const closeToday = useCallback(() => setTodayOpen(false), [setTodayOpen]);
   const todaySettings = useCallback(() => {
@@ -352,6 +397,33 @@ function PanelShell() {
         </div>
 
         <div className="flex items-center gap-0.5 shrink-0">
+          {tab === "chat" && (
+            <button
+              type="button"
+              title={duplexShown ? "关闭自由语音对讲" : "进入自由语音对讲 (Alt+C)"}
+              data-active={duplexShown}
+              onClick={() => {
+                if (inTauri) {
+                  api.setVoiceDuplex(!liveDuplexActive).then(setLiveDuplexActive).catch(() => {});
+                } else {
+                  patchV180State({ duplexActive: !v180.duplexActive, duplexPhase: "listening" });
+                }
+              }}
+              className={`ui-icon-btn !w-8 !h-8 ${duplexShown ? "bg-[var(--accent-soft)]" : ""}`}
+            >
+              <ChatIcon className="w-4 h-4" />
+            </button>
+          )}
+          {tab === "chat" && (
+            <button
+              type="button"
+              title="双路实时转录 (Alt+M)"
+              onClick={() => (inTauri ? setLiveTranscriptOpen(true) : patchV180State({ transcriptOpen: true }))}
+              className="ui-icon-btn !w-8 !h-8"
+            >
+              <NoteIcon className="w-4 h-4" />
+            </button>
+          )}
           {tab === "chat" && focusTimer && (
             <FocusBadge timer={focusTimer} onExtend={extendFocus} onStop={stopFocus} />
           )}
@@ -426,6 +498,12 @@ function PanelShell() {
             setTab("chat");
             void sendMessage(`结合今天安排（${summary}），帮我排个省心的先后顺序`, false);
           }}
+        />
+      )}
+
+      {transcriptShown && (
+        <LiveTranscriptView
+          onClose={() => (inTauri ? setLiveTranscriptOpen(false) : patchV180State({ transcriptOpen: false }))}
         />
       )}
 

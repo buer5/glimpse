@@ -16,6 +16,7 @@ import {
   ListIcon,
   MicIcon,
   NoteIcon,
+  PinIcon,
   QuoteIcon,
   RefreshIcon,
   ScanIcon,
@@ -47,8 +48,11 @@ import {
   toolIcon,
 } from "./agentUi";
 import { MODE_LABEL, NEXT_MODE, perceptionLabel } from "../status";
-import { useVoice } from "../../shared/useVoice";
+import { speechText, useVoice } from "../../shared/useVoice";
+import { isTauriRuntime } from "../../shared/lifePreview";
+import { classifyClipboardSnippet } from "../../shared/v180Preview";
 import { ATTACHMENT_MARKER, usePanelStore, type UiMessage } from "../store";
+import { VoiceCallBar } from "../VoiceCallBar";
 
 const APPROVAL_TITLE: Record<string, string> = {
   Command: "Agent 想运行命令",
@@ -224,6 +228,39 @@ export function ChatTab() {
 
   // Slash commands: the menu while typing "/name", and running one instead of sending it.
   const [slashIdx, setSlashIdx] = useState(0);
+  const [clipBanner, setClipBanner] = useState<{
+    raw: string;
+    label: string;
+    actionLabel: string;
+    prompt: string;
+  } | null>(null);
+  const dismissedClipRef = useRef<string>("");
+
+  useEffect(() => {
+    if (!isTauriRuntime()) return;
+    const checkClip = () => {
+      api
+        .readClipboardText()
+        .then((txt) => {
+          const raw = (txt ?? "").trim();
+          if (!raw || raw === dismissedClipRef.current || raw.length > 4000) return;
+          const res = classifyClipboardSnippet(raw);
+          if (res.kind !== "plain") {
+            const actionLabel =
+              res.kind === "error" ? "分析报错" : res.kind === "url" ? "总结链接" : "翻译解释";
+            setClipBanner({ raw, label: res.label, actionLabel, prompt: res.prompt });
+          }
+        })
+        .catch(() => {});
+    };
+    checkClip();
+    const un = api.onPanelAnim((kind) => {
+      if (kind === "open") checkClip();
+    });
+    return () => {
+      un.then((fn) => fn());
+    };
+  }, []);
   const slashHits = matchSlash(draft);
   const slashContext = (): SlashContext => {
     const todoCard = [...messages].reverse().find((m) => m.card?.tool === "Todo")?.card;
@@ -280,7 +317,17 @@ export function ChatTab() {
 
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [expandedPreviewId, setExpandedPreviewId] = useState<string | null>(null);
+  const [starredIds, setStarredIds] = useState<string[]>([]);
   const [historyIdx, setHistoryIdx] = useState(-1);
+  const msgRefs = useRef<Record<string, HTMLDivElement | null>>({});
+
+  useEffect(() => {
+    setStarredIds([]);
+  }, [activeSessionId]);
+
+  const toggleStarMsg = (id: string) => {
+    setStarredIds((cur) => (cur.includes(id) ? cur.filter((x) => x !== id) : [...cur, id]));
+  };
   const draftStashRef = useRef("");
   const listEndRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -631,7 +678,14 @@ export function ChatTab() {
     const answer = [...turn.parts].reverse().find((p) => p.kind === "text");
     const m = answer?.kind === "text" ? answer.message : null;
     return (
-    <div key={turn.key} className="ui-list-item ui-pop flex items-start gap-2.5" data-active={isLast && !streaming}>
+    <div
+      key={turn.key}
+      ref={(el) => {
+        if (m) msgRefs.current[m.id] = el;
+      }}
+      className="ui-list-item ui-pop flex items-start gap-2.5"
+      data-active={isLast && !streaming}
+    >
       <AvatarOrb working={live} />
       <div className="min-w-0 flex-1 space-y-1.5">
         {turn.parts.map((p) =>
@@ -716,6 +770,23 @@ export function ChatTab() {
               className="ui-icon-btn !w-6 !h-6"
             >
               <NoteIcon className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              title={starredIds.includes(m.id) ? "取消标星置顶" : "标星置顶"}
+              data-active={starredIds.includes(m.id)}
+              onClick={() => toggleStarMsg(m.id)}
+              className="ui-icon-btn !w-6 !h-6"
+            >
+              <PinIcon className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              title="朗读这一条回复"
+              onClick={() => void api.voiceSpeak(speechText(displayText(m.content), 90)).catch(() => {})}
+              className="ui-icon-btn !w-6 !h-6"
+            >
+              <MicIcon className="w-3.5 h-3.5" />
             </button>
             {isLast && (
               <button
@@ -813,6 +884,24 @@ export function ChatTab() {
 
   return (
     <div className="relative h-full flex flex-col">
+      <VoiceCallBar />
+      {starredIds.length > 0 && (
+        <div className="mx-3 mt-1.5 px-2.5 py-1 rounded-[6px] border border-[var(--border-hairline)] bg-[var(--bg-subtle)] flex items-center justify-between gap-2 text-[11px] shrink-0">
+          <span className="font-mono-num text-[var(--accent)] shrink-0">已标星 {starredIds.length} 条</span>
+          <div className="flex items-center gap-1.5 min-w-0 overflow-x-auto">
+            {starredIds.map((sid, i) => (
+              <button
+                key={sid}
+                type="button"
+                onClick={() => msgRefs.current[sid]?.scrollIntoView({ behavior: "smooth", block: "center" })}
+                className="text-[var(--text-secondary)] hover:text-[var(--accent)] font-mono-num cursor-pointer shrink-0"
+              >
+                #{i + 1}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
       {fileDragOver && (
         <div className="absolute inset-2 z-40 rounded-[14px] border border-dashed border-[var(--accent)] bg-[var(--bg-elevated)]/90 flex items-center justify-center text-[13px] text-[var(--accent)] pointer-events-none">
           松手，添加到这次对话
@@ -1181,6 +1270,38 @@ export function ChatTab() {
             </div>
           )}
           {stagedDrop && <Attachments drop={stagedDrop} onClear={() => setStagedDrop(null)} />}
+          {clipBanner && (
+            <div className="h-7 px-3.5 flex items-center justify-between gap-2 border-b border-[var(--border-hairline)] bg-[var(--bg-subtle)] text-[11px]">
+              <span className="text-[var(--text-secondary)] truncate">
+                剪贴板 · {clipBanner.label}
+              </span>
+              <span className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const p = clipBanner.prompt;
+                    dismissedClipRef.current = clipBanner.raw;
+                    setClipBanner(null);
+                    void sendMessage(p, false);
+                  }}
+                  className="text-[var(--accent)] font-medium hover:underline cursor-pointer"
+                >
+                  {clipBanner.actionLabel}
+                </button>
+                <button
+                  type="button"
+                  title="忽略"
+                  onClick={() => {
+                    dismissedClipRef.current = clipBanner.raw;
+                    setClipBanner(null);
+                  }}
+                  className="text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+                >
+                  <CloseIcon className="w-3 h-3" />
+                </button>
+              </span>
+            </div>
+          )}
           {(voiceActive || (voice.phase === "error" && voiceErrSeen !== voice.seq)) && (
             <div className="h-8 px-3.5 flex items-center justify-between gap-2 border-b border-[var(--border-hairline)] text-[11.5px]">
               {voice.phase === "error" ? (

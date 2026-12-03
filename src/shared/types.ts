@@ -27,6 +27,20 @@ export interface VoiceConfigPayload {
   speak_replies: boolean;
   tts_voice?: string;
   active_tts_id?: string;
+  follow_up_secs?: number;
+  barge_in_enabled?: boolean;
+  silent_subtitle?: boolean;
+  screen_vision_auto?: boolean;
+  sentence_streaming_tts?: boolean;
+  filler_cleanup?: boolean;
+  tts_speed?: number;
+  kokoro_speaker?: string;
+  mic_device?: string;
+  lexicon_rules?: string;
+  hotkey_rewrite?: string;
+  hotkey_duplex?: string;
+  hotkey_transcript?: string;
+  orb_anchor?: "bottom-left" | "bottom-right" | "mid-left" | string;
 }
 
 export interface VoiceModelEntry {
@@ -65,8 +79,8 @@ export interface VoiceDownloadEvent {
 /** `glimpse://voice`: one listening request from start to finish. */
 export interface VoiceEvent {
   phase: "listening" | "thinking" | "final" | "error" | "idle";
-  /** `assistant` asks Glimpse; `dictation` types into the composer. */
-  target: "assistant" | "dictation";
+  /** `assistant` asks Glimpse; `dictation` types into the composer; `rewrite` alters active selection. */
+  target: "assistant" | "dictation" | "rewrite";
   /** Transcript so far (listening), the final text, or the error. Empty on level-only updates. */
   text: string;
   level: number;
@@ -75,6 +89,7 @@ export interface VoiceEvent {
   session_id?: string;
   /** The hotkey is held: release to send. */
   hold: boolean;
+  meta?: string;
 }
 
 export interface LogicalRect {
@@ -489,4 +504,36 @@ export interface VoiceBriefEvent {
   delta: string;
   done: boolean;
   error: string | null;
+  spoken_by_backend?: boolean;
+}
+
+export interface MicCalibrationResult {
+  device: string;
+  noise_floor: number;
+  speech_peak: number;
+  snr_db: number;
+  recommended_sensitivity: "sensitive" | "balanced" | "strict" | string;
+  summary: string;
+}
+
+export interface LiveTranscriptLine {
+  id: string;
+  time: string;
+  speaker: string;
+  text: string;
+  action_item?: string | null;
+  source_mode?: string;
+}
+
+export interface VoiceDuplexEvent {
+  active: boolean;
+  phase: "listening" | "speaking" | "interrupted" | "idle" | string;
+  turns: number;
+}
+
+export interface VoiceRewriteEvent {
+  original: string;
+  instruction: string;
+  rewritten: string;
+  mode: string;
 }

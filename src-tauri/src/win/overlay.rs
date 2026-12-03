@@ -36,9 +36,27 @@ pub const PANEL_WIDTH: f64 = 420.0;
 pub const PANEL_HEIGHT: f64 = 620.0;
 
 static CURRENT_CAPSULE_SIZE: OnceLock<Mutex<(f64, f64)>> = OnceLock::new();
+static ORB_ANCHOR: OnceLock<Mutex<String>> = OnceLock::new();
 
 fn capsule_size_store() -> &'static Mutex<(f64, f64)> {
     CURRENT_CAPSULE_SIZE.get_or_init(|| Mutex::new((CAPSULE_IDLE_WIDTH, CAPSULE_IDLE_HEIGHT)))
+}
+
+fn orb_anchor_store() -> &'static Mutex<String> {
+    ORB_ANCHOR.get_or_init(|| Mutex::new("bottom-left".to_string()))
+}
+
+pub fn set_orb_anchor_mode(anchor: &str) {
+    let normalized = match anchor.trim() {
+        "bottom-right" => "bottom-right",
+        "mid-left" => "mid-left",
+        _ => "bottom-left",
+    };
+    *orb_anchor_store().lock().unwrap() = normalized.to_string();
+}
+
+pub fn get_orb_anchor_mode() -> String {
+    orb_anchor_store().lock().unwrap().clone()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -272,12 +290,16 @@ pub fn resize_and_anchor_capsule(window: &WebviewWindow, logical_w: f64, logical
 
     #[cfg(windows)]
     if let Some(hwnd) = hwnd_from_window(window) {
-        let (left, _top, _right, bottom) = primary_work_area();
+        let (left, top, right, bottom) = primary_work_area();
         let scale = window_dpi(hwnd) as f64 / 96.0;
         let w_px = (logical_w * scale).round().max(1.0) as u32;
         let h_px = (logical_h * scale).round().max(1.0) as u32;
-        let x = left;
-        let y = bottom - h_px as i32;
+        let anchor = get_orb_anchor_mode();
+        let (x, y) = match anchor.as_str() {
+            "bottom-right" => (right - w_px as i32, bottom - h_px as i32),
+            "mid-left" => (left, top + ((bottom - top - h_px as i32) / 2).max(0)),
+            _ => (left, bottom - h_px as i32),
+        };
         let _ = window.set_size(PhysicalSize::new(w_px, h_px));
         let _ = window.set_position(PhysicalPosition::new(x, y));
         return;
@@ -392,13 +414,18 @@ pub fn ensure_panel_on_screen(window: &WebviewWindow) {
 pub fn position_panel_above_capsule(window: &WebviewWindow) {
     #[cfg(windows)]
     if let Some(hwnd) = hwnd_from_window(window) {
-        let (left, top, _right, bottom) = primary_work_area();
+        let (left, top, right, bottom) = primary_work_area();
         let scale = window_dpi(hwnd) as f64 / 96.0;
         let width_px = (PANEL_WIDTH * scale).round() as i32;
         let height_px = (PANEL_HEIGHT * scale).round() as i32;
         let margin = (12.0 * scale).round() as i32;
 
-        let x = left + margin;
+        let anchor = get_orb_anchor_mode();
+        let x = if anchor == "bottom-right" {
+            (right - width_px - margin).max(left + margin)
+        } else {
+            left + margin
+        };
         let y = (bottom - height_px - margin).max(top + margin);
         let _ = window.set_size(PhysicalSize::new(width_px as u32, height_px as u32));
         let _ = window.set_position(PhysicalPosition::new(x, y));

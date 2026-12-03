@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../../shared/ipc";
-import { CloseIcon, EditIcon, HistoryIcon, PinIcon, SearchIcon, TrashIcon } from "../../shared/icons";
+import { CheckIcon, CloseIcon, EditIcon, HistoryIcon, PinIcon, SearchIcon, TrashIcon } from "../../shared/icons";
 import type { SessionItem, SessionOrigin } from "../../shared/types";
 import { usePanelStore } from "../store";
 import { displayText } from "./agentUi";
@@ -41,7 +41,7 @@ function highlightQuery(text: string, kw: string) {
 }
 
 export function HistoryTab() {
-  const { activeSessionId, openSession, deleteSession } = usePanelStore();
+  const { activeSessionId, openSession, deleteSession, addNotice } = usePanelStore();
   const [items, setItems] = useState<SessionItem[]>([]);
   const [query, setQuery] = useState("");
   const [debouncedQuery, setDebouncedQuery] = useState("");
@@ -50,6 +50,8 @@ export function HistoryTab() {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editingTitle, setEditingTitle] = useState("");
   const cancelRenameRef = useRef(false);
+  const [batchMode, setBatchMode] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
 
   useEffect(() => {
     const t = window.setTimeout(() => setDebouncedQuery(query), 180);
@@ -82,6 +84,60 @@ export function HistoryTab() {
     await api.renameSession(item.id, clean).catch(() => {});
     load();
   };
+
+  const toggleSelect = (id: string) => {
+    setSelectedIds((cur) => (cur.includes(id) ? cur.filter((x) => x !== id) : [...cur, id]));
+  };
+
+  const handleBatchPin = async () => {
+    for (const id of selectedIds) {
+      await api.toggleSessionPin(id).catch(() => {});
+    }
+    setSelectedIds([]);
+    setBatchMode(false);
+    load();
+  };
+
+  const handleBatchDelete = async () => {
+    for (const id of selectedIds) {
+      await deleteSession(id).catch(() => {});
+    }
+    setSelectedIds([]);
+    setBatchMode(false);
+    load();
+  };
+
+  const handleBatchExport = () => {
+    const picked = items.filter((it) => selectedIds.includes(it.id));
+    if (picked.length === 0) return;
+    const md = picked
+      .map((it) => `## ${it.title}\n- 场景：${it.scene_tag} · 来源：${it.source_app}\n\n${displayText(it.preview)}`)
+      .join("\n\n---\n\n");
+    navigator.clipboard?.writeText(md).catch(() => {});
+    setSelectedIds([]);
+    setBatchMode(false);
+    addNotice(`已将选中的 ${picked.length} 条会话合并复制为 Markdown。`);
+  };
+
+  const grouped = useMemo(() => {
+    const now = new Date();
+    const todayStr = now.toDateString();
+    const yest = new Date(now);
+    yest.setDate(now.getDate() - 1);
+    const yestStr = yest.toDateString();
+    const groups: { title: string; list: SessionItem[] }[] = [
+      { title: "今天", list: [] },
+      { title: "昨天", list: [] },
+      { title: "更早", list: [] },
+    ];
+    for (const item of items) {
+      const ds = new Date(item.updated_at * 1000).toDateString();
+      if (ds === todayStr) groups[0].list.push(item);
+      else if (ds === yestStr) groups[1].list.push(item);
+      else groups[2].list.push(item);
+    }
+    return groups.filter((g) => g.list.length > 0);
+  }, [items]);
 
   return (
     <div className="h-full flex flex-col">
@@ -127,9 +183,21 @@ export function HistoryTab() {
               </button>
             ))}
           </div>
-          <span className="text-[10.5px] text-[var(--text-muted)] font-mono-num shrink-0">
-            {items.length} 条
-          </span>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                setBatchMode((v) => !v);
+                setSelectedIds([]);
+              }}
+              className={`ui-chip !h-5 !px-1.5 text-[10.5px] ${batchMode ? "text-[var(--accent)]" : ""}`}
+            >
+              {batchMode ? "完成" : "整理"}
+            </button>
+            <span className="text-[10.5px] text-[var(--text-muted)] font-mono-num shrink-0">
+              {items.length} 条
+            </span>
+          </div>
         </div>
       </div>
 
@@ -147,122 +215,190 @@ export function HistoryTab() {
             )}
           </div>
         ) : (
-          items.map((item) => {
-            const isActive = item.id === activeSessionId;
-            return (
-              <div
-                key={item.id}
-                role="button"
-                tabIndex={0}
-                data-active={isActive}
-                onClick={() => openSession(item.id)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter") openSession(item.id);
-                }}
-                className={`ui-list-item relative px-2.5 py-2 rounded-[6px] cursor-pointer transition-colors ${
-                  isActive ? "bg-[var(--accent-soft)]" : "hover:bg-[var(--bg-subtle)]"
-                }`}
-              >
-                {isActive && (
-                  <span className="absolute left-0 top-1/2 -translate-y-1/2 h-4 w-[3px] rounded-full bg-[var(--accent)]" />
-                )}
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-1.5 min-w-0 flex-1">
-                    {item.pinned && <PinIcon className="w-3 h-3 text-[var(--accent)] shrink-0" />}
-                    {editingId === item.id ? (
-                      <input
-                        autoFocus
-                        value={editingTitle}
-                        onChange={(e) => setEditingTitle(e.target.value)}
-                        onClick={(e) => e.stopPropagation()}
-                        onKeyDown={(e) => {
-                          if (e.key === "Enter") {
-                            e.preventDefault();
-                            void commitRename(item);
-                          } else if (e.key === "Escape") {
-                            e.preventDefault();
-                            e.stopPropagation();
-                            cancelRenameRef.current = true;
-                            setEditingId(null);
-                          }
-                        }}
-                        onBlur={() => void commitRename(item)}
-                        className="ui-input !h-6 px-1.5 text-xs w-full"
-                      />
-                    ) : (
-                      <span
-                        onDoubleClick={(e) => {
-                          e.stopPropagation();
-                          setEditingId(item.id);
-                          setEditingTitle(item.title);
-                        }}
-                        title="双击改名"
-                        className="text-xs font-medium text-[var(--text-primary)] truncate"
-                      >
-                        {highlightQuery(item.title, debouncedQuery)}
-                      </span>
-                    )}
-                  </div>
-                  <span className="text-[10.5px] text-[var(--text-muted)] font-mono-num shrink-0">
-                    {formatWhen(item.updated_at)}
-                  </span>
+          <div className="space-y-2.5">
+            {grouped.map((g) => (
+              <div key={g.title}>
+                <div className="px-2.5 py-1 flex items-center justify-between text-[10.5px] font-medium text-[var(--text-muted)]">
+                  <span>{g.title}</span>
+                  <span className="font-mono-num">{g.list.length}</span>
                 </div>
-                {debouncedQuery && item.matched_snippet ? (
-                  <p className="mt-0.5 text-[11px] leading-relaxed text-[var(--text-secondary)] line-clamp-2">
-                    <span className="text-[var(--text-muted)]">命中 · </span>
-                    {highlightQuery(displayText(item.matched_snippet), debouncedQuery)}
-                  </p>
-                ) : (
-                  item.preview && (
-                    <p className="mt-0.5 text-[11px] leading-relaxed text-[var(--text-secondary)] line-clamp-2">
-                      {displayText(item.preview)}
-                    </p>
-                  )
-                )}
-                <div className="mt-1 flex items-center justify-between gap-2">
-                  <span className="text-[10.5px] text-[var(--text-muted)] truncate">
-                    {item.scene_tag} · {item.source_app}
-                  </span>
-                  <div
-                    className="ui-list-actions flex items-center -my-1 -mr-1 shrink-0"
-                    onClick={(e) => e.stopPropagation()}
-                  >
-                    <button
-                      type="button"
-                      title="重命名"
-                      onClick={() => {
-                        setEditingId(item.id);
-                        setEditingTitle(item.title);
+                {g.list.map((item) => {
+                  const isActive = item.id === activeSessionId;
+                  const isSelected = selectedIds.includes(item.id);
+                  return (
+                    <div
+                      key={item.id}
+                      role="button"
+                      tabIndex={0}
+                      data-active={batchMode ? isSelected : isActive}
+                      onClick={() => (batchMode ? toggleSelect(item.id) : openSession(item.id))}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") {
+                          if (batchMode) toggleSelect(item.id);
+                          else openSession(item.id);
+                        }
                       }}
-                      className="ui-icon-btn !w-6 !h-6"
+                      className={`ui-list-item relative px-2.5 py-2 rounded-[6px] cursor-pointer transition-colors ${
+                        (batchMode ? isSelected : isActive) ? "bg-[var(--accent-soft)]" : "hover:bg-[var(--bg-subtle)]"
+                      }`}
                     >
-                      <EditIcon className="w-3 h-3" />
-                    </button>
-                    <button
-                      type="button"
-                      title={item.pinned ? "取消永久保留" : "Pin 永久保留"}
-                      data-active={item.pinned}
-                      onClick={() => api.toggleSessionPin(item.id).then(load)}
-                      className="ui-icon-btn !w-6 !h-6"
-                    >
-                      <PinIcon className="w-3.5 h-3.5" />
-                    </button>
-                    <button
-                      type="button"
-                      title="删除会话"
-                      data-tone="danger"
-                      onClick={() => deleteSession(item.id).then(load)}
-                      className="ui-icon-btn !w-6 !h-6"
-                    >
-                      <TrashIcon className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
-                </div>
+                      {!batchMode && isActive && (
+                        <span className="absolute left-0 top-1/2 -translate-y-1/2 h-4 w-[3px] rounded-full bg-[var(--accent)]" />
+                      )}
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-1.5 min-w-0 flex-1">
+                          {batchMode && (
+                            <span
+                              className={`w-3.5 h-3.5 rounded-[3px] border flex items-center justify-center shrink-0 ${
+                                isSelected
+                                  ? "bg-[var(--accent)] border-[var(--accent)] text-white"
+                                  : "border-[var(--border-strong)]"
+                              }`}
+                            >
+                              {isSelected && <CheckIcon className="w-2.5 h-2.5" />}
+                            </span>
+                          )}
+                          {item.pinned && <PinIcon className="w-3 h-3 text-[var(--accent)] shrink-0" />}
+                          {editingId === item.id ? (
+                            <input
+                              autoFocus
+                              value={editingTitle}
+                              onChange={(e) => setEditingTitle(e.target.value)}
+                              onClick={(e) => e.stopPropagation()}
+                              onKeyDown={(e) => {
+                                if (e.key === "Enter") {
+                                  e.preventDefault();
+                                  void commitRename(item);
+                                } else if (e.key === "Escape") {
+                                  e.preventDefault();
+                                  e.stopPropagation();
+                                  cancelRenameRef.current = true;
+                                  setEditingId(null);
+                                }
+                              }}
+                              onBlur={() => void commitRename(item)}
+                              className="ui-input !h-6 px-1.5 text-xs w-full"
+                            />
+                          ) : (
+                            <span
+                              onDoubleClick={(e) => {
+                                if (batchMode) return;
+                                e.stopPropagation();
+                                setEditingId(item.id);
+                                setEditingTitle(item.title);
+                              }}
+                              title="双击改名"
+                              className="text-xs font-medium text-[var(--text-primary)] truncate"
+                            >
+                              {highlightQuery(item.title, debouncedQuery)}
+                            </span>
+                          )}
+                        </div>
+                        <span className="text-[10.5px] text-[var(--text-muted)] font-mono-num shrink-0">
+                          {formatWhen(item.updated_at)}
+                        </span>
+                      </div>
+                      {debouncedQuery && item.matched_snippet ? (
+                        <p className="mt-0.5 text-[11px] leading-relaxed text-[var(--text-secondary)] line-clamp-2">
+                          <span className="text-[var(--text-muted)]">命中 · </span>
+                          {highlightQuery(displayText(item.matched_snippet), debouncedQuery)}
+                        </p>
+                      ) : (
+                        item.preview && (
+                          <p className="mt-0.5 text-[11px] leading-relaxed text-[var(--text-secondary)] line-clamp-2">
+                            {displayText(item.preview)}
+                          </p>
+                        )
+                      )}
+                      <div className="mt-1 flex items-center justify-between gap-2">
+                        <span className="text-[10.5px] text-[var(--text-muted)] truncate">
+                          {item.scene_tag} · {item.source_app}
+                        </span>
+                        {!batchMode && (
+                          <div
+                            className="ui-list-actions flex items-center -my-1 -mr-1 shrink-0"
+                            onClick={(e) => e.stopPropagation()}
+                          >
+                            <button
+                              type="button"
+                              title="重命名"
+                              onClick={() => {
+                                setEditingId(item.id);
+                                setEditingTitle(item.title);
+                              }}
+                              className="ui-icon-btn !w-6 !h-6"
+                            >
+                              <EditIcon className="w-3 h-3" />
+                            </button>
+                            <button
+                              type="button"
+                              title={item.pinned ? "取消永久保留" : "Pin 永久保留"}
+                              data-active={item.pinned}
+                              onClick={() => api.toggleSessionPin(item.id).then(load)}
+                              className="ui-icon-btn !w-6 !h-6"
+                            >
+                              <PinIcon className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              title="删除会话"
+                              data-tone="danger"
+                              onClick={() => deleteSession(item.id).then(load)}
+                              className="ui-icon-btn !w-6 !h-6"
+                            >
+                              <TrashIcon className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
               </div>
-            );
-          })
+            ))}
+          </div>
         )}
       </div>
+
+      {batchMode && (
+        <div className="px-3 py-2 border-t border-[var(--border-hairline)] bg-[var(--bg-surface)] flex items-center justify-between gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={() =>
+              setSelectedIds((cur) => (cur.length === items.length ? [] : items.map((it) => it.id)))
+            }
+            className="text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
+          >
+            {selectedIds.length === items.length ? "取消全选" : "全选"}
+          </button>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              disabled={selectedIds.length === 0}
+              onClick={() => void handleBatchPin()}
+              className="h-6 px-2 win-btn text-[11px] disabled:opacity-40 cursor-pointer"
+            >
+              批量 Pin
+            </button>
+            <button
+              type="button"
+              disabled={selectedIds.length === 0}
+              onClick={handleBatchExport}
+              className="h-6 px-2 win-btn text-[11px] disabled:opacity-40 cursor-pointer"
+            >
+              导出合集
+            </button>
+            <button
+              type="button"
+              disabled={selectedIds.length === 0}
+              onClick={() => void handleBatchDelete()}
+              className="h-6 px-2 win-btn text-[11px] text-[var(--danger)] disabled:opacity-40 cursor-pointer"
+            >
+              删除 ({selectedIds.length})
+            </button>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

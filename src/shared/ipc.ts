@@ -67,15 +67,46 @@ import type {
   TodayBrief,
   TodayInsight,
   UpdateCheckInfo,
+  LiveTranscriptLine,
+  MicCalibrationResult,
   VoiceBriefEvent,
   VoiceConfigPayload,
   VoiceDownloadEvent,
+  VoiceDuplexEvent,
   VoiceEvent,
+  VoiceModelEntry,
+  VoiceRewriteEvent,
   VoiceStatusView,
 } from "./types";
 import { getDriveFreeMb, getVoiceState, patchVoiceState } from "./voiceCatalog";
 
 const noopUnlisten: UnlistenFn = () => {};
+
+const PREVIEW_VOICE_CATALOG: VoiceModelEntry[] = [
+  { id: "kws-bilingual-std", kind: "kws", name: "中英双语唤醒", note: "中文和英文唤醒词都能用", size_mb: 31.0 },
+  { id: "kws-tiny-zh", kind: "kws", name: "中文轻量唤醒", note: "只认中文唤醒词，占用更小", size_mb: 14.0 },
+  { id: "asr-sensevoice-small", kind: "asr", name: "SenseVoice", note: "普通话、英文、粤语、日韩语，带标点，边说边出字", size_mb: 155.0 },
+  { id: "asr-paraformer-mini", kind: "asr", name: "Paraformer 中文", note: "只认中文，最小最快，不带标点", size_mb: 74.0 },
+  { id: "asr-whisper-v3-turbo", kind: "asr", name: "Whisper Turbo", note: "多语言，说完后才出字，较慢", size_mb: 537.0 },
+  { id: "tts-kokoro-zh-en", kind: "tts", name: "Kokoro 多音色（24kHz · 推荐）", note: "中英混读自然清晰，103 音色量化版，纯离线", size_mb: 141.0 },
+  { id: "tts-kokoro-fp32", kind: "tts", name: "Kokoro 高清原版（24kHz）", note: "未量化原精度，本地最高音质，中英混读，纯离线", size_mb: 348.0 },
+  { id: "tts-matcha-zh-en", kind: "tts", name: "Matcha 中英轻量（16kHz）", note: "体积小、CPU 合成最快，音质偏基础，纯离线", size_mb: 133.0 },
+];
+
+const previewVoiceListeners = new Set<(ev: VoiceEvent) => void>();
+const previewDownloadListeners = new Set<(ev: VoiceDownloadEvent) => void>();
+const previewDownloads: Record<string, number> = {};
+let previewTtsVoice = "zh-CN-YunxiNeural";
+let previewActiveTtsId = "tts-kokoro-zh-en";
+let previewSpeaking = false;
+
+function emitPreviewVoice(ev: VoiceEvent) {
+  previewVoiceListeners.forEach((cb) => cb(ev));
+}
+
+function emitPreviewDownload(ev: VoiceDownloadEvent) {
+  previewDownloadListeners.forEach((cb) => cb(ev));
+}
 
 function safeListen<T>(event: string, cb: (payload: T) => void): Promise<UnlistenFn> {
   if (!isTauriRuntime()) return Promise.resolve(noopUnlisten);
@@ -436,6 +467,10 @@ export const api = {
     if (isTauriRuntime()) return invoke<VoiceStatusView>("get_voice_status");
     const v = getVoiceState();
     const trimmed = v.modelDir.trim().replace(/[\\/]+$/, "") || "D:\\GlimpseModels";
+    const phrases = v.wakePhrases
+      .split(/[,，;；、\n]/)
+      .map((s) => s.trim())
+      .filter((s) => s.length >= 2);
     return Promise.resolve({
       config: {
         wake_enabled: v.wakeEnabled,
@@ -450,8 +485,10 @@ export const api = {
         active_kws_id: v.activeKwsId,
         active_asr_id: v.activeAsrId,
         speak_replies: true,
+        tts_voice: previewTtsVoice,
+        active_tts_id: previewActiveTtsId,
       },
-      catalog: [],
+      catalog: PREVIEW_VOICE_CATALOG,
       installed_ids: v.installedIds,
       outdated_ids: [],
       vad_ready: true,
@@ -459,12 +496,19 @@ export const api = {
       free_mb: getDriveFreeMb(v.modelDir),
       temp_dir: `${trimmed}\\.downloads`,
       meeting_paused: v.meetingPausedSim,
-      kws_running: v.wakeEnabled,
-      kws_status: v.wakeEnabled ? "离线监听中" : "未开启",
+      kws_running: v.wakeEnabled && !v.meetingPausedSim,
+      kws_status: v.meetingPausedSim
+        ? "会议中已自动暂停"
+        : v.wakeEnabled
+          ? `在听 · ${phrases.join("、") || "嗨闪念"}`
+          : "未开启",
+      active_downloads: { ...previewDownloads },
     });
   },
   saveVoiceConfig: (voice: VoiceConfigPayload): Promise<VoiceStatusView> => {
     if (isTauriRuntime()) return invoke<VoiceStatusView>("save_voice_config", { voice });
+    if (voice.tts_voice) previewTtsVoice = voice.tts_voice;
+    if (voice.active_tts_id) previewActiveTtsId = voice.active_tts_id;
     patchVoiceState({
       wakeEnabled: voice.wake_enabled,
       wakePhrases: voice.wake_phrases,
@@ -480,30 +524,158 @@ export const api = {
     });
     return api.getVoiceStatus();
   },
-  downloadVoiceModel: (modelId: string): Promise<VoiceStatusView> =>
-    invoke<VoiceStatusView>("download_voice_model", { modelId }),
-  uninstallVoiceModel: (modelId: string): Promise<VoiceStatusView> =>
-    invoke<VoiceStatusView>("uninstall_voice_model", { modelId }),
-  migrateVoiceModels: (targetDir: string): Promise<VoiceStatusView> =>
-    invoke<VoiceStatusView>("migrate_voice_models", { targetDir }),
+  downloadVoiceModel: (modelId: string): Promise<VoiceStatusView> => {
+    if (isTauriRuntime()) return invoke<VoiceStatusView>("download_voice_model", { modelId });
+    const entry = PREVIEW_VOICE_CATALOG.find((m) => m.id === modelId);
+    const totalBytes = Math.round((entry?.size_mb ?? 100) * 1024 * 1024);
+    if (previewDownloads[modelId] === undefined) {
+      previewDownloads[modelId] = 0;
+      const steps = [24, 52, 78, 96];
+      steps.forEach((pct, idx) => {
+        window.setTimeout(() => {
+          previewDownloads[modelId] = pct;
+          emitPreviewDownload({
+            model_id: modelId,
+            pct,
+            downloaded_bytes: Math.round((totalBytes * pct) / 100),
+            total_bytes: totalBytes,
+            done: false,
+            error: null,
+          });
+        }, (idx + 1) * 180);
+      });
+      window.setTimeout(() => {
+        delete previewDownloads[modelId];
+        const cur = getVoiceState();
+        if (!cur.installedIds.includes(modelId)) {
+          patchVoiceState({ installedIds: [...cur.installedIds, modelId] });
+        }
+        emitPreviewDownload({
+          model_id: modelId,
+          pct: 100,
+          downloaded_bytes: totalBytes,
+          total_bytes: totalBytes,
+          done: true,
+          error: null,
+        });
+      }, 920);
+    }
+    return api.getVoiceStatus();
+  },
+  uninstallVoiceModel: (modelId: string): Promise<VoiceStatusView> => {
+    if (isTauriRuntime()) return invoke<VoiceStatusView>("uninstall_voice_model", { modelId });
+    const cur = getVoiceState();
+    patchVoiceState({ installedIds: cur.installedIds.filter((id) => id !== modelId) });
+    return api.getVoiceStatus();
+  },
+  migrateVoiceModels: (targetDir: string): Promise<VoiceStatusView> => {
+    if (isTauriRuntime()) return invoke<VoiceStatusView>("migrate_voice_models", { targetDir });
+    patchVoiceState({ modelDir: targetDir });
+    return api.getVoiceStatus();
+  },
   openVoiceModelDir: (): Promise<void> =>
     isTauriRuntime() ? invoke<void>("open_voice_model_dir") : Promise.resolve(),
-  voiceStart: (target: "assistant" | "dictation"): Promise<void> =>
-    isTauriRuntime() ? invoke<void>("voice_start", { target }) : Promise.resolve(),
-  voiceFinish: (): Promise<void> => (isTauriRuntime() ? invoke<void>("voice_finish") : Promise.resolve()),
-  voiceCancel: (): Promise<void> => (isTauriRuntime() ? invoke<void>("voice_cancel") : Promise.resolve()),
-  voiceSpeak: (text: string): Promise<void> =>
-    isTauriRuntime() ? invoke<void>("voice_speak", { text }) : Promise.resolve(),
+  voiceStart: (target: "assistant" | "dictation"): Promise<void> => {
+    if (isTauriRuntime()) return invoke<void>("voice_start", { target });
+    emitPreviewVoice({ phase: "listening", target, text: "", level: 0.25, hold: false });
+    window.setTimeout(() => {
+      emitPreviewVoice({
+        phase: "listening",
+        target,
+        text: target === "dictation" ? "帮我把这段改成 Rust 异步实现" : "帮我看看今天还有什么提醒",
+        level: 0.42,
+        hold: false,
+      });
+    }, 320);
+    window.setTimeout(() => {
+      emitPreviewVoice({ phase: "thinking", target, text: "", level: 0, hold: false });
+    }, 820);
+    window.setTimeout(() => {
+      emitPreviewVoice({
+        phase: "final",
+        target,
+        text: target === "dictation" ? "帮我把这段改成 Rust 异步实现。" : "帮我看看今天还有什么提醒？",
+        level: 0,
+        deliver: target === "assistant" ? "panel" : undefined,
+        hold: false,
+      });
+    }, 1180);
+    return Promise.resolve();
+  },
+  voiceFinish: (): Promise<void> => {
+    if (isTauriRuntime()) return invoke<void>("voice_finish");
+    emitPreviewVoice({ phase: "idle", target: "assistant", text: "", level: 0, hold: false });
+    return Promise.resolve();
+  },
+  voiceCancel: (): Promise<void> => {
+    if (isTauriRuntime()) return invoke<void>("voice_cancel");
+    emitPreviewVoice({ phase: "idle", target: "assistant", text: "", level: 0, hold: false });
+    return Promise.resolve();
+  },
+  voiceSpeak: (text: string): Promise<void> => {
+    if (isTauriRuntime()) return invoke<void>("voice_speak", { text });
+    previewSpeaking = true;
+    window.setTimeout(() => {
+      previewSpeaking = false;
+    }, 1600);
+    return Promise.resolve();
+  },
   voiceIsSpeaking: (): Promise<boolean> =>
-    isTauriRuntime() ? invoke<boolean>("voice_is_speaking") : Promise.resolve(false),
-  voiceStopSpeaking: (): Promise<void> =>
-    isTauriRuntime() ? invoke<void>("voice_stop_speaking") : Promise.resolve(),
-  onVoice: (cb: (ev: VoiceEvent) => void): Promise<UnlistenFn> =>
-    isTauriRuntime() ? safeListen<VoiceEvent>("glimpse://voice", cb) : Promise.resolve(() => {}),
+    isTauriRuntime() ? invoke<boolean>("voice_is_speaking") : Promise.resolve(previewSpeaking),
+  voiceStopSpeaking: (): Promise<void> => {
+    if (isTauriRuntime()) return invoke<void>("voice_stop_speaking");
+    previewSpeaking = false;
+    return Promise.resolve();
+  },
+  onVoice: (cb: (ev: VoiceEvent) => void): Promise<UnlistenFn> => {
+    if (isTauriRuntime()) return safeListen<VoiceEvent>("glimpse://voice", cb);
+    previewVoiceListeners.add(cb);
+    return Promise.resolve(() => previewVoiceListeners.delete(cb));
+  },
   onVoiceBrief: (cb: (ev: VoiceBriefEvent) => void): Promise<UnlistenFn> =>
     isTauriRuntime() ? safeListen<VoiceBriefEvent>("glimpse://voice-brief", cb) : Promise.resolve(() => {}),
   voiceEndVisual: (): Promise<void> =>
     isTauriRuntime() ? invoke<void>("voice_end_visual") : Promise.resolve(),
-  onVoiceDownload: (cb: (ev: VoiceDownloadEvent) => void): Promise<UnlistenFn> =>
-    isTauriRuntime() ? safeListen<VoiceDownloadEvent>("glimpse://voice-download", cb) : Promise.resolve(() => {}),
+  onVoiceDownload: (cb: (ev: VoiceDownloadEvent) => void): Promise<UnlistenFn> => {
+    if (isTauriRuntime()) return safeListen<VoiceDownloadEvent>("glimpse://voice-download", cb);
+    previewDownloadListeners.add(cb);
+    return Promise.resolve(() => previewDownloadListeners.delete(cb));
+  },
+  listMicDevices: (): Promise<string[]> =>
+    isTauriRuntime() ? invoke<string[]>("list_mic_devices") : Promise.resolve(["系统默认麦克风"]),
+  calibrateMicrophone: (deviceName?: string): Promise<MicCalibrationResult> =>
+    isTauriRuntime()
+      ? invoke<MicCalibrationResult>("calibrate_microphone", { deviceName: deviceName ?? null })
+      : Promise.resolve({
+          device: deviceName || "系统默认麦克风",
+          noise_floor: 0.008,
+          speech_peak: 0.24,
+          snr_db: 29.5,
+          recommended_sensitivity: "balanced",
+          summary: "信噪比良好，推荐使用「均衡」模式",
+        }),
+  voiceRetranscribe: (): Promise<void> =>
+    isTauriRuntime() ? invoke<void>("voice_retranscribe") : Promise.resolve(),
+  setVoiceDuplex: (active: boolean): Promise<boolean> =>
+    isTauriRuntime() ? invoke<boolean>("set_voice_duplex", { active }) : Promise.resolve(active),
+  startLiveTranscript: (source: string): Promise<string> =>
+    isTauriRuntime() ? invoke<string>("start_live_transcript", { source }) : Promise.resolve("预览模式"),
+  stopLiveTranscript: (): Promise<void> =>
+    isTauriRuntime() ? invoke<void>("stop_live_transcript") : Promise.resolve(),
+  readClipboardText: (): Promise<string | null> =>
+    isTauriRuntime() ? invoke<string | null>("read_clipboard_text") : Promise.resolve(null),
+  setOrbAnchor: (anchor: string): Promise<string> =>
+    isTauriRuntime() ? invoke<string>("set_orb_anchor", { anchor }) : Promise.resolve(anchor),
+  voiceRewriteApply: (text: string): Promise<void> =>
+    isTauriRuntime() ? invoke<void>("voice_rewrite_apply", { text }) : Promise.resolve(),
+  onLiveTranscript: (cb: (ev: LiveTranscriptLine) => void): Promise<UnlistenFn> =>
+    isTauriRuntime() ? safeListen<LiveTranscriptLine>("glimpse://live-transcript", cb) : Promise.resolve(() => {}),
+  onVoiceDuplex: (cb: (ev: VoiceDuplexEvent) => void): Promise<UnlistenFn> =>
+    isTauriRuntime() ? safeListen<VoiceDuplexEvent>("glimpse://voice-duplex", cb) : Promise.resolve(() => {}),
+  onVoiceRewrite: (cb: (ev: VoiceRewriteEvent) => void): Promise<UnlistenFn> =>
+    isTauriRuntime() ? safeListen<VoiceRewriteEvent>("glimpse://voice-rewrite", cb) : Promise.resolve(() => {}),
+  onOpenTranscript: (cb: () => void): Promise<UnlistenFn> =>
+    isTauriRuntime() ? safeListen<void>("glimpse://open-transcript", () => cb()) : Promise.resolve(() => {}),
+  onNewChat: (cb: () => void): Promise<UnlistenFn> =>
+    isTauriRuntime() ? safeListen<void>("glimpse://new-chat", () => cb()) : Promise.resolve(() => {}),
 };

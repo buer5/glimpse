@@ -1,3 +1,4 @@
+pub mod audio_tools;
 pub mod capture;
 pub mod crypto;
 pub mod drop_target;

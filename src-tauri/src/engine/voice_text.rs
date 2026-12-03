@@ -1,0 +1,308 @@
+//! Pure text post-processing, local command routing, approval intent detection,
+//! and sentence boundary splitting for Glimpse 1.8.0 voice pipeline.
+
+use regex::Regex;
+use std::sync::OnceLock;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LocalVoiceCmd {
+    PrivacyClosed,
+    PauseWake,
+    Focus(u32),
+    OpenPanel,
+    NewChat,
+    StopTts,
+    ManualScan,
+    ToggleDuplex(bool),
+    OpenTranscript,
+}
+
+impl LocalVoiceCmd {
+    pub fn receipt(&self) -> String {
+        match self {
+            Self::PrivacyClosed => "已切换为彻底闭眼隐私模式".to_string(),
+            Self::PauseWake => "已暂停语音唤醒监听".to_string(),
+            Self::Focus(m) => format!("已开启 {m} 分钟专注计时"),
+            Self::OpenPanel => "已展开 Glimpse 主面板".to_string(),
+            Self::NewChat => "已新建空白对话".to_string(),
+            Self::StopTts => "已停止朗读".to_string(),
+            Self::ManualScan => "已触发单次屏幕扫描".to_string(),
+            Self::ToggleDuplex(true) => "已进入自由语音对讲".to_string(),
+            Self::ToggleDuplex(false) => "已结束自由语音对讲".to_string(),
+            Self::OpenTranscript => "已打开实时转录".to_string(),
+        }
+    }
+}
+
+pub fn parse_local_voice_command(text: &str) -> Option<LocalVoiceCmd> {
+    let t = text.trim().trim_end_matches(|c: char| "。！？.!?".contains(c)).trim();
+    if t.is_empty() {
+        return None;
+    }
+
+    static RE_PRIVACY: OnceLock<Regex> = OnceLock::new();
+    static RE_PAUSE: OnceLock<Regex> = OnceLock::new();
+    static RE_FOCUS: OnceLock<Regex> = OnceLock::new();
+    static RE_OPEN_PANEL: OnceLock<Regex> = OnceLock::new();
+    static RE_NEW_CHAT: OnceLock<Regex> = OnceLock::new();
+    static RE_STOP_TTS: OnceLock<Regex> = OnceLock::new();
+    static RE_SCAN: OnceLock<Regex> = OnceLock::new();
+    static RE_DUPLEX_ON: OnceLock<Regex> = OnceLock::new();
+    static RE_DUPLEX_OFF: OnceLock<Regex> = OnceLock::new();
+    static RE_TRANSCRIPT: OnceLock<Regex> = OnceLock::new();
+
+    let re_privacy = RE_PRIVACY.get_or_init(|| Regex::new(r"^(?:彻底)?闭眼|隐私模式|进入隐私").unwrap());
+    if re_privacy.is_match(t) && t.chars().count() <= 14 {
+        return Some(LocalVoiceCmd::PrivacyClosed);
+    }
+
+    let re_pause = RE_PAUSE.get_or_init(|| Regex::new(r"^(?:暂停唤醒|别听我|闭嘴|安静一下)$").unwrap());
+    if re_pause.is_match(t) {
+        return Some(LocalVoiceCmd::PauseWake);
+    }
+
+    let re_focus = RE_FOCUS.get_or_init(|| Regex::new(r"^(?:开启?|开始)?专注\s*(\d+)?\s*(?:分钟|min)?$").unwrap());
+    if let Some(caps) = re_focus.captures(t) {
+        if t.chars().count() <= 16 {
+            let mins = caps
+                .get(1)
+                .and_then(|m| m.as_str().parse::<u32>().ok())
+                .unwrap_or(25)
+                .clamp(1, 180);
+            return Some(LocalVoiceCmd::Focus(mins));
+        }
+    }
+
+    let re_open_panel = RE_OPEN_PANEL.get_or_init(|| Regex::new(r"^(?:打开|展开)主?面板|回到对话$").unwrap());
+    if re_open_panel.is_match(t) {
+        return Some(LocalVoiceCmd::OpenPanel);
+    }
+
+    let re_new_chat = RE_NEW_CHAT.get_or_init(|| Regex::new(r"^(?:新建|开始)新?对话$").unwrap());
+    if re_new_chat.is_match(t) {
+        return Some(LocalVoiceCmd::NewChat);
+    }
+
+    let re_stop_tts = RE_STOP_TTS.get_or_init(|| Regex::new(r"^(?:别念了|停止朗读|闭麦|停)$").unwrap());
+    if re_stop_tts.is_match(t) {
+        return Some(LocalVoiceCmd::StopTts);
+    }
+
+    let re_scan = RE_SCAN.get_or_init(|| Regex::new(r"^(?:扫屏|截屏扫描|扫描屏幕)$").unwrap());
+    if re_scan.is_match(t) {
+        return Some(LocalVoiceCmd::ManualScan);
+    }
+
+    let re_duplex_on = RE_DUPLEX_ON.get_or_init(|| Regex::new(r"^(?:进入|开启)?(?:自由对讲|连续通话)$").unwrap());
+    if re_duplex_on.is_match(t) {
+        return Some(LocalVoiceCmd::ToggleDuplex(true));
+    }
+
+    let re_duplex_off = RE_DUPLEX_OFF.get_or_init(|| Regex::new(r"^(?:挂断|结束对讲|退出对讲|结束通话)$").unwrap());
+    if re_duplex_off.is_match(t) {
+        return Some(LocalVoiceCmd::ToggleDuplex(false));
+    }
+
+    let re_transcript = RE_TRANSCRIPT.get_or_init(|| Regex::new(r"^(?:开启|打开)?(?:实时转录|开始录音纪要)$").unwrap());
+    if re_transcript.is_match(t) {
+        return Some(LocalVoiceCmd::OpenTranscript);
+    }
+
+    None
+}
+
+pub fn parse_approval_voice(text: &str) -> Option<bool> {
+    let t = text.trim().trim_end_matches(|c: char| "。！？.!?".contains(c)).trim();
+    if t.chars().count() > 10 {
+        return None;
+    }
+    match t {
+        "同意" | "同意执行" | "批准" | "允许" | "确认" | "通过" | "好的执行" | "可以执行" => Some(true),
+        "拒绝" | "取消" | "不同意" | "别执行" | "算了" | "不批准" => Some(false),
+        _ => None,
+    }
+}
+
+pub fn detect_screen_vision_intent(text: &str) -> bool {
+    static RE_VISION: OnceLock<Regex> = OnceLock::new();
+    let re = RE_VISION.get_or_init(|| {
+        Regex::new(r"看下屏幕|看屏幕|这个报错|当前页面|屏幕上|帮我看这个|这行报错|这个界面|帮我看下").unwrap()
+    });
+    re.is_match(text)
+}
+
+pub fn strip_wake_prefix(raw: &str, wake_phrases: &str) -> String {
+    let mut phrases: Vec<&str> = wake_phrases
+        .split(|c: char| ",，;；、\n".contains(c))
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
+    phrases.sort_by(|a, b| b.len().cmp(&a.len()));
+
+    let trimmed = raw.trim();
+    let lower = trimmed.to_lowercase();
+    for p in phrases {
+        let p_lower = p.to_lowercase();
+        if lower.starts_with(&p_lower) {
+            if let Some(rest_raw) = trimmed.get(p.len()..) {
+                let rest = rest_raw
+                    .trim_start_matches(|c: char| c.is_whitespace() || ",，。、：:；;!！?？".contains(c))
+                    .trim();
+                if !rest.is_empty() {
+                    return rest.to_string();
+                }
+            }
+        }
+    }
+    trimmed.to_string()
+}
+
+pub fn apply_personal_lexicon(text: &str, rules: &str) -> String {
+    let mut out = text.to_string();
+    for line in rules.lines() {
+        let clean = line.trim();
+        if clean.is_empty() {
+            continue;
+        }
+        let split = clean.split_once("=>").or_else(|| clean.split_once('='));
+        let Some((raw_from, raw_to)) = split else {
+            continue;
+        };
+        let from = raw_from.trim();
+        let to = raw_to.trim();
+        if !from.is_empty() && !to.is_empty() && from != to && out.contains(from) {
+            out = out.replace(from, to);
+        }
+    }
+    out
+}
+
+pub fn clean_filler_words(text: &str) -> String {
+    static RE_FILLERS: OnceLock<Regex> = OnceLock::new();
+    static RE_MULTI_COMMA: OnceLock<Regex> = OnceLock::new();
+    static RE_MULTI_SPACE: OnceLock<Regex> = OnceLock::new();
+
+    let re_fillers = RE_FILLERS.get_or_init(|| {
+        Regex::new(r"(^|[\s，,、])(?:就是说|然后呢|那个|呃|嗯)(?:[\s，,、]+|$)").unwrap()
+    });
+    let re_comma = RE_MULTI_COMMA.get_or_init(|| Regex::new(r"[，,、]{2,}").unwrap());
+    let re_space = RE_MULTI_SPACE.get_or_init(|| Regex::new(r"\s{2,}").unwrap());
+
+    let mut out = text.trim().to_string();
+    for _ in 0..3 {
+        let next = re_fillers.replace_all(&out, "$1").to_string();
+        if next == out {
+            break;
+        }
+        out = next;
+    }
+    out = re_comma.replace_all(&out, "，").to_string();
+    out = re_space.replace_all(&out, " ").to_string();
+    out = out
+        .trim_start_matches(|c: char| c.is_whitespace() || "，,、".contains(c))
+        .trim()
+        .to_string();
+    out
+}
+
+/// Drains completed sentences ending with `。！？!?\n` from a streaming buffer,
+/// keeping any incomplete trailing fragment in `buf`.
+pub fn drain_complete_sentences(buf: &mut String, min_chars: usize) -> Vec<String> {
+    let mut out = Vec::new();
+    loop {
+        let mut split_byte: Option<usize> = None;
+        let mut char_count = 0usize;
+        for (idx, ch) in buf.char_indices() {
+            char_count += 1;
+            if "。！？!?\n".contains(ch) && char_count >= min_chars {
+                split_byte = Some(idx + ch.len_utf8());
+                break;
+            }
+        }
+        let Some(end) = split_byte else {
+            break;
+        };
+        let sentence = buf[..end].trim().to_string();
+        buf.drain(..end);
+        if !sentence.is_empty() {
+            out.push(sentence);
+        }
+    }
+    out
+}
+
+/// Extracts a concise action item from a live transcript line when action cues appear.
+pub fn extract_transcript_action_item(text: &str) -> Option<String> {
+    static RE_ACTION: OnceLock<Regex> = OnceLock::new();
+    let re = RE_ACTION.get_or_init(|| {
+        Regex::new(r"需要|待办|记得|下周|明天|负责|安排|确认|修改|发布").unwrap()
+    });
+    let t = text.trim();
+    if t.chars().count() >= 5 && re.is_match(t) {
+        Some(t.to_string())
+    } else {
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_local_voice_commands() {
+        assert_eq!(parse_local_voice_command("闭眼。"), Some(LocalVoiceCmd::PrivacyClosed));
+        assert_eq!(parse_local_voice_command("专注 25 分钟"), Some(LocalVoiceCmd::Focus(25)));
+        assert_eq!(parse_local_voice_command("开始专注"), Some(LocalVoiceCmd::Focus(25)));
+        assert_eq!(parse_local_voice_command("打开主面板"), Some(LocalVoiceCmd::OpenPanel));
+        assert_eq!(parse_local_voice_command("新建对话"), Some(LocalVoiceCmd::NewChat));
+        assert_eq!(parse_local_voice_command("停止朗读"), Some(LocalVoiceCmd::StopTts));
+        assert_eq!(parse_local_voice_command("扫屏"), Some(LocalVoiceCmd::ManualScan));
+        assert_eq!(parse_local_voice_command("进入自由对讲"), Some(LocalVoiceCmd::ToggleDuplex(true)));
+        assert_eq!(parse_local_voice_command("挂断"), Some(LocalVoiceCmd::ToggleDuplex(false)));
+        assert_eq!(parse_local_voice_command("打开实时转录"), Some(LocalVoiceCmd::OpenTranscript));
+        assert_eq!(parse_local_voice_command("帮我写一段 Rust 代码"), None);
+    }
+
+    #[test]
+    fn parses_approval_voice_phrases() {
+        assert_eq!(parse_approval_voice("同意执行。"), Some(true));
+        assert_eq!(parse_approval_voice("批准"), Some(true));
+        assert_eq!(parse_approval_voice("取消"), Some(false));
+        assert_eq!(parse_approval_voice("请解释一下这行报错的原因"), None);
+    }
+
+    #[test]
+    fn detects_screen_vision_intent() {
+        assert!(detect_screen_vision_intent("帮我看下屏幕这个报错怎么修"));
+        assert!(!detect_screen_vision_intent("今天上海天气怎么样"));
+    }
+
+    #[test]
+    fn strips_wake_prefix_cleanly() {
+        assert_eq!(
+            strip_wake_prefix("嗨闪念，今天天气怎么样", "嗨闪念, Hey Glimpse"),
+            "今天天气怎么样"
+        );
+        assert_eq!(
+            strip_wake_prefix("hey glimpse, summarize this", "嗨闪念, Hey Glimpse"),
+            "summarize this"
+        );
+        assert_eq!(strip_wake_prefix("嗨闪念", "嗨闪念"), "嗨闪念");
+    }
+
+    #[test]
+    fn applies_personal_lexicon_and_cleans_fillers() {
+        let lex = "闪念 => Glimpse\n克劳德 = Claude";
+        let replaced = apply_personal_lexicon("呃 那个 闪念 和 克劳德 怎么配合", lex);
+        assert_eq!(clean_filler_words(&replaced), "Glimpse 和 Claude 怎么配合");
+    }
+
+    #[test]
+    fn drains_complete_sentences_streaming() {
+        let mut buf = "好的，我马上处理。接下来我会".to_string();
+        let sentences = drain_complete_sentences(&mut buf, 4);
+        assert_eq!(sentences, vec!["好的，我马上处理。"]);
+        assert_eq!(buf, "接下来我会");
+    }
+}

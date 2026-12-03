@@ -1,5 +1,6 @@
 //! Reads short replies aloud using Microsoft Edge Neural TTS (with MP3 decode + Win32 waveOut)
 //! and automatically falls back to the local Windows SAPI voice when offline or requested.
+use std::collections::VecDeque;
 use std::io::Cursor;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -11,12 +12,77 @@ const DEFAULT_EDGE_VOICE: &str = "zh-CN-XiaoxiaoNeural";
 const EDGE_AUDIO_FORMAT: &str = "audio-24khz-48kbitrate-mono-mp3";
 const LOCAL_TTS_IDLE: Duration = Duration::from_secs(15 * 60);
 
+#[derive(Debug, Clone)]
+pub struct TtsOptions {
+    pub voice: String,
+    pub model_dir: String,
+    pub active_tts_id: String,
+    pub kokoro_speaker: String,
+    pub speed: f32,
+}
+
+impl Default for TtsOptions {
+    fn default() -> Self {
+        Self {
+            voice: DEFAULT_EDGE_VOICE.to_string(),
+            model_dir: String::new(),
+            active_tts_id: "tts-kokoro-zh-en".to_string(),
+            kokoro_speaker: "zf_xiaobei".to_string(),
+            speed: 1.0,
+        }
+    }
+}
+
+impl TtsOptions {
+    fn normalized(mut self) -> Self {
+        if self.voice.trim().is_empty() {
+            self.voice = DEFAULT_EDGE_VOICE.to_string();
+        } else {
+            self.voice = self.voice.trim().to_string();
+        }
+        self.model_dir = self.model_dir.trim().to_string();
+        if self.active_tts_id.trim().is_empty() {
+            self.active_tts_id = "tts-kokoro-zh-en".to_string();
+        } else {
+            self.active_tts_id = self.active_tts_id.trim().to_string();
+        }
+        if self.kokoro_speaker.trim().is_empty() {
+            self.kokoro_speaker = "zf_xiaobei".to_string();
+        } else {
+            self.kokoro_speaker = self.kokoro_speaker.trim().to_string();
+        }
+        self.speed = self.speed.clamp(0.85, 1.3);
+        self
+    }
+}
+
+pub fn kokoro_speaker_sid(name: &str) -> i32 {
+    match name.trim() {
+        "zf_xiaobei" => 3,
+        "zf_xiaoni" => 10,
+        "zm_yunjian" => 48,
+        "zm_yunxi" => 52,
+        "af_heart" => 0,
+        _ => 3,
+    }
+}
+
+pub fn edge_rate_percent(speed: f32) -> i32 {
+    ((speed.clamp(0.85, 1.3) - 1.0) * 100.0).round().clamp(-30.0, 50.0) as i32
+}
+
 enum Cmd {
     Speak {
         text: String,
-        voice: String,
-        model_dir: String,
-        active_tts_id: String,
+        opts: TtsOptions,
+        gen: u64,
+    },
+    Enqueue {
+        text: String,
+        opts: TtsOptions,
+        gen: u64,
+    },
+    FinishStream {
         gen: u64,
     },
     Stop,
@@ -62,21 +128,58 @@ pub fn speak_with_voice(text: &str, voice: &str) {
 }
 
 pub fn speak_configured(text: &str, voice: &str, model_dir: &str, active_tts_id: &str) {
+    speak_with_options(
+        text,
+        TtsOptions {
+            voice: voice.to_string(),
+            model_dir: model_dir.to_string(),
+            active_tts_id: active_tts_id.to_string(),
+            ..Default::default()
+        },
+    );
+}
+
+pub fn speak_with_options(text: &str, opts: TtsOptions) {
     let text = text.trim();
     if text.is_empty() {
         return;
     }
     let gen = GENERATION.fetch_add(1, Ordering::AcqRel) + 1;
     SPEAKING.store(true, Ordering::Release);
-    let voice = if voice.trim().is_empty() { DEFAULT_EDGE_VOICE } else { voice.trim() };
-    let active_tts_id = if active_tts_id.trim().is_empty() { "tts-kokoro-zh-en" } else { active_tts_id.trim() };
     send(Cmd::Speak {
         text: text.to_string(),
-        voice: voice.to_string(),
-        model_dir: model_dir.trim().to_string(),
-        active_tts_id: active_tts_id.to_string(),
+        opts: opts.normalized(),
         gen,
     });
+}
+
+/// Starts a sentence-streaming TTS session, cancelling any prior playback.
+pub fn start_stream() -> u64 {
+    let gen = GENERATION.fetch_add(1, Ordering::AcqRel) + 1;
+    SPEAKING.store(true, Ordering::Release);
+    gen
+}
+
+/// Queues a completed sentence into an active streaming session.
+pub fn enqueue_sentence(stream_gen: u64, text: &str, opts: TtsOptions) {
+    let text = text.trim();
+    if text.is_empty() || GENERATION.load(Ordering::Acquire) != stream_gen {
+        return;
+    }
+    SPEAKING.store(true, Ordering::Release);
+    send(Cmd::Enqueue {
+        text: text.to_string(),
+        opts: opts.normalized(),
+        gen: stream_gen,
+    });
+}
+
+/// Marks the streaming session complete so `SPEAKING` turns false once all queued sentences finish.
+pub fn finish_stream(stream_gen: u64) {
+    if GENERATION.load(Ordering::Acquire) != stream_gen {
+        return;
+    }
+    send(Cmd::FinishStream { gen: stream_gen });
 }
 
 pub fn stop() {
@@ -128,14 +231,14 @@ fn split_short_voice(s: &str) -> Option<(&str, &str, &str)> {
     Some((lang, region, name))
 }
 
-fn synthesize_edge(text: &str, voice: &str) -> Result<Vec<u8>, String> {
+fn synthesize_edge(text: &str, voice: &str, speed: f32) -> Result<Vec<u8>, String> {
     use msedge_tts::tts::{client::connect, SpeechConfig};
 
     let config = SpeechConfig {
         voice_name: edge_voice_full_name(voice),
         audio_format: EDGE_AUDIO_FORMAT.to_string(),
         pitch: 0,
-        rate: 0,
+        rate: edge_rate_percent(speed),
         volume: 0,
     };
     let mut client = connect().map_err(|e| format!("Edge TTS connect failed: {e}"))?;
@@ -339,7 +442,12 @@ fn play_pcm_blocking(pcm: &[i16], sample_rate: u32, channels: u16, gen: u64) -> 
 }
 
 #[cfg(windows)]
-fn speak_sapi_blocking(voice: &windows::Win32::Media::Speech::ISpVoice, text: &str, gen: u64) {
+fn speak_sapi_blocking(
+    voice: &windows::Win32::Media::Speech::ISpVoice,
+    text: &str,
+    speed: f32,
+    gen: u64,
+) {
     use windows::core::HSTRING;
     use windows::Win32::Foundation::WAIT_OBJECT_0;
     use windows::Win32::Media::Speech::{SPF_ASYNC, SPF_IS_XML, SPF_PURGEBEFORESPEAK};
@@ -347,7 +455,9 @@ fn speak_sapi_blocking(voice: &windows::Win32::Media::Speech::ISpVoice, text: &s
 
     let flags = (SPF_ASYNC.0 | SPF_PURGEBEFORESPEAK.0) as u32;
     let xml = format!("<voice required=\"Language=804\">{}</voice>", xml_escape(text));
+    let sapi_rate = ((speed.clamp(0.85, 1.3) - 1.0) * 6.0).round().clamp(-4.0, 4.0) as i32;
     unsafe {
+        let _ = voice.SetRate(sapi_rate);
         let ok = voice
             .Speak(&HSTRING::from(xml), flags | SPF_IS_XML.0 as u32, None)
             .is_ok()
@@ -371,16 +481,15 @@ fn speak_sapi_blocking(voice: &windows::Win32::Media::Speech::ISpVoice, text: &s
 fn speak_local_cached(
     cache: &mut Option<(PathBuf, crate::engine::voice_sherpa::LocalTts)>,
     last_used: &mut Instant,
-    model_dir_str: &str,
-    active_tts_id: &str,
+    opts: &TtsOptions,
     text: &str,
     gen: u64,
 ) -> Result<(), String> {
-    if model_dir_str.is_empty() {
+    if opts.model_dir.is_empty() {
         return Err("未配置本地模型目录".into());
     }
-    let dir = PathBuf::from(model_dir_str);
-    let effective_id = crate::engine::voice::resolve_installed_tts_id(&dir, active_tts_id)
+    let dir = PathBuf::from(&opts.model_dir);
+    let effective_id = crate::engine::voice::resolve_installed_tts_id(&dir, &opts.active_tts_id)
         .ok_or_else(|| "未安装本地朗读模型".to_string())?;
     let need_reload = cache
         .as_ref()
@@ -392,9 +501,56 @@ fn speak_local_cached(
     }
     *last_used = Instant::now();
     let tts = &cache.as_ref().expect("cache populated").1;
-    let sid = if effective_id.contains("kokoro") { 3 } else { 0 };
-    let (pcm, sr) = tts.synthesize(text, sid, 1.0)?;
+    let sid = if effective_id.contains("kokoro") {
+        kokoro_speaker_sid(&opts.kokoro_speaker)
+    } else {
+        0
+    };
+    let (pcm, sr) = tts.synthesize(text, sid, opts.speed)?;
     play_pcm_blocking(&pcm, sr, 1, gen)
+}
+
+#[cfg(windows)]
+fn play_utterance(
+    sapi_voice: &Option<windows::Win32::Media::Speech::ISpVoice>,
+    local_cache: &mut Option<(PathBuf, crate::engine::voice_sherpa::LocalTts)>,
+    last_local_use: &mut Instant,
+    text: &str,
+    opts: &TtsOptions,
+    gen: u64,
+) {
+    if GENERATION.load(Ordering::Acquire) != gen {
+        return;
+    }
+    let mut played = false;
+    if opts.voice.eq_ignore_ascii_case("local") {
+        match speak_local_cached(local_cache, last_local_use, opts, text, gen) {
+            Ok(()) => played = true,
+            Err(e) => {
+                crate::engine::voice::log_voice(&format!("local tts fallback to sapi: {e}"));
+            }
+        }
+    } else if !opts.voice.eq_ignore_ascii_case("sapi") {
+        match synthesize_edge(text, &opts.voice, opts.speed)
+            .and_then(|mp3| decode_mp3(&mp3))
+            .and_then(|(pcm, sr, ch)| play_pcm_blocking(&pcm, sr, ch, gen))
+        {
+            Ok(()) => played = true,
+            Err(e) => {
+                crate::engine::voice::log_voice(&format!("edge tts failed: {e}"));
+                if !opts.model_dir.is_empty() && GENERATION.load(Ordering::Acquire) == gen {
+                    if let Ok(()) = speak_local_cached(local_cache, last_local_use, opts, text, gen) {
+                        played = true;
+                    }
+                }
+            }
+        }
+    }
+    if !played && GENERATION.load(Ordering::Acquire) == gen {
+        if let Some(ref v) = sapi_voice {
+            speak_sapi_blocking(v, text, opts.speed, gen);
+        }
+    }
 }
 
 #[cfg(windows)]
@@ -410,21 +566,35 @@ fn run(rx: Receiver<Cmd>) {
     let purge_flags = (SPF_ASYNC.0 | SPF_PURGEBEFORESPEAK.0) as u32;
     let mut local_cache: Option<(PathBuf, crate::engine::voice_sherpa::LocalTts)> = None;
     let mut last_local_use = Instant::now();
+    let mut queue: VecDeque<Cmd> = VecDeque::new();
 
     loop {
-        let mut cmd = match rx.recv_timeout(Duration::from_secs(30)) {
-            Ok(c) => c,
-            Err(RecvTimeoutError::Timeout) => {
-                if local_cache.is_some() && last_local_use.elapsed() >= LOCAL_TTS_IDLE {
-                    local_cache = None;
+        if queue.is_empty() {
+            match rx.recv_timeout(Duration::from_secs(30)) {
+                Ok(c) => queue.push_back(c),
+                Err(RecvTimeoutError::Timeout) => {
+                    if local_cache.is_some() && last_local_use.elapsed() >= LOCAL_TTS_IDLE {
+                        local_cache = None;
+                    }
+                    continue;
                 }
-                continue;
+                Err(RecvTimeoutError::Disconnected) => return,
             }
-            Err(RecvTimeoutError::Disconnected) => return,
-        };
-        while let Ok(newer) = rx.try_recv() {
-            cmd = newer;
         }
+        while let Ok(newer) = rx.try_recv() {
+            match newer {
+                Cmd::Stop | Cmd::Speak { .. } => {
+                    queue.clear();
+                    queue.push_back(newer);
+                }
+                Cmd::Enqueue { .. } | Cmd::FinishStream { .. } => {
+                    queue.push_back(newer);
+                }
+            }
+        }
+        let Some(cmd) = queue.pop_front() else {
+            continue;
+        };
         match cmd {
             Cmd::Stop => {
                 if let Some(ref v) = sapi_voice {
@@ -436,62 +606,27 @@ fn run(rx: Receiver<Cmd>) {
                     mark_speak_ended();
                 }
             }
-            Cmd::Speak {
-                text,
-                voice,
-                model_dir,
-                active_tts_id,
-                gen,
-            } => {
+            Cmd::Speak { text, opts, gen } => {
                 if GENERATION.load(Ordering::Acquire) != gen {
                     continue;
                 }
-                let mut played = false;
-                if voice.eq_ignore_ascii_case("local") {
-                    match speak_local_cached(
-                        &mut local_cache,
-                        &mut last_local_use,
-                        &model_dir,
-                        &active_tts_id,
-                        &text,
-                        gen,
-                    ) {
-                        Ok(()) => played = true,
-                        Err(e) => {
-                            crate::engine::voice::log_voice(&format!("local tts fallback to sapi: {e}"));
-                        }
-                    }
-                } else if !voice.eq_ignore_ascii_case("sapi") {
-                    match synthesize_edge(&text, &voice)
-                        .and_then(|mp3| decode_mp3(&mp3))
-                        .and_then(|(pcm, sr, ch)| play_pcm_blocking(&pcm, sr, ch, gen))
-                    {
-                        Ok(()) => played = true,
-                        Err(e) => {
-                            crate::engine::voice::log_voice(&format!("edge tts failed: {e}"));
-                            if !model_dir.is_empty() && GENERATION.load(Ordering::Acquire) == gen {
-                                if let Ok(()) = speak_local_cached(
-                                    &mut local_cache,
-                                    &mut last_local_use,
-                                    &model_dir,
-                                    &active_tts_id,
-                                    &text,
-                                    gen,
-                                ) {
-                                    played = true;
-                                }
-                            }
-                        }
-                    }
-                }
-                if !played && GENERATION.load(Ordering::Acquire) == gen {
-                    if let Some(ref v) = sapi_voice {
-                        speak_sapi_blocking(v, &text, gen);
-                    }
-                }
+                play_utterance(&sapi_voice, &mut local_cache, &mut last_local_use, &text, &opts, gen);
                 if GENERATION.load(Ordering::Acquire) == gen {
                     SPEAKING.store(false, Ordering::Release);
                     mark_speak_ended();
+                }
+            }
+            Cmd::Enqueue { text, opts, gen } => {
+                if GENERATION.load(Ordering::Acquire) != gen {
+                    continue;
+                }
+                play_utterance(&sapi_voice, &mut local_cache, &mut last_local_use, &text, &opts, gen);
+            }
+            Cmd::FinishStream { gen } => {
+                if GENERATION.load(Ordering::Acquire) == gen {
+                    if SPEAKING.swap(false, Ordering::AcqRel) {
+                        mark_speak_ended();
+                    }
                 }
             }
         }
@@ -545,9 +680,19 @@ mod tests {
     }
 
     #[test]
+    fn maps_kokoro_speaker_and_edge_rate() {
+        assert_eq!(kokoro_speaker_sid("zf_xiaobei"), 3);
+        assert_eq!(kokoro_speaker_sid("zm_yunxi"), 52);
+        assert_eq!(kokoro_speaker_sid("af_heart"), 0);
+        assert_eq!(edge_rate_percent(1.0), 0);
+        assert_eq!(edge_rate_percent(1.15), 15);
+        assert_eq!(edge_rate_percent(0.85), -15);
+    }
+
+    #[test]
     #[ignore]
     fn edge_tts_live_synthesizes_and_decodes_mp3() {
-        let mp3 = synthesize_edge("你好，测试微软神经语音。", "zh-CN-XiaoxiaoNeural")
+        let mp3 = synthesize_edge("你好，测试微软神经语音。", "zh-CN-XiaoxiaoNeural", 1.0)
             .expect("Edge TTS synthesis failed");
         println!("mp3_bytes={}", mp3.len());
         assert!(!mp3.is_empty());

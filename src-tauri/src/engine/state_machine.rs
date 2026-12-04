@@ -509,7 +509,8 @@ fn sync_environment_and_privacy(app: &AppHandle) {
 
         let now_auto_stealth = rt.auto_stealth_reason.is_some();
         let stealth_enter = !prev_auto_stealth && now_auto_stealth;
-        let stealth_exit = prev_auto_stealth && !now_auto_stealth && !rt.stealth_hidden;
+        let stealth_exit =
+            prev_auto_stealth && !now_auto_stealth && !rt.stealth_hidden && !rt.panel_open;
 
         let changed = prev_auto_stealth != now_auto_stealth
             || prev_game != rt.game_suppressed
@@ -528,6 +529,10 @@ fn sync_environment_and_privacy(app: &AppHandle) {
         }
     } else if stealth_exit {
         if let Some(capsule) = app.get_webview_window("capsule") {
+            let st = app.state::<AppState>();
+            st.alt_passthrough.store(false, std::sync::atomic::Ordering::Relaxed);
+            let rects = st.hit_rects.lock().unwrap().clone();
+            crate::win::overlay::apply_capsule_region(&capsule, &rects, false);
             show_window_no_activate(&capsule);
         }
     }
@@ -862,6 +867,9 @@ pub fn spawn_proactive_engine(app: AppHandle) {
                                 );
                             }
                             sync_environment_and_privacy(&app);
+                            if let Some(capsule) = app.get_webview_window("capsule") {
+                                crate::win::overlay::ensure_topmost_if_covered(&capsule);
+                            }
                         }
                         InputSignal::MouseMove => {
                             let return_hook = {

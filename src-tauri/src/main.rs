@@ -87,6 +87,7 @@ fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
     let mode_manual = MenuItemBuilder::with_id("mode_manual", "模式：仅手动召唤").build(app)?;
     let mode_privacy = MenuItemBuilder::with_id("mode_privacy", "模式：彻底闭眼").build(app)?;
     let dock_item = MenuItemBuilder::with_id("toggle_dock", "切换藏边").build(app)?;
+    let restore_orb_item = MenuItemBuilder::with_id("restore_orb", "恢复小球置顶").build(app)?;
     let stealth_item = MenuItemBuilder::with_id("toggle_stealth", "应急隐身 (Ctrl+Shift+H)").build(app)?;
     let settings_item = MenuItemBuilder::with_id("open_settings", "设置").build(app)?;
     let quit_item = MenuItemBuilder::with_id("quit", "退出 Glimpse").build(app)?;
@@ -99,6 +100,7 @@ fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
         .item(&mode_privacy)
         .item(&PredefinedMenuItem::separator(app)?)
         .item(&dock_item)
+        .item(&restore_orb_item)
         .item(&stealth_item)
         .item(&settings_item)
         .item(&PredefinedMenuItem::separator(app)?)
@@ -137,6 +139,9 @@ fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
             "toggle_dock" => {
                 let docked = { app.state::<AppState>().runtime.lock().unwrap().docked };
                 apply_docked_position(app, !docked);
+            }
+            "restore_orb" => {
+                state::restore_capsule_front(app);
             }
             "toggle_stealth" => {
                 let hidden = { app.state::<AppState>().runtime.lock().unwrap().stealth_hidden };

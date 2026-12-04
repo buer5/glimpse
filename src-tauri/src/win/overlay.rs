@@ -20,13 +20,14 @@ use windows::Win32::{
     UI::HiDpi::GetDpiForWindow,
     UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_MENU},
     UI::WindowsAndMessaging::{
-        CallWindowProcW, GetCursorPos, GetWindowLongPtrW, GetWindowRect, SetWindowDisplayAffinity,
-        IsWindowVisible, SetWindowLongPtrW, SetWindowPos, ShowWindow, GWL_EXSTYLE, GWL_STYLE, GWLP_WNDPROC,
-        MA_NOACTIVATE, MINMAXINFO, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-        SWP_NOZORDER, SW_SHOWNOACTIVATE, WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WM_DISPLAYCHANGE,
-        WM_GETMINMAXINFO, WM_MOUSEACTIVATE, WM_NCACTIVATE, WM_NCPAINT, WM_SETTINGCHANGE, WNDPROC,
-        WS_CAPTION, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_MAXIMIZEBOX,
-        WS_MINIMIZEBOX, WS_SYSMENU, WS_THICKFRAME,
+        CallWindowProcW, GetCursorPos, GetWindow, GetWindowLongPtrW, GetWindowRect,
+        SetWindowDisplayAffinity, IsWindowVisible, SetWindowLongPtrW, SetWindowPos, ShowWindow,
+        GWL_EXSTYLE, GWL_STYLE, GWLP_WNDPROC, GW_HWNDPREV, HWND_TOPMOST, MA_NOACTIVATE,
+        MINMAXINFO, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
+        SW_SHOWNOACTIVATE, WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WM_DISPLAYCHANGE, WM_GETMINMAXINFO,
+        WM_MOUSEACTIVATE, WM_NCACTIVATE, WM_NCPAINT, WM_SETTINGCHANGE, WNDPROC, WS_CAPTION,
+        WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_MAXIMIZEBOX, WS_MINIMIZEBOX,
+        WS_SYSMENU, WS_THICKFRAME,
     },
 };
 
@@ -147,7 +148,75 @@ pub fn configure_capsule_window(app: &AppHandle, window: &WebviewWindow) {
                 let _ = ORIG_CAPSULE_WNDPROC.set(prev);
             }
         }
+        ensure_window_topmost(window);
     }
+}
+
+/// Explicitly places `window` into the `HWND_TOPMOST` Z-order band without activating it.
+pub fn ensure_window_topmost(window: &WebviewWindow) {
+    #[cfg(windows)]
+    if let Some(hwnd) = hwnd_from_window(window) {
+        unsafe {
+            let _ = SetWindowPos(
+                hwnd,
+                HWND_TOPMOST,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+            );
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = window;
+}
+
+#[cfg(windows)]
+fn needs_topmost_restore(hwnd: HWND) -> bool {
+    unsafe {
+        if !IsWindowVisible(hwnd).as_bool() {
+            return false;
+        }
+        let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+        if (ex & (WS_EX_TOPMOST.0 as isize)) == 0 {
+            return true;
+        }
+        let mut cur = hwnd;
+        for _ in 0..32 {
+            let Ok(prev) = GetWindow(cur, GW_HWNDPREV) else {
+                break;
+            };
+            if prev.0.is_null() {
+                break;
+            }
+            cur = prev;
+            if !IsWindowVisible(prev).as_bool() {
+                continue;
+            }
+            let prev_ex = GetWindowLongPtrW(prev, GWL_EXSTYLE);
+            if (prev_ex & (WS_EX_TOPMOST.0 as isize)) == 0 {
+                let mut r = RECT::default();
+                if GetWindowRect(prev, &mut r).is_ok() && r.right > r.left && r.bottom > r.top {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+}
+
+/// Re-applies `HWND_TOPMOST` when a visible window lost its topmost bit or is covered by a
+/// non-topmost window in the Z-order.
+pub fn ensure_topmost_if_covered(window: &WebviewWindow) {
+    #[cfg(windows)]
+    if let Some(hwnd) = hwnd_from_window(window) {
+        if needs_topmost_restore(hwnd) {
+            ensure_window_topmost(window);
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = window;
 }
 
 #[cfg(windows)]
@@ -176,8 +245,20 @@ unsafe extern "system" fn capsule_wndproc(
         if let Some(app) = APP_HANDLE_FOR_WNDPROC.get() {
             let app_clone = app.clone();
             tauri::async_runtime::spawn(async move {
+                let (docked, rects, dodging) = if let Some(st) = app_clone.try_state::<crate::state::AppState>() {
+                    let docked = st.runtime.lock().unwrap().docked;
+                    let rects = st.hit_rects.lock().unwrap().clone();
+                    let dodging = st.alt_passthrough.load(Ordering::Relaxed);
+                    (docked, rects, dodging)
+                } else {
+                    (false, Vec::new(), false)
+                };
                 if let Some(win) = app_clone.get_webview_window("capsule") {
-                    position_capsule_bottom_left(&win, false);
+                    position_capsule_bottom_left(&win, docked);
+                    apply_capsule_region(&win, &rects, dodging);
+                    if win.is_visible().unwrap_or(false) {
+                        ensure_window_topmost(&win);
+                    }
                 }
             });
         }
@@ -302,6 +383,7 @@ pub fn resize_and_anchor_capsule(window: &WebviewWindow, logical_w: f64, logical
         };
         let _ = window.set_size(PhysicalSize::new(w_px, h_px));
         let _ = window.set_position(PhysicalPosition::new(x, y));
+        ensure_window_topmost(window);
         return;
     }
 
@@ -443,6 +525,7 @@ pub fn show_window_no_activate(window: &WebviewWindow) {
             let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
         }
         apply_capture_affinity(window);
+        ensure_window_topmost(window);
         return;
     }
     let _ = window.show();
@@ -458,6 +541,7 @@ pub fn spawn_hit_test_loop(
     #[cfg(windows)]
     tauri::async_runtime::spawn(async move {
         let mut last_alt_dodge = false;
+        let mut last_topmost_check = std::time::Instant::now();
 
         loop {
             let mut inside_window_box = false;
@@ -487,6 +571,29 @@ pub fn spawn_hit_test_loop(
                                 apply_capsule_region(&capsule, &rects, dodge_now);
                                 let _ = app.emit("glimpse://alt-passthrough", dodge_now);
                             }
+                        }
+                    }
+                } else if last_alt_dodge {
+                    last_alt_dodge = false;
+                    alt_passthrough.store(false, Ordering::Relaxed);
+                }
+            }
+
+            if last_topmost_check.elapsed() >= std::time::Duration::from_millis(1500) {
+                last_topmost_check = std::time::Instant::now();
+                if let Some(capsule) = app.get_webview_window("capsule") {
+                    if let Some(hwnd) = hwnd_from_window(&capsule) {
+                        if needs_topmost_restore(hwnd) {
+                            ensure_window_topmost(&capsule);
+                            let rects = hit_rects.lock().unwrap().clone();
+                            apply_capsule_region(&capsule, &rects, last_alt_dodge);
+                        }
+                    }
+                }
+                if let Some(panel) = app.get_webview_window("panel") {
+                    if let Some(hwnd) = hwnd_from_window(&panel) {
+                        if needs_topmost_restore(hwnd) {
+                            ensure_window_topmost(&panel);
                         }
                     }
                 }

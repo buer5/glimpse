@@ -2,9 +2,8 @@ use crate::engine::approval::{ActionKind, ActionProposal};
 use crate::storage::config::{load_config, AppConfig, AppMode, ModelTier};
 use crate::storage::db::init_db;
 use crate::win::overlay::{
-    apply_capture_affinity, ensure_panel_on_screen, position_capsule_bottom_left,
-    show_window_no_activate,
-    LogicalRect,
+    apply_capsule_region, apply_capture_affinity, ensure_panel_on_screen, ensure_window_topmost,
+    position_capsule_bottom_left, show_window_no_activate, LogicalRect,
 };
 use chrono::Utc;
 use reqwest::Client;
@@ -309,6 +308,7 @@ pub fn open_panel_window(app: &AppHandle, active_tab: Option<&str>) {
         ensure_panel_on_screen(&panel);
         let _ = panel.show();
         apply_capture_affinity(&panel);
+        ensure_window_topmost(&panel);
         let _ = panel.set_focus();
         let _ = app.emit("glimpse://panel-anim", "open");
     }
@@ -337,6 +337,10 @@ pub fn close_panel_window(app: &AppHandle) {
     }
     if restore_capsule {
         if let Some(capsule) = app.get_webview_window("capsule") {
+            let state = app.state::<AppState>();
+            state.alt_passthrough.store(false, std::sync::atomic::Ordering::Relaxed);
+            let rects = state.hit_rects.lock().unwrap().clone();
+            apply_capsule_region(&capsule, &rects, false);
             show_window_no_activate(&capsule);
         }
     }
@@ -369,6 +373,10 @@ pub fn apply_stealth(app: &AppHandle, hidden: bool) {
         if hidden {
             let _ = capsule.hide();
         } else {
+            let state = app.state::<AppState>();
+            state.alt_passthrough.store(false, std::sync::atomic::Ordering::Relaxed);
+            let rects = state.hit_rects.lock().unwrap().clone();
+            apply_capsule_region(&capsule, &rects, false);
             show_window_no_activate(&capsule);
         }
     }
@@ -376,6 +384,31 @@ pub fn apply_stealth(app: &AppHandle, hidden: bool) {
         if let Some(panel) = app.get_webview_window("panel") {
             let _ = panel.hide();
         }
+    }
+    emit_state(app);
+}
+
+/// Restores the floating capsule to the foreground at its resting corner, clearing transient
+/// hidden/docked/passthrough flags so the user can always recover it from the tray.
+pub fn restore_capsule_front(app: &AppHandle) {
+    {
+        let state = app.state::<AppState>();
+        let mut rt = state.runtime.lock().unwrap();
+        rt.stealth_hidden = false;
+        rt.docked = false;
+        rt.panel_open = false;
+        rt.auto_stealth_reason = None;
+        rt.game_suppressed = false;
+        state.alt_passthrough.store(false, std::sync::atomic::Ordering::Relaxed);
+    }
+    if let Some(panel) = app.get_webview_window("panel") {
+        let _ = panel.hide();
+    }
+    if let Some(capsule) = app.get_webview_window("capsule") {
+        let rects = app.state::<AppState>().hit_rects.lock().unwrap().clone();
+        position_capsule_bottom_left(&capsule, false);
+        apply_capsule_region(&capsule, &rects, false);
+        show_window_no_activate(&capsule);
     }
     emit_state(app);
 }

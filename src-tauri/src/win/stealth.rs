@@ -75,6 +75,40 @@ pub fn is_video_or_browser_app(proc_name: &str) -> bool {
     )
 }
 
+pub fn is_desktop_work_app(proc_name: &str) -> bool {
+    let p = proc_name.to_lowercase();
+    matches!(
+        p.as_str(),
+        "code.exe"
+            | "cursor.exe"
+            | "antigravity.exe"
+            | "idea64.exe"
+            | "pycharm64.exe"
+            | "clion64.exe"
+            | "goland64.exe"
+            | "rustrover64.exe"
+            | "devenv.exe"
+            | "windowsterminal.exe"
+            | "wezterm-gui.exe"
+            | "alacritty.exe"
+            | "obsidian.exe"
+            | "notion.exe"
+            | "wechat.exe"
+            | "weixin.exe"
+            | "qq.exe"
+            | "dingtalk.exe"
+            | "feishu.exe"
+            | "lark.exe"
+            | "slack.exe"
+            | "discord.exe"
+            | "telegram.exe"
+            | "wps.exe"
+            | "winword.exe"
+            | "excel.exe"
+            | "powerpnt.exe"
+    )
+}
+
 pub fn is_fullscreen_rect(win_rect: (i32, i32, i32, i32), mon_rect: (i32, i32, i32, i32)) -> bool {
     let ww = (win_rect.2 - win_rect.0).max(0);
     let wh = (win_rect.3 - win_rect.1).max(0);
@@ -242,7 +276,7 @@ pub fn detect_environment_status() -> EnvironmentStatus {
                         ) {
                             if is_video_or_browser_app(&proc_name) {
                                 return EnvironmentStatus::FullscreenVideo;
-                            } else {
+                            } else if !is_desktop_work_app(&proc_name) {
                                 return EnvironmentStatus::FullscreenGame;
                             }
                         }
@@ -277,5 +311,13 @@ mod tests {
         assert!(is_video_or_browser_app("chrome.exe"));
         assert!(is_video_or_browser_app("PotPlayerMini64.exe"));
         assert!(!is_video_or_browser_app("eldenring.exe"));
+    }
+
+    #[test]
+    fn desktop_work_apps_are_not_treated_as_fullscreen_games() {
+        assert!(is_desktop_work_app("Code.exe"));
+        assert!(is_desktop_work_app("WindowsTerminal.exe"));
+        assert!(is_desktop_work_app("WeChat.exe"));
+        assert!(!is_desktop_work_app("eldenring.exe"));
     }
 }

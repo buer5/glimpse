@@ -1772,7 +1772,11 @@ fn deliver(app: &AppHandle, target: Target, text: String) {
             .rev()
             .map(|m| crate::llm::provider::ChatMessageInput {
                 role: m.role.clone(),
-                content: m.content.clone(),
+                content: if m.role == "assistant" {
+                    crate::storage::history::strip_voice_brief_meta(&m.content)
+                } else {
+                    m.content.clone()
+                },
                 image: None,
             })
             .collect();
@@ -1838,7 +1842,13 @@ fn deliver(app: &AppHandle, target: Target, text: String) {
                     let mut buf = tts_buf_cb.lock().unwrap();
                     buf.push_str(delta);
                     for sentence in crate::engine::voice_text::drain_complete_sentences(&mut buf, 4) {
-                        crate::win::tts::enqueue_sentence(gen, &sentence, tts_opts_cb.clone());
+                        let clean = sentence
+                            .replace(crate::storage::history::VOICE_BRIEF_START, "")
+                            .replace(crate::storage::history::VOICE_BRIEF_END, "")
+                            .replace(crate::storage::history::VOICE_PENDING_TAG, "");
+                        if !clean.trim().is_empty() {
+                            crate::win::tts::enqueue_sentence(gen, clean.trim(), tts_opts_cb.clone());
+                        }
                     }
                 }
                 let _ = app_delta.emit(
@@ -1859,13 +1869,25 @@ fn deliver(app: &AppHandle, target: Target, text: String) {
         match res {
             Ok((reply, usage)) => {
                 if let Some(gen) = stream_gen {
-                    let rem = tts_buf.lock().unwrap().trim().to_string();
+                    let rem = tts_buf
+                        .lock()
+                        .unwrap()
+                        .replace(crate::storage::history::VOICE_BRIEF_START, "")
+                        .replace(crate::storage::history::VOICE_BRIEF_END, "")
+                        .replace(crate::storage::history::VOICE_PENDING_TAG, "")
+                        .trim()
+                        .to_string();
                     if !rem.is_empty() {
                         crate::win::tts::enqueue_sentence(gen, &rem, tts_opts.clone());
                     }
                     crate::win::tts::finish_stream(gen);
                 }
-                let brief = reply.trim().to_string();
+                let brief = reply
+                    .replace(crate::storage::history::VOICE_BRIEF_START, "")
+                    .replace(crate::storage::history::VOICE_BRIEF_END, "")
+                    .replace(crate::storage::history::VOICE_PENDING_TAG, "")
+                    .trim()
+                    .to_string();
                 let placeholder = crate::storage::history::format_voice_reply(&brief, None);
                 let msg_id = {
                     let conn = st.db.lock().unwrap();

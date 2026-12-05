@@ -1,6 +1,6 @@
 [package]
 name = "glimpse"
-version = "1.8.5"
+version = "1.8.6"
 description = "Glimpse — Windows Low-Distraction Proactive Visual AI Companion"
 authors = ["buer5"]
 edition = "2021"

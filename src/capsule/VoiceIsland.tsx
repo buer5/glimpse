@@ -7,6 +7,7 @@ import { speechText, type VoiceUi } from "../shared/useVoice";
 /** Lines the chat protocol uses for actions; they are not part of the answer. */
 function visibleReply(text: string): string {
   return text
+    .replace(/<!--\/?voice-(?:brief|pending|brief-pending)-->/g, "")
     .split("\n")
     .filter((l) => !/^(AGENT|REMIND|INFO|ACTION|NOTE|JSON):/.test(l.trim().replace(/^`+/, "")))
     .join("\n")

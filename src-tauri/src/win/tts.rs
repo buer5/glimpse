@@ -312,9 +312,44 @@ fn split_short_voice(s: &str) -> Option<(&str, &str, &str)> {
     Some((lang, region, name))
 }
 
+pub(crate) fn sanitize_for_ssml(text: &str) -> String {
+    let mut cleaned = String::with_capacity(text.len());
+    let mut prev_space = false;
+    for ch in text.chars() {
+        if ch.is_control() || (ch as u32) > 0xFFFF {
+            if !prev_space {
+                cleaned.push(' ');
+                prev_space = true;
+            }
+            continue;
+        }
+        if ch.is_whitespace() {
+            if !prev_space {
+                cleaned.push(' ');
+                prev_space = true;
+            }
+        } else {
+            cleaned.push(ch);
+            prev_space = false;
+        }
+    }
+    xml_escape(cleaned.trim())
+        .replace('"', "&quot;")
+        .replace('\'', "&apos;")
+}
+
+pub(crate) fn should_trip_cloud_cooldown(err: &str) -> bool {
+    let lower = err.to_lowercase();
+    !(lower.contains("empty audio") || lower.contains("empty text") || lower.contains("0 samples"))
+}
+
 fn synthesize_edge(text: &str, voice: &str, speed: f32) -> Result<Vec<u8>, String> {
     use msedge_tts::tts::{client::connect, SpeechConfig};
 
+    let safe_text = sanitize_for_ssml(text);
+    if safe_text.is_empty() {
+        return Err("Edge TTS empty text".to_string());
+    }
     let config = SpeechConfig {
         voice_name: edge_voice_full_name(voice),
         audio_format: EDGE_AUDIO_FORMAT.to_string(),
@@ -324,7 +359,7 @@ fn synthesize_edge(text: &str, voice: &str, speed: f32) -> Result<Vec<u8>, Strin
     };
     let mut client = connect().map_err(|e| format!("Edge TTS connect failed: {e}"))?;
     let audio = client
-        .synthesize(text, &config)
+        .synthesize(&safe_text, &config)
         .map_err(|e| format!("Edge TTS synthesize failed: {e}"))?;
     if audio.audio_bytes.is_empty() {
         return Err("Edge TTS returned empty audio".to_string());
@@ -705,7 +740,9 @@ fn synthesize_utterance(
                 }
                 Err(e) => {
                     let reason = summarize_cloud_error(&e);
-                    trip_cloud_cooldown(&reason);
+                    if should_trip_cloud_cooldown(&e) {
+                        trip_cloud_cooldown(&reason);
+                    }
                     crate::engine::voice::log_voice(&format!("edge tts error -> fallback ({reason}): {e}"));
                     fallback_reason = Some(reason);
                 }
@@ -960,6 +997,26 @@ mod tests {
         });
         assert!(slow.is_err());
         assert!(slow.unwrap_err().contains("云端超时"));
+    }
+
+    #[test]
+    fn sanitize_for_ssml_escapes_and_strips() {
+        let out = sanitize_for_ssml("A&B <x> \"q\" 's' 😀\n好");
+        assert!(out.contains("&amp;"));
+        assert!(out.contains("&lt;x&gt;"));
+        assert!(out.contains("&quot;q&quot;"));
+        assert!(out.contains("&apos;s&apos;"));
+        assert!(!out.contains('😀'));
+        assert!(!out.contains('\n'));
+    }
+
+    #[test]
+    fn cooldown_only_trips_for_service_errors() {
+        assert!(!should_trip_cloud_cooldown("Edge TTS returned empty audio"));
+        assert!(!should_trip_cloud_cooldown("Edge TTS empty text"));
+        assert!(!should_trip_cloud_cooldown("MP3 decoded 0 samples"));
+        assert!(should_trip_cloud_cooldown("Edge TTS connect failed: 403"));
+        assert!(should_trip_cloud_cooldown("云端超时（>3500ms）"));
     }
 
     #[test]

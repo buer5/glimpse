@@ -374,8 +374,8 @@ export function TodayView({
 
   return (
     <div className="today-sheet absolute inset-0 z-20 flex flex-col">
-      <header data-tauri-drag-region className="h-12 shrink-0 pl-5 pr-2 flex items-center justify-between gap-2 select-none">
-        <span data-tauri-drag-region className="text-[13px] font-semibold tracking-tight">
+      <header data-tauri-drag-region="deep" className="h-12 shrink-0 pl-5 pr-2 flex items-center justify-between gap-2 select-none">
+        <span className="text-[13px] font-semibold tracking-tight">
           Today
         </span>
         <div className="flex items-center gap-0.5">

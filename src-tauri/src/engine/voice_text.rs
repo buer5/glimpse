@@ -237,15 +237,41 @@ pub fn strip_wake_prefix(raw: &str, wake_phrases: &str) -> String {
 
     let trimmed = raw.trim();
     let lower = trimmed.to_lowercase();
-    for p in phrases {
+    for p in &phrases {
         let p_lower = p.to_lowercase();
-        if lower.starts_with(&p_lower) {
-            if let Some(rest_raw) = trimmed.get(p.len()..) {
-                let rest = rest_raw
+        let p_chars = p.chars().count();
+        if trimmed.chars().take(p_chars).collect::<String>().to_lowercase() == p_lower {
+            if let Some((byte_idx, _)) = trimmed.char_indices().nth(p_chars) {
+                let rest = trimmed[byte_idx..]
                     .trim_start_matches(|c: char| c.is_whitespace() || ",，。、：:；;!！?？".contains(c))
                     .trim();
                 if !rest.is_empty() {
                     return rest.to_string();
+                }
+            }
+        }
+    }
+    let _ = lower;
+    for p in &phrases {
+        let chars: Vec<char> = p.chars().collect();
+        for start in 1..chars.len() {
+            let suf_chars = chars.len() - start;
+            if suf_chars < 2 {
+                continue;
+            }
+            let suf_lower: String = chars[start..].iter().collect::<String>().to_lowercase();
+            let head_lower: String = trimmed.chars().take(suf_chars).collect::<String>().to_lowercase();
+            if head_lower == suf_lower {
+                if let Some((byte_idx, _)) = trimmed.char_indices().nth(suf_chars) {
+                    let after = &trimmed[byte_idx..];
+                    if after.chars().next().is_some_and(|c| c.is_whitespace() || ",，。、：:；;!！?？".contains(c)) {
+                        let rest = after
+                            .trim_start_matches(|c: char| c.is_whitespace() || ",，。、：:；;!！?？".contains(c))
+                            .trim();
+                        if !rest.is_empty() {
+                            return rest.to_string();
+                        }
+                    }
                 }
             }
         }
@@ -420,6 +446,8 @@ mod tests {
             "summarize this"
         );
         assert_eq!(strip_wake_prefix("嗨闪念", "嗨闪念"), "嗨闪念");
+        assert_eq!(strip_wake_prefix("闪念，打开面板", "嘿闪念"), "打开面板");
+        assert_eq!(strip_wake_prefix("念一下这段", "嘿闪念"), "念一下这段");
     }
 
     #[test]

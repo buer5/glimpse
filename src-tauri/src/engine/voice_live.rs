@@ -20,8 +20,8 @@ use tauri::{AppHandle, Emitter, Manager};
 const RATE: usize = 16_000;
 /// 50 ms per microphone buffer: fine enough for a lively level meter.
 const BUF_SAMPLES: usize = 800;
-/// Audio kept from just before a hotkey press, so the first syllable is not clipped.
-const PREROLL: usize = RATE * 2 / 5;
+/// Audio kept from just before a hotkey or wake hit, so the first syllable is not clipped.
+const PREROLL: usize = RATE / 2;
 /// The start chime is not speech; the detector ignores this much audio at the start.
 const CHIME_GUARD: Duration = Duration::from_millis(220);
 /// Silence after speech that ends a request. Dictation waits longer between sentences.
@@ -465,8 +465,16 @@ struct Session {
     last_partial: Instant,
     partial_len: usize,
     noise: f32,
+    loud_run: usize,
+    energy_frames: usize,
+    vad_seen: bool,
+    energy_mode: bool,
     /// Loudest buffer, for the log: tells a silent microphone from a quiet speaker.
     peak: f32,
+}
+
+pub(crate) fn energy_speech(level: f32, noise: f32) -> bool {
+    level > (noise * 3.5).max(0.025)
 }
 
 fn mic_thread(app: AppHandle, rx: Receiver<Cmd>, stop: Arc<AtomicBool>, mut ready: Option<Sender<()>>) {
@@ -665,7 +673,7 @@ fn mic_thread(app: AppHandle, rx: Receiver<Cmd>, stop: Arc<AtomicBool>, mut read
             let offset = s.audio.len();
             s.audio.extend_from_slice(&samples);
             let guarded = s.chime_played && s.started.elapsed() < CHIME_GUARD;
-            let speaking = match vad.as_mut() {
+            let vad_speaking = match vad.as_mut() {
                 Some(v) => {
                     let vad_samples = s.vad_dc.process(&samples);
                     s.vad_pending.extend_from_slice(&vad_samples);
@@ -676,18 +684,35 @@ fn mic_thread(app: AppHandle, rx: Receiver<Cmd>, stop: Arc<AtomicBool>, mut read
                     }
                     any
                 }
-                None => {
-                    let speech = level > (s.noise * 3.0).max(0.012);
-                    if !speech {
-                        s.noise = s.noise * 0.95 + level * 0.05;
-                    }
-                    speech
-                }
+                None => level > (s.noise * 3.0).max(0.012),
             };
+            let loud = energy_speech(level, s.noise);
+            if !guarded {
+                if vad.is_some() && vad_speaking {
+                    s.vad_seen = true;
+                }
+                if loud {
+                    s.loud_run += 1;
+                    s.energy_frames += 1;
+                } else {
+                    s.loud_run = 0;
+                }
+                if vad.is_some() && !s.vad_seen && s.loud_run >= 8 {
+                    s.energy_mode = true;
+                }
+            }
+            let speaking = vad_speaking || (s.energy_mode && loud);
+            if !guarded && !speaking {
+                s.noise = s.noise * 0.95 + level * 0.05;
+            }
             if speaking && !guarded {
                 s.last_voice = Instant::now();
                 if s.speech_from.is_none() {
-                    s.speech_from = Some(offset.saturating_sub(RATE * 3 / 10));
+                    s.speech_from = Some(if s.trigger == Trigger::Wake && offset < RATE {
+                        0
+                    } else {
+                        offset.saturating_sub(RATE * 3 / 10)
+                    });
                     s.speech_started = Instant::now();
                 }
             }
@@ -722,14 +747,22 @@ fn mic_thread(app: AppHandle, rx: Receiver<Cmd>, stop: Arc<AtomicBool>, mut read
                 end(&app, s, &asr);
             } else if nothing_said {
                 let s = session.take().expect("session is set");
-                log_session(&s, "nothing heard");
-                if s.silent_on_timeout {
-                    if is_duplex_active() {
-                        set_duplex_mode(&app, false);
-                    }
-                    abandon(&app, s.target, None);
+                if s.energy_frames >= 6 {
+                    crate::engine::voice::log_voice(&format!(
+                        "{:?} rescue decode: energy {} frames",
+                        s.trigger, s.energy_frames
+                    ));
+                    end(&app, s, &asr);
                 } else {
-                    abandon(&app, s.target, Some("没听到声音"));
+                    log_session(&s, "nothing heard");
+                    if s.silent_on_timeout {
+                        if matches!(s.trigger, Trigger::FollowUp | Trigger::Duplex) && is_duplex_active() {
+                            set_duplex_mode(&app, false);
+                        }
+                        abandon(&app, s.target, None);
+                    } else {
+                        abandon(&app, s.target, Some("没听到声音"));
+                    }
                 }
             }
             continue;
@@ -822,7 +855,10 @@ fn mic_thread(app: AppHandle, rx: Receiver<Cmd>, stop: Arc<AtomicBool>, mut read
         let boosted = kws_agc.process(&samples);
         if let Some(word) = spotter.feed(&boosted) {
             crate::engine::voice::log_voice(&format!("wake word: {word}"));
-            preroll.clear();
+            let keep = preroll.len().min(RATE * 9 / 20);
+            while preroll.len() > keep {
+                preroll.pop_front();
+            }
             kws_dirty = true;
             session = Some(begin(
                 &app,
@@ -831,9 +867,10 @@ fn mic_thread(app: AppHandle, rx: Receiver<Cmd>, stop: Arc<AtomicBool>, mut read
                 &preroll,
                 vad.as_mut(),
                 NO_SPEECH_TIMEOUT,
-                false,
+                true,
                 None,
             ));
+            preroll.clear();
             asr.preload();
         }
     }
@@ -893,7 +930,7 @@ fn begin(
         no_speech_timeout,
         silent_on_timeout,
         meta,
-        audio: if matches!(trigger, Trigger::Wake | Trigger::FollowUp | Trigger::Duplex) {
+        audio: if matches!(trigger, Trigger::FollowUp | Trigger::Duplex) {
             Vec::new()
         } else {
             preroll.iter().copied().collect()
@@ -907,6 +944,10 @@ fn begin(
         last_partial: now,
         partial_len: 0,
         noise: 0.004,
+        loud_run: 0,
+        energy_frames: 0,
+        vad_seen: false,
+        energy_mode: false,
         peak: 0.0,
     }
 }
@@ -1281,8 +1322,12 @@ fn asr_thread(app: AppHandle, rx: Receiver<Job>, busy: Arc<AtomicBool>) {
             None => match rx.recv_timeout(Duration::from_secs(30)) {
                 Ok(j) => j,
                 Err(RecvTimeoutError::Timeout) => {
-                    let unload = app.state::<AppState>().runtime.lock().unwrap().config.voice.asr_idle_unload;
-                    if unload && rec.is_some() && last_used.elapsed() >= ASR_IDLE {
+                    let (unload, wake_enabled) = {
+                        let st = app.state::<AppState>();
+                        let rt = st.runtime.lock().unwrap();
+                        (rt.config.voice.asr_idle_unload, rt.config.voice.wake_enabled)
+                    };
+                    if unload && !wake_enabled && rec.is_some() && last_used.elapsed() >= ASR_IDLE {
                         rec = None;
                     }
                     continue;
@@ -2109,5 +2154,13 @@ mod tests {
             adaptive_end_silence(Target::Assistant, Duration::from_millis(2500), "帮我查一下今天的工作安排"),
             Duration::from_millis(950)
         );
+    }
+
+    #[test]
+    fn energy_speech_gate_tracks_noise_floor() {
+        assert!(!energy_speech(0.01, 0.004));
+        assert!(energy_speech(0.06, 0.004));
+        assert!(!energy_speech(0.08, 0.03));
+        assert!(energy_speech(0.12, 0.03));
     }
 }

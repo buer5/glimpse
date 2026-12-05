@@ -389,8 +389,8 @@ function PanelShell() {
         closing ? "win-flyout-close" : "win-flyout-open"
       }`}
     >
-      <header data-tauri-drag-region className="h-12 shrink-0 px-2 flex items-center justify-between gap-2 select-none">
-        <div data-tauri-drag-region className="flex items-center gap-0.5 min-w-0">
+      <header data-tauri-drag-region="deep" className="h-12 shrink-0 px-2 flex items-center justify-between gap-2 select-none">
+        <div className="flex items-center gap-0.5 min-w-0 flex-1">
           {tab === "chat" ? (
             <>
               <button type="button" title="菜单" onClick={() => setDrawerOpen(true)} className="ui-icon-btn !w-8 !h-8">
@@ -424,7 +424,7 @@ function PanelShell() {
             </button>
           )}
           {tab !== "chat" && (
-            <span data-tauri-drag-region className="ml-0.5 text-[14px] font-semibold tracking-tight truncate">
+            <span className="ml-0.5 text-[14px] font-semibold tracking-tight truncate">
               {VIEW_TITLE[tab]}
             </span>
           )}

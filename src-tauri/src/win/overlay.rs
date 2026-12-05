@@ -9,8 +9,8 @@ use tauri::{AppHandle, Emitter, LogicalPosition, Manager, PhysicalPosition, Phys
 use windows::Win32::{
     Foundation::{BOOL, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
     Graphics::Dwm::{
-        DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE,
-        DWMWCP_ROUND,
+        DwmGetWindowAttribute, DwmSetWindowAttribute, DWMWA_CLOAKED,
+        DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
     },
     Graphics::Gdi::{
         CombineRgn, CreateRectRgn, DeleteObject, GetMonitorInfoW, MonitorFromPoint, SetWindowRgn,
@@ -173,14 +173,37 @@ pub fn ensure_window_topmost(window: &WebviewWindow) {
 }
 
 #[cfg(windows)]
+fn is_window_cloaked(hwnd: HWND) -> bool {
+    unsafe {
+        let mut cloaked: u32 = 0;
+        DwmGetWindowAttribute(
+            hwnd,
+            DWMWA_CLOAKED,
+            &mut cloaked as *mut _ as *mut _,
+            std::mem::size_of_val(&cloaked) as u32,
+        )
+        .is_ok()
+            && cloaked != 0
+    }
+}
+
+#[cfg(windows)]
 fn needs_topmost_restore(hwnd: HWND) -> bool {
     unsafe {
         if !IsWindowVisible(hwnd).as_bool() {
             return false;
         }
+        // Never interrupt an active pointer interaction or window move loop.
+        if (GetAsyncKeyState(VK_LBUTTON.0 as i32) as u16 & 0x8000) != 0 {
+            return false;
+        }
         let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
         if (ex & (WS_EX_TOPMOST.0 as isize)) == 0 {
             return true;
+        }
+        let mut my_rect = RECT::default();
+        if GetWindowRect(hwnd, &mut my_rect).is_err() {
+            return false;
         }
         let mut cur = hwnd;
         for _ in 0..32 {
@@ -191,13 +214,20 @@ fn needs_topmost_restore(hwnd: HWND) -> bool {
                 break;
             }
             cur = prev;
-            if !IsWindowVisible(prev).as_bool() {
+            if !IsWindowVisible(prev).as_bool() || is_window_cloaked(prev) {
                 continue;
             }
             let prev_ex = GetWindowLongPtrW(prev, GWL_EXSTYLE);
             if (prev_ex & (WS_EX_TOPMOST.0 as isize)) == 0 {
                 let mut r = RECT::default();
-                if GetWindowRect(prev, &mut r).is_ok() && r.right > r.left && r.bottom > r.top {
+                if GetWindowRect(prev, &mut r).is_ok()
+                    && (r.right - r.left) > 2
+                    && (r.bottom - r.top) > 2
+                    && r.left < my_rect.right
+                    && r.right > my_rect.left
+                    && r.top < my_rect.bottom
+                    && r.bottom > my_rect.top
+                {
                     return true;
                 }
             }

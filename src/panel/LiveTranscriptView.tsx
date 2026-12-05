@@ -128,7 +128,7 @@ export function LiveTranscriptView({ onClose }: { onClose: () => void }) {
 
   return (
     <div className="today-sheet absolute inset-0 z-20 flex flex-col">
-      <header className="h-12 shrink-0 pl-4 pr-2 border-b border-[var(--border-hairline)] flex items-center justify-between gap-2 select-none">
+      <header data-tauri-drag-region="deep" className="h-12 shrink-0 pl-4 pr-2 border-b border-[var(--border-hairline)] flex items-center justify-between gap-2 select-none">
         <div className="flex items-center gap-2 min-w-0">
           <MicIcon className="w-4 h-4 text-[var(--accent)] shrink-0" />
           <span className="text-[13px] font-semibold tracking-tight truncate">实时转录</span>

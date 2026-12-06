@@ -44,11 +44,27 @@ export function VoiceIsland({
   const [hover, setHover] = useState(false);
   const [rewriteCard, setRewriteCard] = useState<VoiceRewriteEvent | null>(null);
   const [copiedFlag, setCopiedFlag] = useState(false);
+  const hoverRef = useRef(false);
+  const speakingRef = useRef(false);
+  const answeringRef = useRef(false);
   const sessionRef = useRef<string | null>(null);
   const awaitingRef = useRef(false);
   const replyRef = useRef("");
   const hideTimer = useRef<number | null>(null);
   const boxRef = useRef<HTMLDivElement | null>(null);
+
+  const setHoverState = (next: boolean) => {
+    hoverRef.current = next;
+    setHover(next);
+  };
+  const setSpeakingState = (next: boolean) => {
+    speakingRef.current = next;
+    setSpeaking(next);
+  };
+  const setAnsweringState = (next: boolean) => {
+    answeringRef.current = next;
+    setAnswering(next);
+  };
 
   const clearHide = () => {
     if (hideTimer.current) {
@@ -58,8 +74,10 @@ export function VoiceIsland({
   };
   const hideIsland = () => {
     clearHide();
+    setHoverState(false);
     setVisible(false);
-    setSpeaking(false);
+    setSpeakingState(false);
+    setAnsweringState(false);
     setRewriteCard(null);
     awaitingRef.current = false;
     api.voiceEndVisual().catch(() => {});
@@ -73,10 +91,10 @@ export function VoiceIsland({
     if ((voice.target !== "assistant" && voice.target !== "rewrite") || voice.phase === "off") return;
     switch (voice.phase) {
       case "listening":
-        setSpeaking(false);
+        setSpeakingState(false);
         setRewriteCard(null);
         // Preserve the reply card & quick actions while waiting silently in follow-up window until user speaks.
-        if (voice.meta !== "followup" && !awaitingRef.current && !answering) {
+        if (voice.meta !== "followup" && !awaitingRef.current && !answeringRef.current) {
           replyRef.current = "";
           setReply("");
           sessionRef.current = null;
@@ -89,7 +107,7 @@ export function VoiceIsland({
         sessionRef.current = null;
         replyRef.current = "";
         setReply("");
-        setAnswering(false);
+        setAnsweringState(false);
         clearHide();
         setVisible(true);
         break;
@@ -99,12 +117,12 @@ export function VoiceIsland({
           break;
         }
         sessionRef.current = sessionRef.current ?? voice.sessionId ?? null;
-        setAnswering(true);
+        setAnsweringState(true);
         setVisible(true);
         break;
       case "error":
         awaitingRef.current = false;
-        setAnswering(false);
+        setAnsweringState(false);
         setVisible(true);
         scheduleHide(4500);
         break;
@@ -120,31 +138,34 @@ export function VoiceIsland({
       if (!sessionRef.current && awaitingRef.current) sessionRef.current = ev.session_id;
       if (!sessionRef.current || ev.session_id !== sessionRef.current) return;
       awaitingRef.current = false;
-      setAnswering(true);
+      setAnsweringState(true);
       if (ev.delta) replyRef.current += ev.delta;
       if (ev.done) {
-        setAnswering(false);
+        setAnsweringState(false);
         if (ev.error) {
           replyRef.current = ev.error;
-          if (!hover) scheduleHide(3500);
+          if (!hoverRef.current) scheduleHide(3500);
         } else {
           const shown = visibleReply(replyRef.current);
-          if (shown && ev.should_speak !== false) {
+          const willSpeak = Boolean(shown && ev.should_speak !== false);
+          if (willSpeak) {
             if (ev.spoken_by_backend) {
-              setSpeaking(true);
+              setSpeakingState(true);
             } else {
-              setSpeaking(true);
-              api.voiceSpeak(speechText(shown, 68)).catch(() => setSpeaking(false));
+              setSpeakingState(true);
+              api.voiceSpeak(speechText(shown, 68)).catch(() => setSpeakingState(false));
             }
           }
-          if (!hover) scheduleHide(HIDE_AFTER_MS + 4000);
+          if (!hoverRef.current) {
+            scheduleHide(willSpeak ? HIDE_AFTER_MS + 4000 : HIDE_AFTER_MS);
+          }
         }
       }
       setReply(replyRef.current);
     });
     const unRewrite = api.onVoiceRewrite((ev) => {
       awaitingRef.current = false;
-      setAnswering(false);
+      setAnsweringState(false);
       setRewriteCard(ev);
       setVisible(true);
       scheduleHide(10000);
@@ -165,10 +186,10 @@ export function VoiceIsland({
         .voiceIsSpeaking()
         .then((on) => {
           if (on) return;
-          setSpeaking(false);
-          if (!hover) scheduleHide();
+          setSpeakingState(false);
+          if (!hoverRef.current) scheduleHide();
         })
-        .catch(() => setSpeaking(false));
+        .catch(() => setSpeakingState(false));
     }, 400);
     return () => window.clearInterval(id);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -260,10 +281,15 @@ export function VoiceIsland({
         ref={boxRef}
         data-align={align}
         onMouseEnter={() => {
-          setHover(true);
+          setHoverState(true);
           clearHide();
         }}
-        onMouseLeave={() => setHover(false)}
+        onMouseLeave={() => {
+          setHoverState(false);
+          if (!answeringRef.current && !speakingRef.current && voice.phase !== "listening" && voice.phase !== "thinking") {
+            scheduleHide(3500);
+          }
+        }}
         onClick={listening ? () => api.voiceFinish().catch(() => {}) : undefined}
         title={listening ? "点击结束说话并发送" : undefined}
         style={{
@@ -296,12 +322,14 @@ export function VoiceIsland({
       ref={boxRef}
       data-align={align}
       onMouseEnter={() => {
-        setHover(true);
+        setHoverState(true);
         clearHide();
       }}
       onMouseLeave={() => {
-        setHover(false);
-        if (!answering && !speaking) scheduleHide(3000);
+        setHoverState(false);
+        if (!answeringRef.current && !speakingRef.current && voice.phase !== "listening" && voice.phase !== "thinking") {
+          scheduleHide(3500);
+        }
       }}
       onClick={!rewriteCard ? openConversation : undefined}
       style={cornerStyle}
@@ -362,8 +390,8 @@ export function VoiceIsland({
                   type="button"
                   onClick={(e) => {
                     e.stopPropagation();
-                    setSpeaking(true);
-                    api.voiceSpeak(speechText(shownReply, 68)).catch(() => setSpeaking(false));
+                    setSpeakingState(true);
+                    api.voiceSpeak(speechText(shownReply, 68)).catch(() => setSpeakingState(false));
                   }}
                   className="h-6 px-2.5 rounded-full bg-white/10 hover:bg-white/20 text-zinc-200 cursor-pointer"
                 >

@@ -1052,6 +1052,7 @@ function snapshotConfig(c: ConfigView, procText: string, kwText: string): string
     chat_per_hour: c.chat_per_hour,
     agent_workspace: c.agent_workspace.trim(),
     auto_agent_on_repeat: c.auto_agent_on_repeat,
+    history_retention_days: c.history_retention_days,
   });
 }
 
@@ -1060,6 +1061,15 @@ const CHAT_RATE_OPTIONS = [
   { v: 1, label: "1" },
   { v: 2, label: "2" },
   { v: 4, label: "4" },
+] as const;
+
+/** Matches `HISTORY_RETENTION_CHOICES` in storage/config.rs; 0 keeps every conversation. */
+const HISTORY_RETENTION_OPTIONS = [
+  { v: 3, label: "3 天" },
+  { v: 7, label: "7 天" },
+  { v: 30, label: "30 天" },
+  { v: 90, label: "90 天" },
+  { v: 0, label: "永久" },
 ] as const;
 
 export function SettingsTab({ initialSection = "model" }: { initialSection?: SettingsSection }) {
@@ -1230,6 +1240,7 @@ export function SettingsTab({ initialSection = "model" }: { initialSection?: Set
         chat_per_hour: cfg.chat_per_hour,
         agent_workspace: cfg.agent_workspace.trim(),
         auto_agent_on_repeat: cfg.auto_agent_on_repeat,
+        history_retention_days: cfg.history_retention_days,
       });
       const p = saved.blacklist_processes.join(", ");
       const k = saved.blacklist_keywords.join(", ");
@@ -1506,6 +1517,20 @@ export function SettingsTab({ initialSection = "model" }: { initialSection?: Set
                 checked={cfg.auto_memory_extract}
                 onChange={(v) => setCfg({ ...cfg, auto_memory_extract: v })}
               />
+              <Row title="对话保留" desc="未固定的对话多久没动就删除 · 固定的一直保留">
+                <div className="ui-seg">
+                  {HISTORY_RETENTION_OPTIONS.map((opt) => (
+                    <button
+                      key={opt.v}
+                      type="button"
+                      data-active={cfg.history_retention_days === opt.v}
+                      onClick={() => setCfg({ ...cfg, history_retention_days: opt.v })}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              </Row>
             </Group>
 
             <Group title="隐私闭眼黑名单">

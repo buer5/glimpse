@@ -69,7 +69,7 @@ Everything Glimpse keeps lives in `~/.glimpse`:
 | Diagnostics | `logs/`: step sizes, timings and errors only; key-like strings are masked |
 | Long tool output, pasted images | `spill/`, `pasted/`, cleaned up automatically |
 
--   Screenshots are used once and deleted. Conversations are kept for 3 days; pinned ones are kept until you remove them.
+-   Screenshots are used once and deleted. Unpinned conversations are kept for 30 days by default (3, 7, 30, 90 days or forever in Settings); pinned ones are kept until you remove them.
 -   Set `GLIMPSE_HOME` to keep the data somewhere else.
 -   The default agent workspace is `~/.glimpse/workspace`; change it in Settings → Agents.
 

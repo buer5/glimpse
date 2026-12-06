@@ -9,7 +9,7 @@ use crate::llm::provider::{ChatMessageInput, ImageInput};
 use crate::llm::vision_fallback::screen_completion;
 use crate::llm::quota::{is_quota_exceeded, record_usage};
 use crate::state::{
-    derive_visual_state, emit_state, propose_action, show_hook_phrase, AppState, VisualState,
+    derive_visual_state, emit_state, propose_action, set_unread_session, show_hook_phrase, AppState, VisualState,
 };
 use crate::storage::config::{save_config_to_disk, AppMode};
 use crate::storage::feedback::{app_cooldown_penalty_secs, list_recent_feedback};
@@ -213,7 +213,7 @@ fn handle_scan_issue(
     }
     let _ = note_scan_issue_stage_copy(app, name, task);
     let brief = format!("{task}\n（扫屏第二次发现「{name}」，记忆本里已有记录：{}）", memory.content);
-    match crate::engine::agent::start_agent(app.clone(), None, brief, crate::engine::agent_tools::AgentMode::Default, None) {
+    match crate::engine::agent::start_background_agent(app.clone(), brief, crate::engine::agent_tools::AgentMode::Default) {
         Ok(session_id) => {
             tracker.lock().unwrap().issue_handoffs.insert(name.to_string(), now);
             {
@@ -228,7 +228,10 @@ fn handle_scan_issue(
                     },
                 );
             }
-            let _ = app.emit("glimpse://open-session", session_id);
+            {
+                let mut rt = st.runtime.lock().unwrap();
+                set_unread_session(&mut rt, session_id, &format!("Agent · {name}"));
+            }
             show_hook_phrase(app, format!("交给 Agent：{name}"), 8);
             IssueOutcome::HandedToAgent
         }
@@ -249,25 +252,17 @@ pub fn deliver_proactive_result(
 
     let st = app.state::<AppState>();
     let title: String = title.chars().take(28).collect();
+    let title = if title.is_empty() { "主动洞察".to_string() } else { title };
     let session_id = {
         let conn = st.db.lock().unwrap();
-        create_session_with_message(
-            &conn,
-            if title.is_empty() { "主动洞察" } else { &title },
-            scene,
-            source_app,
-            ORIGIN_AUTO,
-            "assistant",
-            &body,
-            Utc::now().timestamp(),
-        )
-        .ok()
+        create_session_with_message(&conn, &title, scene, source_app, ORIGIN_AUTO, "assistant", &body, Utc::now().timestamp())
+            .ok()
     };
 
     {
         let mut rt = st.runtime.lock().unwrap();
         if let Some(sid) = session_id {
-            rt.active_session_id = Some(sid);
+            set_unread_session(&mut rt, sid, &title);
         }
         rt.visual_state = VisualState::UnreadResult;
     }
@@ -287,24 +282,15 @@ pub fn deliver_proactive_result(
 /// shape and returns to idle once the line fades instead of waiting as unread.
 fn deliver_chat(app: &AppHandle, line: String, body: &str, scene: &str, source_app: &str) {
     let st = app.state::<AppState>();
+    let title: String = format!("闲聊 · {line}").chars().take(28).collect();
     let session_id = {
         let conn = st.db.lock().unwrap();
-        create_session_with_message(
-            &conn,
-            &format!("闲聊 · {line}").chars().take(28).collect::<String>(),
-            scene,
-            source_app,
-            ORIGIN_AUTO,
-            "assistant",
-            body,
-            Utc::now().timestamp(),
-        )
-        .ok()
+        create_session_with_message(&conn, &title, scene, source_app, ORIGIN_AUTO, "assistant", body, Utc::now().timestamp()).ok()
     };
     {
         let mut rt = st.runtime.lock().unwrap();
         if let Some(sid) = session_id {
-            rt.active_session_id = Some(sid);
+            set_unread_session(&mut rt, sid, &title);
         }
         rt.visual_state = VisualState::Chatting;
     }

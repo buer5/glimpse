@@ -62,6 +62,8 @@ let previewState: StateSnapshot = {
   agent_status: "Off",
   agent_enabled: false,
   thinking_level: "low",
+  unread_session_id: null,
+  unread_session_title: null,
 };
 
 let previewConfig: ConfigView = {
@@ -91,6 +93,7 @@ let previewConfig: ConfigView = {
   chat_per_hour: 2,
   agent_workspace: "~/.glimpse/workspace",
   auto_agent_on_repeat: true,
+  history_retention_days: 30,
 };
 
 let previewReminders: ReminderItem[] = [
@@ -293,6 +296,7 @@ export function savePreviewConfig(input: SaveConfigInput): ConfigView {
     chat_per_hour: input.chat_per_hour,
     agent_workspace: input.agent_workspace,
     auto_agent_on_repeat: input.auto_agent_on_repeat,
+    history_retention_days: input.history_retention_days,
   };
   patchPreviewState({
     mode: input.mode as AppMode,

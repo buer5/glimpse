@@ -337,6 +337,16 @@ pub fn session_agent(conn: &Connection, session_id: &str) -> Result<bool, String
         })
 }
 
+/// Whether `session_id` is a chat (not Agents) conversation with a message at or after `since`.
+pub fn is_recent_chat_session(conn: &Connection, session_id: &str, since: i64) -> Result<bool, String> {
+    conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sessions WHERE id = ?1 AND agent = 0 AND updated_at >= ?2)",
+        params![session_id, since],
+        |r| r.get::<_, bool>(0),
+    )
+    .map_err(|e| format!("Failed to read session: {e}"))
+}
+
 pub fn set_session_agent(conn: &Connection, session_id: &str, agent: bool) -> Result<(), String> {
     conn.execute("UPDATE sessions SET agent = ?1 WHERE id = ?2", rusqlite::params![agent as i64, session_id])
         .map(|_| ())

@@ -219,10 +219,12 @@ pub fn parse_approval_voice(text: &str) -> Option<bool> {
     }
 }
 
+/// Only words that point at the screen itself: "帮我看下这个方案" is about the conversation, and
+/// attaching a screenshot to it would pull the answer toward whatever happens to be on screen.
 pub fn detect_screen_vision_intent(text: &str) -> bool {
     static RE_VISION: OnceLock<Regex> = OnceLock::new();
     let re = RE_VISION.get_or_init(|| {
-        Regex::new(r"看下屏幕|看屏幕|这个报错|当前页面|屏幕上|帮我看这个|这行报错|这个界面|帮我看下").unwrap()
+        Regex::new(r"看下屏幕|看看屏幕|看屏幕|屏幕上|当前页面|这个页面|这个界面|这个窗口|这个弹窗|这个报错|这行报错").unwrap()
     });
     re.is_match(text)
 }
@@ -433,6 +435,7 @@ mod tests {
     fn detects_screen_vision_intent() {
         assert!(detect_screen_vision_intent("帮我看下屏幕这个报错怎么修"));
         assert!(!detect_screen_vision_intent("今天上海天气怎么样"));
+        assert!(!detect_screen_vision_intent("帮我看下这个方案还有什么问题"));
     }
 
     #[test]

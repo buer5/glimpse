@@ -136,6 +136,14 @@ export const api = {
     isTauriRuntime()
       ? invoke<StateSnapshot>("close_panel")
       : Promise.resolve(getPreviewState()),
+  openUnreadSession: () =>
+    isTauriRuntime()
+      ? invoke<StateSnapshot>("open_unread_session")
+      : Promise.resolve(patchPreviewState({ unread_session_id: null, unread_session_title: null })),
+  dismissUnreadSession: () =>
+    isTauriRuntime()
+      ? invoke<StateSnapshot>("dismiss_unread_session")
+      : Promise.resolve(patchPreviewState({ unread_session_id: null, unread_session_title: null })),
   syncPanelTheme: (dark: boolean) =>
     isTauriRuntime() ? invoke<void>("sync_panel_theme", { dark }) : Promise.resolve(),
   setPanelPinned: (pinned: boolean) =>

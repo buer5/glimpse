@@ -194,6 +194,24 @@ fn install_crash_log() {
     }));
 }
 
+/// Removes conversations past the history retention setting at startup and once a day after,
+/// so a Glimpse left running for weeks keeps to the setting too.
+fn spawn_history_retention_loop(app: tauri::AppHandle) {
+    tauri::async_runtime::spawn(async move {
+        loop {
+            {
+                let st = app.state::<AppState>();
+                let days = st.runtime.lock().unwrap().config.history_retention_days;
+                let result = storage::db::apply_history_retention(&st.db.lock().unwrap(), days);
+                if let Err(e) = result {
+                    storage::logs::append("app", &format!("history retention: {e}"));
+                }
+            }
+            tokio::time::sleep(std::time::Duration::from_secs(24 * 3600)).await;
+        }
+    });
+}
+
 fn main() {
     install_crash_log();
     storage::config::migrate_legacy_data_dir();
@@ -328,6 +346,7 @@ fn main() {
             engine::state_machine::spawn_proactive_engine(app_handle.clone());
             engine::reminders::spawn_reminder_loop(app_handle.clone());
             engine::today::spawn_today_loop(app_handle.clone());
+            spawn_history_retention_loop(app_handle.clone());
             engine::updater::spawn_startup_check(app_handle.clone());
             engine::voice_live::sync(&app_handle);
             {
@@ -379,6 +398,8 @@ fn main() {
             commands::set_docked,
             commands::toggle_panel,
             commands::close_panel,
+            commands::open_unread_session,
+            commands::dismiss_unread_session,
             commands::sync_panel_theme,
             commands::set_panel_pinned,
             commands::set_temp_privacy,

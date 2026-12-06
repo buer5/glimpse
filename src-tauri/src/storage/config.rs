@@ -266,7 +266,13 @@ pub struct AppConfig {
     /// Offline voice wake-up, PTT, and custom local model storage settings.
     #[serde(default)]
     pub voice: VoiceConfig,
+    /// Unpinned conversations untouched for this many days are deleted; 0 keeps them all.
+    #[serde(default = "default_history_retention_days")]
+    pub history_retention_days: u32,
 }
+
+/// The retention choices the settings page offers; 0 keeps every conversation.
+pub const HISTORY_RETENTION_CHOICES: [u32; 5] = [3, 7, 30, 90, 0];
 
 /// Today's local date as stored in `quota_paused_on`.
 pub fn local_day() -> String {
@@ -280,6 +286,10 @@ fn default_agent_workspace() -> String {
 
 fn default_chat_per_hour() -> u32 {
     2
+}
+
+fn default_history_retention_days() -> u32 {
+    30
 }
 
 fn default_pause_secs() -> u32 {
@@ -342,6 +352,7 @@ impl Default for AppConfig {
             today_on_open: true,
             today_shown_on: None,
             voice: VoiceConfig::default(),
+            history_retention_days: default_history_retention_days(),
         }
     }
 }
@@ -384,6 +395,8 @@ pub struct ConfigView {
     /// A problem a scan has already noted, seen again, goes straight to the agent.
     #[serde(default = "default_true")]
     pub auto_agent_on_repeat: bool,
+    #[serde(default = "default_history_retention_days")]
+    pub history_retention_days: u32,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -424,6 +437,8 @@ pub struct SaveConfigInput {
     /// A problem a scan has already noted, seen again, goes straight to the agent.
     #[serde(default = "default_true")]
     pub auto_agent_on_repeat: bool,
+    #[serde(default = "default_history_retention_days")]
+    pub history_retention_days: u32,
 }
 
 impl AppConfig {
@@ -472,6 +487,7 @@ impl AppConfig {
             chat_per_hour: self.chat_per_hour,
             agent_workspace: self.agent_workspace.clone(),
             auto_agent_on_repeat: self.auto_agent_on_repeat,
+            history_retention_days: self.history_retention_days,
         }
     }
 
@@ -499,6 +515,10 @@ impl AppConfig {
         self.auto_memory_extract = input.auto_memory_extract;
         self.chat_per_hour = input.chat_per_hour.min(6);
         self.auto_agent_on_repeat = input.auto_agent_on_repeat;
+        if !HISTORY_RETENTION_CHOICES.contains(&input.history_retention_days) {
+            return Err(format!("不支持的历史保留天数：{}", input.history_retention_days));
+        }
+        self.history_retention_days = input.history_retention_days;
         let ws = input.agent_workspace.trim();
         if !std::path::Path::new(ws).is_absolute() {
             return Err("工作区要写完整路径，例如 D:\\Work\\Agent".to_string());
@@ -618,6 +638,7 @@ mod tests {
             chat_per_hour: cfg.chat_per_hour,
             agent_workspace: cfg.agent_workspace.clone(),
             auto_agent_on_repeat: cfg.auto_agent_on_repeat,
+            history_retention_days: cfg.history_retention_days,
         };
         cfg.apply_input(input).unwrap();
         let view = cfg.to_view();

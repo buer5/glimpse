@@ -187,6 +187,10 @@ export interface StateSnapshot {
   focus_until?: number | null;
   focus_label?: string | null;
   orb_anchor?: string;
+  /** A conversation Glimpse filled on its own (insight, small talk, background task), parked
+   * until the user opens it so the conversation in the panel stays where it is. */
+  unread_session_id: string | null;
+  unread_session_title: string | null;
 }
 
 export type ThinkingLevel = "low" | "medium" | "high";
@@ -251,6 +255,8 @@ export interface ConfigView {
   agent_workspace: string;
   /** A problem a scan has already noted, seen again, goes straight to the agent. */
   auto_agent_on_repeat: boolean;
+  /** Unpinned conversations untouched this many days are deleted; 0 keeps them all. */
+  history_retention_days: number;
 }
 
 export interface SaveConfigInput {
@@ -281,6 +287,8 @@ export interface SaveConfigInput {
   agent_workspace: string;
   /** A problem a scan has already noted, seen again, goes straight to the agent. */
   auto_agent_on_repeat: boolean;
+  /** Unpinned conversations untouched this many days are deleted; 0 keeps them all. */
+  history_retention_days: number;
 }
 
 /** "user": chats, double-click scans, deep tasks · "auto": background scan tips and small talk. */

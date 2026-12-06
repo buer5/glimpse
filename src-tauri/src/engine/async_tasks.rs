@@ -2,7 +2,7 @@ use crate::llm::prompts::{build_system_prompt, chat_memory_prompt, desktop_memor
 use crate::llm::provider::{stream_completion, ChatMessageInput, ImageInput};
 use crate::llm::quota::record_usage;
 use crate::llm::vision_fallback::screen_completion;
-use crate::state::{derive_visual_state, emit_state, AppState, VisualState};
+use crate::state::{derive_visual_state, emit_state, set_unread_session, AppState, VisualState};
 use crate::storage::history::{create_session_with_message, get_session_messages, ORIGIN_USER};
 use crate::storage::memory::{list_memories, upsert_memory, UpsertMemoryInput};
 use crate::win::capture::{capture_on_demand, CaptureOutcome};
@@ -170,20 +170,17 @@ fn existing_memories_text(conn: &rusqlite::Connection) -> String {
 /// window trail. No screenshot is sent; blacklisted windows never reach the trail.
 pub fn spawn_desktop_memory_digest(app: AppHandle, trail: String) {
     let st = app.state::<AppState>();
-    let (cfg, model, api_key, existing) = {
-        let rt = st.runtime.lock().unwrap();
-        let cfg = rt.config.clone();
-        let model = cfg.light_model.clone();
-        let Some(enc) = cfg.api_key_encrypted.as_deref().filter(|s| !s.is_empty()) else {
-            return;
-        };
-        let Ok(key) = decrypt_secret(enc) else {
-            return;
-        };
-        let conn = st.db.lock().unwrap();
-        let existing = existing_memories_text(&conn);
-        (cfg, model, key, existing)
+    // The runtime lock is released before the db lock is taken: other paths hold db and then
+    // take runtime, so holding both in the opposite order can deadlock the app.
+    let cfg = st.runtime.lock().unwrap().config.clone();
+    let model = cfg.light_model.clone();
+    let Some(enc) = cfg.api_key_encrypted.as_deref().filter(|s| !s.is_empty()) else {
+        return;
     };
+    let Ok(api_key) = decrypt_secret(enc) else {
+        return;
+    };
+    let existing = existing_memories_text(&st.db.lock().unwrap());
 
     let content = format!("记忆本里已有的条目：\n{existing}\n\n最近的桌面窗口轨迹：\n{trail}");
     let app_clone = app.clone();
@@ -219,9 +216,9 @@ pub fn spawn_desktop_memory_digest(app: AppHandle, trail: String) {
     });
 }
 
-/// Dispatches a deep-tier background analysis task. When finished:
-/// - If panel is open, switches straight to the new session.
-/// - If panel is closed, sets subtle `UnreadResult` pulse + soft chime (no intrusive popup).
+/// Dispatches a deep-tier background analysis task. The finished result is parked as the unread
+/// session: the conversation the user is in stays put, the panel shows a banner, and a closed
+/// panel gets the subtle `UnreadResult` pulse + soft chime (no intrusive popup).
 pub fn spawn_async_deep_task(
     app: AppHandle,
     prompt: String,
@@ -327,29 +324,25 @@ pub fn spawn_async_deep_task(
             sid
         };
 
-        let (panel_open, should_chime) = {
+        let should_chime = {
             let mut rt = st.runtime.lock().unwrap();
-            if let Some(ref sid) = session_id {
-                rt.active_session_id = Some(sid.clone());
+            if let Some(sid) = session_id {
+                set_unread_session(&mut rt, sid, if title.is_empty() { "后台深度分析" } else { &title });
             }
-            if !rt.panel_open {
+            if rt.panel_open {
+                rt.visual_state = derive_visual_state(rt.config.mode, rt.temp_privacy_until);
+                false
+            } else {
                 rt.visual_state = VisualState::UnreadResult;
                 rt.unread_async_count += 1;
-            } else {
-                rt.visual_state = derive_visual_state(rt.config.mode, rt.temp_privacy_until);
+                rt.config.sound_enabled
+                    && !rt.stealth_hidden
+                    && rt.auto_stealth_reason.is_none()
+                    && !rt.game_suppressed
             }
-            let can_chime = rt.config.sound_enabled
-                && !rt.stealth_hidden
-                && rt.auto_stealth_reason.is_none()
-                && !rt.game_suppressed;
-            (rt.panel_open, can_chime)
         };
 
-        if panel_open {
-            if let Some(sid) = session_id {
-                let _ = app_clone.emit("glimpse://open-session", sid);
-            }
-        } else if should_chime {
+        if should_chime {
             play_soft_chime();
         }
         emit_state(&app_clone);
@@ -361,19 +354,19 @@ pub fn spawn_async_deep_task(
 /// Quietly distills a durable user habit or ongoing project into `memories` (`source = "auto"`).
 pub fn spawn_auto_memory_extract(app: AppHandle, session_id: String) {
     let st = app.state::<AppState>();
-    let (cfg, model, api_key, content) = {
-        let rt = st.runtime.lock().unwrap();
-        if !rt.config.auto_memory_extract {
-            return;
-        }
-        let cfg = rt.config.clone();
-        let model = cfg.light_model.clone();
-        let Some(enc) = cfg.api_key_encrypted.as_deref().filter(|s| !s.is_empty()) else {
-            return;
-        };
-        let Ok(key) = decrypt_secret(enc) else {
-            return;
-        };
+    // Runtime is released before db is taken (see spawn_desktop_memory_digest).
+    let cfg = st.runtime.lock().unwrap().config.clone();
+    if !cfg.auto_memory_extract {
+        return;
+    }
+    let model = cfg.light_model.clone();
+    let Some(enc) = cfg.api_key_encrypted.as_deref().filter(|s| !s.is_empty()) else {
+        return;
+    };
+    let Ok(api_key) = decrypt_secret(enc) else {
+        return;
+    };
+    let content = {
         let conn = st.db.lock().unwrap();
         let Ok(msgs) = get_session_messages(&conn, &session_id) else {
             return;
@@ -394,8 +387,7 @@ pub fn spawn_auto_memory_extract(app: AppHandle, session_id: String) {
             })
             .collect::<Vec<_>>()
             .join("\n");
-        let content = format!("记忆本里已有的条目：\n{}\n\n最近的对话：\n{transcript}", existing_memories_text(&conn));
-        (cfg, model, key, content)
+        format!("记忆本里已有的条目：\n{}\n\n最近的对话：\n{transcript}", existing_memories_text(&conn))
     };
 
     let app_clone = app.clone();

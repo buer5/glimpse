@@ -327,7 +327,9 @@ export function CapsuleApp() {
       snap?.visual_state === "Chatting" ||
       snap?.agent_status === "WaitingApproval"
     ) {
-      api.togglePanel("chat").catch(() => {});
+      // Opens what the orb is pointing at (a waiting approval, else the parked result) without
+      // moving a conversation the user is in for any other reason.
+      api.openUnreadSession().catch(() => {});
       return;
     }
     // Single click toggles the panel; double click triggers a manual scan.

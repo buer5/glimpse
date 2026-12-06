@@ -807,6 +807,9 @@ export function PanelProvider({ children }: { children: ReactNode }) {
       if (!promptOverride) setDraft("");
 
       setStagedDrop(null);
+      // One screenshot per ask, like any attachment: follow-ups stay on the topic being discussed
+      // instead of each pulling in whatever is on screen by then.
+      if (useScreen) setAttachScreen(false);
       const image = images.length > 0 ? await composeImages(images).catch(() => images[0]) : null;
       streamBufRef.current = "";
       streamingRef.current = true;
@@ -1089,6 +1092,7 @@ export function PanelProvider({ children }: { children: ReactNode }) {
     if (!raw && !attachScreen) return;
     setStreamError(null);
     setDraft("");
+    if (attachScreen) setAttachScreen(false);
     try {
       await api.dispatchAsyncDeepTask(raw || "深度分析当前屏幕上下文", attachScreen);
       setMessages((prev) => [
@@ -1096,7 +1100,7 @@ export function PanelProvider({ children }: { children: ReactNode }) {
         {
           id: crypto.randomUUID(),
           role: "assistant",
-          content: "后台深度分析已开始，完成后角落小球会亮起并轻响一声。",
+          content: "后台深度分析已开始。完成后对话顶部会出现提示；面板收起时，角落小球会亮起并轻响一声。",
         },
       ]);
     } catch (e) {

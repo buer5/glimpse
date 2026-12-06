@@ -1,10 +1,11 @@
 use crate::llm::provider::StreamUsage;
+use crate::storage::config::local_day;
 use crate::storage::db::{get_today_usage, UsageSummary};
-use chrono::Utc;
 use rusqlite::{params, Connection};
 
 pub fn record_usage(conn: &Connection, usage: &StreamUsage, vision_call: bool) -> Result<UsageSummary, String> {
-    let today = Utc::now().format("%Y-%m-%d").to_string();
+    // The daily limit resets at local midnight, the day the user sees.
+    let today = local_day();
     let v_inc: i64 = if vision_call { 1 } else { 0 };
     conn.execute(
         "INSERT INTO usage_daily(date, input_tokens, output_tokens, vision_calls, cached_tokens)

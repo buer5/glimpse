@@ -325,6 +325,13 @@ export function ChatTab() {
     setStarredIds([]);
   }, [activeSessionId]);
 
+  // Reaching the parked result any other way (history, palette) also counts as reading it.
+  useEffect(() => {
+    if (activeSessionId && snap?.unread_session_id === activeSessionId) {
+      api.dismissUnreadSession().catch(() => {});
+    }
+  }, [activeSessionId, snap?.unread_session_id]);
+
   const toggleStarMsg = (id: string) => {
     setStarredIds((cur) => (cur.includes(id) ? cur.filter((x) => x !== id) : [...cur, id]));
   };
@@ -882,9 +889,32 @@ export function ChatTab() {
     );
   };
 
+  const showUnread = Boolean(snap?.unread_session_id) && snap?.unread_session_id !== activeSessionId;
+
   return (
     <div className="relative h-full flex flex-col">
       <VoiceCallBar />
+      {showUnread && (
+        <div className="mx-3 mt-1.5 pl-2.5 pr-1 h-7 rounded-[6px] border border-[var(--border-hairline)] bg-[var(--bg-subtle)] flex items-center gap-2 text-[11.5px] shrink-0">
+          <span className="text-[var(--text-muted)] shrink-0">小球刚提到</span>
+          <span className="min-w-0 flex-1 truncate text-[var(--text-secondary)]">{snap?.unread_session_title}</span>
+          <button
+            type="button"
+            onClick={() => api.openUnreadSession().catch(() => {})}
+            className="shrink-0 px-1.5 text-[var(--accent)] hover:underline cursor-pointer"
+          >
+            查看
+          </button>
+          <button
+            type="button"
+            title="忽略"
+            onClick={() => api.dismissUnreadSession().catch(() => {})}
+            className="ui-icon-btn !w-6 !h-6 shrink-0"
+          >
+            <CloseIcon className="w-3 h-3" />
+          </button>
+        </div>
+      )}
       {starredIds.length > 0 && (
         <div className="mx-3 mt-1.5 px-2.5 py-1 rounded-[6px] border border-[var(--border-hairline)] bg-[var(--bg-subtle)] flex items-center justify-between gap-2 text-[11px] shrink-0">
           <span className="font-mono-num text-[var(--accent)] shrink-0">已标星 {starredIds.length} 条</span>

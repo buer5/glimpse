@@ -191,6 +191,19 @@ pub fn close_panel(app: AppHandle, state: State<'_, AppState>) -> StateSnapshot 
 }
 
 #[tauri::command]
+pub fn open_unread_session(app: AppHandle, state: State<'_, AppState>) -> StateSnapshot {
+    crate::state::open_unread_session(&app);
+    state.snapshot()
+}
+
+#[tauri::command]
+pub fn dismiss_unread_session(app: AppHandle, state: State<'_, AppState>) -> StateSnapshot {
+    state.runtime.lock().unwrap().unread_session = None;
+    emit_state(&app);
+    state.snapshot()
+}
+
+#[tauri::command]
 pub fn sync_panel_theme(app: AppHandle, dark: bool) {
     if let Some(panel) = app.get_webview_window("panel") {
         apply_panel_liquid_glass(&panel, dark);
@@ -1703,6 +1716,8 @@ pub fn save_config(
     }
 
     sync_autostart(autostart_silent)?;
+    // A shorter retention takes effect now rather than at the next daily pass.
+    crate::storage::db::apply_history_retention(&state.db.lock().unwrap(), view.history_retention_days)?;
 
     emit_state(&app);
     Ok(view)

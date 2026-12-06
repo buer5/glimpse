@@ -70,6 +70,8 @@ pub struct StateSnapshot {
     pub focus_until: Option<i64>,
     pub focus_label: Option<String>,
     pub orb_anchor: String,
+    pub unread_session_id: Option<String>,
+    pub unread_session_title: Option<String>,
 }
 
 pub struct RuntimeState {
@@ -95,11 +97,20 @@ pub struct RuntimeState {
     pub focus_until: Option<i64>,
     pub focus_label: Option<String>,
     pub focus_seq: u64,
+    /// The conversation the user is in. Only the user moves it (sending, opening a session, a new
+    /// chat, a manual scan); results Glimpse produces on its own go to `unread_session`.
     pub active_session_id: Option<String>,
+    /// The latest session Glimpse filled on its own (scan insight, small talk, background task,
+    /// routine): `(id, title)`. It waits here so a follow-up about the current topic never lands
+    /// in it; the orb or the chat banner opens it.
+    pub unread_session: Option<(String, String)>,
     /// The chat reply or screen scan being streamed; a new one replaces it.
     pub active_stream_task: Option<JoinHandle<()>>,
     /// The running agent loop. Kept apart from chat and scans so they never cut a run short.
     pub agent_task: Option<JoinHandle<()>>,
+    /// The session of the latest agent run (foreground or a background handoff): where its
+    /// approval cards live.
+    pub agent_session_id: Option<String>,
     pub active_proactive_task: Option<JoinHandle<()>>,
     /// Models that turned out not to take images this run; their screen requests send window
     /// text straight away instead of paying for a doomed image request first.
@@ -174,8 +185,10 @@ impl AppState {
                 focus_label: None,
                 focus_seq: 0,
                 active_session_id: None,
+                unread_session: None,
                 active_stream_task: None,
                 agent_task: None,
+                agent_session_id: None,
                 active_proactive_task: None,
                 text_only_models: HashSet::new(),
                 agent_status: AgentStatus::Off,
@@ -227,8 +240,38 @@ impl AppState {
             focus_until: rt.focus_until,
             focus_label: rt.focus_label.clone(),
             orb_anchor: rt.config.voice.orb_anchor.clone(),
+            unread_session_id: rt.unread_session.as_ref().map(|(id, _)| id.clone()),
+            unread_session_title: rt.unread_session.as_ref().map(|(_, t)| t.clone()),
         }
     }
+}
+
+/// Parks a session Glimpse filled on its own as the unread result, leaving the user's current
+/// conversation (`active_session_id`) where it is.
+pub fn set_unread_session(rt: &mut RuntimeState, session_id: String, title: &str) {
+    rt.unread_session = Some((session_id, title.chars().take(28).collect()));
+}
+
+/// Opens what the orb is calling attention to and makes it the conversation: an approval the
+/// agent waits on first, otherwise the parked background result, otherwise the current chat
+/// (`open_panel_window` announces the active session to the frontend).
+pub fn open_unread_session(app: &AppHandle) {
+    {
+        let state = app.state::<AppState>();
+        let mut rt = state.runtime.lock().unwrap();
+        let target = if rt.agent_status == AgentStatus::WaitingApproval {
+            rt.agent_session_id.clone()
+        } else {
+            rt.unread_session.as_ref().map(|(id, _)| id.clone())
+        };
+        if let Some(sid) = target {
+            if rt.unread_session.as_ref().is_some_and(|(id, _)| *id == sid) {
+                rt.unread_session = None;
+            }
+            rt.active_session_id = Some(sid);
+        }
+    }
+    open_panel_window(app, Some("chat"));
 }
 
 pub fn emit_state(app: &AppHandle) {

@@ -329,6 +329,24 @@ pub fn start_agent(
     mode: AgentMode,
     goal: Option<String>,
 ) -> Result<String, String> {
+    launch_agent(app, session_id, text, mode, goal, false)
+}
+
+/// Runs a task Glimpse started on its own (a problem the scan saw twice) in a new session. The
+/// user's conversation and the Agents switch stay as they are; the caller parks the session as
+/// the unread result.
+pub fn start_background_agent(app: AppHandle, text: String, mode: AgentMode) -> Result<String, String> {
+    launch_agent(app, None, text, mode, None, true)
+}
+
+fn launch_agent(
+    app: AppHandle,
+    session_id: Option<String>,
+    text: String,
+    mode: AgentMode,
+    goal: Option<String>,
+    background: bool,
+) -> Result<String, String> {
     let st = app.state::<AppState>();
     let (cfg, model, api_key) = crate::commands::resolve_model_and_key(&st)?;
     let workspace = PathBuf::from(cfg.agent_workspace.trim());
@@ -405,9 +423,12 @@ pub fn start_agent(
         }
         rt.agent_approvals.clear();
         rt.agent_steer.clear();
-        // Approving a model's request to enter agent mode also switches the mode on.
-        rt.agent_enabled = true;
-        rt.active_session_id = Some(session_id.clone());
+        rt.agent_session_id = Some(session_id.clone());
+        if !background {
+            // Approving a model's request to enter agent mode also switches the mode on.
+            rt.agent_enabled = true;
+            rt.active_session_id = Some(session_id.clone());
+        }
     }
     set_status(&app, AgentStatus::Running, None);
     for card in mentions {
@@ -661,7 +682,7 @@ fn steering_pending(ctx: &RunCtx<'_>) -> bool {
 pub fn steer_agent(app: &AppHandle, session_id: &str, text: &str) -> Result<(), String> {
     let st = app.state::<AppState>();
     let mut rt = st.runtime.lock().unwrap();
-    if matches!(rt.agent_status, AgentStatus::Off) || rt.active_session_id.as_deref() != Some(session_id) {
+    if matches!(rt.agent_status, AgentStatus::Off) || rt.agent_session_id.as_deref() != Some(session_id) {
         return Err("Agent 已经结束了这一轮，直接发送新消息即可。".into());
     }
     rt.agent_steer.push((session_id.to_string(), text.to_string()));

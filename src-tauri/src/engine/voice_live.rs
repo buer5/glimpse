@@ -38,8 +38,8 @@ const PARTIAL_EVERY: Duration = Duration::from_millis(350);
 const PARTIAL_EVERY_LONG: Duration = Duration::from_millis(650);
 /// A hotkey held at least this long is push-to-talk: releasing it sends right away.
 const HOLD_THRESHOLD: Duration = Duration::from_millis(450);
-/// Follow-up requests within this window continue the same conversation.
-const VOICE_SESSION_TTL: Duration = Duration::from_secs(10 * 60);
+/// A spoken request continues the conversation the user was in if it moved this recently.
+const VOICE_CONTINUE_SECS: i64 = 15 * 60;
 /// The recognizer is unloaded after this long without use (when the setting allows).
 const ASR_IDLE: Duration = Duration::from_secs(15 * 60);
 
@@ -133,7 +133,6 @@ struct Controller {
     stop: Option<Arc<AtomicBool>>,
     handle: Option<std::thread::JoinHandle<()>>,
     status: LiveStatus,
-    voice_session: Option<(String, Instant)>,
     hotkey_pressed_at: Option<Instant>,
 }
 
@@ -283,7 +282,6 @@ fn ctrl() -> &'static Mutex<Controller> {
             stop: None,
             handle: None,
             status: LiveStatus { running: false, status: "未开启".into() },
-            voice_session: None,
             hotkey_pressed_at: None,
         })
     })
@@ -1690,11 +1688,16 @@ fn deliver(app: &AppHandle, target: Target, text: String) {
         return;
     }
 
-    let previous = {
-        let c = ctrl().lock().unwrap();
-        c.voice_session.as_ref().filter(|(_, at)| at.elapsed() < VOICE_SESSION_TTL).map(|(id, _)| id.clone())
-    };
     let st = app.state::<AppState>();
+    // A spoken follow-up continues the conversation the user was just in, typed or spoken, so a
+    // question about the topic at hand is answered with that topic in view.
+    let previous = {
+        let active = st.runtime.lock().unwrap().active_session_id.clone();
+        let since = chrono::Utc::now().timestamp() - VOICE_CONTINUE_SECS;
+        active.filter(|sid| {
+            crate::storage::history::is_recent_chat_session(&st.db.lock().unwrap(), sid, since).unwrap_or(false)
+        })
+    };
     let (cfg, _tier_model, api_key) = match crate::commands::resolve_model_and_key(&st) {
         Ok(v) => v,
         Err(e) => {
@@ -1736,7 +1739,8 @@ fn deliver(app: &AppHandle, target: Target, text: String) {
         }
     };
 
-    ctrl().lock().unwrap().voice_session = Some((session_id.clone(), Instant::now()));
+    // Speaking moves the conversation just like sending from the panel does.
+    st.runtime.lock().unwrap().active_session_id = Some(session_id.clone());
     let reply_seq = REPLY_SEQ.fetch_add(1, Ordering::Relaxed) + 1;
     let duplex_now = is_duplex_active();
     if duplex_now {

@@ -16,7 +16,6 @@ pub fn init_db() -> Result<Connection, String> {
     }
     let conn = Connection::open(&path).map_err(|e| format!("Failed to open sqlite: {e}"))?;
     init_schema(&conn)?;
-    let _ = cleanup_expired_sessions(&conn, 3);
     Ok(conn)
 }
 
@@ -129,7 +128,15 @@ pub fn init_schema(conn: &Connection) -> Result<(), String> {
     Ok(())
 }
 
-/// Deletes unpinned sessions older than `retention_days` (default 3 days).
+/// Applies the history retention setting (`AppConfig::history_retention_days`); 0 keeps all.
+pub fn apply_history_retention(conn: &Connection, retention_days: u32) -> Result<usize, String> {
+    if retention_days == 0 {
+        return Ok(0);
+    }
+    cleanup_expired_sessions(conn, i64::from(retention_days))
+}
+
+/// Deletes unpinned sessions untouched for more than `retention_days`.
 pub fn cleanup_expired_sessions(conn: &Connection, retention_days: i64) -> Result<usize, String> {
     let cutoff = (Utc::now() - Duration::days(retention_days)).timestamp();
     conn.execute(
@@ -151,7 +158,7 @@ pub struct UsageSummary {
 }
 
 pub fn get_today_usage(conn: &Connection) -> Result<UsageSummary, String> {
-    let today = Utc::now().format("%Y-%m-%d").to_string();
+    let today = crate::storage::config::local_day();
     let row = conn.query_row(
         "SELECT input_tokens, output_tokens, vision_calls, cached_tokens FROM usage_daily WHERE date = ?1",
         params![today],

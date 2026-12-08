@@ -653,7 +653,7 @@ fn spawn_proactive_eval(
         frame.burn();
 
         let res = screen_completion(
-            &st, &cfg, &api_key, &model, &sys_prompt, vec![msg], frame_hwnd, false, |_| {},
+            &st, &cfg, &api_key, &model, &sys_prompt, vec![msg], frame_hwnd, false, None, |_| {},
         )
         .await;
 
@@ -692,7 +692,7 @@ fn spawn_proactive_eval(
                 if raw_text.trim().is_empty() || raw_text.contains(SILENT_SENTINEL) {
                     if let Some(prompt) = small_talk_prompt.as_deref() {
                         let talk = screen_completion(
-                            &st, &cfg, &api_key, &model, prompt, vec![small_talk_msg], frame_hwnd, false, |_| {},
+                            &st, &cfg, &api_key, &model, prompt, vec![small_talk_msg], frame_hwnd, false, None, |_| {},
                         )
                         .await;
                         if let Ok((text, usage)) = talk {

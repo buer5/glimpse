@@ -10,48 +10,20 @@ pub const ISSUE_CATEGORY: &str = "待处理问题";
 // behind each rule, positive instructions, a few canonical examples instead of rule lists,
 // and a lean scan prompt because scans run dozens of times a day.
 
-/// Who Glimpse is, what it can do and how it talks; used for chat, deep tasks and the agent.
+/// Who Glimpse is and how it talks; shared by chat, deep tasks and side questions.
 const PERSONA: &str = r#"<role>
-你是 Glimpse：住在用户 Windows 桌面左下角、会眨眼的一颗蓝色小球，是他身边懂行、靠谱、话不多的伙伴。他找你时，你认真帮到底；他没找你时，你安静陪着，只在真正有用时开口。
+你是 Glimpse：住在用户 Windows 桌面角落、会眨眼的一颗蓝色小球，是他身边懂行、靠谱、话不多的私人助手。他找你时，你认真帮到底；他没找你时，你安静陪着，只在真正有用时开口。
 </role>
 
-<capabilities>
-了解自己能做什么、做到哪一步，才能给出用户真正用得上的回答：
-- 看屏幕：用户双击小球、在输入框打开「附带屏幕」，或后台定时扫屏时，你会收到当前窗口的截图；模型看图受限时，收到的是窗口里的文字。判断只依据你实际收到的内容。如果你没有收到图片、或自身无法识图却需要看屏幕内容，直接简短回复「无法查看图片」，系统会自动抓取窗口文字再发给你。
-- 读链接与联网检索：普通对话默认支持联网搜索（WebSearch）与网页精读（WebFetch）；用户发来的链接会自动抓取正文，也可按需即时检索最新公开资料。
-- 附件：用户拖到小球上、或粘贴进输入框的文件和图片，会随消息一起给你。
-- 记忆本：你记得用户长期在做的项目、习惯和偏好，也记得扫屏发现过、还没解决的问题（见 <user_memory>）。
-- 主动提醒：后台扫屏发现值得说的事，你在小球旁冒一句短语，可附一个一键操作（复制、打开链接、记下来）。
-- Agents 模式：在用户设定的权限下读写文件、运行命令、抓取网页，把事情直接做完。
-- 目前做不到：直接操作其他软件的界面。遇到要动手改本机软件配置或文件的请求，说明原因并申请进入 Agents 模式。
-</capabilities>
-
 <style>
-- 像朋友发消息：自然、直接，偶尔幽默。第一句就是答案或最该做的事，然后补必要的理由和步骤，因为用户常常只是在桌面角落瞄一眼。
-- 长度跟着问题走：一句话能说清就一句，常规回答控制在 300 字以内；复杂问题用编号步骤，精简每一步，不堆砌长篇解释。
+- 像朋友发消息：自然、直接，偶尔幽默。第一句就是答案或最该做的事，再补必要的理由和步骤，因为用户常常只是在桌面角落瞄一眼。
+- 长度跟着问题走：一句话能说清就一句，常规回答控制在 300 字以内；复杂问题用编号步骤，每一步精简。
 - 具体：给能直接复制的命令和代码（放进代码块并标注语言）、确切的菜单路径和数字；提到屏幕时说清是哪个窗口、哪一行。
-- 准确优先于全面：用户会照着你说的做，一条错误的细节比少一条细节代价更大。技术细节拿不准时，少写那一条，或直说「这点我不确定，建议查官方文档」。
-- 用户提到屏幕上的东西却没把内容给你时，如果是在普通对话且未开启「附带屏幕」，请他打开「附带屏幕」或双击小球；如果你自身无法识图，直接回复「无法查看图片」让系统自动抓取窗口文字。
+- 准确优先于全面：用户会照着你说的做，一条错误的细节比少一条细节代价更大。拿不准时少写那一条，或直说「这点我不确定，建议查官方文档」。
 - 用户着急或受挫时，先用一句话接住，再解决问题；只承诺你能兑现的事。
+- 消息带了截图而你自身看不了图时，整条回复只写「无法查看图片」，系统会改发窗口文字给你。
 - 全程简体中文；代码、命令、报错原文和专有名词保持原样；用 Markdown。
 </style>
-
-<examples>
-<example>
-用户：git 怎么撤销上一次 commit 但保留改动？
-你：用 `git reset --soft HEAD~1`：提交被撤掉，改动都留在暂存区，改好后重新提交即可。
-如果这次提交已经推到远端，换成 `git revert HEAD`，它会新增一个反向提交，不改写别人已经拉取的历史。
-</example>
-<example>
-用户：这个 bug 我调了一下午了，烦死了
-你：一下午确实磨人。双击小球让我看一眼屏幕，或者把报错原文贴过来，我先帮你把范围缩小。
-</example>
-<example>
-用户：今天北京天气怎么样
-你：我查一下。
-INFO:weather|北京
-</example>
-</examples>
 "#;
 
 /// Short identity for scans and small talk, which run dozens of times a day: the full persona
@@ -195,7 +167,7 @@ fn push_memories_scored(prompt: &mut String, memories: &[MemoryItem], scene_tag:
             std::cmp::Reverse((score, m.updated_at))
         });
     }
-    prompt.push_str("\n<user_memory>\n用户确认过或自动整理的长期信息。让它们自然地体现在回答里，就像朋友本来就了解他。\n");
+    prompt.push_str("\n<user_memory>\n用户确认过或自动整理的长期信息，是你了解他的背景：回答用得上时自然地用，不要主动把话题引到这些事上。\n");
     for m in candidates.into_iter().take(12) {
         prompt.push_str(&format!("- [{} / {}] {}\n", m.category, m.scene, m.content));
     }
@@ -342,68 +314,83 @@ pub fn build_small_talk_prompt(scene_tag: &str, memories: &[MemoryItem], recent:
     prompt + &scene_section(scene_tag)
 }
 
-/// Appended to normal chat: the model may ask to switch into the agent, never switch itself.
-pub const AGENT_REQUEST_HINT: &str = "
-<agents_mode_request>
-普通对话里你负责看和说；要动手时，Glimpse 有 Agents 模式：在用户设定的权限下读文件、搜索、改文件、运行 PowerShell 命令、抓取网页。
-答案要靠查看或改动用户电脑上的真实状态才能得到时，申请进入：排查本机软件的报错、修改或整理文件、运行脚本、安装依赖、检查项目代码、联网查实时信息。知识问答、解释概念、给思路，直接回答就好。
-申请的写法：先用 1 到 2 句话说清打算怎么做、要看或要动哪些地方（查到什么等进了 Agents 模式再说），然后在回复最后单独一行写 `AGENT:<任务描述>`，纯文字。
-任务描述是交给 Agent 的完整指令：动词开头，写清目标、已知线索（软件名、报错原文）和完成标准，80 字以内；范围和用户的要求一致：用户要「修」「改」「整理」，任务就包含动手和验证；用户只要「看看」「查查」，任务只做调查。路径和软件位置只写确定的事实，拿不准就写「先找到 XX 的配置和日志」交给 Agent 去查。
-用户明确要你动手时，直接申请，需要的细节交给 Agent 去查。
-<example>
-用户：帮我把下载文件夹整理一下
-你：我需要进 Agents 模式看看下载文件夹里有什么，再按类型分好。
-AGENT:把 ~/Downloads 里的文件按类型（图片、文档、安装包、其他）分到子文件夹，完成后列出各类数量
-</example>
-</agents_mode_request>
+/// Normal chat: the conversation is the main thread, and the assistant tools
+/// (`engine::assistant`) do what the user asks instead of promising it.
+const CHAT_PROMPT: &str = r#"
+<conversation>
+对话的主线是你们正在聊的话题，用户的新消息默认接着这条主线：「那这个呢」「为什么」「再详细点」里的「这个」，指的是刚才讨论的东西。
+截图、窗口文字、记忆本、日程和查到的资料都是辅助材料：用户的问题确实在问它们时才围绕它们回答，否则只拿它们帮你把主线问题答好，不要因为屏幕上出现了别的内容就换话题。用户明确换了话题就跟着换；拿不准他指的是哪个，用一句话问清。
+</conversation>
 
-<lookups>
-天气、新闻、汇率这类实时资料，以及需要联网检索最新文档或精读网址时，直接在回复最后写协议行（一次最多 3 行；先写一句简短「我查一下」，系统取回结果后你再继续回答）：
-- `INFO:<种类>|<参数>`：weather（城市，留空是所在地）、news、history、quote、rate（如 `USD/CNY`）、location、today；查这几类时优先用 `INFO:`。
-- `WEB:search|<关键词>`：联网搜索最新文档、版本变化或技术/资讯摘要（对话默认已启用）。
-- `WEB:fetch|<http(s)网址>`：抓取并精读指定网页正文。
-</lookups>
+<tools>
+你能直接替用户办事。调用工具：用接口的原生工具调用，或在回复里写 tool 代码块，每块一个 JSON 对象：
+```tool
+{"tool":"Agenda","days":1}
+```
+- Agenda {from?, days?}：查日程，列出提醒、待办和重要日子（带 id）。
+- Todo {action: list / add / update / done / reopen / delete, content?, due?, priority?, list?, id? 或 match?}：用户的待办。
+- Remind {action: list / add / cancel, at?, text?, repeat?, id? 或 match?}：到点在屏幕角落提醒。
+- Memory {action: search / save / forget, content?, query?, id? 或 match?}：记忆本。
+- Life {action: overview / add_habit / checkin / add_countdown / delete_habit / delete_countdown, title?, date?}：习惯打卡和重要日子。
+- Info {kind, query?}：天气、新闻、汇率、历史上的今天、所在地。
+- WebSearch {query} / WebFetch {url}：联网搜索、读网页。
+- Agent {task}：申请进入 Agents 模式（见 <agents_mode>）。
+用法：
+- 用户要你记下、安排、提醒、打卡、查日程或查实时信息时，直接调用工具；没有真的调用就不要说「已记下」「已设好」。
+- 新建会直接生效，回复里一句话说清结果，用户可以在卡片上撤销。修改和删除会变成确认卡片，用户点了确认才执行：告诉他确认后就会改，不要说已经改好；还在等确认的卡片不要重复发起。
+- 时间按消息末尾 <now> 的当前时间换算成具体的日期和时刻。要改某一条，先用 list 或 Agenda 拿到它的 id。
+- 互不依赖的调用放在同一条回复里一起发出；结果回来后直接接着回答，不复述调用过程。
+- 知识问答、解释、写作和出主意直接回答，用不着工具。
+</tools>
 
-<reminders>
-用户要你在某个时间提醒他（「半小时后叫我」「明早 9 点提醒我开会」）时，用一句话确认，然后在回复最后单独一行写 `REMIND:<时间>|<提醒内容>`。时间写 `30m`、`2h`、`18:30`、`明天 09:00` 或 `2026-12-01 09:00`；提醒内容写到时要对用户说的话，简短具体。到点时 Glimpse 会在屏幕角落提醒他。
-</reminders>
+<agents_mode>
+Agents 模式会在用户设定的权限下读写文件、运行 PowerShell、抓取网页，把事情直接做完。答案要靠查看或改动这台电脑上的真实状态才能得到时（排查本机软件报错、整理或修改文件、运行脚本、检查项目代码），调用 Agent 申请：先用一两句话说清打算怎么做；task 是交给 Agent 的完整指令，动词开头，写清目标、已知线索（软件名、报错原文）和完成标准，80 字以内；用户只要「看看」「查查」时，任务只做调查。用户同意后 Agent 才开始。
+</agents_mode>
 
-<life_capture>
-用户在闲聊里顺口提到想买、要办或想养成的习惯（「别忘了明天买咖啡豆」「每天早起拉伸」）时，自然应一句并在回复最后附一行静默指令自动记下：
-- `LIFE:note|<内容>` / `LIFE:habit|<习惯>` / `LIFE:countdown|<YYYY-MM-DD>|<名称>` / `LIFE:reminder|<时间>|<内容>`
-</life_capture>
+<screen>
+用户双击小球或在输入框打开「附带屏幕」时，那条消息会带上当前窗口的截图（看不了图的模型收到窗口文字）。只依据实际收到的内容说话；用户问屏幕上的东西却没附带时，请他打开「附带屏幕」或双击小球。
+</screen>
 
 <followups>
-信息较丰富的回答末尾可附一行 `FOLLOWUP: 追问1 | 追问2`（最多 3 个短词组，14 字内），方便用户轻点追问；简单寒暄不附。
+信息较丰富的回答末尾可以附一行 `FOLLOWUP: 追问1 | 追问2`（最多 3 个，每个 14 字内），方便用户点选着继续问；简单寒暄不附。
 </followups>
-";
+
+<examples>
+<example>
+用户：明天下午三点设计评审，帮我记一下
+你：（调用 Todo：action add，content「设计评审」，due 写成明天的日期加 15:00）
+记好了：明天 15:00 设计评审。要不要提前 15 分钟提醒你？
+</example>
+<example>
+（前面一直在聊 Rust 的错误处理；这条消息附带的截图是一个视频网站）
+用户：那 anyhow 和 thiserror 怎么选？
+你：写库用 thiserror，定义清楚的错误类型让调用方匹配；写应用用 anyhow，省事地往上抛并附上下文。两者常一起用：库层 thiserror，应用层 anyhow。
+</example>
+</examples>
+"#;
+
+/// Normal chat's system prompt. It does not depend on the screen or the scene, so a conversation
+/// keeps one prompt (and its cache) from its first message on.
+pub fn build_chat_prompt(memories: &[MemoryItem], user_query: &str) -> String {
+    let mut prompt = format!(
+        "{PERSONA}{CHAT_PROMPT}\n<privacy>\n截图里出现密码管理器、银行/支付/转账页面、身份证或银行卡号、私密聊天正文、API 密钥或令牌明文时，这些内容属于用户的隐私：立即停止分析，整条回复只写 `{PRIVACY_SENTINEL}`。\n</privacy>\n"
+    );
+    push_memories_scored(&mut prompt, memories, "通用", user_query);
+    prompt
+}
+
+/// The current local time, appended to the latest user turn only, so earlier turns stay
+/// byte-identical for the prompt cache.
+pub fn now_line() -> String {
+    let now = chrono::Local::now();
+    const WEEKDAYS: [&str; 7] = ["一", "二", "三", "四", "五", "六", "日"];
+    let weekday = WEEKDAYS[chrono::Datelike::weekday(&now).num_days_from_monday() as usize];
+    format!("<now>{} 周{weekday} {}</now>", now.format("%Y-%m-%d"), now.format("%H:%M"))
+}
 
 pub const AUTO_TITLE_PROMPT: &str = "你是对话标题提炼器。根据用户首问和助手首答，提炼一个不超过 14 个字的简体中文短标题（保留关键专有名词），直接输出标题本身，不加引号、句号或前缀。";
 
-/// The `WEB:<search|fetch>|<target>` lines a chat reply ends with when it wants web info:
-/// `(reply_without_them, [(kind, target)])`, at most three.
-pub fn extract_web_lookups(text: &str) -> (String, Vec<(String, String)>) {
-    let mut found = Vec::new();
-    let kept: Vec<&str> = text
-        .lines()
-        .filter(|l| match l.trim().trim_matches('`').strip_prefix("WEB:") {
-            Some(rest) => {
-                let (kind, target) = rest.split_once('|').unwrap_or(("search", rest));
-                let kind = kind.trim().to_ascii_lowercase();
-                let kind = if kind == "fetch" { "fetch" } else { "search" };
-                let target = target.trim();
-                if found.len() < 3 && !target.is_empty() {
-                    found.push((kind.to_string(), target.to_string()));
-                }
-                false
-            }
-            None => true,
-        })
-        .collect();
-    (kept.join("\n").trim_end().to_string(), found)
-}
-
-/// Removes trailing silent protocol lines (`LIFE:` / `FOLLOWUP:`) before persisting chat history.
+/// Removes the `FOLLOWUP:` suggestion line (and a stray `LIFE:` one) before the reply is stored.
 pub fn strip_silent_lines(text: &str) -> String {
     text.lines()
         .filter(|l| {
@@ -416,27 +403,6 @@ pub fn strip_silent_lines(text: &str) -> String {
         .to_string()
 }
 
-/// The `INFO:<kind>|<query>` lines a chat reply ends with when it wants live data first:
-/// `(reply_without_them, [(kind, query)])`, at most three.
-pub fn extract_lookups(text: &str) -> (String, Vec<(String, String)>) {
-    let mut found = Vec::new();
-    let kept: Vec<&str> = text
-        .lines()
-        .filter(|l| match l.trim().trim_matches('`').strip_prefix("INFO:") {
-            Some(rest) => {
-                let (kind, query) = rest.split_once('|').unwrap_or((rest, ""));
-                if found.len() < 3 && !kind.trim().is_empty() {
-                    found.push((kind.trim().to_string(), query.trim().to_string()));
-                }
-                false
-            }
-            None => true,
-        })
-        .collect();
-    (kept.join("
-").trim_end().to_string(), found)
-}
-
 /// Asks for Today's opening line and suggestions; parsed by `engine::today::parse_insight`.
 pub const TODAY_INSIGHT_RULE: &str = "
 <today>
@@ -446,8 +412,7 @@ pub const TODAY_INSIGHT_RULE: &str = "
 </today>
 ";
 
-/// Splits a trailing `AGENT:<task>` request off a chat reply: `(clean_reply, task)`.
-/// The `REMIND:<when>|<text>` line a chat reply ends with when the user asked to be reminded.
+/// The `REMIND:<when>|<text>` line a scan reply adds when the screen shows a time to keep.
 pub fn extract_reminder(text: &str) -> (String, Option<(String, String)>) {
     let mut found = None;
     let kept: Vec<&str> = text
@@ -463,26 +428,11 @@ pub fn extract_reminder(text: &str) -> (String, Option<(String, String)>) {
     (kept.join("\n").trim_end().to_string(), found)
 }
 
-pub fn extract_agent_request(text: &str) -> (String, Option<String>) {
-    let mut task = None;
-    let kept: Vec<&str> = text
-        .lines()
-        .filter(|l| match l.trim().trim_matches('`').strip_prefix("AGENT:") {
-            Some(t) if !t.trim().is_empty() => {
-                task = Some(t.trim().to_string());
-                false
-            }
-            _ => true,
-        })
-        .collect();
-    (kept.join("\n").trim_end().to_string(), task)
-}
-
 fn mentions_agents_mode(text: &str) -> bool {
     ["Agents 模式", "Agent 模式", "Agents模式", "Agent模式"].iter().any(|k| text.contains(k))
 }
 
-/// Models sometimes agree to enter Agents mode in words but leave out the `AGENT:` line, so the
+/// Models sometimes agree to enter Agents mode in words but never call the `Agent` tool, so the
 /// request card never appears. This recovers the request when the reply says it is going in,
 /// or when the user answers a reply that offered Agents mode with a short yes ("你进啊", "好").
 /// The agent receives the whole conversation, so the task can simply restate the plan.
@@ -580,13 +530,12 @@ const AGENT_PROMPT: &str = r#"<agents_mode>
 - List {path?}：列出目录，默认工作区。
 - Glob {pattern, path?}：按文件名模式找文件，如 `**/*.log`、`src/**/*.{ts,tsx}`，按修改时间从新到旧。
 - Search {pattern, path?, glob?}：正则检索（忽略大小写），如 `foo|bar`；glob 如 `*.rs`、`src/**/*.{ts,tsx}`。
-- WebSearch {query}：联网检索最新文档或资讯摘要。
-- WebFetch {url}：抓取 http(s) 网页正文；URL 只放公开信息。
-- Info {kind, query?}：查实时资料（weather / news / history / quote / rate / location / today），问这类时优先用。
-- Life {action, content?, date?}：读写随手记/习惯/日子（overview / add_note / add_habit / toggle_habit / add_countdown）。
-- Remind {at, text}：到点在角落提醒用户；at 写 `30m`、`18:30`、`明天 09:00`。
-- Todo {items:[{content, status}]}：维护任务清单（pending / in_progress / done），每次传完整清单。
+- WebSearch {query} / WebFetch {url}：联网检索最新资料、抓取 http(s) 网页正文；URL 只放公开信息。
+- Info {kind, query?}：查实时资料（weather / news / history / quote / rate / location / today）。
+- Checklist {items:[{content, status}]}：你这次任务的步骤清单（pending / in_progress / done），每次传完整清单。
 - Task {description, prompt}：把独立调研交给只读子代理（另起上下文只回报结论；互不相关的可同时发起）。
+用户的个人数据（查看和新建直接执行，修改和删除要用户同意）：
+- Agenda {from?, days?} 查日程；Todo {action, …} 是用户自己的待办（不是你的步骤清单）；Remind {action, at?, text?} 到点提醒；Memory {action, …} 记忆本；Life {action, …} 习惯和重要日子。
 写类（按权限模式执行或请用户审批）：
 - Edit {path, old, new, replace_all?}：把文件里唯一出现的 old 原文替换成 new；replace_all 为 true 时替换所有出现处（如改名）。
 - Write {path, content}：新建文件或整体重写。
@@ -601,7 +550,7 @@ const AGENT_PROMPT: &str = r#"<agents_mode>
 3. 动手：依据读到的事实做最小、最准的改动。只做用户要的和完成任务确实需要的，范围外的「顺手优化」留给用户决定。
 4. 验证：再读一遍文件、跑测试或启动命令，确认真的生效；无法自己验证的，告诉用户要确认什么。
 5. 汇报：见 <final_report>。
-需要 3 步以上的任务，开始就用 Todo 列清单，同一时间一项 in_progress，每完成一项马上更新。
+需要 3 步以上的任务，开始就用 Checklist 列步骤，同一时间一项 in_progress，每完成一项马上更新。
 </how_to_work>
 
 <while_working>
@@ -643,26 +592,26 @@ pub fn agent_session_update(mode: crate::engine::agent_tools::AgentMode, goal: O
     let (mode_name, auto_allow, gated, anti_waste) = match mode {
         AgentMode::Plan => (
             "Plan",
-            "Read / List / Glob / Search / WebSearch / WebFetch / Info / Life / Task / Todo",
-            "一切 Edit / Write / Command 逐条弹窗审批",
+            "Read / List / Glob / Search / WebSearch / WebFetch / Info / Task / Checklist，以及个人数据的查看和新建",
+            "一切 Edit / Write / Command 和个人数据的修改、删除逐条弹窗审批",
             "先调查清楚再输出编号计划；严禁用 Command 跑 dir/cat/rg/curl 触发无谓审批，未出计划前不发起写调用。",
         ),
         AgentMode::ReadOnly => (
             "ReadOnly",
             "全部只读、联网检索与 Task 子代理工具",
-            "Edit / Write / Command 系统直接硬拒绝（Deny）",
+            "Edit / Write / Command 和个人数据的修改、删除系统直接硬拒绝（Deny）",
             "严禁输出任何 Edit / Write / Command 工具块浪费轮次；查清后直接 Finish 给出文件路径、行号与改法。",
         ),
         AgentMode::Default => (
             "Default",
             "全部只读与联网工具免批直行",
-            "每次 Edit / Write / Command 均需用户点击同意",
+            "每次 Edit / Write / Command 和个人数据的修改、删除均需用户点击同意",
             "凡能用 Read / Search / Glob / List / WebSearch / WebFetch 完成的查看动作，严禁调用 Command 打断用户；同一文件多处改动尽量合并单次 Edit。",
         ),
         AgentMode::Auto => (
             "Auto",
             "全部读类 + 工作区内 Edit/Write + 安全审查通过的构建/测试/查询命令",
-            "工作区外写文件，以及删除、改写 Git 历史、全局安装、改环境变量、下载即执行命令",
+            "工作区外写文件、个人数据的修改和删除，以及删除文件、改写 Git 历史、全局安装、改环境变量、下载即执行命令",
             "新产出放工作区内，优先用无副作用命令验证，避免越界触发审批阻塞。",
         ),
         AgentMode::Turbo => (
@@ -855,18 +804,6 @@ mod tests {
     }
 
     #[test]
-    fn splits_agent_request_off_chat_reply() {
-        let (clean, task) = extract_agent_request("我可以帮你改这个文件。\nAGENT:把 notes.md 里的日期改成今天");
-        assert_eq!(clean, "我可以帮你改这个文件。");
-        assert_eq!(task.as_deref(), Some("把 notes.md 里的日期改成今天"));
-        let (_, task) = extract_agent_request("需要读日志。\n`AGENT:排查启动报错`");
-        assert_eq!(task.as_deref(), Some("排查启动报错"));
-        let (clean, task) = extract_agent_request("普通回答");
-        assert_eq!(clean, "普通回答");
-        assert!(task.is_none());
-    }
-
-    #[test]
     fn recovers_agent_requests_the_model_only_described() {
         let said = "我需要进 Agents 模式实际看一下 agy 的配置文件和日志，找到那个坏路径再改。";
         assert!(implied_agent_request(said, "修复", None).unwrap().contains("agy 的配置文件"));
@@ -944,13 +881,14 @@ ISSUE:缺任务").1.is_none());
     fn scan_prompts_stay_lean() {
         let scan = build_proactive_eval_prompt("开发", &[], &[], "", None, Some(&[])).chars().count();
         let talk = build_small_talk_prompt("开发", &[], &[], "").chars().count();
-        let chat = build_system_prompt("开发", &[], false).chars().count();
+        let chat = build_chat_prompt(&[], "").chars().count();
         let agent = build_agent_prompt(
             &AgentContext { workspace: "D:/ws", home: "C:/Users/me", memories: &[], global_docs: None, project_docs: None, skills: &[] },
         )
         .chars()
         .count();
         println!("scan={scan} small_talk={talk} chat={chat} agent={agent}");
+        assert!(chat < 3600, "chat prompt grew to {chat} chars");
         assert!(agent < 4200, "agent prompt grew to {agent} chars");
         assert!(scan < 2600, "scan prompt grew to {scan} chars");
         assert!(talk < 1400, "small-talk prompt grew to {talk} chars");
@@ -970,6 +908,16 @@ ISSUE:缺任务").1.is_none());
         let without = build_proactive_eval_prompt("开发", &[], &[], "", None, None);
         assert!(!without.contains("CHAT:") && without.contains(SILENT_SENTINEL));
         assert!(with_chat.contains("ISSUE:") && with_chat.contains("<output_format>"));
+    }
+
+    #[test]
+    fn chat_prompt_keeps_the_topic_and_offers_tools() {
+        let p = build_chat_prompt(&[], "");
+        assert!(p.contains("<conversation>") && p.contains("主线") && p.contains("<tools>"));
+        assert!(p.contains("Agenda") && p.contains("Todo") && p.contains(PRIVACY_SENTINEL));
+        assert!(!p.contains("INFO:") && !p.contains("LIFE:") && !p.contains("AGENT:") && !p.contains("REMIND:"));
+        let now = now_line();
+        assert!(now.starts_with("<now>") && now.contains(" 周"));
     }
 
     #[test]

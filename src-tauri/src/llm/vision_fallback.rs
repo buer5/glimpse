@@ -3,7 +3,7 @@
 //! just says it cannot see pictures — the same request is retried with the window's text,
 //! read through UI Automation, in place of the image.
 
-use crate::llm::provider::{stream_completion, ChatMessageInput, StreamUsage};
+use crate::llm::provider::{stream_completion_tools, ChatMessageInput, StreamUsage};
 use crate::state::AppState;
 use crate::storage::config::{AppConfig, ProviderKind};
 use crate::win::ui_text::read_window_text;
@@ -38,6 +38,8 @@ pub struct ScreenRequest<'a> {
     /// Prepend a one-line note to the answer when it fell back (chat only; scan replies must
     /// keep `HOOK:` on their first line).
     pub note_on_fallback: bool,
+    /// Tools to declare (OpenAI function schema), as in `stream_completion_tools`.
+    pub tools: Option<&'a serde_json::Value>,
 }
 
 pub fn is_vision_unsupported_error(err: &str) -> bool {
@@ -96,7 +98,7 @@ where
         // images" line never flashes up in the chat before the fallback answer replaces it.
         let mut held = String::new();
         let mut flushed = false;
-        let res = stream_completion(
+        let res = stream_completion_tools(
             req.client,
             req.provider,
             req.base_url,
@@ -104,6 +106,8 @@ where
             req.model,
             req.system_prompt,
             &req.messages,
+            None,
+            req.tools,
             |d| {
                 if flushed {
                     on_delta(d);
@@ -160,7 +164,7 @@ where
     if req.note_on_fallback {
         on_delta(FALLBACK_NOTE);
     }
-    let (text, usage) = stream_completion(
+    let (text, usage) = stream_completion_tools(
         req.client,
         req.provider,
         req.base_url,
@@ -168,6 +172,8 @@ where
         req.model,
         req.system_prompt,
         &messages,
+        None,
+        req.tools,
         &mut on_delta,
     )
     .await?;
@@ -195,6 +201,7 @@ pub async fn screen_completion<F>(
     messages: Vec<ChatMessageInput>,
     hwnd: isize,
     note_on_fallback: bool,
+    tools: Option<&serde_json::Value>,
     on_delta: F,
 ) -> Result<(String, StreamUsage), String>
 where
@@ -212,6 +219,7 @@ where
             hwnd,
             skip_vision: st.is_text_only_model(model),
             note_on_fallback,
+            tools,
         },
         on_delta,
     )

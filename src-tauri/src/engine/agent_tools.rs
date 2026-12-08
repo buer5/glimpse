@@ -63,23 +63,20 @@ pub enum ToolCall {
     /// `timeout` in seconds, for builds and test suites that outlast the default.
     Command { command: String, cwd: Option<String>, timeout: Option<u64> },
     Glob { path: String, pattern: String },
-    WebSearch { query: String },
-    WebFetch { url: String },
-    /// Live data from Today's sources: weather, news, rates … (`engine::today::lookup`).
-    Info { kind: String, query: String },
-    Life { action: String, content: Option<String>, date: Option<String> },
-    Todo { items: Vec<TodoItem> },
-    /// Shows `text` on the corner orb at `at` (`30m`, `18:30`, `明天 09:00` …).
-    Remind { at: String, text: String },
+    /// The agent's own steps for this task (the user's todos are the `Todo` assistant tool).
+    Checklist { items: Vec<TodoItem> },
     /// Ends the run: everything is done and `summary` is the report to the user. With a goal
     /// set (`/goal`), `goal_met` says whether it was reached.
     Finish { summary: String, goal_met: Option<bool> },
     /// Hands a self-contained research job to a read-only subagent with its own context; only
     /// its summary comes back.
     Task { description: String, prompt: String },
+    /// One of the personal-assistant tools (`engine::assistant`): the user's schedule and
+    /// memory, live info, the web.
+    Assistant(crate::engine::assistant::Call),
 }
 
-/// One row of the agent's task list; the whole list is resent on every update.
+/// One row of the agent's step list (`Checklist`); the whole list is resent on every update.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TodoItem {
     pub content: String,
@@ -97,31 +94,27 @@ impl ToolCall {
             ToolCall::Edit { .. } => "Edit",
             ToolCall::Command { .. } => "Command",
             ToolCall::Glob { .. } => "Glob",
-            ToolCall::WebSearch { .. } => "WebSearch",
-            ToolCall::WebFetch { .. } => "WebFetch",
-            ToolCall::Info { .. } => "Info",
-            ToolCall::Life { .. } => "Life",
-            ToolCall::Todo { .. } => "Todo",
-            ToolCall::Remind { .. } => "Remind",
+            ToolCall::Checklist { .. } => "Checklist",
             ToolCall::Finish { .. } => "Finish",
             ToolCall::Task { .. } => "Task",
+            ToolCall::Assistant(call) => call.tool,
         }
     }
 
+    /// Changes to the user's own data (todos, reminders, memory …) are gated like edits.
     pub fn class(&self) -> ToolClass {
         match self {
             ToolCall::Read { .. }
             | ToolCall::List { .. }
             | ToolCall::Search { .. }
             | ToolCall::Glob { .. }
-            | ToolCall::WebSearch { .. }
-            | ToolCall::WebFetch { .. }
-            | ToolCall::Info { .. }
-            | ToolCall::Life { .. }
-            | ToolCall::Todo { .. }
-            | ToolCall::Remind { .. }
+            | ToolCall::Checklist { .. }
             | ToolCall::Finish { .. }
             | ToolCall::Task { .. } => ToolClass::Read,
+            ToolCall::Assistant(call) => match crate::engine::assistant::effect(call) {
+                crate::engine::assistant::Effect::Change => ToolClass::Edit,
+                _ => ToolClass::Read,
+            },
             ToolCall::Write { .. } | ToolCall::Edit { .. } => ToolClass::Edit,
             ToolCall::Command { .. } => ToolClass::Command,
         }
@@ -139,20 +132,12 @@ impl ToolCall {
             ToolCall::Edit { path, .. } => path.clone(),
             ToolCall::Command { command, .. } => command.clone(),
             ToolCall::Glob { path, pattern } => format!("{pattern} · {path}"),
-            ToolCall::WebSearch { query } => query.clone(),
-            ToolCall::WebFetch { url } => url.clone(),
-            ToolCall::Info { kind, query } if query.is_empty() => kind.clone(),
-            ToolCall::Info { kind, query } => format!("{kind} · {query}"),
-            ToolCall::Life { action, content, .. } => match content.as_deref().filter(|s| !s.is_empty()) {
-                Some(c) => format!("{action} · {c}"),
-                None => action.clone(),
-            },
-            ToolCall::Todo { items } => {
+            ToolCall::Checklist { items } => {
                 format!("{}/{} 已完成", items.iter().filter(|i| i.status == "done").count(), items.len())
             }
-            ToolCall::Remind { at, text } => format!("{at} · {text}"),
             ToolCall::Finish { .. } => "结束本轮".to_string(),
             ToolCall::Task { description, .. } => description.clone(),
+            ToolCall::Assistant(call) => crate::engine::assistant::summary(call),
         }
     }
 
@@ -167,7 +152,7 @@ impl ToolCall {
             )),
             ToolCall::Command { cwd, .. } => cwd.as_ref().map(|c| format!("工作目录：{c}")),
             // The panel renders the checklist from this JSON.
-            ToolCall::Todo { items } => serde_json::to_string(items).ok(),
+            ToolCall::Checklist { items } => serde_json::to_string(items).ok(),
             _ => None,
         }
     }
@@ -188,28 +173,36 @@ pub fn native_tool_schema() -> Value {
     }
     let s = |d: &str| serde_json::json!({ "type": "string", "description": d });
     let n = |d: &str| serde_json::json!({ "type": "integer", "description": d });
-    Value::Array(vec![
+    let mut tools = vec![
         f("Read", "读取文本文件，带行号", serde_json::json!({ "path": s("文件路径"), "offset": n("起始行，从 1 开始"), "limit": n("行数，默认 250") }), &["path"]),
         f("List", "列出目录内容", serde_json::json!({ "path": s("目录，默认工作区") }), &[]),
         f("Glob", "按文件名模式找文件", serde_json::json!({ "pattern": s("如 **/*.log"), "path": s("起始目录") }), &["pattern"]),
         f("Search", "按正则（忽略大小写）查找文件内容", serde_json::json!({ "pattern": s("正则，如 foo|bar"), "path": s("目录或文件"), "glob": s("只搜匹配的文件，如 *.rs") }), &["pattern"]),
-        f("WebSearch", "搜索互联网获取最新文档、版本变更或资讯摘要", serde_json::json!({ "query": s("搜索关键词") }), &["query"]),
-        f("WebFetch", "抓取网页为纯文本", serde_json::json!({ "url": s("http(s) 地址") }), &["url"]),
-        f("Info", "查实时资料：天气、新闻、历史上的今天、名言、汇率、所在地", serde_json::json!({ "kind": s("weather / news / history / quote / rate / location / today"), "query": s("weather 写城市（留空为用户所在地），rate 写 USD/CNY") }), &["kind"]),
-        f("Life", "读取或记录用户的随手记、习惯、倒数日、提醒与记忆本", serde_json::json!({ "action": s("overview / add_note / add_habit / toggle_habit / add_countdown / add_reminder / list_reminders / complete_reminder / add_memory / list_memories"), "content": s("内容、标题或记忆（add_memory 可写 类别|场景|内容）"), "date": s("YYYY-MM-DD（倒数日）或提醒时间如 明天 09:30 / 每天 09:30") }), &["action"]),
-        f("Todo", "更新任务清单，每次传完整清单", serde_json::json!({ "items": { "type": "array", "items": { "type": "object", "properties": { "content": s("任务"), "status": s("pending / in_progress / done") }, "required": ["content", "status"] } } }), &["items"]),
-        f("Remind", "到点在屏幕角落提醒用户", serde_json::json!({ "at": s("30m、2h、18:30、明天 09:00"), "text": s("提醒内容") }), &["at", "text"]),
+    ];
+    tools.extend(crate::engine::assistant::schema(crate::engine::assistant::Surface::Agent));
+    tools.extend([
+        f("Checklist", "更新你这次任务的步骤清单，每次传完整清单", serde_json::json!({ "items": { "type": "array", "items": { "type": "object", "properties": { "content": s("步骤"), "status": s("pending / in_progress / done") }, "required": ["content", "status"] } } }), &["items"]),
         f("Task", "把独立调研交给只读子代理", serde_json::json!({ "description": s("简短标题"), "prompt": s("完整的调研要求") }), &["prompt"]),
         f("Write", "新建文件或整体重写", serde_json::json!({ "path": s("文件路径"), "content": s("完整内容") }), &["path", "content"]),
         f("Edit", "把文件里的 old 原文替换成 new", serde_json::json!({ "path": s("文件路径"), "old": s("原文"), "new": s("新内容"), "replace_all": { "type": "boolean" } }), &["path", "old", "new"]),
         f("Command", "运行 PowerShell 命令", serde_json::json!({ "command": s("命令"), "cwd": s("工作目录"), "timeout": n("超时秒数，最多 600") }), &["command"]),
         f("Finish", "结束本轮并给用户最终汇报", serde_json::json!({ "summary": s("最终汇报"), "goal_met": { "type": "boolean" } }), &["summary"]),
-    ])
+    ]);
+    Value::Array(tools)
 }
 
 /// Splits a reply into its prose (tool blocks removed) and the parsed calls. A block that is
 /// not valid JSON or names an unknown tool comes back as an error string for the model.
 pub fn parse_tool_blocks(text: &str) -> (String, Vec<Result<ToolCall, String>>) {
+    let known: Vec<&str> = AGENT_TOOL_NAMES.iter().chain(crate::engine::assistant::TOOL_NAMES.iter()).copied().collect();
+    let (prose, calls) = split_tool_calls(text, &known);
+    (prose, calls.into_iter().map(|c| c.and_then(|v| parse_call_value(&v))).collect())
+}
+
+/// Splits a reply into its prose and the JSON object of each call, in the `{"tool": …, …args}`
+/// shape. Every object inside a ```tool block is a call; outside the blocks only an object that
+/// names one of `known` is (see `loose_calls`).
+pub fn split_tool_calls(text: &str, known: &[&str]) -> (String, Vec<Result<Value, String>>) {
     let mut prose = String::new();
     let mut calls = Vec::new();
     let mut rest = text;
@@ -224,18 +217,24 @@ pub fn parse_tool_blocks(text: &str) -> (String, Vec<Result<ToolCall, String>>) 
         let body = after[..end].trim();
         // Several calls packed into one block run one after another.
         match split_objects(body) {
-            Some(objs) if objs.len() > 1 => calls.extend(objs.into_iter().map(parse_call)),
-            _ => calls.push(parse_call(body)),
+            Some(objs) if objs.len() > 1 => calls.extend(objs.into_iter().map(|o| block_object(o, known))),
+            _ => calls.push(block_object(body, known)),
         }
         rest = &after[end + 3..];
     }
     prose.push_str(rest);
     if calls.is_empty() {
-        if let Some((lead, loose)) = loose_calls(text) {
+        if let Some((lead, loose)) = loose_calls(text, known) {
             return (lead, loose);
         }
     }
     (prose.trim().to_string(), calls)
+}
+
+/// One object of a ```tool block in the `{"tool": …}` shape, its name spelled as in `known`.
+fn block_object(json: &str, known: &[&str]) -> Result<Value, String> {
+    let v: Value = serde_json::from_str(json).map_err(|e| format!("tool 代码块不是合法 JSON：{e}"))?;
+    Ok(normalize_call(&v, Some(known)).or_else(|| normalize_call(&v, None)).unwrap_or(v))
 }
 
 /// Finds the closing ``` of a ```tool block without stopping on ``` inside JSON string literals.
@@ -257,13 +256,14 @@ fn find_tool_fence_end(after: &str) -> Option<usize> {
     None
 }
 
-const TOOL_NAMES: [&str; 15] = ["Read", "List", "Search", "Glob", "WebSearch", "WebFetch", "Info", "Life", "Todo", "Remind", "Task", "Write", "Edit", "Command", "Finish"];
+/// The agent's own tools; the assistant tools (`engine::assistant::TOOL_NAMES`) come on top.
+const AGENT_TOOL_NAMES: [&str; 10] = ["Read", "List", "Search", "Glob", "Checklist", "Task", "Write", "Edit", "Command", "Finish"];
 
 /// Some models behind OpenAI-compatible gateways skip the ```tool convention and write their
 /// native call format instead (`<|…|>Glob<|…|>{"name":"Glob","args":{…}}<|end…|>`, a ```json
 /// block, or OpenAI-style `arguments` strings). Any JSON object that names a known tool is
 /// taken as a call; the prose is what came before the first call.
-fn loose_calls(text: &str) -> Option<(String, Vec<Result<ToolCall, String>>)> {
+fn loose_calls(text: &str, known: &[&str]) -> Option<(String, Vec<Result<Value, String>>)> {
     let mut calls = Vec::new();
     let mut first_start: Option<usize> = None;
     let bytes = text.as_bytes();
@@ -274,10 +274,10 @@ fn loose_calls(text: &str) -> Option<(String, Vec<Result<ToolCall, String>>)> {
             continue;
         }
         let Some(end) = matching_brace(text, i) else { break };
-        let candidate = &text[i..=end];
-        if let Some(call) = normalize_loose_call(candidate) {
+        let call = serde_json::from_str::<Value>(&text[i..=end]).ok().and_then(|v| normalize_call(&v, Some(known)));
+        if let Some(call) = call {
             first_start.get_or_insert(i);
-            calls.push(parse_call(&call));
+            calls.push(Ok(call));
             i = end + 1;
         } else {
             i += 1;
@@ -335,34 +335,51 @@ fn matching_brace(text: &str, open: usize) -> Option<usize> {
     None
 }
 
-/// `{"tool":…}` as is, or `{"name": <tool>, "args"|"arguments"|"input"|"parameters": {…}}`
-/// rewritten to the `{"tool":…, …args}` shape `parse_call` reads.
-fn normalize_loose_call(json: &str) -> Option<String> {
-    let v: Value = serde_json::from_str(json).ok()?;
+/// `{"tool": …}` as is, or `{"name": <tool>, "args"|"arguments"|"input"|"parameters": {…}}`
+/// rewritten to the `{"tool": …, …args}` shape. With `known`, only a call naming one of those
+/// tools counts, and its name is spelled as listed.
+fn normalize_call(v: &Value, known: Option<&[&str]>) -> Option<Value> {
     let obj = v.as_object()?;
-    let known = |n: &str| TOOL_NAMES.iter().find(|t| t.eq_ignore_ascii_case(n)).copied();
-    if let Some(name) = obj.get("tool").and_then(Value::as_str).and_then(known) {
+    let canonical = |n: &str| -> Option<String> {
+        match known {
+            Some(list) => list.iter().find(|t| t.eq_ignore_ascii_case(n.trim())).map(|t| t.to_string()),
+            None => Some(n.trim().to_string()),
+        }
+    };
+    if let Some(name) = obj.get("tool").and_then(Value::as_str) {
         let mut o = obj.clone();
-        o.insert("tool".into(), Value::String(name.into()));
-        return Some(Value::Object(o).to_string());
+        o.insert("tool".into(), Value::String(canonical(name)?));
+        return Some(Value::Object(o));
     }
-    let name = known(obj.get("name").and_then(Value::as_str)?)?;
+    let name = canonical(obj.get("name").and_then(Value::as_str)?)?;
     let args = ["args", "arguments", "input", "parameters"].iter().find_map(|k| obj.get(*k))?;
     let mut args = match args {
         Value::String(s) => serde_json::from_str::<Value>(s).ok()?,
         other => other.clone(),
     };
-    let map = args.as_object_mut()?;
-    map.insert("tool".into(), Value::String(name.into()));
-    Some(args.to_string())
+    args.as_object_mut()?.insert("tool".into(), Value::String(name));
+    Some(args)
 }
 
-fn parse_call(json: &str) -> Result<ToolCall, String> {
-    let v: Value = serde_json::from_str(json).map_err(|e| format!("tool 代码块不是合法 JSON：{e}"))?;
+fn parse_call_value(v: &Value) -> Result<ToolCall, String> {
     let s = |k: &str| v.get(k).and_then(Value::as_str).map(str::to_string);
     let need = |k: &str| s(k).ok_or_else(|| format!("缺少参数 {k}"));
     let n = |k: &str, d: usize| v.get(k).and_then(Value::as_u64).map(|x| x as usize).unwrap_or(d);
-    match s("tool").as_deref() {
+    let name = s("tool");
+    // The step list used to be called Todo; a Todo carrying `items` is still the step list.
+    let checklist = name.as_deref() == Some("Checklist")
+        || (name.as_deref().is_some_and(|t| t.eq_ignore_ascii_case("Todo")) && v.get("items").is_some_and(Value::is_array));
+    if checklist {
+        return parse_checklist(v);
+    }
+    if let Some(call) = crate::engine::assistant::parse(v) {
+        let call = call?;
+        if call.tool == "Agent" {
+            return Err("你已经在 Agents 模式里了，直接用工具动手。".into());
+        }
+        return Ok(ToolCall::Assistant(call));
+    }
+    match name.as_deref() {
         Some("Read") => Ok(ToolCall::Read { path: need("path")?, offset: n("offset", 1).max(1), limit: n("limit", 250).min(2000) }),
         Some("List") => Ok(ToolCall::List { path: s("path").unwrap_or_else(|| ".".into()) }),
         Some("Search") => Ok(ToolCall::Search {
@@ -383,43 +400,6 @@ fn parse_call(json: &str) -> Result<ToolCall, String> {
             timeout: v.get("timeout").and_then(Value::as_u64).map(|t| t.clamp(1, MAX_COMMAND_TIMEOUT_SECS)),
         }),
         Some("Glob") => Ok(ToolCall::Glob { path: s("path").unwrap_or_else(|| ".".into()), pattern: need("pattern")? }),
-        Some("WebSearch") => Ok(ToolCall::WebSearch { query: need("query")? }),
-        Some("WebFetch") => {
-            let url = need("url")?;
-            if !(url.starts_with("http://") || url.starts_with("https://")) {
-                return Err("WebFetch 只支持 http:// 或 https:// 地址".into());
-            }
-            Ok(ToolCall::WebFetch { url })
-        }
-        Some("Info") => {
-            let raw = need("kind")?;
-            let kind = crate::engine::today::normalize_kind(&raw)
-                .ok_or_else(|| format!("Info 没有 {raw} 这种资料，可用：{}", crate::engine::today::LOOKUP_KINDS))?;
-            Ok(ToolCall::Info { kind: kind.into(), query: s("query").unwrap_or_default().trim().to_string() })
-        }
-        Some("Life") => Ok(ToolCall::Life {
-            action: s("action").unwrap_or_else(|| "overview".into()),
-            content: s("content"),
-            date: s("date"),
-        }),
-        Some("Todo") => {
-            let raw = v.get("items").and_then(Value::as_array).ok_or("缺少参数 items（数组）")?;
-            let mut items = Vec::new();
-            for it in raw {
-                let content = it.get("content").and_then(Value::as_str).unwrap_or("").trim().to_string();
-                let status = match it.get("status").and_then(Value::as_str).unwrap_or("pending") {
-                    "in_progress" => "in_progress",
-                    "done" | "completed" => "done",
-                    "pending" => "pending",
-                    other => return Err(format!("未知状态 {other}，可用：pending / in_progress / done")),
-                };
-                if !content.is_empty() {
-                    items.push(TodoItem { content, status: status.into() });
-                }
-            }
-            Ok(ToolCall::Todo { items })
-        }
-        Some("Remind") => Ok(ToolCall::Remind { at: need("at")?, text: need("text")? }),
         Some("Finish") => Ok(ToolCall::Finish {
             summary: s("summary").unwrap_or_default(),
             goal_met: v.get("goal_met").and_then(Value::as_bool),
@@ -429,10 +409,28 @@ fn parse_call(json: &str) -> Result<ToolCall, String> {
             prompt: need("prompt")?,
         }),
         Some(other) => Err(format!(
-            "未知工具 {other}，可用：Read / List / Search / Glob / WebSearch / WebFetch / Info / Life / Todo / Remind / Task / Write / Edit / Command / Finish"
+            "未知工具 {other}，可用：Read / List / Search / Glob / Agenda / Todo / Remind / Memory / Life / Info / WebSearch / WebFetch / Checklist / Task / Write / Edit / Command / Finish"
         )),
         None => Err("缺少 tool 字段".to_string()),
     }
+}
+
+fn parse_checklist(v: &Value) -> Result<ToolCall, String> {
+    let raw = v.get("items").and_then(Value::as_array).ok_or("缺少参数 items（数组）")?;
+    let mut items = Vec::new();
+    for it in raw {
+        let content = it.get("content").and_then(Value::as_str).unwrap_or("").trim().to_string();
+        let status = match it.get("status").and_then(Value::as_str).unwrap_or("pending") {
+            "in_progress" => "in_progress",
+            "done" | "completed" => "done",
+            "pending" => "pending",
+            other => return Err(format!("未知状态 {other}，可用：pending / in_progress / done")),
+        };
+        if !content.is_empty() {
+            items.push(TodoItem { content, status: status.into() });
+        }
+    }
+    Ok(ToolCall::Checklist { items })
 }
 
 /// Lexically resolves `p` against the workspace (no filesystem access, so not-yet-created
@@ -478,14 +476,9 @@ impl ToolCall {
             | ToolCall::Write { path, .. }
             | ToolCall::Edit { path, .. }
             | ToolCall::Glob { path, .. } => is_inside(workspace, &resolve_path(workspace, path)),
-            ToolCall::WebSearch { .. }
-            | ToolCall::WebFetch { .. }
-            | ToolCall::Info { .. }
-            | ToolCall::Life { .. }
-            | ToolCall::Todo { .. }
-            | ToolCall::Remind { .. }
-            | ToolCall::Finish { .. }
-            | ToolCall::Task { .. } => true,
+            ToolCall::Checklist { .. } | ToolCall::Finish { .. } | ToolCall::Task { .. } => true,
+            // The user's own data is outside any workspace, so Auto asks before changing it.
+            ToolCall::Assistant(_) => false,
         }
     }
 }
@@ -901,8 +894,8 @@ pub fn execute(call: &ToolCall, workspace: &Path) -> Result<String, String> {
                 list.join("\n")
             ))
         }
-        ToolCall::Todo { items } => Ok(format!(
-            "任务清单已更新：{}",
+        ToolCall::Checklist { items } => Ok(format!(
+            "步骤清单已更新：{}",
             items
                 .iter()
                 .map(|i| format!(
@@ -917,13 +910,9 @@ pub fn execute(call: &ToolCall, workspace: &Path) -> Result<String, String> {
                 .collect::<Vec<_>>()
                 .join("；")
         )),
-        ToolCall::WebSearch { .. } => unreachable!("WebSearch runs on the async path via web_search"),
-        ToolCall::WebFetch { .. } => unreachable!("WebFetch runs on the async path via web_fetch"),
-        ToolCall::Info { .. } => unreachable!("Info runs on the async path via today::lookup"),
-        ToolCall::Life { .. } => unreachable!("Life needs the database and runs in agent::run_tool"),
         ToolCall::Finish { .. } => unreachable!("Finish ends the loop in agent::run_loop and never executes"),
         ToolCall::Task { .. } => unreachable!("Task runs a subagent in agent::run_subagent"),
-        ToolCall::Remind { .. } => unreachable!("Remind needs the database and runs in agent::run_tool"),
+        ToolCall::Assistant(_) => unreachable!("assistant tools run on the async path in agent::run_tool"),
     }
 }
 

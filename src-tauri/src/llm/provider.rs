@@ -78,6 +78,79 @@ fn openai_extras(line: &str) -> Option<(Vec<(u64, Option<String>, Option<String>
     Some((calls, choice["finish_reason"].as_str().map(str::to_string)))
 }
 
+/// One Claude stream event that concerns native tool use or the stop reason.
+#[derive(Debug, PartialEq)]
+enum ClaudeExtra {
+    ToolStart { index: u64, name: String },
+    ToolArgs { index: u64, partial_json: String },
+    Stop(String),
+}
+
+fn claude_extras(line: &str) -> Option<ClaudeExtra> {
+    let data = line.trim().strip_prefix("data:")?.trim();
+    let val: Value = serde_json::from_str(data).ok()?;
+    let index = val["index"].as_u64().unwrap_or(0);
+    match val["type"].as_str()? {
+        "content_block_start" if val["content_block"]["type"] == "tool_use" => {
+            Some(ClaudeExtra::ToolStart { index, name: val["content_block"]["name"].as_str()?.to_string() })
+        }
+        "content_block_delta" if val["delta"]["type"] == "input_json_delta" => {
+            Some(ClaudeExtra::ToolArgs { index, partial_json: val["delta"]["partial_json"].as_str()?.to_string() })
+        }
+        "message_delta" => val["delta"]["stop_reason"].as_str().map(|r| ClaudeExtra::Stop(r.to_string())),
+        _ => None,
+    }
+}
+
+/// Gemini's answer text (thought parts skipped), its function calls as `(name, args JSON)` and
+/// its finish reason, from one stream chunk.
+fn gemini_chunk(line: &str) -> Option<(String, Vec<(String, String)>, Option<String>)> {
+    let data = line.trim().strip_prefix("data:")?.trim();
+    let val: Value = serde_json::from_str(data).ok()?;
+    let candidate = &val["candidates"][0];
+    let mut text = String::new();
+    let mut calls = Vec::new();
+    for part in candidate["content"]["parts"].as_array().into_iter().flatten() {
+        if part["thought"].as_bool() == Some(true) {
+            continue;
+        }
+        if let Some(t) = part["text"].as_str() {
+            text.push_str(t);
+        }
+        if let Some(name) = part["functionCall"]["name"].as_str() {
+            calls.push((name.to_string(), part["functionCall"]["args"].to_string()));
+        }
+    }
+    Some((text, calls, candidate["finishReason"].as_str().map(str::to_string)))
+}
+
+/// The OpenAI function list in Claude's `tools` shape.
+fn claude_tools(tools: &Value) -> Value {
+    let list = tools.as_array().into_iter().flatten().filter_map(|t| {
+        let f = &t["function"];
+        Some(json!({ "name": f["name"].as_str()?, "description": f["description"], "input_schema": f["parameters"] }))
+    });
+    Value::Array(list.collect())
+}
+
+/// The OpenAI function list as Gemini `functionDeclarations`; Gemini wants no empty
+/// `required` list and no `parameters` for a function without any.
+fn gemini_tools(tools: &Value) -> Value {
+    let decls = tools.as_array().into_iter().flatten().filter_map(|t| {
+        let f = &t["function"];
+        let mut decl = json!({ "name": f["name"].as_str()?, "description": f["description"] });
+        let mut params = f["parameters"].clone();
+        if params["required"].as_array().is_some_and(Vec::is_empty) {
+            params.as_object_mut().map(|p| p.remove("required"));
+        }
+        if params["properties"].as_object().is_some_and(|p| !p.is_empty()) {
+            decl["parameters"] = params;
+        }
+        Some(decl)
+    });
+    json!([{ "functionDeclarations": decls.collect::<Vec<_>>() }])
+}
+
 /// Native calls rewritten as ```tool blocks, the protocol the agent loop parses.
 fn native_calls_as_blocks(calls: &std::collections::BTreeMap<u64, (String, String)>) -> String {
     calls
@@ -275,9 +348,10 @@ where
     stream_completion_tools(client, provider, base_url, api_key, model, system_prompt, messages, thinking, None, on_delta).await
 }
 
-/// Like `stream_completion_thinking`, declaring `tools` (OpenAI function schema) to
-/// OpenAI-compatible providers. Native calls come back as ```tool blocks at the end of the text.
-/// A gateway that refuses the `tools` field gets the same request without it.
+/// Like `stream_completion_thinking`, declaring `tools` (OpenAI function schema, converted for
+/// Claude and Gemini). Native calls come back as ```tool blocks at the end of the text, so callers
+/// parse one protocol whichever way the model called. A gateway that refuses the tool
+/// declaration gets the same request without it.
 #[allow(clippy::too_many_arguments)]
 pub async fn stream_completion_tools<F>(
     client: &Client,
@@ -294,7 +368,7 @@ pub async fn stream_completion_tools<F>(
 where
     F: FnMut(&str),
 {
-    let mut tools = tools.filter(|_| matches!(provider, ProviderKind::OpenAiCompatible));
+    let mut tools = tools.filter(|t| t.as_array().is_some_and(|a| !a.is_empty()));
     let mut attempt: u8 = 0;
     let resp = loop {
     let send_res: Result<reqwest::Response, String> = match provider {
@@ -385,6 +459,9 @@ where
             if let Some(level) = thinking {
                 body["generationConfig"]["thinkingConfig"] = json!({ "thinkingBudget": level.gemini_budget() });
             }
+            if let Some(t) = tools {
+                body["tools"] = gemini_tools(t);
+            }
 
             client
                 .post(&url)
@@ -431,7 +508,8 @@ where
 
             let mut body = json!({
                 "model": model,
-                "max_tokens": 2048,
+                // Room for an answer plus the JSON of the tool calls before it.
+                "max_tokens": 4096,
                 "system": system_prompt,
                 "messages": msg_list,
                 "stream": true,
@@ -442,6 +520,9 @@ where
                 // Thinking tokens count against max_tokens, so leave room for the answer.
                 body["max_tokens"] = json!(16000);
                 body["output_config"] = json!({ "effort": level.effort() });
+            }
+            if let Some(t) = tools {
+                body["tools"] = claude_tools(t);
             }
 
             client
@@ -544,11 +625,19 @@ where
                     }
                 }
                 ProviderKind::Gemini => {
-                    if let Some((delta, usage)) = parse_gemini_sse_line(&line) {
-                        if let Some(d) = delta {
-                            full_text.push_str(&d);
-                            on_delta(&d);
+                    if let Some((text, calls, finish)) = gemini_chunk(&line) {
+                        if !text.is_empty() {
+                            full_text.push_str(&text);
+                            on_delta(&text);
                         }
+                        for (name, args) in calls {
+                            native_calls.insert(native_calls.len() as u64, (name, args));
+                        }
+                        if finish.is_some() {
+                            total_usage.finish_reason = finish;
+                        }
+                    }
+                    if let Some((_, usage)) = parse_gemini_sse_line(&line) {
                         if let Some(u) = usage {
                             total_usage.input_tokens = u.input_tokens.max(total_usage.input_tokens);
                             total_usage.output_tokens = u.output_tokens.max(total_usage.output_tokens);
@@ -557,6 +646,16 @@ where
                     }
                 }
                 ProviderKind::Claude => {
+                    match claude_extras(&line) {
+                        Some(ClaudeExtra::ToolStart { index, name }) => {
+                            native_calls.insert(index, (name, String::new()));
+                        }
+                        Some(ClaudeExtra::ToolArgs { index, partial_json }) => {
+                            native_calls.entry(index).or_default().1.push_str(&partial_json);
+                        }
+                        Some(ClaudeExtra::Stop(reason)) => total_usage.finish_reason = Some(reason),
+                        None => {}
+                    }
                     if let Some((delta, usage, done)) = parse_claude_sse_line(&line) {
                         if let Some(d) = delta {
                             full_text.push_str(&d);
@@ -608,6 +707,46 @@ mod tests {
         let u = usage.unwrap();
         assert_eq!(u.input_tokens, 50);
         assert_eq!(u.output_tokens, 10);
+    }
+
+    #[test]
+    fn claude_tool_use_streams_into_a_call() {
+        let start = r#"data: {"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"toolu_1","name":"Agenda","input":{}}}"#;
+        let args = r#"data: {"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"{\"days\": 2}"}}"#;
+        let stop = r#"data: {"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":9}}"#;
+        assert_eq!(claude_extras(start), Some(ClaudeExtra::ToolStart { index: 1, name: "Agenda".into() }));
+        assert_eq!(claude_extras(args), Some(ClaudeExtra::ToolArgs { index: 1, partial_json: "{\"days\": 2}".into() }));
+        assert_eq!(claude_extras(stop), Some(ClaudeExtra::Stop("tool_use".into())));
+        let text = r#"data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"hi"}}"#;
+        assert_eq!(claude_extras(text), None);
+        let mut calls = std::collections::BTreeMap::new();
+        calls.insert(1, ("Agenda".to_string(), "{\"days\": 2}".to_string()));
+        assert_eq!(native_calls_as_blocks(&calls), "\n```tool\n{\"days\":2,\"tool\":\"Agenda\"}\n```");
+    }
+
+    #[test]
+    fn gemini_chunk_reads_every_text_part_and_function_calls() {
+        let line = r#"data: {"candidates":[{"content":{"parts":[{"text":"想","thought":true},{"text":"我查"},{"text":"一下。"},{"functionCall":{"name":"Info","args":{"kind":"weather"}}}]},"finishReason":"STOP"}]}"#;
+        let (text, calls, finish) = gemini_chunk(line).unwrap();
+        assert_eq!(text, "我查一下。");
+        assert_eq!(calls, vec![("Info".to_string(), r#"{"kind":"weather"}"#.to_string())]);
+        assert_eq!(finish.as_deref(), Some("STOP"));
+    }
+
+    #[test]
+    fn tool_schema_converts_for_claude_and_gemini() {
+        let tools = json!([
+            { "type": "function", "function": { "name": "List", "description": "列目录", "parameters": { "type": "object", "properties": { "path": { "type": "string" } }, "required": [] } } },
+            { "type": "function", "function": { "name": "Now", "description": "时间", "parameters": { "type": "object", "properties": {}, "required": [] } } }
+        ]);
+        let claude = claude_tools(&tools);
+        assert_eq!(claude[0]["name"], "List");
+        assert_eq!(claude[0]["input_schema"]["properties"]["path"]["type"], "string");
+        let gemini = gemini_tools(&tools);
+        let decls = &gemini[0]["functionDeclarations"];
+        assert_eq!(decls[0]["parameters"]["properties"]["path"]["type"], "string");
+        assert!(decls[0]["parameters"].get("required").is_none());
+        assert!(decls[1].get("parameters").is_none());
     }
 
     #[test]

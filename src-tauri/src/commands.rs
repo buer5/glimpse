@@ -3,9 +3,8 @@ use crate::engine::async_tasks::{spawn_async_deep_task, spawn_auto_memory_extrac
 use crate::engine::agent::{self, to_llm_messages, AgentStatus};
 use crate::engine::agent_tools::AgentMode;
 use crate::llm::prompts::{
-    build_system_prompt, build_system_prompt_for_query, extract_agent_request, extract_hook_and_body,
-    extract_web_lookups, implied_agent_request, strip_silent_lines, AGENT_REQUEST_HINT,
-    AUTO_TITLE_PROMPT, PRIVACY_SENTINEL, SILENT_SENTINEL,
+    build_chat_prompt, build_system_prompt, extract_hook_and_body, implied_agent_request, now_line,
+    strip_silent_lines, AUTO_TITLE_PROMPT, PRIVACY_SENTINEL, SILENT_SENTINEL,
 };
 use crate::llm::provider::{
     stream_completion_thinking, ChatMessageInput, ImageInput, StreamEventPayload,
@@ -360,6 +359,7 @@ pub fn trigger_manual_scan(app: AppHandle, state: State<'_, AppState>) -> StateS
             vec![msg],
             frame.hwnd,
             false,
+            None,
             |_delta| {},
         )
         .await;
@@ -528,7 +528,7 @@ pub fn send_chat_message(
         .unwrap_or(&user_text)
         .to_string();
 
-    let (session_id, history_msgs, memories, today_ctx) = {
+    let (session_id, history_msgs, memories) = {
         let conn = state.db.lock().unwrap();
         let sid = if let Some(existing) = input.session_id.filter(|s| !s.trim().is_empty()) {
             if !input.skip_append_user {
@@ -557,12 +557,7 @@ pub fn send_chat_message(
             is_new_session = true;
         }
         let mems = list_memories(&conn, None).unwrap_or_default();
-        let ctx = if suppress_side_effects {
-            String::new()
-        } else {
-            crate::storage::life::today_context_summary(&conn)
-        };
-        (sid, msgs, mems, ctx)
+        (sid, msgs, mems)
     };
 
     let request_id = Uuid::new_v4().to_string();
@@ -580,14 +575,20 @@ pub fn send_chat_message(
     let has_vision = attached_frame.is_some() || dropped_img.is_some();
 
     let mut llm_messages: Vec<ChatMessageInput> = to_llm_messages(&history_msgs);
-    // For recovering an Agents-mode request the model agreed to without writing `AGENT:`.
+    // For recovering an Agents-mode request the model agreed to without calling the tool.
     let asked_text = user_text.clone();
     let previous_reply = history_msgs.iter().rev().find(|m| m.role == "assistant").map(|m| m.content.clone());
 
     if let Some(last) = llm_messages.iter_mut().rev().find(|m| m.role == "user") {
-        last.content = user_text.clone();
-        if !today_ctx.is_empty() {
-            last.content.push_str(&format!("\n\n<today_context>\n{today_ctx}\n</today_context>"));
+        // The stored turn may show other text than the model gets; it can also share this user
+        // turn with tool results that came just before it, which stay.
+        last.content = match last.content.strip_suffix(stored_text.as_str()) {
+            Some(before) => format!("{before}{user_text}"),
+            None => user_text.clone(),
+        };
+        if !suppress_side_effects {
+            last.content.push_str("\n\n");
+            last.content.push_str(&now_line());
         }
         if let Some(ref frame) = attached_frame {
             last.content = format!(
@@ -633,17 +634,14 @@ pub fn send_chat_message(
     let sys_prompt = {
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
-        build_system_prompt(&scene_tag, &[], false).hash(&mut h);
+        build_chat_prompt(&[], "").hash(&mut h);
         let fingerprint = h.finish();
         let key = format!("chat:{session_id}");
         let mut rt = state.runtime.lock().unwrap();
         match rt.agent_heads.get(&key) {
             Some((f, head)) if *f == fingerprint => head.clone(),
             _ => {
-                let head = format!(
-                    "{}{AGENT_REQUEST_HINT}",
-                    build_system_prompt_for_query(&scene_tag, &memories, false, &asked_text)
-                );
+                let head = build_chat_prompt(&memories, &asked_text);
                 rt.agent_heads.insert(key, (fingerprint, head.clone()));
                 head
             }
@@ -675,191 +673,22 @@ pub fn send_chat_message(
                 },
             );
         };
-        // Kept for a follow-up request when the reply asks for live data (`INFO:` lines).
-        let followup_base: Vec<ChatMessageInput> = llm_messages
-            .iter()
-            .map(|m| ChatMessageInput { role: m.role.clone(), content: m.content.clone(), image: None })
-            .collect();
-        let res = match screen_hwnd {
-            Some(hwnd) => {
-                screen_completion(
-                    &st, &cfg, &api_key, &model, &sys_prompt, llm_messages, hwnd, true, emit_delta,
-                )
-                .await
-            }
-            None => {
-                stream_completion_thinking(
-                    &st.http_client,
-                    cfg.provider,
-                    &cfg.base_url,
-                    &api_key,
-                    &model,
-                    &sys_prompt,
-                    &llm_messages,
-                    cfg.thinking_level,
-                    emit_delta,
-                )
-                .await
-            }
+        let turn = crate::engine::chat_turn::Turn {
+            app: &app_clone,
+            cfg: &cfg,
+            api_key: &api_key,
+            model: &model,
+            system: &sys_prompt,
+            session_id: &sid_clone,
+            request_id: &req_id_clone,
+            screen_hwnd,
+            // An entry request wants its ```json plan in one plain answer.
+            tools: !suppress_side_effects,
+            web: allow_web,
+            announce: !is_voice_background,
         };
-
-        match res {
-            Ok((full_text, usage)) => {
-                if full_text.contains(PRIVACY_SENTINEL) {
-                    {
-                        let mut rt = st.runtime.lock().unwrap();
-                        rt.visual_state = VisualState::PrivacyClosed;
-                    }
-                    emit_state(&app_clone);
-                    let _ = app_clone.emit(
-                        "glimpse://chat-stream",
-                        StreamEventPayload {
-                            request_id: req_id_clone,
-                            session_id: sid_clone,
-                            delta: String::new(),
-                            done: true,
-                            error: Some("检测到敏感隐私画面，已自动闭眼停止分析。".to_string()),
-                            privacy_blocked: true,
-                            hook_phrase: None,
-                            usage: None,
-                            reset: false,
-                            retry_notice: None,
-                        },
-                    );
-                    return;
-                }
-
-                let (prose, info_lookups) = crate::llm::prompts::extract_lookups(&full_text);
-                let (prose, web_lookups) = if allow_web {
-                    extract_web_lookups(&prose)
-                } else {
-                    (prose, Vec::new())
-                };
-                let (full_text, usage) = if info_lookups.is_empty() && web_lookups.is_empty() {
-                    (full_text, usage)
-                } else {
-                    match answer_with_lookups(
-                        &app_clone,
-                        &req_id_clone,
-                        &sid_clone,
-                        &st,
-                        &cfg,
-                        &api_key,
-                        &model,
-                        &sys_prompt,
-                        followup_base,
-                        prose,
-                        &info_lookups,
-                        &web_lookups,
-                        emit_delta,
-                    )
-                    .await
-                    {
-                        Ok((text, more)) => (
-                            text,
-                            crate::llm::provider::StreamUsage {
-                                input_tokens: usage.input_tokens + more.input_tokens,
-                                output_tokens: usage.output_tokens + more.output_tokens,
-                                cached_tokens: usage.cached_tokens + more.cached_tokens,
-                                finish_reason: more.finish_reason,
-                            },
-                        ),
-                        Err(err) => {
-                            let _ = record_usage(&st.db.lock().unwrap(), &usage, has_vision);
-                            if let Some(ref mid) = voice_brief_msg_id {
-                                crate::engine::voice::log_voice(&format!("voice stage2 full answer failed: {err}"));
-                                let brief = voice_brief_text.as_deref().unwrap_or("");
-                                let fallback = crate::storage::history::format_voice_reply(brief, Some(brief));
-                                let _ = crate::storage::history::update_message_content(&st.db.lock().unwrap(), mid, &sid_clone, &fallback);
-                                let _ = app_clone.emit("glimpse://session-updated", sid_clone.clone());
-                                let _ = app_clone.emit("glimpse://life-updated", ());
-                                return;
-                            }
-                            let _ = app_clone.emit(
-                                "glimpse://chat-stream",
-                                StreamEventPayload {
-                                    request_id: req_id_clone,
-                                    session_id: sid_clone,
-                                    delta: String::new(),
-                                    done: true,
-                                    error: Some(err),
-                                    privacy_blocked: false,
-                                    hook_phrase: None,
-                                    usage: None,
-                                    reset: false,
-                                    retry_notice: None,
-                                },
-                            );
-                            return;
-                        }
-                    }
-                };
-                let (full_text, agent_task, reminder) = if suppress_side_effects {
-                    (full_text, None, None)
-                } else {
-                    let (t1, task) = extract_agent_request(&full_text);
-                    let (t2, rem) = crate::llm::prompts::extract_reminder(&t1);
-                    (t2, task, rem)
-                };
-                if let Some((when, what)) = reminder {
-                    let note = crate::engine::reminders::add(&st.db.lock().unwrap(), &when, &what, Some(&sid_clone))
-                        .unwrap_or_else(|e| format!("提醒没设上：{e}"));
-                    let _ = app_clone.emit("glimpse://reminder-set", serde_json::json!({ "session_id": sid_clone, "text": note }));
-                    let _ = app_clone.emit("glimpse://life-updated", ());
-                }
-                let agent_task = if suppress_side_effects {
-                    None
-                } else {
-                    agent_task.or_else(|| implied_agent_request(&full_text, &asked_text, previous_reply.as_deref()))
-                };
-                let clean_db_text = strip_silent_lines(&full_text);
-                {
-                    let conn = st.db.lock().unwrap();
-                    if let Some(ref mid) = voice_brief_msg_id {
-                        let brief = voice_brief_text.as_deref().unwrap_or("");
-                        let combined = crate::storage::history::format_voice_reply(brief, Some(&clean_db_text));
-                        let _ = crate::storage::history::update_message_content(&conn, mid, &sid_clone, &combined);
-                    } else {
-                        let _ = append_message(&conn, &sid_clone, "assistant", &clean_db_text);
-                    }
-                    if let Ok(summary) =
-                        record_usage(&conn, &usage, has_vision)
-                    {
-                        maybe_auto_downgrade(&app_clone, &st, &summary);
-                    }
-                }
-                let _ = app_clone.emit("glimpse://session-updated", sid_clone.clone());
-                let _ = app_clone.emit("glimpse://life-updated", ());
-                if is_new_session && !suppress_side_effects {
-                    spawn_auto_title(app_clone.clone(), sid_clone.clone(), asked_text.clone(), clean_db_text.clone());
-                }
-                spawn_auto_memory_extract(app_clone.clone(), sid_clone.clone());
-                // The model may only ask; the panel shows an approval card before any agent runs.
-                if !is_voice_background {
-                    if let Some(task) = agent_task {
-                        let _ = app_clone.emit(
-                            "glimpse://agent-request",
-                            serde_json::json!({ "session_id": sid_clone, "task": task }),
-                        );
-                    }
-
-                    let _ = app_clone.emit(
-                        "glimpse://chat-stream",
-                        StreamEventPayload {
-                            request_id: req_id_clone,
-                            session_id: sid_clone,
-                            delta: String::new(),
-                            done: true,
-                            error: None,
-                            privacy_blocked: false,
-                            hook_phrase: None,
-                            usage: Some(usage.clone()),
-                            reset: false,
-                            retry_notice: None,
-                        },
-                    );
-                }
-            }
+        let reply = match crate::engine::chat_turn::run(turn, llm_messages, emit_delta).await {
+            Ok(reply) => reply,
             Err(err) => {
                 if let Some(ref mid) = voice_brief_msg_id {
                     crate::engine::voice::log_voice(&format!("voice stage2 full answer failed: {err}"));
@@ -874,7 +703,7 @@ pub fn send_chat_message(
                     "glimpse://chat-stream",
                     StreamEventPayload {
                         request_id: req_id_clone,
-                        session_id: sid_clone,
+                        session_id: sid_clone.clone(),
                         delta: String::new(),
                         done: true,
                         error: Some(err),
@@ -885,7 +714,89 @@ pub fn send_chat_message(
                         retry_notice: None,
                     },
                 );
+                // Rounds that ran before the failure are saved; show them.
+                let _ = app_clone.emit("glimpse://session-updated", sid_clone);
+                return;
             }
+        };
+        if reply.privacy_blocked {
+            {
+                let mut rt = st.runtime.lock().unwrap();
+                rt.visual_state = VisualState::PrivacyClosed;
+            }
+            emit_state(&app_clone);
+            let _ = app_clone.emit(
+                "glimpse://chat-stream",
+                StreamEventPayload {
+                    request_id: req_id_clone,
+                    session_id: sid_clone,
+                    delta: String::new(),
+                    done: true,
+                    error: Some("检测到敏感隐私画面，已自动闭眼停止分析。".to_string()),
+                    privacy_blocked: true,
+                    hook_phrase: None,
+                    usage: None,
+                    reset: false,
+                    retry_notice: None,
+                },
+            );
+            return;
+        }
+
+        let usage = reply.usage;
+        let agent_task = if suppress_side_effects {
+            None
+        } else {
+            reply.agent_task.or_else(|| implied_agent_request(&reply.text, &asked_text, previous_reply.as_deref()))
+        };
+        let clean_db_text = strip_silent_lines(&reply.text);
+        {
+            let conn = st.db.lock().unwrap();
+            if let Some(ref mid) = voice_brief_msg_id {
+                // The spoken brief answers the whole turn, so it goes after the tool rounds.
+                if reply.saved_rounds {
+                    let _ = crate::storage::history::move_message_to_end(&conn, mid);
+                }
+                let brief = voice_brief_text.as_deref().unwrap_or("");
+                let combined = crate::storage::history::format_voice_reply(brief, Some(&clean_db_text));
+                let _ = crate::storage::history::update_message_content(&conn, mid, &sid_clone, &combined);
+            } else if !clean_db_text.trim().is_empty() || !reply.saved_rounds {
+                let _ = append_message(&conn, &sid_clone, "assistant", &clean_db_text);
+            }
+            if let Ok(summary) = record_usage(&conn, &usage, has_vision) {
+                maybe_auto_downgrade(&app_clone, &st, &summary);
+            }
+        }
+        let _ = app_clone.emit("glimpse://session-updated", sid_clone.clone());
+        let _ = app_clone.emit("glimpse://life-updated", ());
+        if is_new_session && !suppress_side_effects {
+            spawn_auto_title(app_clone.clone(), sid_clone.clone(), asked_text.clone(), clean_db_text.clone());
+        }
+        spawn_auto_memory_extract(app_clone.clone(), sid_clone.clone());
+        // The model may only ask; the panel shows an approval card before any agent runs.
+        if !is_voice_background {
+            if let Some(task) = agent_task {
+                let _ = app_clone.emit(
+                    "glimpse://agent-request",
+                    serde_json::json!({ "session_id": sid_clone, "task": task }),
+                );
+            }
+
+            let _ = app_clone.emit(
+                "glimpse://chat-stream",
+                StreamEventPayload {
+                    request_id: req_id_clone,
+                    session_id: sid_clone,
+                    delta: String::new(),
+                    done: true,
+                    error: None,
+                    privacy_blocked: false,
+                    hook_phrase: None,
+                    usage: Some(usage.clone()),
+                    reset: false,
+                    retry_notice: None,
+                },
+            );
         }
     });
 
@@ -940,134 +851,6 @@ fn spawn_auto_title(app: AppHandle, session_id: String, user_text: String, reply
             }
         }
     });
-}
-
-/// Chat's `INFO:` and `WEB:` lines: fetches live data / searches / reads pages in parallel,
-/// emits `glimpse://chat-web` trace events, hands results back to the model and streams the answer.
-#[allow(clippy::too_many_arguments)]
-async fn answer_with_lookups(
-    app: &AppHandle,
-    request_id: &str,
-    session_id: &str,
-    st: &AppState,
-    cfg: &crate::storage::config::AppConfig,
-    api_key: &str,
-    model: &str,
-    system: &str,
-    mut msgs: Vec<ChatMessageInput>,
-    prose: String,
-    info_lookups: &[(String, String)],
-    web_lookups: &[(String, String)],
-    mut emit_delta: impl FnMut(&str),
-) -> Result<(String, crate::llm::provider::StreamUsage), String> {
-    let manual = st.runtime.lock().unwrap().config.location.clone();
-    let info_futs = info_lookups.iter().map(|(kind, query)| {
-        let manual = manual.clone();
-        async move {
-            let out = crate::engine::today::lookup(kind, query, manual)
-                .await
-                .unwrap_or_else(|e| format!("没查到：{e}"));
-            format!("[{kind} {query}]\n{out}")
-        }
-    });
-    let web_client = crate::engine::agent_tools::fetch_client();
-    let web_futs = web_lookups.iter().map(|(kind, target)| {
-        let client = web_client.clone();
-        let req_id = request_id.to_string();
-        let sid = session_id.to_string();
-        async move {
-            if kind == "fetch" {
-                let step = serde_json::json!({
-                    "request_id": req_id,
-                    "session_id": sid,
-                    "step": { "kind": "fetch", "target": target, "title": "网页正文精读", "url": target }
-                });
-                let _ = app.emit("glimpse://chat-web", step);
-                match crate::engine::agent_tools::web_fetch(&client, target).await {
-                    Ok(out) => format!("[网页 {target}]\n{}", out.chars().take(6000).collect::<String>()),
-                    Err(e) => format!("[网页 {target} 读取失败]\n{e}"),
-                }
-            } else {
-                match crate::engine::agent_tools::web_search(&client, target).await {
-                    Ok(hits) => {
-                        let first_url = hits.first().map(|h| h.url.clone());
-                        let first_title = hits.first().map(|h| h.title.clone());
-                        let snippet = hits.first().map(|h| h.snippet.clone());
-                        let step = serde_json::json!({
-                            "request_id": req_id,
-                            "session_id": sid,
-                            "step": {
-                                "kind": "search",
-                                "target": target,
-                                "title": first_title.unwrap_or_else(|| format!("WebSearch · {target}")),
-                                "url": first_url,
-                                "snippet": snippet,
-                            }
-                        });
-                        let _ = app.emit("glimpse://chat-web", step);
-                        format!("[联网搜索 {target}]\n{}", crate::engine::agent_tools::format_search_hits(target, &hits))
-                    }
-                    Err(e) => {
-                        let step = serde_json::json!({
-                            "request_id": req_id,
-                            "session_id": sid,
-                            "step": { "kind": "search", "target": target, "title": format!("WebSearch · {target}"), "snippet": e }
-                        });
-                        let _ = app.emit("glimpse://chat-web", step);
-                        format!("[联网搜索 {target} 失败]\n{e}")
-                    }
-                }
-            }
-        }
-    });
-    let (info_results, web_results) = futures_util::future::join(
-        futures_util::future::join_all(info_futs),
-        futures_util::future::join_all(web_futs),
-    )
-    .await;
-    let mut results = info_results;
-    results.extend(web_results);
-
-    let prose = prose.trim_end().to_string();
-    msgs.push(ChatMessageInput {
-        role: "assistant".into(),
-        content: if prose.trim().is_empty() { "我查一下。".into() } else { prose.clone() },
-        image: None,
-    });
-    msgs.push(ChatMessageInput {
-        role: "user".into(),
-        content: format!(
-            "[查询结果]\n{}\n\n依据这些结果接着回答我刚才的问题，这次直接回答（可附上引用链接，不要再输出 INFO: 或 WEB:）。",
-            results.join("\n\n")
-        ),
-        image: None,
-    });
-    if prose.trim().is_empty() {
-        let _ = app.emit(
-            "glimpse://chat-stream",
-            StreamEventPayload {
-                request_id: request_id.to_string(),
-                session_id: session_id.to_string(),
-                delta: String::new(),
-                done: false,
-                error: None,
-                privacy_blocked: false,
-                hook_phrase: None,
-                usage: None,
-                reset: true,
-                retry_notice: None,
-            },
-        );
-    } else {
-        emit_delta("\n\n");
-    }
-    let (answer, usage) = stream_completion_thinking(
-        &st.http_client, cfg.provider, &cfg.base_url, api_key, model, system, &msgs, cfg.thinking_level, &mut emit_delta,
-    )
-    .await?;
-    let answer = crate::llm::prompts::extract_lookups(&answer).0;
-    let answer = extract_web_lookups(&answer).0;
-    Ok((if prose.trim().is_empty() { answer } else { format!("{prose}\n\n{answer}") }, usage))
 }
 
 #[tauri::command]
@@ -1421,6 +1204,81 @@ pub fn respond_agent_tool(app: AppHandle, id: String, approve: bool) -> Result<(
     } else {
         Err("这条审批已失效（任务已停止或已处理）".to_string())
     }
+}
+
+/// The user's answer to a chat tool card: `confirm` runs a change that was waiting for them,
+/// `cancel` drops it, `undo` takes back an addition. Returns the updated card.
+#[tauri::command]
+pub async fn resolve_tool_card(
+    app: AppHandle,
+    session_id: String,
+    card_id: String,
+    action: String,
+) -> Result<agent::ToolCard, String> {
+    use crate::engine::assistant;
+    let st = app.state::<AppState>();
+    let save = |msg_id: &str, card: &agent::ToolCard| -> Result<(), String> {
+        let json = serde_json::to_string(card).map_err(|e| e.to_string())?;
+        crate::storage::history::update_message_content(&st.db.lock().unwrap(), msg_id, &session_id, &json)
+    };
+    // Claimed under the lock, so a double click cannot run the same change twice.
+    let (msg_id, mut card, confirmed) = {
+        let conn = st.db.lock().unwrap();
+        let (msg_id, mut card) = get_session_messages(&conn, &session_id)?
+            .into_iter()
+            .filter(|m| m.role == "tool")
+            .find_map(|m| {
+                serde_json::from_str::<agent::ToolCard>(&m.content).ok().filter(|c| c.id == card_id).map(|c| (m.id, c))
+            })
+            .ok_or("找不到这张卡片")?;
+        let confirmed = match action.as_str() {
+            "confirm" | "cancel" if card.status != "pending" => return Err("这张卡片已经处理过了".into()),
+            "confirm" => {
+                let call = card.confirm.take().ok_or("这张卡片没有待确认的操作")?;
+                card.status = "running".into();
+                let json = serde_json::to_string(&card).map_err(|e| e.to_string())?;
+                crate::storage::history::update_message_content(&conn, &msg_id, &session_id, &json)?;
+                Some(call)
+            }
+            _ => None,
+        };
+        (msg_id, card, confirmed)
+    };
+    match action.as_str() {
+        "confirm" => {
+            let json = confirmed.expect("claimed above");
+            let result = match assistant::parse(&json) {
+                Some(Ok(call)) => assistant::run(&app, Some(&session_id), &call).await,
+                Some(Err(e)) => Err(e),
+                None => Err("卡片里的操作无法识别".into()),
+            };
+            match result {
+                Ok(out) => {
+                    card.status = "done".into();
+                    card.output = Some(out.output);
+                    card.undo = out.undo;
+                }
+                Err(e) => {
+                    card.status = "error".into();
+                    card.output = Some(e);
+                }
+            }
+        }
+        "cancel" => {
+            card.confirm = None;
+            card.status = "denied".into();
+            card.output = Some("用户取消了这次修改。".into());
+        }
+        "undo" => {
+            let undo = card.undo.take().filter(|_| card.status == "done").ok_or("这张卡片没有可撤销的内容")?;
+            card.output = Some(assistant::undo(&app, &undo)?);
+            card.status = "undone".into();
+        }
+        other => return Err(format!("未知操作 {other}")),
+    }
+    save(&msg_id, &card)?;
+    let _ = app.emit("glimpse://session-updated", session_id.clone());
+    Ok(card)
 }
 
 #[tauri::command]

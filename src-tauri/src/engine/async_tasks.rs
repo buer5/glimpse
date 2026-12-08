@@ -281,7 +281,7 @@ pub fn spawn_async_deep_task(
         let sys_prompt = build_system_prompt(&scene_tag, &memories, false);
         let res = match screen_hwnd {
             Some(hwnd) => {
-                screen_completion(&st, &cfg, &api_key, &model, &sys_prompt, vec![msg], hwnd, true, |_| {})
+                screen_completion(&st, &cfg, &api_key, &model, &sys_prompt, vec![msg], hwnd, true, None, |_| {})
                     .await
             }
             None => {

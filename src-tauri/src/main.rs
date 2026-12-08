@@ -442,6 +442,7 @@ fn main() {
             commands::side_question,
             commands::context_usage,
             commands::respond_agent_tool,
+            commands::resolve_tool_card,
             commands::set_agent_enabled,
             commands::get_session_messages_cmd,
             commands::dismiss_hook,

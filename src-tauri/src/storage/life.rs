@@ -10,7 +10,28 @@ pub struct LifeNote {
     pub done: bool,
     pub reminder_label: Option<String>,
     pub created_at: i64,
+    /// `YYYY-MM-DD`, when the todo is due.
+    pub due_date: Option<String>,
+    /// `HH:MM` on `due_date`, for todos due at a set time.
+    pub due_time: Option<String>,
+    /// 0 normal · 1 important · 2 urgent.
+    pub priority: i64,
+    /// The list it belongs to (工作, 生活 …); `None` is the default list.
+    pub list_name: Option<String>,
+    pub done_at: Option<i64>,
 }
+
+/// A new todo, or the fields an update sets (`None` keeps the current value).
+#[derive(Debug, Clone, Default)]
+pub struct TodoFields {
+    pub content: Option<String>,
+    pub due_date: Option<String>,
+    pub due_time: Option<String>,
+    pub priority: Option<i64>,
+    pub list_name: Option<String>,
+}
+
+const NOTE_COLUMNS: &str = "id, content, done, reminder_label, created_at, due_date, due_time, priority, list_name, done_at";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HabitItem {
@@ -116,55 +137,135 @@ pub fn init_schema(conn: &Connection) -> Result<(), String> {
         );
         ",
     )
-    .map_err(|e| format!("Failed to initialize life schema: {e}"))
+    .map_err(|e| format!("Failed to initialize life schema: {e}"))?;
+    // Notes became todos: due date and time, priority, list and completion time.
+    let has_due = conn
+        .prepare("SELECT 1 FROM pragma_table_info('life_notes') WHERE name = 'due_date'")
+        .and_then(|mut s| s.exists([]))
+        .map_err(|e| format!("Failed to inspect life_notes schema: {e}"))?;
+    if !has_due {
+        conn.execute_batch(
+            "ALTER TABLE life_notes ADD COLUMN due_date TEXT;
+             ALTER TABLE life_notes ADD COLUMN due_time TEXT;
+             ALTER TABLE life_notes ADD COLUMN priority INTEGER NOT NULL DEFAULT 0;
+             ALTER TABLE life_notes ADD COLUMN list_name TEXT;
+             ALTER TABLE life_notes ADD COLUMN done_at INTEGER;",
+        )
+        .map_err(|e| format!("Failed to add todo columns: {e}"))?;
+    }
+    Ok(())
+}
+
+fn note_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<LifeNote> {
+    Ok(LifeNote {
+        id: r.get(0)?,
+        content: r.get(1)?,
+        done: r.get::<_, i64>(2)? != 0,
+        reminder_label: r.get(3)?,
+        created_at: r.get(4)?,
+        due_date: r.get(5)?,
+        due_time: r.get(6)?,
+        priority: r.get(7)?,
+        list_name: r.get(8)?,
+        done_at: r.get(9)?,
+    })
+}
+
+fn query_notes(conn: &Connection, filter: &str, args: &[&dyn rusqlite::ToSql]) -> Result<Vec<LifeNote>, String> {
+    let sql = format!(
+        "SELECT {NOTE_COLUMNS} FROM life_notes {filter}
+         ORDER BY done ASC, due_date IS NULL, due_date ASC, due_time IS NULL, due_time ASC, priority DESC, created_at DESC"
+    );
+    let mut stmt = conn.prepare(&sql).map_err(|e| format!("Failed to prepare life_notes query: {e}"))?;
+    let rows = stmt.query_map(args, note_from_row).map_err(|e| format!("Failed to query life_notes: {e}"))?;
+    rows.collect::<Result<Vec<_>, _>>().map_err(|e| format!("Failed to read life_notes: {e}"))
 }
 
 pub fn list_notes(conn: &Connection) -> Result<Vec<LifeNote>, String> {
-    let mut stmt = conn
-        .prepare("SELECT id, content, done, reminder_label, created_at FROM life_notes ORDER BY done ASC, created_at DESC")
-        .map_err(|e| format!("Failed to prepare life_notes query: {e}"))?;
-    let rows = stmt
-        .query_map([], |r| {
-            Ok(LifeNote {
-                id: r.get(0)?,
-                content: r.get(1)?,
-                done: r.get::<_, i64>(2)? != 0,
-                reminder_label: r.get(3)?,
-                created_at: r.get(4)?,
-            })
-        })
-        .map_err(|e| format!("Failed to query life_notes: {e}"))?;
-    rows.collect::<Result<Vec<_>, _>>()
-        .map_err(|e| format!("Failed to read life_notes: {e}"))
+    query_notes(conn, "", &[])
+}
+
+pub fn get_note(conn: &Connection, id: &str) -> Result<LifeNote, String> {
+    query_notes(conn, "WHERE id = ?1", &[&id])?.pop().ok_or_else(|| format!("找不到这条待办（{id}）"))
+}
+
+/// Open todos due on a day in `from..=to` (`YYYY-MM-DD`).
+pub fn todos_due_between(conn: &Connection, from: &str, to: &str) -> Result<Vec<LifeNote>, String> {
+    query_notes(conn, "WHERE done = 0 AND due_date >= ?1 AND due_date <= ?2", &[&from, &to])
+}
+
+/// Open todos whose due day is before `day`.
+pub fn overdue_todos(conn: &Connection, day: &str) -> Result<Vec<LifeNote>, String> {
+    query_notes(conn, "WHERE done = 0 AND due_date < ?1", &[&day])
 }
 
 pub fn add_note(conn: &Connection, content: &str) -> Result<LifeNote, String> {
-    let clean = content.trim();
+    add_todo(conn, &TodoFields { content: Some(content.to_string()), ..Default::default() })
+}
+
+pub fn add_todo(conn: &Connection, fields: &TodoFields) -> Result<LifeNote, String> {
+    let clean = fields.content.as_deref().map(str::trim).unwrap_or_default();
     if clean.is_empty() {
-        return Err("随手记内容不能为空".to_string());
+        return Err("待办内容不能为空".to_string());
     }
-    let item = LifeNote {
-        id: Uuid::new_v4().to_string(),
-        content: clean.to_string(),
-        done: false,
-        reminder_label: None,
-        created_at: Utc::now().timestamp(),
-    };
+    let id = Uuid::new_v4().to_string();
     conn.execute(
-        "INSERT INTO life_notes(id, content, done, reminder_label, created_at) VALUES (?1, ?2, 0, NULL, ?3)",
-        params![item.id, item.content, item.created_at],
+        "INSERT INTO life_notes(id, content, done, reminder_label, created_at, due_date, due_time, priority, list_name)
+         VALUES (?1, ?2, 0, NULL, ?3, ?4, ?5, ?6, ?7)",
+        params![
+            id,
+            clean,
+            Utc::now().timestamp(),
+            fields.due_date,
+            fields.due_time,
+            fields.priority.unwrap_or(0),
+            fields.list_name
+        ],
     )
     .map_err(|e| format!("Failed to add note: {e}"))?;
-    Ok(item)
+    get_note(conn, &id)
+}
+
+/// Sets the given fields; an empty string clears `due_date`, `due_time` or `list_name`.
+pub fn update_todo(conn: &Connection, id: &str, fields: &TodoFields) -> Result<LifeNote, String> {
+    let current = get_note(conn, id)?;
+    let pick = |new: &Option<String>, old: Option<String>| match new {
+        Some(v) if v.trim().is_empty() => None,
+        Some(v) => Some(v.trim().to_string()),
+        None => old,
+    };
+    let content = fields.content.as_deref().map(str::trim).filter(|c| !c.is_empty()).unwrap_or(&current.content);
+    conn.execute(
+        "UPDATE life_notes SET content = ?1, due_date = ?2, due_time = ?3, priority = ?4, list_name = ?5 WHERE id = ?6",
+        params![
+            content,
+            pick(&fields.due_date, current.due_date),
+            pick(&fields.due_time, current.due_time),
+            fields.priority.unwrap_or(current.priority),
+            pick(&fields.list_name, current.list_name),
+            id
+        ],
+    )
+    .map_err(|e| format!("Failed to update todo: {e}"))?;
+    get_note(conn, id)
+}
+
+pub fn set_note_done(conn: &Connection, id: &str, done: bool) -> Result<LifeNote, String> {
+    let changed = conn
+        .execute(
+            "UPDATE life_notes SET done = ?1, done_at = ?2 WHERE id = ?3",
+            params![done as i64, done.then(|| Utc::now().timestamp()), id],
+        )
+        .map_err(|e| format!("Failed to update todo: {e}"))?;
+    if changed == 0 {
+        return Err(format!("找不到这条待办（{id}）"));
+    }
+    get_note(conn, id)
 }
 
 pub fn toggle_note(conn: &Connection, id: &str) -> Result<Vec<LifeNote>, String> {
-    let current: i64 = conn
-        .query_row("SELECT done FROM life_notes WHERE id = ?1", params![id], |r| r.get(0))
-        .map_err(|e| format!("Note not found: {e}"))?;
-    let next = if current == 0 { 1 } else { 0 };
-    conn.execute("UPDATE life_notes SET done = ?1 WHERE id = ?2", params![next, id])
-        .map_err(|e| format!("Failed to toggle note: {e}"))?;
+    let current = get_note(conn, id)?;
+    set_note_done(conn, id, !current.done)?;
     list_notes(conn)
 }
 
@@ -517,40 +618,6 @@ pub fn get_life_overview(conn: &Connection) -> Result<LifeOverview, String> {
         evening_summary: get_today_summary(conn)?,
         auto_care: list_auto_care(conn)?,
     })
-}
-
-/// Compact 1-4 line context injected into normal Chat turns so replies naturally know today's
-/// pending habits, nearby countdowns and note count without cluttering tokens.
-pub fn today_context_summary(conn: &Connection) -> String {
-    let today = Local::now().date_naive();
-    let mut parts = Vec::new();
-    if let Ok(habits) = list_habits(conn) {
-        let pending: Vec<String> = habits.into_iter().filter(|h| !h.done_today).map(|h| h.title).take(4).collect();
-        if !pending.is_empty() {
-            parts.push(format!("今日未打卡习惯：{}", pending.join("、")));
-        }
-    }
-    if let Ok(cds) = list_countdowns(conn) {
-        let near: Vec<String> = cds
-            .into_iter()
-            .filter_map(|c| {
-                let d = NaiveDate::parse_from_str(&c.target_date, "%Y-%m-%d").ok()?;
-                let diff = (d - today).num_days();
-                (0..=7).contains(&diff).then(|| format!("{}（{}）", c.title, if diff == 0 { "今天".into() } else { format!("{diff}天后") }))
-            })
-            .take(3)
-            .collect();
-        if !near.is_empty() {
-            parts.push(format!("近期日子：{}", near.join("、")));
-        }
-    }
-    if let Ok(notes) = list_notes(conn) {
-        let open_count = notes.iter().filter(|n| !n.done).count();
-        if open_count > 0 {
-            parts.push(format!("未完成随手记：{open_count} 条"));
-        }
-    }
-    parts.join("\n")
 }
 
 #[cfg(test)]

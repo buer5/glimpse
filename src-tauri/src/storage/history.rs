@@ -123,6 +123,23 @@ pub fn append_message(
     })
 }
 
+/// Moves a message after everything else in its session, keeping its id and content.
+pub fn move_message_to_end(conn: &Connection, id: &str) -> Result<(), String> {
+    let tx = conn.unchecked_transaction().map_err(|e| format!("Failed to start transaction: {e}"))?;
+    let (session_id, role, content): (String, String, String) = tx
+        .query_row("SELECT session_id, role, content FROM messages WHERE id = ?1", params![id], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        })
+        .map_err(|e| format!("Message not found: {e}"))?;
+    tx.execute("DELETE FROM messages WHERE id = ?1", params![id]).map_err(|e| format!("Failed to move message: {e}"))?;
+    tx.execute(
+        "INSERT INTO messages(id, session_id, role, content, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![id, session_id, role, content, Utc::now().timestamp()],
+    )
+    .map_err(|e| format!("Failed to move message: {e}"))?;
+    tx.commit().map_err(|e| format!("Failed to move message: {e}"))
+}
+
 pub fn update_message_content(
     conn: &Connection,
     id: &str,

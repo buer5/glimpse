@@ -4,8 +4,7 @@
 //! calling a tool.
 
 use crate::engine::agent_tools::{
-    decide, execute, format_search_hits, parse_tool_blocks, resolve_path, walk_files, web_fetch, web_search,
-    AgentMode, Decision, ToolCall, ToolClass,
+    decide, execute, parse_tool_blocks, resolve_path, walk_files, AgentMode, Decision, ToolCall, ToolClass,
 };
 use crate::llm::prompts::{
     agent_session_update, build_agent_prompt, build_subagent_prompt, AgentContext, SkillInfo, COMPACT_PROMPT,
@@ -53,6 +52,12 @@ pub struct ToolCard {
     pub output: Option<String>,
     /// Why it ran or stopped without asking, e.g. "工作区内自动通过".
     pub note: Option<String>,
+    /// How to take back what this card added (`engine::assistant::undo`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub undo: Option<serde_json::Value>,
+    /// A chat change waiting for the user: the call to run once they confirm.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confirm: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -306,11 +311,14 @@ fn display_path(p: &Path, home: Option<&Path>) -> String {
     }
 }
 
-fn tool_result_text(card: &ToolCard) -> String {
+/// A card as the model reads it, in this run and whenever the conversation is reloaded.
+pub(crate) fn tool_result_text(card: &ToolCard) -> String {
     let status = match card.status.as_str() {
         "done" => "成功",
         "error" => "失败",
         "denied" => "被拒绝，未执行",
+        "pending" => "等待用户确认，还没执行",
+        "undone" => "已被用户撤销",
         other => other,
     };
     format!(
@@ -370,6 +378,8 @@ fn launch_agent(
                 Err(e) => ("error", e),
             };
             ToolCard {
+                undo: None,
+                confirm: None,
                 id: Uuid::new_v4().to_string(),
                 tool: call.name().into(),
                 summary: call.summary(),
@@ -564,7 +574,7 @@ impl LoopGuard {
                 return Some(Ok(format!("{path} 自上次读取后没有变化，内容就是前面同一次 Read 的结果。")));
             }
         }
-        if matches!(call, ToolCall::Todo { .. } | ToolCall::Task { .. }) {
+        if matches!(call, ToolCall::Checklist { .. } | ToolCall::Task { .. }) {
             return None;
         }
         let n = self.repeats.entry(format!("{call:?}")).or_default();
@@ -849,6 +859,8 @@ async fn run_loop(
                 let call = item.expect("all_reads verified Ok");
                 if let Some(answer) = guard.shortcut(ctx, &call) {
                     let card = ToolCard {
+                        undo: None,
+                        confirm: None,
                         id: Uuid::new_v4().to_string(),
                         tool: call.name().into(),
                         summary: call.summary(),
@@ -867,10 +879,11 @@ async fn run_loop(
             let ran = futures_util::future::join_all(pending.into_iter().map(|(idx, call)| {
                 let sem = sem.clone();
                 async move {
-                    let needs_permit = matches!(
-                        call,
-                        ToolCall::Task { .. } | ToolCall::WebSearch { .. } | ToolCall::WebFetch { .. }
-                    );
+                    let needs_permit = match &call {
+                        ToolCall::Task { .. } => true,
+                        ToolCall::Assistant(c) => matches!(c.tool, "WebSearch" | "WebFetch"),
+                        _ => false,
+                    };
                     let _permit = if needs_permit { sem.acquire_owned().await.ok() } else { None };
                     let card = run_tool(ctx, call.clone()).await;
                     (idx, call, card)
@@ -889,6 +902,8 @@ async fn run_loop(
                     Ok(call) => match guard.shortcut(ctx, &call) {
                         Some(answer) => {
                             let card = ToolCard {
+                                undo: None,
+                                confirm: None,
                                 id: Uuid::new_v4().to_string(),
                                 tool: call.name().into(),
                                 summary: call.summary(),
@@ -907,6 +922,8 @@ async fn run_loop(
                         }
                     },
                     Err(msg) => ToolCard {
+                        undo: None,
+                        confirm: None,
                         id: Uuid::new_v4().to_string(),
                         tool: "?".into(),
                         summary: "无法解析的工具调用".into(),
@@ -1047,7 +1064,7 @@ pub fn context_usage(app: &AppHandle, session_id: Option<&str>, agent: bool) -> 
             },
         )
     } else {
-        crate::llm::prompts::build_system_prompt("开发", &memories, false) + crate::llm::prompts::AGENT_REQUEST_HINT
+        crate::llm::prompts::build_chat_prompt(&memories, "")
     };
     let convo = to_llm_messages(&history);
     let tool_chars: usize = convo
@@ -1104,21 +1121,11 @@ async fn run_subagent(ctx: &RunCtx<'_>, prompt: &str) -> Result<String, String> 
         let mut results = Vec::new();
         for call in calls {
             let text = match call {
-                Ok(ToolCall::WebSearch { query }) => match web_search(&crate::engine::agent_tools::fetch_client(), &query).await {
-                    Ok(hits) => format!("[工具结果] WebSearch {query} · 成功\n{}", format_search_hits(&query, &hits)),
-                    Err(e) => format!("[工具结果] WebSearch {query} · 失败\n{e}"),
-                },
-                Ok(ToolCall::WebFetch { url }) => match web_fetch(&crate::engine::agent_tools::fetch_client(), &url).await {
-                    Ok(out) => format!("[工具结果] WebFetch {url} · 成功\n{out}"),
-                    Err(e) => format!("[工具结果] WebFetch {url} · 失败\n{e}"),
-                },
-                Ok(ToolCall::Info { kind, query }) => {
-                    let manual = ctx.app.state::<AppState>().runtime.lock().unwrap().config.location.clone();
-                    match crate::engine::today::lookup(&kind, &query, manual).await {
-                        Ok(out) => format!("[工具结果] Info {kind} {query} · 成功
-{out}"),
-                        Err(e) => format!("[工具结果] Info {kind} {query} · 失败
-{e}"),
+                Ok(ToolCall::Assistant(call)) if crate::engine::assistant::effect(&call) == crate::engine::assistant::Effect::Read => {
+                    let summary = crate::engine::assistant::summary(&call);
+                    match crate::engine::assistant::run(ctx.app, None, &call).await {
+                        Ok(out) => format!("[工具结果] {} {summary} · 成功\n{}", call.tool, out.output),
+                        Err(e) => format!("[工具结果] {} {summary} · 失败\n{e}", call.tool),
                     }
                 }
                 Ok(call @ (ToolCall::Read { .. } | ToolCall::List { .. } | ToolCall::Glob { .. } | ToolCall::Search { .. })) => {
@@ -1130,7 +1137,7 @@ async fn run_subagent(ctx: &RunCtx<'_>, prompt: &str) -> Result<String, String> 
                         Err(e) => format!("[工具结果] {name} · 失败\n工具线程异常：{e}"),
                     }
                 }
-                Ok(other) => format!("[工具结果] {} · 失败\n子代理只能读取和查找（Read / List / Glob / Search / WebFetch / Info），把需要改动的地方写进汇报里。", other.name()),
+                Ok(other) => format!("[工具结果] {} · 失败\n子代理只能读取和查找（Read / List / Glob / Search / WebSearch / WebFetch / Info 和各种查看），把需要改动的地方写进汇报里。", other.name()),
                 Err(e) => format!("[工具结果] ? · 失败\n{e}"),
             };
             results.push(text);
@@ -1277,6 +1284,8 @@ async fn run_tool(ctx: &RunCtx<'_>, call: ToolCall) -> ToolCard {
     let (app, session_id, mode, workspace) = (ctx.app, ctx.session_id, ctx.mode, ctx.workspace);
     let in_ws = call.in_workspace(workspace);
     let mut card = ToolCard {
+        undo: None,
+        confirm: None,
         id: Uuid::new_v4().to_string(),
         tool: call.name().to_string(),
         summary: call.summary(),
@@ -1286,6 +1295,26 @@ async fn run_tool(ctx: &RunCtx<'_>, call: ToolCall) -> ToolCard {
         note: None,
     };
     let show = |card: &ToolCard| emit(app, AgentEvent::Tool { session_id: session_id.to_string(), card: card.clone() });
+
+    // A change to the user's data is pinned to its target first, so the approval card says
+    // exactly what will change and the approved call hits that item.
+    let call = match call {
+        ToolCall::Assistant(c) if crate::engine::assistant::effect(&c) == crate::engine::assistant::Effect::Change => {
+            match crate::engine::assistant::prepare(app, &c) {
+                Ok((what, pinned)) => {
+                    card.summary = what;
+                    ToolCall::Assistant(pinned)
+                }
+                Err(e) => {
+                    card.status = "error".into();
+                    card.output = Some(e);
+                    show(&card);
+                    return card;
+                }
+            }
+        }
+        other => other,
+    };
 
     // Commands get a second look: in Auto a risky one is asked about even inside the
     // workspace, and in every asking mode the reason is shown on the approval bar.
@@ -1339,21 +1368,14 @@ async fn run_tool(ctx: &RunCtx<'_>, call: ToolCall) -> ToolCard {
         snapshot_before_write(ctx, &resolve_path(workspace, path));
     }
     let result = match &call {
-        ToolCall::WebSearch { query } => web_search(&crate::engine::agent_tools::fetch_client(), query)
-            .await
-            .map(|hits| format_search_hits(query, &hits)),
-        ToolCall::WebFetch { url } => web_fetch(&crate::engine::agent_tools::fetch_client(), url).await,
         ToolCall::Task { prompt, .. } => run_subagent(ctx, prompt).await,
-        ToolCall::Info { kind, query } => {
-            let manual = app.state::<AppState>().runtime.lock().unwrap().config.location.clone();
-            crate::engine::today::lookup(kind, query, manual).await
-        }
-        ToolCall::Life { action, content, date } => run_life_tool(app, action, content.as_deref(), date.as_deref()),
-        ToolCall::Remind { at, text } => {
-            let st = app.state::<AppState>();
-            let conn = st.db.lock().unwrap();
-            crate::engine::reminders::add(&conn, at, text, Some(session_id))
-        }
+        ToolCall::Assistant(c) => match crate::engine::assistant::run(app, Some(session_id), c).await {
+            Ok(out) => {
+                card.undo = out.undo;
+                Ok(out.output)
+            }
+            Err(e) => Err(e),
+        },
         _ => {
             let ws = workspace.to_path_buf();
             tokio::task::spawn_blocking(move || execute(&call, &ws))
@@ -1373,166 +1395,6 @@ async fn run_tool(ctx: &RunCtx<'_>, call: ToolCall) -> ToolCard {
     }
     show(&card);
     card
-}
-
-/// Native Life tool implementation backed directly by Glimpse's SQLite tables.
-fn run_life_tool(app: &AppHandle, action: &str, content: Option<&str>, date: Option<&str>) -> Result<String, String> {
-    let st = app.state::<AppState>();
-    let conn = st.db.lock().unwrap();
-    let act = action.trim().to_ascii_lowercase();
-    match act.as_str() {
-        "overview" | "list" | "" => {
-            let ov = crate::storage::life::get_life_overview(&conn)?;
-            let notes: Vec<String> = ov
-                .notes
-                .iter()
-                .take(15)
-                .map(|n| format!("{} {}", if n.done { "[x]" } else { "[ ]" }, n.content))
-                .collect();
-            let habits: Vec<String> = ov
-                .habits
-                .iter()
-                .map(|h| format!("{} {}（连续 {} 天）", if h.done_today { "[x]" } else { "[ ]" }, h.title, h.streak))
-                .collect();
-            let cds: Vec<String> = ov
-                .countdowns
-                .iter()
-                .map(|c| format!("{} · {}", c.target_date, c.title))
-                .collect();
-            Ok(format!(
-                "习惯（{}）：\n{}\n\n日子（{}）：\n{}\n\n随手记（{}）：\n{}",
-                habits.len(),
-                if habits.is_empty() { "无".into() } else { habits.join("\n") },
-                cds.len(),
-                if cds.is_empty() { "无".into() } else { cds.join("\n") },
-                notes.len(),
-                if notes.is_empty() { "无".into() } else { notes.join("\n") },
-            ))
-        }
-        "add_note" | "note" => {
-            let text = content.map(str::trim).filter(|s| !s.is_empty()).ok_or("缺少 content 参数")?;
-            let item = crate::storage::life::add_note(&conn, text)?;
-            drop(conn);
-            let _ = app.emit("glimpse://life-updated", ());
-            Ok(format!("已添加到随手记：{}", item.content))
-        }
-        "add_habit" | "habit" => {
-            let title = content.map(str::trim).filter(|s| !s.is_empty()).ok_or("缺少 content 参数")?;
-            let item = crate::storage::life::add_habit(&conn, title)?;
-            drop(conn);
-            let _ = app.emit("glimpse://life-updated", ());
-            Ok(format!("已加入习惯：{}", item.title))
-        }
-        "toggle_habit" => {
-            let title = content.map(str::trim).filter(|s| !s.is_empty()).ok_or("缺少 content 参数（习惯名或 id）")?;
-            let list = crate::storage::life::list_habits(&conn)?;
-            let target = list
-                .iter()
-                .find(|h| h.id == title || h.title.contains(title))
-                .ok_or_else(|| format!("找不到匹配「{title}」的习惯"))?
-                .id
-                .clone();
-            let updated = crate::storage::life::toggle_habit(&conn, &target)?;
-            let now_done = updated.iter().find(|h| h.id == target).is_some_and(|h| h.done_today);
-            drop(conn);
-            let _ = app.emit("glimpse://life-updated", ());
-            Ok(format!("已更新习惯状态（{}）", if now_done { "今日已完成" } else { "取消今日完成" }))
-        }
-        "add_countdown" | "countdown" => {
-            let title = content.map(str::trim).filter(|s| !s.is_empty()).ok_or("缺少 content 参数")?;
-            let target_date = date.map(str::trim).filter(|s| !s.is_empty()).ok_or("缺少 date 参数（YYYY-MM-DD）")?;
-            let item = crate::storage::life::add_countdown(&conn, title, target_date)?;
-            drop(conn);
-            let _ = app.emit("glimpse://life-updated", ());
-            Ok(format!("已加入倒数日：{} · {}", item.target_date, item.title))
-        }
-        "add_reminder" | "reminder" => {
-            let text = content.map(str::trim).filter(|s| !s.is_empty()).ok_or("缺少 content 参数（提醒内容）")?;
-            let raw_when = date.map(str::trim).filter(|s| !s.is_empty()).ok_or("缺少 date 参数（提醒时间，如 明天 09:30 或 每天 09:30）")?;
-            let (repeat, when) = if let Some(r) = raw_when.strip_prefix("每天").or_else(|| raw_when.strip_prefix("每日")) {
-                (Some("daily"), r.trim())
-            } else if let Some(r) = raw_when.strip_prefix("工作日") {
-                (Some("workdays"), r.trim())
-            } else if let Some(r) = raw_when.strip_prefix("每周") {
-                (Some("weekly"), r.trim())
-            } else if let Some(r) = raw_when.strip_prefix("每月") {
-                (Some("monthly"), r.trim())
-            } else {
-                (None, raw_when)
-            };
-            let (_, msg) = crate::engine::reminders::add_with_repeat(&conn, when, text, None, repeat)?;
-            drop(conn);
-            let _ = app.emit("glimpse://life-updated", ());
-            Ok(msg)
-        }
-        "list_reminders" => {
-            let list = crate::engine::reminders::pending(&conn)?;
-            if list.is_empty() {
-                return Ok("当前没有待办提醒。".into());
-            }
-            let now = chrono::Local::now();
-            let lines: Vec<String> = list
-                .iter()
-                .map(|r| {
-                    let due = chrono::DateTime::from_timestamp(r.due_at, 0)
-                        .map(|u| u.with_timezone(&chrono::Local))
-                        .map(|dt| crate::engine::reminders::describe(dt, now))
-                        .unwrap_or_default();
-                    let rep = r.repeat.as_deref().map(|s| format!("[{s}] ")).unwrap_or_default();
-                    format!("- {rep}{due} · {}（id: {}）", r.text, r.id)
-                })
-                .collect();
-            Ok(format!("待办提醒（{}）：\n{}", lines.len(), lines.join("\n")))
-        }
-        "complete_reminder" => {
-            let target = content.map(str::trim).filter(|s| !s.is_empty()).ok_or("缺少 content 参数（提醒关键词或 id）")?;
-            let list = crate::engine::reminders::pending(&conn)?;
-            let found = list
-                .iter()
-                .find(|r| r.id == target || r.text.contains(target))
-                .ok_or_else(|| format!("找不到匹配「{target}」的待办提醒"))?
-                .clone();
-            let (rotated, _) = crate::engine::reminders::complete(&conn, &found.id)?;
-            drop(conn);
-            let _ = app.emit("glimpse://life-updated", ());
-            Ok(if rotated {
-                format!("已完成本次「{}」并顺延到下一周期", found.text)
-            } else {
-                format!("已完成提醒「{}」", found.text)
-            })
-        }
-        "add_memory" | "memory" => {
-            let raw = content.map(str::trim).filter(|s| !s.is_empty()).ok_or("缺少 content 参数")?;
-            let parts: Vec<&str> = raw.splitn(3, '|').map(str::trim).collect();
-            let (category, scene, body) = if parts.len() == 3 {
-                (parts[0].to_string(), parts[1].to_string(), parts[2].to_string())
-            } else {
-                ("偏好".to_string(), "通用".to_string(), raw.to_string())
-            };
-            let item = crate::storage::memory::upsert_memory(
-                &conn,
-                crate::storage::memory::UpsertMemoryInput { id: None, category, scene, content: body },
-            )?;
-            drop(conn);
-            let _ = app.emit("glimpse://life-updated", ());
-            Ok(format!("已写入记忆本：[{} / {}] {}", item.category, item.scene, item.content))
-        }
-        "list_memories" => {
-            let list = list_memories(&conn, None)?;
-            if list.is_empty() {
-                return Ok("记忆本暂无记录。".into());
-            }
-            let lines: Vec<String> = list
-                .iter()
-                .take(20)
-                .map(|m| format!("- [{} / {}] {}", m.category, m.scene, m.content))
-                .collect();
-            Ok(format!("记忆本（前 {} 条）：\n{}", lines.len(), lines.join("\n")))
-        }
-        other => Err(format!(
-            "未知 Life 操作 {other}，可用：overview / add_note / add_habit / toggle_habit / add_countdown / add_reminder / list_reminders / complete_reminder / add_memory / list_memories"
-        )),
-    }
 }
 
 /// Resolves a pending approval; `false` when it already expired (run stopped or answered).
@@ -1558,6 +1420,8 @@ mod tests {
     #[test]
     fn history_maps_tool_cards_to_user_turns_and_merges() {
         let card = ToolCard {
+            undo: None,
+            confirm: None,
             id: "1".into(),
             tool: "Read".into(),
             summary: "a.txt".into(),

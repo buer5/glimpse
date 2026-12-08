@@ -482,4 +482,21 @@ mod tests {
         let found = list_sessions(&conn, None, Some("详细回答"), None).unwrap();
         assert_eq!(found.len(), 1);
     }
+
+    #[test]
+    fn moved_message_follows_everything_else_and_stays_searchable() {
+        let conn = Connection::open_in_memory().unwrap();
+        crate::storage::db::init_schema(&conn).unwrap();
+        let sid = create_session_with_message(&conn, "t", "杂活", "Glimpse", ORIGIN_USER, "user", "早先的问题", 1).unwrap();
+        let brief = append_message(&conn, &sid, "assistant", "语音简答占位").unwrap();
+        append_message(&conn, &sid, "tool", "{}").unwrap();
+        append_message(&conn, &sid, "summary", "前文摘要").unwrap();
+        move_message_to_end(&conn, &brief.id).unwrap();
+
+        let roles: Vec<String> = get_session_messages(&conn, &sid).unwrap().into_iter().map(|m| m.role).collect();
+        assert_eq!(roles, ["user", "tool", "summary", "assistant"]);
+        assert_eq!(get_session_messages(&conn, &sid).unwrap().last().unwrap().id, brief.id);
+        assert_eq!(list_sessions(&conn, None, Some("语音简答占位"), None).unwrap().len(), 1);
+        assert!(move_message_to_end(&conn, "missing").is_err());
+    }
 }

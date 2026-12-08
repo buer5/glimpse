@@ -455,6 +455,16 @@ export function PanelProvider({ children }: { children: ReactNode }) {
       );
     });
 
+    // The summary takes the place of everything before the message being answered.
+    const unChatCompacted = api.onChatCompacted((ev) => {
+      if (ev.session_id !== activeSessionIdRef.current) return;
+      setMessages((prev) => {
+        const idx = prev.map((m) => m.role).lastIndexOf("user");
+        const summary: UiMessage = { id: crypto.randomUUID(), role: "summary", content: ev.summary };
+        return idx < 0 ? [...prev, summary] : [...prev.slice(0, idx), summary, ...prev.slice(idx)];
+      });
+    });
+
     const unWeb = api.onChatWeb((ev) => {
       const msgId = `stream-${ev.request_id}`;
       setMessages((prev) => {
@@ -537,6 +547,7 @@ export function PanelProvider({ children }: { children: ReactNode }) {
       unUpdateAvailable.then((fn) => fn());
       unWeb.then((fn) => fn());
       unChatTool.then((fn) => fn());
+      unChatCompacted.then((fn) => fn());
       unAgent.then((fn) => fn());
       unAgentReq.then((fn) => fn());
       unSessionUpdated.then((fn) => fn());

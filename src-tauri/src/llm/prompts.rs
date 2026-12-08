@@ -700,6 +700,16 @@ pub const COMPACT_PROMPT: &str = "你是对话压缩器。下面是用户和 Age
 ## 关键信息\n不知道就无法继续、又不容易重新查到的事实：报错原文、命令、路径、标识符逐字保留。\n\
 规则：每条一行，简短；能从文件里重新读到的内容只写位置；只写记录里出现过的事实；系统提示词、AGENTS.md 和环境信息会单独提供，不必写进摘要；只输出摘要本身。";
 
+/// Folds a long chat into a summary; the conversation continues from it.
+pub const CHAT_COMPACT_PROMPT: &str = "你是对话压缩器。下面是用户和 Glimpse 之前的聊天记录（含工具结果）。之后只有你的摘要会留下来，Glimpse 要靠它自然地接着聊，所以要让人不看原文也能接上。\n\
+用简体中文，按下面的小标题写（没有内容的写「无」）：\n\
+## 主线\n正在聊的话题，以及用户最近想弄明白或办成的事；最后几轮的来龙去脉写清楚。\n\
+## 用户说过的事实\n用户讲过的个人情况、偏好、约束和数字，保留关键原话。\n\
+## 已给过的结论\n已经回答过的要点和推荐，免得之后自相矛盾或重复。\n\
+## 办过的事\n已新建、修改或撤销的待办、提醒、记忆和日程（以工具结果为准），以及还在等用户确认的修改。\n\
+## 没办完的事\n用户提过但还没回答或没办完的请求，逐字保留。\n\
+规则：每条一行，简短；只写记录里出现过的事实；只输出摘要本身。";
+
 /// Shared tail of both memory prompts: what is worth keeping and the exact output shape that
 /// `engine::async_tasks::parse_auto_memory_lines` reads.
 const MEMORY_RULES: &str = "

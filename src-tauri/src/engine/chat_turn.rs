@@ -5,12 +5,12 @@
 
 use crate::engine::agent::{tool_result_text, ToolCard};
 use crate::engine::assistant::{self, Call, Effect, Surface};
-use crate::llm::prompts::PRIVACY_SENTINEL;
+use crate::llm::prompts::{CHAT_COMPACT_PROMPT, PRIVACY_SENTINEL};
 use crate::llm::provider::{stream_completion_tools, ChatMessageInput, StreamUsage};
 use crate::llm::vision_fallback::screen_completion;
 use crate::state::AppState;
 use crate::storage::config::AppConfig;
-use crate::storage::history::append_message;
+use crate::storage::history::{append_message, move_message_to_end};
 use serde_json::Value;
 use tauri::{AppHandle, Emitter, Manager};
 use uuid::Uuid;
@@ -37,6 +37,9 @@ pub struct Turn<'a> {
     pub web: bool,
     /// Show the cards in the panel as they run; a reply spoken in the background has no panel.
     pub announce: bool,
+    /// Stored rows that stay after a summary when a long conversation is folded: the new user
+    /// message, and the spoken brief of a voice turn.
+    pub keep_last: Vec<String>,
 }
 
 pub struct TurnReply {
@@ -52,10 +55,11 @@ pub struct TurnReply {
 
 pub async fn run(
     turn: Turn<'_>,
-    mut messages: Vec<ChatMessageInput>,
+    messages: Vec<ChatMessageInput>,
     mut on_delta: impl FnMut(&str),
 ) -> Result<TurnReply, String> {
     let st = turn.app.state::<AppState>();
+    let mut messages = compact_if_long(&turn, messages).await?;
     let schema = Value::Array(
         assistant::schema(Surface::Chat)
             .into_iter()
@@ -129,6 +133,32 @@ pub async fn run(
         messages.push(ChatMessageInput { role: "user".into(), content: results.join("\n\n"), image: None });
     }
     unreachable!("the chat loop only exits by returning")
+}
+
+/// Folds a long conversation into a summary before answering, as the agent does, so the
+/// request stays within the model's context; the new message is kept as written.
+async fn compact_if_long(turn: &Turn<'_>, mut messages: Vec<ChatMessageInput>) -> Result<Vec<ChatMessageInput>, String> {
+    let size = turn.system.len() + messages.iter().map(|m| m.content.len()).sum::<usize>();
+    if size <= crate::engine::agent::COMPACT_AT_CHARS || messages.len() < 3 {
+        return Ok(messages);
+    }
+    let mut latest = messages.pop().expect("at least three messages");
+    let summary =
+        crate::engine::agent::compact(turn.app, turn.cfg, turn.model, turn.api_key, &messages, CHAT_COMPACT_PROMPT).await?;
+    {
+        let st = turn.app.state::<AppState>();
+        let conn = st.db.lock().unwrap();
+        append_message(&conn, turn.session_id, "summary", &summary)?;
+        for id in &turn.keep_last {
+            move_message_to_end(&conn, id)?;
+        }
+    }
+    let _ = turn.app.emit(
+        "glimpse://chat-compacted",
+        serde_json::json!({ "session_id": turn.session_id, "summary": summary }),
+    );
+    latest.content = format!("{}\n\n{}", crate::engine::agent::summary_turn(&summary), latest.content);
+    Ok(vec![latest])
 }
 
 /// A reply's prose and the assistant-tool calls it makes.

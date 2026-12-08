@@ -401,6 +401,9 @@ export const api = {
     safeListen<ChatWebEvent>("glimpse://chat-web", cb),
   onChatTool: (cb: (ev: ChatToolEvent) => void): Promise<UnlistenFn> =>
     safeListen<ChatToolEvent>("glimpse://chat-tool", cb),
+  /** A long chat was folded into a summary before the new message was answered. */
+  onChatCompacted: (cb: (ev: { session_id: string; summary: string }) => void): Promise<UnlistenFn> =>
+    safeListen<{ session_id: string; summary: string }>("glimpse://chat-compacted", cb),
   /** Files dragged over this window (registered natively in win/drop_target.rs). */
   onFileDrag: (cb: (ev: { kind: "enter" | "leave" | "drop"; paths: string[] }) => void): Promise<UnlistenFn> =>
     safeListen<{ kind: "enter" | "leave" | "drop"; paths: string[] }>("glimpse://file-drag", cb),

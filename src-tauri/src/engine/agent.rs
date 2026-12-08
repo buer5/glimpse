@@ -26,7 +26,7 @@ use uuid::Uuid;
 /// Guards against a model that never stops calling tools.
 /// Past this many characters of prompt the conversation is summarised before the next call,
 /// well under the context window of the models people configure here.
-const COMPACT_AT_CHARS: usize = 60_000;
+pub(crate) const COMPACT_AT_CHARS: usize = 60_000;
 /// How often one run may push a model that said what it would do but called no tool.
 const NUDGE: &str = "[系统提示] 上一条回复里没有 tool 代码块，所以什么都没有执行。说要做的事，要在同一条回复里写出 tool 代码块才会执行，例如：\n```tool\n{\"tool\": \"List\", \"path\": \".\"}\n```\n现在直接输出下一步的 tool 代码块；全部做完了，就调用 Finish 结束本轮，summary 写给用户的最终汇报。";
 const FINISH_WITH_OTHERS: &str = "Finish 和其他工具写在了同一条回复里。上面的工具已经执行，请先看结果；确认全部完成后，再单独调用 Finish。";
@@ -166,7 +166,7 @@ pub fn collapse_repeats(text: &str) -> String {
     out.join("\n").trim_end().to_string()
 }
 
-fn summary_turn(summary: &str) -> String {
+pub(crate) fn summary_turn(summary: &str) -> String {
     format!("[前文摘要]\n{summary}\n\n（以上是之前对话的摘要，原文已压缩。请据此接着进行。）")
 }
 
@@ -723,7 +723,7 @@ async fn run_loop(
         }
         let size = system.len() + convo.iter().map(|m| m.content.len()).sum::<usize>();
         if size > COMPACT_AT_CHARS && convo.len() > 1 {
-            let summary = compact(app, ctx.cfg, ctx.model, ctx.api_key, &convo).await?;
+            let summary = compact(app, ctx.cfg, ctx.model, ctx.api_key, &convo, COMPACT_PROMPT).await?;
             append_message(&st.db.lock().unwrap(), session_id, "summary", &summary)?;
             emit(app, AgentEvent::Compacted { session_id: session_id.to_string(), summary: summary.clone() });
             convo = vec![ChatMessageInput { role: "user".into(), content: summary_turn(&summary), image: None }];
@@ -964,7 +964,7 @@ pub async fn compact_session(app: AppHandle, session_id: String) -> Result<Strin
     if convo.len() < 2 {
         return Err("这段对话还很短，用不着压缩".to_string());
     }
-    let summary = compact(&app, &cfg, &model, &api_key, &convo).await?;
+    let summary = compact(&app, &cfg, &model, &api_key, &convo, COMPACT_PROMPT).await?;
     append_message(&st.db.lock().unwrap(), &session_id, "summary", &summary)?;
     Ok(summary)
 }
@@ -1000,13 +1000,14 @@ pub fn export_session(app: &AppHandle, session_id: &str) -> Result<String, Strin
     Ok(path.to_string_lossy().to_string())
 }
 
-/// Summarises the conversation so far so the run can continue in a fresh, short context.
-async fn compact(
+/// Summarises the conversation so far so it can continue in a fresh, short context.
+pub(crate) async fn compact(
     app: &AppHandle,
     cfg: &crate::storage::config::AppConfig,
     model: &str,
     api_key: &str,
     convo: &[ChatMessageInput],
+    prompt: &str,
 ) -> Result<String, String> {
     let st = app.state::<AppState>();
     // Long tool outputs are trimmed: the summary needs what was learned, not every byte.
@@ -1020,7 +1021,7 @@ async fn compact(
         .join("\n\n");
     let input = [ChatMessageInput { role: "user".into(), content: transcript, image: None }];
     let (summary, usage) =
-        stream_completion(&st.http_client, cfg.provider, &cfg.base_url, api_key, model, COMPACT_PROMPT, &input, |_| {})
+        stream_completion(&st.http_client, cfg.provider, &cfg.base_url, api_key, model, prompt, &input, |_| {})
             .await
             .map_err(|e| format!("压缩上下文失败：{e}"))?;
     let _ = record_usage(&st.db.lock().unwrap(), &usage, false);

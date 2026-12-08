@@ -647,6 +647,14 @@ pub fn send_chat_message(
             }
         }
     };
+    let keep_last: Vec<String> = history_msgs
+        .iter()
+        .rev()
+        .find(|m| m.role == "user")
+        .map(|m| m.id.clone())
+        .into_iter()
+        .chain(voice_brief_msg_id.clone())
+        .collect();
     let app_clone = app.clone();
     let handle = tauri::async_runtime::spawn(async move {
         let st = app_clone.state::<AppState>();
@@ -686,6 +694,7 @@ pub fn send_chat_message(
             tools: !suppress_side_effects,
             web: allow_web,
             announce: !is_voice_background,
+            keep_last,
         };
         let reply = match crate::engine::chat_turn::run(turn, llm_messages, emit_delta).await {
             Ok(reply) => reply,

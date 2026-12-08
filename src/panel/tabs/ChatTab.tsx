@@ -58,6 +58,10 @@ const APPROVAL_TITLE: Record<string, string> = {
   Command: "Agent 想运行命令",
   Write: "Agent 想写入文件",
   Edit: "Agent 想修改文件",
+  Todo: "Glimpse 想改动你的待办",
+  Remind: "Glimpse 想改动你的提醒",
+  Memory: "Glimpse 想改动你的记忆本",
+  Life: "Glimpse 想改动习惯或日子",
 };
 
 /** A piece of an assistant turn: some text, or a run of tool calls folded into one line. */
@@ -213,6 +217,7 @@ export function ChatTab() {
     agentRequest,
     answerAgentRequest,
     respondTool,
+    undoToolCard,
     activeSessionId,
     startNewChat,
     setAgentEnabled,
@@ -263,7 +268,7 @@ export function ChatTab() {
   }, []);
   const slashHits = matchSlash(draft);
   const slashContext = (): SlashContext => {
-    const todoCard = [...messages].reverse().find((m) => m.card?.tool === "Todo")?.card;
+    const todoCard = [...messages].reverse().find((m) => m.card && todoItems(m.card))?.card;
     return {
       snap,
       activeSessionId,
@@ -556,7 +561,7 @@ export function ChatTab() {
   const canAsyncDeep = Boolean(draft.trim() || attachScreen);
   const last = messages[messages.length - 1];
   const pendingCard = messages.find((m) => m.card?.status === "pending")?.card ?? null;
-  const latestTodo = [...messages].reverse().find((m) => m.card?.tool === "Todo")?.card ?? null;
+  const latestTodo = [...messages].reverse().find((m) => m.card && todoItems(m.card))?.card ?? null;
   const showTodoDock =
     streaming && latestTodo !== null && (todoItems(latestTodo) ?? []).some((t) => t.status !== "done");
   const agentWaiting = snap?.agent_status === "WaitingApproval";
@@ -697,7 +702,7 @@ export function ChatTab() {
       <div className="min-w-0 flex-1 space-y-1.5">
         {turn.parts.map((p) =>
           p.kind === "tools" ? (
-            <ToolActivity key={p.key} cards={p.cards} />
+            <ToolActivity key={p.key} cards={p.cards} onUndo={undoToolCard} />
           ) : (() => {
             const { brief, pending, body } = splitVoiceBrief(p.message.content);
             const cleanBody = displayText(body);

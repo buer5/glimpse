@@ -104,6 +104,8 @@ interface PanelContextValue {
   agentRequest: AgentRequest | null;
   answerAgentRequest: (approve: boolean) => void;
   respondTool: (card: ToolCard, approve: boolean) => void;
+  /** Takes back what a chat tool card added. */
+  undoToolCard: (card: ToolCard) => void;
   /** Shows a local line in the chat (slash command output). */
   addNotice: (text: string) => void;
   /** Adds a summary divider after `/compact`. */
@@ -136,10 +138,22 @@ function toUiMessage(m: MessageItem): UiMessage {
 }
 
 function upsertCard(prev: UiMessage[], card: ToolCard): UiMessage[] {
-  const id = `tool-${card.id}`;
-  const idx = prev.findIndex((m) => m.id === id);
-  const next: UiMessage = { id, role: "tool", content: "", card };
-  return idx < 0 ? [...prev, next] : prev.map((m, i) => (i === idx ? next : m));
+  const idx = prev.findIndex((m) => m.card?.id === card.id);
+  if (idx >= 0) return prev.map((m, i) => (i === idx ? { ...m, card } : m));
+  return [...prev, { id: `tool-${card.id}`, role: "tool", content: "", card }];
+}
+
+/** How many stored rows come before the session's `k`-th user message (0-based), counted the
+ * way `truncate_session_messages` counts; the panel's list can differ from the stored rows. */
+async function rowsBeforeUserTurn(sessionId: string, k: number): Promise<number | null> {
+  const rows = (await api.getSessionMessages(sessionId)).filter((m) => m.role !== "context");
+  let seen = 0;
+  for (let i = 0; i < rows.length; i++) {
+    if (rows[i].role !== "user") continue;
+    if (seen === k) return i;
+    seen += 1;
+  }
+  return null;
 }
 
 const PanelContext = createContext<PanelContextValue | null>(null);
@@ -423,24 +437,22 @@ export function PanelProvider({ children }: { children: ReactNode }) {
                 })
                 .catch((err) => setStreamError(String(err)));
             }
-          } else {
-            extractAndRunSilentLife(finalText)
-              .then((receipts) => {
-                if (receipts.length === 0) return;
-                setMessages((prev) => [
-                  ...prev,
-                  ...receipts.map((r) => ({
-                    id: crypto.randomUUID(),
-                    role: "notice" as const,
-                    content: r.summary,
-                    receiptTab: r.targetTab,
-                  })),
-                ]);
-              })
-              .catch(() => {});
           }
         }
       }
+    });
+
+    // A chat reply that calls tools: what it said so far stays above the card, and the next
+    // round streams into a new bubble below it.
+    const unChatTool = api.onChatTool((ev) => {
+      if (activeSessionIdRef.current && ev.session_id !== activeSessionIdRef.current) return;
+      streamBufRef.current = "";
+      setMessages((prev) =>
+        upsertCard(
+          prev.map((m) => (m.id === `stream-${ev.request_id}` ? { ...m, id: `round-${crypto.randomUUID()}` } : m)),
+          ev.card
+        )
+      );
     });
 
     const unWeb = api.onChatWeb((ev) => {
@@ -524,6 +536,7 @@ export function PanelProvider({ children }: { children: ReactNode }) {
       unTodayUpdated.then((fn) => fn());
       unUpdateAvailable.then((fn) => fn());
       unWeb.then((fn) => fn());
+      unChatTool.then((fn) => fn());
       unAgent.then((fn) => fn());
       unAgentReq.then((fn) => fn());
       unSessionUpdated.then((fn) => fn());
@@ -761,6 +774,20 @@ export function PanelProvider({ children }: { children: ReactNode }) {
     [agentEnabled, agentMode, runAgent, setAgentEnabled]
   );
 
+  const resolveCard = useCallback((card: ToolCard, action: "confirm" | "cancel" | "undo") => {
+    const sid = activeSessionIdRef.current;
+    if (!sid) return;
+    // Shown at once; the stored card comes back with the result.
+    if (action !== "undo") setMessages((prev) => upsertCard(prev, { ...card, status: "running", confirm: undefined }));
+    api
+      .resolveToolCard(sid, card.id, action)
+      .then((next) => setMessages((prev) => upsertCard(prev, next)))
+      .catch((e) => {
+        setMessages((prev) => upsertCard(prev, card));
+        setStreamError(String(e));
+      });
+  }, []);
+
   const respondTool = useCallback((card: ToolCard, approve: boolean) => {
     if (!isTauriRuntime() && mockApprovalResolveRef.current) {
       const resolve = mockApprovalResolveRef.current;
@@ -768,8 +795,14 @@ export function PanelProvider({ children }: { children: ReactNode }) {
       resolve(approve);
       return;
     }
+    if (card.confirm != null) {
+      resolveCard(card, approve ? "confirm" : "cancel");
+      return;
+    }
     api.respondAgentTool(card.id, approve).catch((e) => setStreamError(String(e)));
-  }, []);
+  }, [resolveCard]);
+
+  const undoToolCard = useCallback((card: ToolCard) => resolveCard(card, "undo"), [resolveCard]);
 
   const sendMessage = useCallback(
     async (promptOverride?: string, attachScreenOverride?: boolean, useVoiceModel?: boolean) => {
@@ -1136,11 +1169,9 @@ export function PanelProvider({ children }: { children: ReactNode }) {
     if (!cleanPrompt) return;
     const sid = activeSessionIdRef.current;
     if (sid) {
-      const keepCount = list
-        .slice(0, lastUserIdx)
-        .filter((m) => m.role === "user" || m.role === "assistant" || m.role === "tool" || m.role === "summary")
-        .length;
-      await api.truncateSessionFrom(sid, keepCount).catch(() => {});
+      const turn = list.slice(0, lastUserIdx).filter((m) => m.role === "user").length;
+      const keepCount = await rowsBeforeUserTurn(sid, turn).catch(() => null);
+      if (keepCount !== null) await api.truncateSessionFrom(sid, keepCount).catch(() => {});
     }
     setMessages((prev) => prev.slice(0, lastUserIdx));
     await sendMessage(cleanPrompt, Boolean(lastUser.captureMeta));
@@ -1154,11 +1185,10 @@ export function PanelProvider({ children }: { children: ReactNode }) {
     const cleanPrompt = list[idx].content.split(ATTACHMENT_MARKER)[0].trim();
     const sid = activeSessionIdRef.current;
     if (sid) {
-      const keepCount = list
-        .slice(0, idx)
-        .filter((m) => m.role === "user" || m.role === "assistant" || m.role === "tool" || m.role === "summary")
-        .length;
-      api.truncateSessionFrom(sid, keepCount).catch(() => {});
+      const turn = list.slice(0, idx).filter((m) => m.role === "user").length;
+      rowsBeforeUserTurn(sid, turn)
+        .then((keepCount) => (keepCount === null ? undefined : api.truncateSessionFrom(sid, keepCount)))
+        .catch(() => {});
     }
     setMessages((prev) => prev.slice(0, idx));
     setDraft(cleanPrompt);
@@ -1351,6 +1381,7 @@ export function PanelProvider({ children }: { children: ReactNode }) {
         agentRequest,
         answerAgentRequest,
         respondTool,
+        undoToolCard,
         addNotice,
         addSummary,
         runAgentTask,

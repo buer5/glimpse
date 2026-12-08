@@ -18,8 +18,10 @@ import {
   ReadOnlyModeIcon,
   SearchIcon,
   TerminalIcon,
+  TodayIcon,
   TurboModeIcon,
   EditIcon,
+  ClockIcon,
 } from "../../shared/icons";
 import { AGENT_SCOPE_SPEC } from "../../shared/agentScope";
 import { MarkdownView } from "../../shared/MarkdownView";
@@ -124,8 +126,11 @@ export function extractFollowups(content: string): string[] {
   return out.slice(0, 3);
 }
 
+/** The agent's step list on a `Checklist` card (called `Todo` in older runs). */
 export function todoItems(card: ToolCard): TodoItem[] | null {
-  return card.tool === "Todo" && card.detail ? (JSON.parse(card.detail) as TodoItem[]) : null;
+  return (card.tool === "Checklist" || card.tool === "Todo") && card.detail
+    ? (JSON.parse(card.detail) as TodoItem[])
+    : null;
 }
 
 const VERB: Record<string, string> = {
@@ -138,8 +143,12 @@ const VERB: Record<string, string> = {
   Info: "查资料",
   Life: "记录生活",
   Task: "子代理调研",
-  Todo: "更新任务清单",
-  Remind: "设提醒",
+  Checklist: "更新任务清单",
+  Agenda: "查日程",
+  Todo: "处理待办",
+  Remind: "处理提醒",
+  Memory: "翻记忆本",
+  Agent: "申请 Agents 模式",
   Write: "写入",
   Edit: "修改",
   Command: "运行",
@@ -151,8 +160,11 @@ export function toolIcon(tool: string, cls = "w-3.5 h-3.5 shrink-0") {
   if (tool === "Search" || tool === "Glob") return <SearchIcon className={cls} />;
   if (tool === "WebSearch" || tool === "WebFetch" || tool === "Info") return <GlobeIcon className={cls} />;
   if (tool === "Life") return <NoteIcon className={cls} />;
-  if (tool === "Task") return <AgentIcon className={cls} />;
-  if (tool === "Todo") return <ListIcon className={cls} />;
+  if (tool === "Task" || tool === "Agent") return <AgentIcon className={cls} />;
+  if (tool === "Todo" || tool === "Checklist") return <ListIcon className={cls} />;
+  if (tool === "Agenda") return <TodayIcon className={cls} />;
+  if (tool === "Remind") return <ClockIcon className={cls} />;
+  if (tool === "Memory") return <BrainIcon className={cls} />;
   if (tool === "Write" || tool === "Edit") return <EditIcon className={cls} />;
   return <FileIcon className={cls} />;
 }
@@ -169,6 +181,11 @@ function activitySummary(cards: ToolCard[]): string {
   const commands = n((c) => c.tool === "Command" && c.status === "done");
   const lives = n((c) => c.tool === "Life" && c.status === "done");
   const tasks = n((c) => c.tool === "Task");
+  const agendas = n((c) => c.tool === "Agenda");
+  const infos = n((c) => c.tool === "Info");
+  const todos = n((c) => c.tool === "Todo" && !c.detail && c.status === "done");
+  const reminds = n((c) => c.tool === "Remind" && c.status === "done");
+  const memories = n((c) => c.tool === "Memory" && c.status === "done");
   if (reads) parts.push(`读取了 ${reads} 个文件`);
   if (looks) parts.push(`查找了 ${looks} 次`);
   if (searches) parts.push(`检索了 ${searches} 次网页`);
@@ -177,7 +194,12 @@ function activitySummary(cards: ToolCard[]): string {
   if (writes) parts.push(`写入了 ${writes} 个文件`);
   if (commands) parts.push(`运行了 ${commands} 个命令`);
   if (lives) parts.push(`记录了 ${lives} 条生活安排`);
-  if (n((c) => c.tool === "Todo") && parts.length === 0) parts.push("更新了任务清单");
+  if (agendas) parts.push("查了日程");
+  if (infos) parts.push(`查了 ${infos} 次资料`);
+  if (todos) parts.push(`处理了 ${todos} 条待办`);
+  if (reminds) parts.push(`处理了 ${reminds} 个提醒`);
+  if (memories) parts.push(`翻了 ${memories} 次记忆本`);
+  if (n((c) => todoItems(c) !== null) && parts.length === 0) parts.push("更新了任务清单");
   return parts.join("，");
 }
 
@@ -186,11 +208,13 @@ function lineStatus(card: ToolCard): { text: string; tone: "muted" | "danger" | 
     case "running":
       return { text: "执行中", tone: "muted" };
     case "pending":
-      return { text: "待审批", tone: "accent" };
+      return { text: card.confirm != null ? "待确认" : "待审批", tone: "accent" };
     case "error":
       return { text: "错误", tone: "danger" };
     case "denied":
       return { text: "已拒绝", tone: "danger" };
+    case "undone":
+      return { text: "已撤销", tone: "muted" };
     case "done":
       return card.note === "你批准了" ? { text: "已同意", tone: "muted" } : null;
   }
@@ -420,8 +444,57 @@ export function ChatWebTrace({ steps, live }: { steps: ChatWebStep[]; live?: boo
   );
 }
 
-/** A run of consecutive tool calls, folded into one line of small text. */
-export function ToolActivity({ cards }: { cards: ToolCard[] }) {
+/** What a chat card added, in plain words; the card's summary says what exactly. */
+const RECEIPT: Record<string, string> = {
+  Todo: "记了待办",
+  Remind: "设了提醒",
+  Memory: "记进记忆本",
+  Life: "记下了",
+};
+
+/** A chat addition the user can take back, kept in view instead of folded away. */
+function ReceiptLine({ card, onUndo }: { card: ToolCard; onUndo?: (card: ToolCard) => void }) {
+  const undone = card.status === "undone";
+  return (
+    <div className="flex items-center gap-1.5 text-[12px] text-[var(--text-secondary)]">
+      <span className="text-[var(--text-muted)]">{toolIcon(card.tool, "w-3 h-3 shrink-0")}</span>
+      <span className={`min-w-0 truncate ${undone ? "line-through text-[var(--text-muted)]" : ""}`}>
+        {RECEIPT[card.tool] ?? VERB[card.tool] ?? card.tool}
+        <span className="text-[var(--text-muted)]"> · {card.summary}</span>
+      </span>
+      {undone ? (
+        <span className="shrink-0 text-[11.5px] text-[var(--text-muted)]">· 已撤销</span>
+      ) : (
+        onUndo && (
+          <button
+            type="button"
+            onClick={() => onUndo(card)}
+            className="shrink-0 h-5 px-1.5 rounded-[5px] text-[11.5px] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-subtle)] cursor-pointer"
+          >
+            撤销
+          </button>
+        )
+      )}
+    </div>
+  );
+}
+
+/** A run of consecutive tool calls: additions the user can take back stay in view, the rest
+ * fold into one line of small text. */
+export function ToolActivity({ cards, onUndo }: { cards: ToolCard[]; onUndo?: (card: ToolCard) => void }) {
+  const receipts = cards.filter((c) => (c.status === "done" && c.undo != null) || c.status === "undone");
+  const rest = cards.filter((c) => !receipts.includes(c));
+  return (
+    <div className="space-y-1">
+      {rest.length > 0 && <FoldedActivity cards={rest} />}
+      {receipts.map((c) => (
+        <ReceiptLine key={c.id} card={c} onUndo={onUndo} />
+      ))}
+    </div>
+  );
+}
+
+function FoldedActivity({ cards }: { cards: ToolCard[] }) {
   const [open, setOpen] = useState(false);
   const running = cards.find((c) => c.status === "running");
   const waiting = cards.find((c) => c.status === "pending");

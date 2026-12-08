@@ -1765,7 +1765,7 @@ fn deliver(app: &AppHandle, target: Target, text: String) {
     let user_text = text.clone();
     tauri::async_runtime::spawn(async move {
         let st = app_brief.state::<AppState>();
-        let voice_sys = "你是 Glimpse 语音助手。请直接用一句话、20到45个字以内口语化回答用户，方便立即朗读：不要用 Markdown、列表、代码块、链接或客套开场，只说最核心的结论。";
+        let voice_sys = "你是 Glimpse 语音助手。请直接用一句话、20到45个字以内口语化回答用户，方便立即朗读：不要用 Markdown、列表、代码块、链接或客套开场，只说最核心的结论。用户要你记事、设提醒、改日程或查天气这类实时信息时，这句话之后才会真正去办：只说你这就去办（如「好，这就帮你记上」），不要说已经办好，也不要编造查询结果。";
         let mut brief_msgs: Vec<crate::llm::provider::ChatMessageInput> = history_msgs
             .iter()
             .filter(|m| m.role == "user" || m.role == "assistant")

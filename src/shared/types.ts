@@ -120,7 +120,7 @@ export interface DroppedPayload {
 export interface MessageItem {
   id: string;
   session_id: string;
-  /** "tool": an agent tool call whose content is a JSON `ToolCard`; "summary": auto-compacted earlier turns;
+  /** "tool": a tool call (agent or chat) whose content is a JSON `ToolCard`; "summary": auto-compacted earlier turns;
    *  "context": the agent's run settings (date, mode, goal), sent to the model and not shown. */
   role: "user" | "assistant" | "tool" | "summary" | "context";
   content: string;
@@ -198,15 +198,26 @@ export type ThinkingLevel = "low" | "medium" | "high";
 export type AgentMode = "Plan" | "ReadOnly" | "Default" | "Auto" | "Turbo";
 export type AgentStatus = "Off" | "Running" | "WaitingApproval";
 
-/** One agent tool call; stored in history as a `role = "tool"` message with this JSON. */
+/** One tool call; stored in history as a `role = "tool"` message with this JSON. */
 export interface ToolCard {
   id: string;
   tool: string;
   summary: string;
   detail: string | null;
-  status: "running" | "pending" | "done" | "error" | "denied";
+  status: "running" | "pending" | "done" | "error" | "denied" | "undone";
   output: string | null;
   note: string | null;
+  /** Present on an addition the user can take back (`resolveToolCard(…, "undo")`). */
+  undo?: unknown;
+  /** Present on a chat change waiting for the user's confirmation. */
+  confirm?: unknown;
+}
+
+/** A chat tool card as it runs (`glimpse://chat-tool`). */
+export interface ChatToolEvent {
+  request_id: string;
+  session_id: string;
+  card: ToolCard;
 }
 
 export type AgentEvent =
@@ -216,7 +227,7 @@ export type AgentEvent =
   | { kind: "compacted"; session_id: string; summary: string }
   | { kind: "step_text"; session_id: string; step_id: string; text: string };
 
-/** One row of the agent's `Todo` list; the card's `detail` holds the JSON array. */
+/** One row of the agent's `Checklist`; the card's `detail` holds the JSON array. */
 export interface TodoItem {
   content: string;
   status: "pending" | "in_progress" | "done";

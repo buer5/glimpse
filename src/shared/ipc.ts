@@ -38,6 +38,7 @@ import type {
   AppMode,
   CaptureAttachedEvent,
   ChatStreamEvent,
+  ChatToolEvent,
   ChatWebEvent,
   ConfigView,
   CountdownItem,
@@ -59,6 +60,7 @@ import type {
   SessionOrigin,
   ThinkingLevel,
   StateSnapshot,
+  ToolCard,
   UsageSummary,
   VisualState,
   FileChange,
@@ -197,6 +199,9 @@ export const api = {
           compact_at_chars: 60000,
         }),
   respondAgentTool: (id: string, approve: boolean) => invoke<void>("respond_agent_tool", { id, approve }),
+  /** Confirms or cancels a chat change, or takes back an addition; returns the updated card. */
+  resolveToolCard: (sessionId: string, cardId: string, action: "confirm" | "cancel" | "undo") =>
+    invoke<ToolCard>("resolve_tool_card", { sessionId, cardId, action }),
   listWorkspaceFiles: (query: string) =>
     isTauriRuntime() ? invoke<string[]>("list_workspace_files", { query }) : Promise.resolve([]),
   setThinkingLevel: (level: ThinkingLevel | null) =>
@@ -394,6 +399,8 @@ export const api = {
     safeListen<ChatStreamEvent>("glimpse://chat-stream", cb),
   onChatWeb: (cb: (ev: ChatWebEvent) => void): Promise<UnlistenFn> =>
     safeListen<ChatWebEvent>("glimpse://chat-web", cb),
+  onChatTool: (cb: (ev: ChatToolEvent) => void): Promise<UnlistenFn> =>
+    safeListen<ChatToolEvent>("glimpse://chat-tool", cb),
   /** Files dragged over this window (registered natively in win/drop_target.rs). */
   onFileDrag: (cb: (ev: { kind: "enter" | "leave" | "drop"; paths: string[] }) => void): Promise<UnlistenFn> =>
     safeListen<{ kind: "enter" | "leave" | "drop"; paths: string[] }>("glimpse://file-drag", cb),

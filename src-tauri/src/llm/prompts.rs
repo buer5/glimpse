@@ -227,7 +227,7 @@ pub fn build_proactive_eval_prompt(
     chat: Option<&[String]>,
 ) -> String {
     let mut prompt = build_base_prompt(SCAN_PERSONA, memories, true);
-    prompt.push_str(
+    prompt.push_str(&format!(
         "
 <when_to_speak>
 这是后台定时扫屏，用户正专心做自己的事，每一次打断都在花他的注意力。值得开口的时刻：
@@ -236,10 +236,14 @@ pub fn build_proactive_eval_prompt(
 - 有时间敏感的信息：截止时间、即将过期、会议马上开始；
 - 有一个和当前操作直接相关、能省下很多时间的做法：一条命令、一个快捷键、一个现成的功能；
 - 窗口轨迹显示用户在同一个问题上反复折腾。
-建议要带来用户还没意识到的新信息；若画面显示用户正在使用其他 AI 编程 Agent（如 Antigravity、Cursor、Claude Code、Codex 等）推进或修复当前项目，不要重复打扰或建议交给 Agent，直接只写 `{SILENT_SENTINEL}`。对画面的描述、泛泛的效率建议和夸奖留给闲聊。
+建议要带来用户还没意识到的新信息，HOOK 写你补上的那一点（原因、解法、更省事的做法），而不是画面上已有的那句话。以下情况整条回复只写 `{SILENT_SENTINEL}`：
+- 要说的就是画面上醒目显示的东西（弹窗、横幅、红字、额度或余额不足、登录过期、更新提示）：他看得见，换个说法再讲一遍只是打扰，比如页面横幅写着「额度不足」时再说「AI 额度不足」；
+- 他已经在处理：停在设置、账单、充值或升级页面，正在改配置或输入，或窗口轨迹显示他刚为这件事来回切换；
+- 画面显示他在用其他 AI 编程 Agent（如 Antigravity、Cursor、Claude Code、Codex 等）推进或修复当前项目。
+对画面的描述、泛泛的效率建议和夸奖留给闲聊。
 </when_to_speak>
-",
-    );
+"
+    ));
     match chat {
         None => prompt.push_str(&format!(
             "\n画面里有值得说的事就按 <output_format> 输出；其余情况整条回复只写 `{SILENT_SENTINEL}`。\n"
@@ -258,13 +262,7 @@ pub fn build_proactive_eval_prompt(
             push_recent_lines(&mut prompt, recent);
         }
     }
-    if !recent_feedback.is_empty() {
-        prompt.push_str("\n<downvoted>\n用户点过「没帮助」的提示，同类话题换个方向或留着不说：\n");
-        for fb in recent_feedback.iter().take(6) {
-            prompt.push_str(&format!("- [{} · {}] {}\n", fb.scene, fb.source_app, fb.summary));
-        }
-        prompt.push_str("</downvoted>\n");
-    }
+    push_downvoted(&mut prompt, recent_feedback);
     if !timeline.is_empty() {
         prompt.push_str(&format!("\n<window_trail>\n{timeline}\n</window_trail>\n"));
     }
@@ -274,6 +272,42 @@ pub fn build_proactive_eval_prompt(
         ));
     }
     prompt + &scene_section(scene_tag)
+}
+
+/// A look at a window the user left on another virtual desktop. They are not looking at it,
+/// so what it shows is news to them, but only something that needs them back there is worth
+/// interrupting the work in front of them.
+pub fn build_elsewhere_scan_prompt(
+    desktop_short: &str,
+    desktop_full: &str,
+    memories: &[MemoryItem],
+    recent_feedback: &[FeedbackItem],
+) -> String {
+    let mut prompt = build_base_prompt(SCAN_PERSONA, memories, true);
+    prompt.push_str(&format!(
+        "
+<elsewhere>
+这次看的是用户放在另一个虚拟桌面（{desktop_full}）上的窗口：他此刻在别的桌面忙，没在看它，它的标题刚变过，那边可能有了结果。只在出现需要他回去处理的事时开口：
+- 长任务结束：构建、测试、安装、下载、渲染、导出完成或失败；
+- AI Agent 或脚本停下来等他确认、授权、回答或输入；
+- 报错、崩溃或警告弹窗。
+HOOK 以桌面开头写结果，如「{desktop_short}：构建失败」；正文第一句说那边发生了什么，再给他回去后的第一步。任务还在正常进行、只是进度变了，或者没有需要他回去做的事，整条回复只写 `{SILENT_SENTINEL}`。
+</elsewhere>
+"
+    ));
+    push_downvoted(&mut prompt, recent_feedback);
+    prompt
+}
+
+fn push_downvoted(prompt: &mut String, recent_feedback: &[FeedbackItem]) {
+    if recent_feedback.is_empty() {
+        return;
+    }
+    prompt.push_str("\n<downvoted>\n用户点过「没帮助」的提示，同类话题换个方向或留着不说：\n");
+    for fb in recent_feedback.iter().take(6) {
+        prompt.push_str(&format!("- [{} · {}] {}\n", fb.scene, fb.source_app, fb.summary));
+    }
+    prompt.push_str("</downvoted>\n");
 }
 
 fn push_recent_lines(prompt: &mut String, recent: &[String]) {
@@ -902,6 +936,23 @@ ISSUE:缺任务").1.is_none());
         assert!(agent < 4200, "agent prompt grew to {agent} chars");
         assert!(scan < 2600, "scan prompt grew to {scan} chars");
         assert!(talk < 1400, "small-talk prompt grew to {talk} chars");
+    }
+
+    #[test]
+    fn scan_prompt_keeps_obvious_notices_to_itself() {
+        let p = build_proactive_eval_prompt("杂活", &[], &[], "", None, None);
+        assert!(p.contains(&format!("整条回复只写 `{SILENT_SENTINEL}`：")) && !p.contains("{SILENT_SENTINEL}"));
+        assert!(p.contains("醒目显示") && p.contains("额度不足") && p.contains("他已经在处理"));
+        assert!(p.contains("HOOK 写你补上的那一点"));
+    }
+
+    #[test]
+    fn elsewhere_prompt_names_the_desktop_and_asks_for_results_only() {
+        let p = build_elsewhere_scan_prompt("桌面 2", "桌面 2「写作」", &[], &[]);
+        assert!(p.contains("<elsewhere>") && p.contains("另一个虚拟桌面（桌面 2「写作」）"));
+        assert!(p.contains("「桌面 2：构建失败」") && p.contains(SILENT_SENTINEL) && p.contains("HOOK:"));
+        assert!(!p.contains("<small_talk>") && !p.contains("<when_to_speak>"));
+        assert!(p.chars().count() < 2600, "elsewhere prompt grew to {} chars", p.chars().count());
     }
 
     #[test]

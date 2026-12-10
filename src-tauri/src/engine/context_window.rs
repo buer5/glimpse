@@ -52,6 +52,12 @@ impl ContextWindow {
         }
     }
 
+    /// Apps the user had in front of them within the trail's time span.
+    pub fn recent_apps(&mut self, now_ts: i64) -> Vec<String> {
+        self.evict_expired(now_ts);
+        self.entries.iter().map(|e| e.app_name.clone()).collect()
+    }
+
     pub fn format_timeline(&mut self, now_ts: i64) -> String {
         self.evict_expired(now_ts);
         if self.entries.is_empty() {

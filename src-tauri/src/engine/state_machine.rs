@@ -1,24 +1,28 @@
 use crate::engine::approval::parse_action_line;
 use crate::engine::async_tasks::spawn_desktop_memory_digest;
 use crate::engine::context_window::{ActivityTrail, ContextWindow};
+use crate::engine::desktop_watch::{DesktopWatch, DesktopWindow};
+use crate::engine::scan_guard::{has_concrete_help, restates_screen, RecentTips};
 use crate::llm::prompts::{
-    build_proactive_eval_prompt, build_small_talk_prompt, extract_chat_line, extract_hook_and_body,
-    extract_issue, extract_reminder, ISSUE_CATEGORY, PRIVACY_SENTINEL, SILENT_SENTINEL,
+    build_elsewhere_scan_prompt, build_proactive_eval_prompt, build_small_talk_prompt, extract_chat_line,
+    extract_hook_and_body, extract_issue, extract_reminder, ISSUE_CATEGORY, PRIVACY_SENTINEL, SILENT_SENTINEL,
 };
-use crate::llm::provider::{ChatMessageInput, ImageInput};
+use crate::llm::provider::{stream_completion_tools, ChatMessageInput, ImageInput, StreamUsage};
 use crate::llm::vision_fallback::screen_completion;
 use crate::llm::quota::{is_quota_exceeded, record_usage};
 use crate::state::{
     derive_visual_state, emit_state, propose_action, set_unread_session, show_hook_phrase, AppState, VisualState,
 };
-use crate::storage::config::{save_config_to_disk, AppMode};
+use crate::storage::config::{save_config_to_disk, AppConfig, AppMode};
 use crate::storage::feedback::{app_cooldown_penalty_secs, list_recent_feedback};
 use crate::storage::history::{create_session_with_message, ORIGIN_AUTO};
 use crate::storage::memory::{list_memories, upsert_memory, UpsertMemoryInput};
 use crate::win::capture::{
-    capture_on_demand, check_privacy_blacklist, get_foreground_context, hamming_distance,
+    capture_on_demand, check_privacy_blacklist, classify_scene, get_foreground_context, hamming_distance,
     CaptureOutcome,
 };
+use crate::win::desktops::{capture_window, list_windows};
+use crate::win::ui_text::read_window_text;
 use crate::win::input_monitor::{
     get_system_idle_ms, spawn_input_and_window_monitor, InputSignal,
 };
@@ -278,6 +282,85 @@ pub fn deliver_proactive_result(
     hook_opt.unwrap_or_else(|| body.chars().take(24).collect())
 }
 
+/// Shows a scan's tip: files its reminder, notes or hands over its issue, then puts it on the
+/// orb. Returns what the tip is remembered as: its hook, or the issue's name when the issue
+/// went straight to the agent instead.
+fn deliver_scan_tip(
+    app: &AppHandle,
+    tracker: &Arc<Mutex<ProactiveTracker>>,
+    reply: &str,
+    title: &str,
+    scene: &str,
+    source_app: &str,
+) -> String {
+    let (reply, scan_reminder) = extract_reminder(reply);
+    if let Some((when, text)) = scan_reminder {
+        handle_scan_reminder(app, &when, &text);
+    }
+    let (reply, issue) = extract_issue(&reply);
+    if let Some((name, task)) = issue.filter(|_| !is_external_coding_agent_active(source_app, title)) {
+        match handle_scan_issue(app, tracker, &name, &task, scene) {
+            IssueOutcome::HandedToAgent => return name,
+            IssueOutcome::Noted => {
+                let _ = note_scan_issue_stage_copy(app, &name, &task);
+            }
+            IssueOutcome::Known => {}
+        }
+    }
+    deliver_proactive_result(app, &reply, title, scene, source_app, 8)
+}
+
+/// Window text read to check a tip against; the model's own fallback reads the same amount.
+const WINDOW_TEXT_CHARS: usize = 6000;
+
+/// The tip's hook only repeats what the window shows and the tip gives the user nothing to act
+/// on. The window's text is read here, locally, as the reference; it is not sent anywhere.
+async fn restates_window(hook: &str, reply: &str, hwnd: isize, title: &str) -> bool {
+    let text = tokio::task::spawn_blocking(move || read_window_text(hwnd, WINDOW_TEXT_CHARS, Duration::from_secs(3)))
+        .await
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    let screen = format!("{title}\n{text}");
+    restates_screen(hook, &screen) && !has_concrete_help(reply, &screen)
+}
+
+/// The model and key a background scan uses, or `None` while scans are off (focus time, no key).
+fn scan_credentials(st: &AppState) -> Option<(AppConfig, String, String)> {
+    let rt = st.runtime.lock().unwrap();
+    if rt.focus_until.is_some_and(|u| u > Utc::now().timestamp()) {
+        return None;
+    }
+    let cfg = rt.config.clone();
+    let model = cfg.light_model.clone();
+    let key = crate::win::crypto::decrypt_secret(cfg.api_key_encrypted.as_deref().filter(|s| !s.is_empty())?).ok()?;
+    Some((cfg, model, key))
+}
+
+/// Counts a scan against the daily limit; reaching it pauses normal scanning for the day when
+/// the user allowed that.
+fn record_scan_usage(st: &AppState, usage: &StreamUsage) {
+    let conn = st.db.lock().unwrap();
+    let Ok(summary) = record_usage(&conn, usage, true) else { return };
+    let mut rt = st.runtime.lock().unwrap();
+    if rt.config.auto_downgrade_on_limit
+        && rt.config.mode == AppMode::NormalScan
+        && is_quota_exceeded(&summary, rt.config.daily_token_limit, rt.config.daily_call_limit)
+    {
+        rt.config.mode = AppMode::ManualOnly;
+        rt.config.quota_paused_on = Some(crate::storage::config::local_day());
+        let _ = save_config_to_disk(&rt.config);
+    }
+}
+
+fn back_to_idle(app: &AppHandle) {
+    let st = app.state::<AppState>();
+    let mut rt = st.runtime.lock().unwrap();
+    rt.visual_state = derive_visual_state(rt.config.mode, rt.temp_privacy_until);
+    drop(rt);
+    emit_state(app);
+}
+
 /// Small talk lands in history like any proactive result, but the orb switches to its chat
 /// shape and returns to idle once the line fades instead of waiting as unread.
 fn deliver_chat(app: &AppHandle, line: String, body: &str, scene: &str, source_app: &str) {
@@ -320,6 +403,8 @@ pub struct ProactiveTracker {
     pub recent_chats: Vec<String>,
     /// When each repeated scan issue was last handed to the agent, by issue name.
     pub issue_handoffs: std::collections::HashMap<String, i64>,
+    /// Tips shown lately, so the same point is not made again and again.
+    pub recent_tips: RecentTips,
 }
 
 impl ProactiveTracker {
@@ -371,6 +456,14 @@ impl ProactiveTracker {
             self.same_screen_tip_count = 1;
         }
         self.last_hook_on_screen = Some(hook);
+        self.user_was_away = false;
+    }
+
+    /// A tip the guard held back: the same screen is not scanned again, and no follow-up
+    /// refers back to a tip the user never saw.
+    pub fn record_held_back(&mut self, dhash: u64) {
+        self.last_screen_dhash = Some(dhash);
+        self.same_screen_tip_count = 2;
         self.user_was_away = false;
     }
 
@@ -535,20 +628,8 @@ fn spawn_proactive_eval(
     context_window: Arc<Mutex<ContextWindow>>,
 ) {
     let st = app.state::<AppState>();
-    let (cfg, model, api_key) = {
-        let rt = st.runtime.lock().unwrap();
-        if rt.focus_until.is_some_and(|u| u > Utc::now().timestamp()) {
-            return;
-        }
-        let cfg = rt.config.clone();
-        let model = cfg.light_model.clone();
-        let Some(enc) = cfg.api_key_encrypted.as_deref().filter(|s| !s.is_empty()) else {
-            return;
-        };
-        let Ok(key) = crate::win::crypto::decrypt_secret(enc) else {
-            return;
-        };
-        (cfg, model, key)
+    let Some((cfg, model, api_key)) = scan_credentials(&st) else {
+        return;
     };
 
     let outcome = match capture_on_demand(&cfg.blacklist_processes, &cfg.blacklist_keywords) {
@@ -659,26 +740,7 @@ fn spawn_proactive_eval(
 
         match res {
             Ok((raw_text, usage)) => {
-                {
-                    let conn = st.db.lock().unwrap();
-                    if let Ok(summary) =
-                        record_usage(&conn, &usage, true)
-                    {
-                        let mut rt = st.runtime.lock().unwrap();
-                        if rt.config.auto_downgrade_on_limit
-                            && rt.config.mode == AppMode::NormalScan
-                            && is_quota_exceeded(
-                                &summary,
-                                rt.config.daily_token_limit,
-                                rt.config.daily_call_limit,
-                            )
-                        {
-                            rt.config.mode = AppMode::ManualOnly;
-                            rt.config.quota_paused_on = Some(crate::storage::config::local_day());
-                            let _ = save_config_to_disk(&rt.config);
-                        }
-                    }
-                }
+                record_scan_usage(&st, &usage);
 
                 if raw_text.contains(PRIVACY_SENTINEL) {
                     let mut rt = st.runtime.lock().unwrap();
@@ -731,32 +793,19 @@ fn spawn_proactive_eval(
                     return;
                 }
 
-                let (raw_text, scan_reminder) = extract_reminder(&raw_text);
-                if let Some((when, text)) = scan_reminder {
-                    handle_scan_reminder(&app_clone, &when, &text);
-                }
-                let (raw_text, issue) = extract_issue(&raw_text);
-                if let Some((name, task)) = issue.filter(|_| !is_external_coding_agent_active(&frame_app, &frame_title)) {
-                    match handle_scan_issue(&app_clone, &tracker, &name, &task, &frame_scene) {
-                        IssueOutcome::HandedToAgent => {
-                            tracker.lock().unwrap().record_tip_shown(frame_dhash, name);
-                            return;
-                        }
-                        IssueOutcome::Noted => {
-                            let _ = note_scan_issue_stage_copy(&app_clone, &name, &task);
-                        }
-                        IssueOutcome::Known => {}
+                // The user can see the screen: a tip that only restates it, or repeats one
+                // given lately, is held back. A return follow-up revisits its tip on purpose.
+                if let Some(hook) = extract_hook_and_body(&raw_text).0 {
+                    let repeat = !is_return && tracker.lock().unwrap().recent_tips.repeats(&hook, Utc::now().timestamp());
+                    if repeat || restates_window(&hook, &raw_text, frame_hwnd, &frame_title).await {
+                        tracker.lock().unwrap().record_held_back(frame_dhash);
+                        back_to_idle(&app_clone);
+                        return;
                     }
                 }
-                let hook = deliver_proactive_result(
-                    &app_clone,
-                    &raw_text,
-                    &frame_title,
-                    &frame_scene,
-                    &frame_app,
-                    8,
-                );
+                let hook = deliver_scan_tip(&app_clone, &tracker, &raw_text, &frame_title, &frame_scene, &frame_app);
                 let mut tr = tracker.lock().unwrap();
+                tr.recent_tips.record(&hook, Utc::now().timestamp());
                 tr.record_tip_shown(frame_dhash, hook);
             }
             Err(_) => {
@@ -770,6 +819,127 @@ fn spawn_proactive_eval(
 
     let mut rt = st.runtime.lock().unwrap();
     rt.active_proactive_task = Some(handle);
+}
+
+/// How often the windows on other desktops are listed.
+const DESKTOP_POLL_EVERY: Duration = Duration::from_secs(15);
+
+fn watches_other_desktops(app: &AppHandle) -> bool {
+    let st = app.state::<AppState>();
+    let rt = st.runtime.lock().unwrap();
+    rt.config.scan_other_desktops && rt.config.mode == AppMode::NormalScan
+}
+
+/// Lists the windows on every desktop, updates the watch, and looks at the one on another
+/// desktop that has news, when a scan may run now and the user is at the computer.
+fn spawn_desktop_poll(
+    app: AppHandle,
+    tracker: Arc<Mutex<ProactiveTracker>>,
+    watch: Arc<Mutex<DesktopWatch>>,
+    context_window: Arc<Mutex<ContextWindow>>,
+) {
+    tauri::async_runtime::spawn(async move {
+        let Ok(Some(mut windows)) = tokio::task::spawn_blocking(|| list_windows(Duration::from_secs(3))).await else {
+            return;
+        };
+        let (procs, keywords, cooldown) = {
+            let st = app.state::<AppState>();
+            let rt = st.runtime.lock().unwrap();
+            (
+                rt.config.blacklist_processes.clone(),
+                rt.config.blacklist_keywords.clone(),
+                rt.config.proactive_cooldown_secs.max(5) as i64,
+            )
+        };
+        windows.retain(|w| check_privacy_blacklist(&w.app_name, &w.title, &procs, &keywords).is_none());
+        let now = Utc::now().timestamp();
+        let recent_apps = context_window.lock().unwrap().recent_apps(now);
+        let target = {
+            let mut watch = watch.lock().unwrap();
+            watch.observe(&windows, now);
+            watch.pick(&windows, &recent_apps, now).cloned()
+        };
+        let Some(target) = target else { return };
+        let last_eval = tracker.lock().unwrap().last_eval_ts;
+        if get_system_idle_ms() >= AFK_THRESHOLD_MS || !can_run_proactive(&app, cooldown, last_eval) {
+            return;
+        }
+        watch.lock().unwrap().mark_looked(target.hwnd, &target.title, now);
+        look_elsewhere(app, tracker, target).await;
+    });
+}
+
+/// Looks at `target`, a window on another desktop with news, and tells the user when it needs
+/// them back there. Glimpse stays on the current desktop: the window draws itself into a
+/// bitmap, and when it draws nothing off screen its text is read instead.
+async fn look_elsewhere(app: AppHandle, tracker: Arc<Mutex<ProactiveTracker>>, target: DesktopWindow) {
+    let st = app.state::<AppState>();
+    let Some(place) = target.elsewhere.clone() else { return };
+    let Some((cfg, model, api_key)) = scan_credentials(&st) else { return };
+    let hwnd = target.hwnd;
+    let picture = tokio::task::spawn_blocking(move || capture_window(hwnd)).await.ok().and_then(Result::ok).flatten();
+    let window_text = match picture {
+        Some(_) => None,
+        None => {
+            let read = tokio::task::spawn_blocking(move || read_window_text(hwnd, WINDOW_TEXT_CHARS, Duration::from_secs(4)));
+            let Some(text) = read.await.ok().flatten() else { return };
+            Some(text)
+        }
+    };
+
+    tracker.lock().unwrap().last_eval_ts = Utc::now().timestamp();
+    st.runtime.lock().unwrap().visual_state = VisualState::Scanning;
+    emit_state(&app);
+
+    let (memories, feedback) = {
+        let conn = st.db.lock().unwrap();
+        (list_memories(&conn, None).unwrap_or_default(), list_recent_feedback(&conn, 6).unwrap_or_default())
+    };
+    let system = build_elsewhere_scan_prompt(&place.short(), &place.full(), &memories, &feedback);
+    let mut content = format!(
+        "另一个桌面：{} | 应用：{} | 窗口：{}\n用户此刻不在这个桌面。请判断那边有没有需要他回去处理的事。",
+        place.full(),
+        target.app_name,
+        target.title
+    );
+    let reply = match (picture, window_text) {
+        (Some((jpeg, _)), _) => {
+            let image = Some(ImageInput { mime_type: "image/jpeg".to_string(), base64_data: jpeg });
+            let msg = ChatMessageInput { role: "user".to_string(), content, image };
+            screen_completion(&st, &cfg, &api_key, &model, &system, vec![msg], hwnd, false, None, |_| {}).await
+        }
+        (None, text) => {
+            content.push_str(&format!(
+                "\n\n[这个窗口在后台不绘制画面，下面是通过系统无障碍接口读到的窗口文字，请把它当作画面来分析]\n{}",
+                text.unwrap_or_default()
+            ));
+            let msg = ChatMessageInput { role: "user".to_string(), content, image: None };
+            stream_completion_tools(
+                &st.http_client, cfg.provider, &cfg.base_url, &api_key, &model, &system, &[msg], None, None, |_| {},
+            )
+            .await
+        }
+    };
+    let Ok((raw, usage)) = reply else {
+        back_to_idle(&app);
+        return;
+    };
+    record_scan_usage(&st, &usage);
+
+    let now = Utc::now().timestamp();
+    let quiet = raw.trim().is_empty()
+        || raw.contains(SILENT_SENTINEL)
+        || raw.contains(PRIVACY_SENTINEL)
+        || extract_chat_line(&raw).is_some()
+        || extract_hook_and_body(&raw).0.is_some_and(|hook| tracker.lock().unwrap().recent_tips.repeats(&hook, now));
+    if quiet {
+        back_to_idle(&app);
+        return;
+    }
+    let title = format!("{} · {}", place.short(), target.title);
+    let scene = classify_scene(&target.app_name, &target.title);
+    let remembered = deliver_scan_tip(&app, &tracker, &raw, &title, scene, &target.app_name);
+    tracker.lock().unwrap().recent_tips.record(&remembered, now);
 }
 
 const FIRST_CHAT_AFTER_SECS: i64 = 5 * 60;
@@ -804,6 +974,8 @@ pub fn spawn_proactive_engine(app: AppHandle) {
     tracker.lock().unwrap().next_chat_at = Utc::now().timestamp() + FIRST_CHAT_AFTER_SECS;
     let context_window = Arc::new(Mutex::new(ContextWindow::new(10, 300)));
     let mut trail = ActivityTrail::default();
+    let desktop_watch = Arc::new(Mutex::new(DesktopWatch::default()));
+    let mut last_desktop_poll: Option<Instant> = None;
 
     tauri::async_runtime::spawn(async move {
         let mut last_input_at = Instant::now();
@@ -936,6 +1108,17 @@ pub fn spawn_proactive_engine(app: AppHandle) {
                             );
                         }
                     }
+
+                    if !watches_other_desktops(&app) {
+                        // Turned back on later, the watch starts from a fresh baseline instead
+                        // of treating everything that changed meanwhile as news.
+                        if last_desktop_poll.take().is_some() {
+                            *desktop_watch.lock().unwrap() = DesktopWatch::default();
+                        }
+                    } else if last_desktop_poll.map_or(true, |at| at.elapsed() >= DESKTOP_POLL_EVERY) {
+                        last_desktop_poll = Some(Instant::now());
+                        spawn_desktop_poll(app.clone(), tracker.clone(), desktop_watch.clone(), context_window.clone());
+                    }
                 }
             }
         }
@@ -983,6 +1166,17 @@ mod tests {
 
         // New screen resets tip count
         assert!(!tr.should_skip_by_dhash(!0x1234_5678u64, false));
+    }
+
+    #[test]
+    fn a_held_back_tip_blocks_rescans_and_follow_ups() {
+        let mut tr = ProactiveTracker::default();
+        tr.record_held_back(0xABCD);
+        assert!(tr.should_skip_by_dhash(0xABCD, false));
+        tr.mark_away();
+        assert!(tr.consume_return_trigger().is_none());
+        assert!(tr.should_skip_by_dhash(0xABCD, true));
+        assert!(!tr.should_skip_by_dhash(!0xABCDu64, false));
     }
 
     #[test]

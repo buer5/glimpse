@@ -94,6 +94,7 @@ let previewConfig: ConfigView = {
   agent_workspace: "~/.glimpse/workspace",
   auto_agent_on_repeat: true,
   history_retention_days: 30,
+  scan_other_desktops: true,
 };
 
 let previewReminders: ReminderItem[] = [
@@ -297,6 +298,7 @@ export function savePreviewConfig(input: SaveConfigInput): ConfigView {
     agent_workspace: input.agent_workspace,
     auto_agent_on_repeat: input.auto_agent_on_repeat,
     history_retention_days: input.history_retention_days,
+    scan_other_desktops: input.scan_other_desktops,
   };
   patchPreviewState({
     mode: input.mode as AppMode,

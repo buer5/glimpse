@@ -1,6 +1,7 @@
 pub mod audio_tools;
 pub mod capture;
 pub mod crypto;
+pub mod desktops;
 pub mod drop_target;
 pub mod input_monitor;
 pub mod overlay;

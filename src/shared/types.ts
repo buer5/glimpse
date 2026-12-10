@@ -268,6 +268,8 @@ export interface ConfigView {
   auto_agent_on_repeat: boolean;
   /** Unpinned conversations untouched this many days are deleted; 0 keeps them all. */
   history_retention_days: number;
+  /** Scans also glance at windows on the user's other virtual desktops when they change. */
+  scan_other_desktops: boolean;
 }
 
 export interface SaveConfigInput {
@@ -300,6 +302,8 @@ export interface SaveConfigInput {
   auto_agent_on_repeat: boolean;
   /** Unpinned conversations untouched this many days are deleted; 0 keeps them all. */
   history_retention_days: number;
+  /** Scans also glance at windows on the user's other virtual desktops when they change. */
+  scan_other_desktops: boolean;
 }
 
 /** "user": chats, double-click scans, deep tasks · "auto": background scan tips and small talk. */

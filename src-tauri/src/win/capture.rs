@@ -178,7 +178,7 @@ pub fn check_privacy_blacklist(
 }
 
 #[cfg(windows)]
-fn get_window_title(hwnd: HWND) -> String {
+pub(crate) fn get_window_title(hwnd: HWND) -> String {
     unsafe {
         let len = GetWindowTextLengthW(hwnd);
         if len <= 0 {
@@ -191,7 +191,7 @@ fn get_window_title(hwnd: HWND) -> String {
 }
 
 #[cfg(windows)]
-fn get_process_basename(hwnd: HWND) -> String {
+pub(crate) fn get_process_basename(hwnd: HWND) -> String {
     unsafe {
         let mut pid = 0u32;
         GetWindowThreadProcessId(hwnd, Some(&mut pid));
@@ -222,7 +222,7 @@ fn get_process_basename(hwnd: HWND) -> String {
 }
 
 #[cfg(windows)]
-fn get_window_bounds(hwnd: HWND) -> (i32, i32, i32, i32) {
+pub(crate) fn get_window_bounds(hwnd: HWND) -> (i32, i32, i32, i32) {
     unsafe {
         let mut rect = RECT::default();
         let dwm = DwmGetWindowAttribute(
@@ -500,35 +500,39 @@ fn capture_rect_jpeg_b64(rect: (i32, i32, i32, i32)) -> Result<(String, u64, u32
         if lines == 0 {
             return Err("BitBlt/GetDIBits failed".to_string());
         }
-
-        let mut rgb = Vec::with_capacity((width as usize) * (height as usize) * 3);
-        for px in bgra.chunks_exact(4) {
-            rgb.push(px[2]);
-            rgb.push(px[1]);
-            rgb.push(px[0]);
-        }
-
-        let img = RgbImage::from_raw(width as u32, height as u32, rgb)
-            .ok_or_else(|| "Failed to build RgbImage".to_string())?;
-
-        let final_img = if img.width() > 1280 {
-            let new_h = ((img.height() as f64) * (1280.0 / img.width() as f64)).round() as u32;
-            image::imageops::resize(&img, 1280, new_h.max(1), FilterType::Triangle)
-        } else {
-            img
-        };
-
-        let out_w = final_img.width();
-        let out_h = final_img.height();
-        let dhash = compute_dhash(&final_img);
-        let mut jpeg_bytes = Vec::new();
-        let mut encoder = JpegEncoder::new_with_quality(&mut jpeg_bytes, 78);
-        encoder
-            .encode_image(&final_img)
-            .map_err(|e| format!("JPEG encode error: {e}"))?;
-
-        Ok((B64.encode(&jpeg_bytes), dhash, out_w, out_h))
+        encode_bgra(&bgra, width as u32, height as u32)
     }
+}
+
+/// Turns a top-down BGRA frame into the JPEG sent to the model (at most 1280 px wide), with
+/// the dHash used to spot an unchanged picture and the encoded size.
+pub(crate) fn encode_bgra(bgra: &[u8], width: u32, height: u32) -> Result<(String, u64, u32, u32), String> {
+    let mut rgb = Vec::with_capacity((width as usize) * (height as usize) * 3);
+    for px in bgra.chunks_exact(4) {
+        rgb.push(px[2]);
+        rgb.push(px[1]);
+        rgb.push(px[0]);
+    }
+
+    let img = RgbImage::from_raw(width, height, rgb).ok_or_else(|| "Failed to build RgbImage".to_string())?;
+
+    let final_img = if img.width() > 1280 {
+        let new_h = ((img.height() as f64) * (1280.0 / img.width() as f64)).round() as u32;
+        image::imageops::resize(&img, 1280, new_h.max(1), FilterType::Triangle)
+    } else {
+        img
+    };
+
+    let out_w = final_img.width();
+    let out_h = final_img.height();
+    let dhash = compute_dhash(&final_img);
+    let mut jpeg_bytes = Vec::new();
+    let mut encoder = JpegEncoder::new_with_quality(&mut jpeg_bytes, 78);
+    encoder
+        .encode_image(&final_img)
+        .map_err(|e| format!("JPEG encode error: {e}"))?;
+
+    Ok((B64.encode(&jpeg_bytes), dhash, out_w, out_h))
 }
 
 pub fn capture_on_demand(

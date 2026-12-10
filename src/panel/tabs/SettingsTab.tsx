@@ -1053,6 +1053,7 @@ function snapshotConfig(c: ConfigView, procText: string, kwText: string): string
     agent_workspace: c.agent_workspace.trim(),
     auto_agent_on_repeat: c.auto_agent_on_repeat,
     history_retention_days: c.history_retention_days,
+    scan_other_desktops: c.scan_other_desktops,
   });
 }
 
@@ -1241,6 +1242,7 @@ export function SettingsTab({ initialSection = "model" }: { initialSection?: Set
         agent_workspace: cfg.agent_workspace.trim(),
         auto_agent_on_repeat: cfg.auto_agent_on_repeat,
         history_retention_days: cfg.history_retention_days,
+        scan_other_desktops: cfg.scan_other_desktops,
       });
       const p = saved.blacklist_processes.join(", ");
       const k = saved.blacklist_keywords.join(", ");
@@ -1475,6 +1477,12 @@ export function SettingsTab({ initialSection = "model" }: { initialSection?: Set
                   className="ui-input !w-20 text-right"
                 />
               </Row>
+              <FluentToggle
+                label="留意其他桌面"
+                desc="任务视图里其他桌面上的窗口有了结果（构建结束、Agent 在等你、出现报错）时看一眼，需要你回去处理才提醒 · 不会切换桌面"
+                checked={cfg.scan_other_desktops}
+                onChange={(v) => setCfg({ ...cfg, scan_other_desktops: v })}
+              />
               <Row title="闲聊频率" desc="画面平静时随口聊几句 · 每小时上限，间隔随机">
                 <div className="ui-seg">
                   {CHAT_RATE_OPTIONS.map((opt) => (

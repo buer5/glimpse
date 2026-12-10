@@ -346,6 +346,7 @@ fn main() {
             engine::state_machine::spawn_proactive_engine(app_handle.clone());
             engine::reminders::spawn_reminder_loop(app_handle.clone());
             engine::today::spawn_today_loop(app_handle.clone());
+            engine::knowledge_index::spawn(app_handle.clone());
             spawn_history_retention_loop(app_handle.clone());
             engine::updater::spawn_startup_check(app_handle.clone());
             engine::voice_live::sync(&app_handle);
@@ -412,6 +413,10 @@ fn main() {
             commands::list_workspace_files,
             commands::set_thinking_level,
             commands::stage_dropped_paths,
+            commands::knowledge_view,
+            commands::add_knowledge_sources,
+            commands::remove_knowledge_source,
+            commands::refresh_knowledge,
             commands::clipboard_file_paths,
             commands::save_pasted_image,
             commands::compact_session,

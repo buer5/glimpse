@@ -1,6 +1,6 @@
 //! The personal-assistant tools: the schedule (todos, reminders, important days), the memory
-//! book, habits, live info and the web. Chat, voice, the agent and routines call this one set, so
-//! a capability added here reaches every surface.
+//! book, the user's own documents, habits, live info and the web. Chat, voice, the agent and
+//! routines call this one set, so a capability added here reaches every surface.
 //!
 //! Every call has an [`Effect`]. Lookups run at once; additions run at once and leave an undo on
 //! their card; changes and deletions wait for the user (a confirmation card in chat, the approval
@@ -8,8 +8,11 @@
 
 use crate::engine::reminders;
 use crate::state::AppState;
+use crate::storage::history::search_conversations;
+use crate::storage::knowledge;
 use crate::storage::life::{self, LifeNote, TodoFields};
 use crate::storage::memory::{self, MemoryItem, UpsertMemoryInput};
+use crate::storage::search::Query;
 use chrono::{Datelike, Duration, Local, NaiveDate, TimeZone};
 use rusqlite::Connection;
 use serde_json::{json, Value};
@@ -73,7 +76,8 @@ impl Outcome {
     }
 }
 
-pub const TOOL_NAMES: [&str; 9] = ["Agenda", "Todo", "Remind", "Memory", "Life", "Info", "WebSearch", "WebFetch", "Agent"];
+pub const TOOL_NAMES: [&str; 10] =
+    ["Agenda", "Todo", "Remind", "Memory", "Knowledge", "Life", "Info", "WebSearch", "WebFetch", "Agent"];
 
 /// The actions of the tools that have them, with their effect; the first read and first create
 /// action are the defaults when a call leaves `action` out.
@@ -83,6 +87,7 @@ fn actions(tool: &str) -> &'static [(&'static str, Effect)] {
         "Todo" => &[("list", Read), ("add", Create), ("update", Change), ("done", Change), ("reopen", Change), ("delete", Change)],
         "Remind" => &[("list", Read), ("add", Create), ("cancel", Change)],
         "Memory" => &[("search", Read), ("save", Create), ("forget", Change)],
+        "Knowledge" => &[("search", Read), ("read", Read)],
         "Life" => &[
             ("overview", Read),
             ("add_habit", Create),
@@ -109,6 +114,8 @@ fn action_alias(tool: &str, action: &str) -> String {
         ("Memory", "add" | "remember" | "create" | "new") => "save",
         ("Memory", "list" | "find" | "query" | "get") => "search",
         ("Memory", "delete" | "remove") => "forget",
+        ("Knowledge", "find" | "query" | "list") => "search",
+        ("Knowledge", "open" | "get" | "fetch") => "read",
         ("Life", "list" | "show") => "overview",
         ("Life", "habit") => "add_habit",
         ("Life", "countdown") => "add_countdown",
@@ -155,6 +162,7 @@ fn validate(tool: &'static str, obj: &Value) -> Result<Call, String> {
             None if text_key.is_some_and(|k| str_arg(&args, k).is_some()) => {
                 table.iter().find(|(_, e)| *e == Effect::Create).map(|(a, _)| a.to_string()).unwrap_or_default()
             }
+            None if tool == "Knowledge" && str_arg(&args, "path").is_some() => "read".into(),
             None => table[0].0.to_string(),
         };
         if !table.iter().any(|(a, _)| *a == action) {
@@ -215,6 +223,8 @@ fn validate(tool: &'static str, obj: &Value) -> Result<Call, String> {
                     need("text", "提醒内容")?;
                 }
                 ("Memory", "save") => need("content", "要记住的事实")?,
+                ("Knowledge", "search") => need("query", "空格分开的关键词")?,
+                ("Knowledge", "read") => need("path", "search 结果里的文件路径")?,
                 ("Life", "add_habit") => need("title", "习惯名称")?,
                 ("Life", "add_countdown") => {
                     need("title", "日子名称")?;
@@ -266,6 +276,15 @@ pub fn summary(call: &Call) -> String {
         ("Memory", "search") => call.str("query").map_or("最近的记忆".into(), |q| format!("查找 · {q}")),
         ("Memory", "save") => text("content"),
         ("Memory", "forget") => format!("忘掉 · {}", target()),
+        ("Knowledge", "search") => text("query"),
+        ("Knowledge", "read") => {
+            let path = text("path");
+            let name = path.rsplit(['\\', '/']).next().unwrap_or(&path).to_string();
+            match call.args["part"].as_u64() {
+                Some(part @ 2..) => format!("{name} · 第 {part} 部分"),
+                _ => name,
+            }
+        }
         ("Life", "overview") => "习惯和重要日子".into(),
         ("Life", "add_habit") => format!("新习惯 · {}", text("title")),
         ("Life", "checkin") => format!("打卡 · {}", call.str("title").map(str::to_string).unwrap_or_else(target)),
@@ -301,6 +320,12 @@ pub async fn run(app: &AppHandle, session_id: Option<&str>, call: &Call) -> Resu
             Ok(Outcome::text(page))
         }
         "Agent" => Err("Agent 只能在对话里申请".into()),
+        "Knowledge" => {
+            let call = call.clone();
+            tokio::task::spawn_blocking(move || read_knowledge(&knowledge::open()?, &call))
+                .await
+                .map_err(|e| format!("查知识库时出错：{e}"))?
+        }
         _ => {
             let st = app.state::<AppState>();
             let out = {
@@ -424,18 +449,32 @@ fn run_data(conn: &Connection, session_id: Option<&str>, call: &Call) -> Result<
         }
         ("Memory", "search") => {
             let all = memory::list_memories(conn, None)?;
-            let hits: Vec<&MemoryItem> = match call.str("query") {
+            let query = call.str("query").and_then(Query::parse);
+            let (hits, said) = match &query {
                 Some(q) => {
-                    let words: Vec<String> = q.split_whitespace().map(str::to_lowercase).collect();
-                    all.iter().filter(|m| words.iter().any(|w| m.content.to_lowercase().contains(w))).collect()
+                    let mut scored: Vec<(f64, &MemoryItem)> =
+                        all.iter().map(|m| (q.score(&m.scene, &m.content), m)).filter(|(s, _)| *s > 0.0).collect();
+                    scored.sort_by(|a, b| b.0.total_cmp(&a.0));
+                    (scored.into_iter().map(|(_, m)| m).collect::<Vec<_>>(), search_conversations(conn, q, session_id, 6)?)
                 }
-                None => all.iter().collect(),
+                None => (all.iter().collect(), Vec::new()),
             };
-            if hits.is_empty() {
-                return Ok(Outcome::text("记忆本里没有相关的条目。"));
+            let mut out = Vec::new();
+            if !hits.is_empty() {
+                out.push(format!("记忆本（{}）：", hits.len()));
+                out.extend(hits.iter().take(15).map(|m| format!("- [{}] {}（id: {}）", m.category, m.content, m.id)));
             }
-            let lines: Vec<String> = hits.iter().take(15).map(|m| format!("- [{}] {}（id: {}）", m.category, m.content, m.id)).collect();
-            Ok(Outcome::text(format!("记忆本（{}）：\n{}", hits.len(), lines.join("\n"))))
+            if !said.is_empty() {
+                out.push("过去的对话：".into());
+                out.extend(said.iter().map(|h| {
+                    let day = local_time(h.said_at).map(|t| day_label(t.date_naive(), today)).unwrap_or_default();
+                    format!("- {day}「{}」里{}说：{}", h.title, if h.by_user { "用户" } else { "你" }, h.snippet)
+                }));
+            }
+            if out.is_empty() {
+                out.push("记忆本和过去的对话里都没有相关内容。".into());
+            }
+            Ok(Outcome::text(out.join("\n")))
         }
         ("Memory", "save") => {
             let category = match call.str("category") {
@@ -524,6 +563,42 @@ fn run_data(conn: &Connection, session_id: Option<&str>, call: &Call) -> Result<
         }
         (tool, action) => Err(format!("{tool} {action} 不在这里执行")),
     }
+}
+
+/// Looks into the documents the user put in the knowledge base. Reading is limited to those: chat
+/// has no other way to the user's files.
+fn read_knowledge(conn: &Connection, call: &Call) -> Result<Outcome, String> {
+    if call.action() == "search" {
+        let hits = knowledge::search(conn, call.str("query").unwrap_or(""), 8)?;
+        if hits.is_empty() {
+            return Ok(Outcome::text(if knowledge::list_sources(conn)?.is_empty() {
+                "知识库还是空的。用户可以在 设置 → 连接 里添加文件夹，之后就能搜到里面的文档。"
+            } else {
+                "知识库里没有找到。换成文档里可能出现的词再试一次；还是没有，就告诉用户没有找到。"
+            }));
+        }
+        let lines: Vec<String> = hits
+            .iter()
+            .enumerate()
+            .map(|(i, h)| {
+                let passage = if h.snippet.is_empty() { "（文件名匹配，读不出文字，可能是扫描件）" } else { &h.snippet };
+                format!("{}. {}\n   {}（第 {} 部分）\n   {passage}", i + 1, h.title, h.path, h.part)
+            })
+            .collect();
+        return Ok(Outcome::text(format!("{}\n\n要看上下文，用 read 加 path 和 part。", lines.join("\n"))));
+    }
+    let asked = call.str("path").unwrap_or("");
+    let path = knowledge::indexed_path(conn, asked)?
+        .ok_or_else(|| format!("知识库里没有 {asked}。path 要照抄 search 结果里的完整路径。"))?;
+    let text = knowledge::extract_text(std::path::Path::new(&path))?.unwrap_or_default();
+    if text.is_empty() {
+        return Err(format!("{path} 里读不出文字，可能是扫描件或加密文件。"));
+    }
+    let chars: Vec<char> = text.chars().collect();
+    let parts = chars.len().div_ceil(knowledge::PART_CHARS);
+    let part = call.args["part"].as_u64().unwrap_or(1).clamp(1, parts as u64) as usize;
+    let body: String = chars.iter().skip((part - 1) * knowledge::PART_CHARS).take(knowledge::PART_CHARS).collect();
+    Ok(Outcome::text(format!("{path}（第 {part} 部分，共 {parts} 部分）\n{body}")))
 }
 
 /// A change resolved against the current data, before the user is asked: what it will do, and
@@ -942,14 +1017,25 @@ pub fn schema(surface: Surface) -> Vec<Value> {
         ),
         f(
             "Memory",
-            "用户的记忆本，存长期有用的偏好、习惯和进行中的项目：search 查找 · save 记住 · forget 删除",
+            "用户的记忆本，存长期有用的偏好、习惯和进行中的项目：search 查找记忆本和过去的对话 · save 记住 · forget 删除",
             json!({
                 "action": e("操作", &["search", "save", "forget"]),
                 "content": s("要记住的事实，一句话"),
                 "category": e("类别", &["偏好", "习惯", "进行中项目"]),
-                "query": s("search 的关键词；留空列出全部"),
+                "query": s("search 的关键词，用空格分开；留空列出记忆本全部条目"),
                 "id": id,
                 "match": matcher
+            }),
+            &["action"],
+        ),
+        f(
+            "Knowledge",
+            "用户放进知识库的本地文档（笔记、合同、论文、表格等，含 PDF 和 Office 文件）：search 按关键词找段落 · read 读其中一个文档",
+            json!({
+                "action": e("操作", &["search", "read"]),
+                "query": s("search 的关键词，用空格分开，写文档里可能出现的词，2 到 5 个"),
+                "path": s("read 的文件路径，照抄 search 结果"),
+                "part": { "type": "integer", "description": "read 第几部分，默认 1；search 结果里写了段落在第几部分" }
             }),
             &["action"],
         ),
@@ -1043,6 +1129,36 @@ mod tests {
         assert_eq!((effect(&read), summary(&read)), (Effect::Read, "今天起 3 天".to_string()));
         let pending = parse(&json!({ "tool": "Remind", "action": "cancel", "match": "开会" })).unwrap().unwrap();
         assert_eq!(parse(&pending.to_json()).unwrap().unwrap(), pending);
+    }
+
+    #[test]
+    fn knowledge_is_searched_and_read_by_path() {
+        let call = |v: Value| parse(&v).unwrap().unwrap();
+        let read = call(json!({ "tool": "Knowledge", "path": "D:\\notes\\租房合同.docx", "part": 2 }));
+        assert_eq!((read.action(), effect(&read), summary(&read)), ("read", Effect::Read, "租房合同.docx · 第 2 部分".into()));
+        assert!(parse(&json!({ "tool": "Knowledge", "action": "search" })).unwrap().is_err());
+
+        let dir = std::env::temp_dir().join(format!("glimpse-assistant-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let conn = knowledge::open_at(&dir.join("knowledge.db")).unwrap();
+        let search = call(json!({ "tool": "Knowledge", "action": "search", "query": "押金 退还" }));
+        assert!(read_knowledge(&conn, &search).unwrap().output.contains("还是空的"));
+        let note = dir.join("租房.md");
+        std::fs::write(&note, format!("{}\n退租后七天内退还押金。", "铺垫。".repeat(2500))).unwrap();
+        let source = knowledge::add_source(&conn, note.to_str().unwrap()).unwrap();
+        let file = knowledge::scan_files(&source.path).unwrap().files.remove(0);
+        let text = knowledge::extract_text(std::path::Path::new(&file.path)).unwrap().unwrap();
+        knowledge::upsert_doc(&conn, &source.id, &file, "租房", &text).unwrap();
+
+        let found = read_knowledge(&conn, &search).unwrap().output;
+        assert!(found.contains(&file.path) && found.contains("第 2 部分") && found.contains("【退还押金】"), "{found}");
+        let part = read_knowledge(&conn, &call(json!({ "tool": "Knowledge", "path": file.path, "part": 2 }))).unwrap().output;
+        assert!(part.contains("共 2 部分") && part.contains("七天内退还押金"));
+        // Only indexed documents can be read.
+        let other = dir.join("knowledge.db").to_string_lossy().into_owned();
+        assert!(read_knowledge(&conn, &call(json!({ "tool": "Knowledge", "path": other }))).is_err());
+        drop(conn);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

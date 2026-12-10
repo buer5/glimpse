@@ -1,3 +1,4 @@
+use crate::storage::search::Query;
 use chrono::Utc;
 use rusqlite::{params, Connection};
 use serde::Serialize;
@@ -285,6 +286,59 @@ pub fn list_sessions(
     Ok(items)
 }
 
+/// A past conversation that answers a search, by its best message.
+#[derive(Debug, Clone)]
+pub struct ConversationHit {
+    pub title: String,
+    pub said_at: i64,
+    pub by_user: bool,
+    pub snippet: String,
+}
+
+/// Searches what was said in conversations other than `except`, newest first among equals.
+pub fn search_conversations(
+    conn: &Connection,
+    query: &Query,
+    except: Option<&str>,
+    limit: usize,
+) -> Result<Vec<ConversationHit>, String> {
+    const SNIPPET_CHARS: usize = 160;
+    let err = |e: rusqlite::Error| format!("搜索历史对话失败：{e}");
+    let mut stmt = conn
+        .prepare(
+            "SELECT s.id, s.title, m.role, m.content, m.created_at FROM messages m JOIN sessions s ON s.id = m.session_id
+             WHERE m.role IN ('user', 'assistant') AND s.id IS NOT ?1 ORDER BY m.created_at DESC, m.rowid DESC",
+        )
+        .map_err(err)?;
+    let mut rows = stmt.query(params![except]).map_err(err)?;
+    let mut best: Vec<(f64, String, ConversationHit)> = Vec::new();
+    while let Some(row) = rows.next().map_err(err)? {
+        let content = strip_voice_brief_meta(row.get_ref(3).map_err(err)?.as_str().unwrap_or_default());
+        let score = query.score("", &content);
+        if score == 0.0 {
+            continue;
+        }
+        let session: String = row.get(0).map_err(err)?;
+        let known = best.iter().position(|(_, id, _)| *id == session);
+        if known.is_some_and(|i| best[i].0 >= score) {
+            continue;
+        }
+        let hit = ConversationHit {
+            title: row.get(1).map_err(err)?,
+            said_at: row.get(4).map_err(err)?,
+            by_user: row.get_ref(2).map_err(err)?.as_str() == Ok("user"),
+            snippet: query.snippet(&content, SNIPPET_CHARS),
+        };
+        match known {
+            Some(i) => best[i] = (score, session, hit),
+            None => best.push((score, session, hit)),
+        }
+    }
+    best.sort_by(|(a, _, x), (b, _, y)| b.total_cmp(a).then(y.said_at.cmp(&x.said_at)));
+    best.truncate(limit);
+    Ok(best.into_iter().map(|(_, _, hit)| hit).collect())
+}
+
 pub fn toggle_session_pin(conn: &Connection, id: &str) -> Result<bool, String> {
     let current: i64 = conn
         .query_row(
@@ -466,6 +520,28 @@ mod tests {
         assert!(!full.contains(VOICE_PENDING_TAG));
         assert_eq!(strip_voice_brief_meta(&full), "这是完整回答内容。");
         assert_eq!(strip_voice_brief_meta("普通文本"), "普通文本");
+    }
+
+    #[test]
+    fn conversations_are_found_by_what_was_said() {
+        let conn = Connection::open_in_memory().unwrap();
+        crate::storage::db::init_schema(&conn).unwrap();
+        let start = |title: &str, text: &str, ts: i64| {
+            create_session_with_message(&conn, title, "通用", "", ORIGIN_USER, "user", text, ts).unwrap()
+        };
+        let gateway = start("网关", "网关超时怎么排查？", 100);
+        append_message(&conn, &gateway, "assistant", "先看 nginx 的 proxy_read_timeout，再看上游日志。").unwrap();
+        append_message(&conn, &gateway, "tool", "网关 超时 的工具输出").unwrap();
+        start("晚饭", "今晚吃什么", 200);
+        let now = start("新对话", "上次网关超时你让我看什么来着", 300);
+
+        let query = Query::parse("网关 超时").unwrap();
+        let hits = search_conversations(&conn, &query, Some(&now), 5).unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!((hits[0].title.as_str(), hits[0].by_user, hits[0].said_at), ("网关", true, 100));
+        assert!(hits[0].snippet.contains("【网关超时】"));
+        let hits = search_conversations(&conn, &Query::parse("proxy_read_timeout").unwrap(), None, 5).unwrap();
+        assert_eq!((hits.len(), hits[0].by_user), (1, false));
     }
 
     #[test]

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { formatWhen } from "../../shared/format";
 import { api } from "../../shared/ipc";
 import { CheckIcon, CloseIcon, EditIcon, HistoryIcon, PinIcon, SearchIcon, TrashIcon } from "../../shared/icons";
 import type { SessionItem, SessionOrigin } from "../../shared/types";
@@ -11,20 +12,6 @@ const ORIGINS: { v: SessionOrigin; label: string; empty: string }[] = [
   { v: "user", label: "我发起的", empty: "你发起的对话和扫屏会出现在这里" },
   { v: "auto", label: "定时扫描", empty: "后台扫描给出的建议和闲聊会出现在这里" },
 ];
-
-function formatWhen(unixSecs: number): string {
-  const d = new Date(unixSecs * 1000);
-  const diffMin = Math.floor((Date.now() - d.getTime()) / 60000);
-  if (diffMin < 1) return "刚刚";
-  if (diffMin < 60) return `${diffMin} 分钟前`;
-  const now = new Date();
-  const hm = d.toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" });
-  if (d.toDateString() === now.toDateString()) return `今天 ${hm}`;
-  const yesterday = new Date(now);
-  yesterday.setDate(now.getDate() - 1);
-  if (d.toDateString() === yesterday.toDateString()) return `昨天 ${hm}`;
-  return `${d.toLocaleDateString("zh-CN", { month: "2-digit", day: "2-digit" })} ${hm}`;
-}
 
 function highlightQuery(text: string, kw: string) {
   const clean = kw.trim();

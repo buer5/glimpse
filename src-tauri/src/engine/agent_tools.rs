@@ -174,7 +174,7 @@ pub fn native_tool_schema() -> Value {
     let s = |d: &str| serde_json::json!({ "type": "string", "description": d });
     let n = |d: &str| serde_json::json!({ "type": "integer", "description": d });
     let mut tools = vec![
-        f("Read", "读取文本文件，带行号", serde_json::json!({ "path": s("文件路径"), "offset": n("起始行，从 1 开始"), "limit": n("行数，默认 250") }), &["path"]),
+        f("Read", "读取文本文件，带行号；PDF、Word、Excel、PPT 读出文字", serde_json::json!({ "path": s("文件路径"), "offset": n("起始行，从 1 开始"), "limit": n("行数，默认 250") }), &["path"]),
         f("List", "列出目录内容", serde_json::json!({ "path": s("目录，默认工作区") }), &[]),
         f("Glob", "按文件名模式找文件", serde_json::json!({ "pattern": s("如 **/*.log"), "path": s("起始目录") }), &["pattern"]),
         f("Search", "按正则（忽略大小写）查找文件内容", serde_json::json!({ "pattern": s("正则，如 foo|bar"), "path": s("目录或文件"), "glob": s("只搜匹配的文件，如 *.rs") }), &["pattern"]),
@@ -409,7 +409,7 @@ fn parse_call_value(v: &Value) -> Result<ToolCall, String> {
             prompt: need("prompt")?,
         }),
         Some(other) => Err(format!(
-            "未知工具 {other}，可用：Read / List / Search / Glob / Agenda / Todo / Remind / Memory / Life / Info / WebSearch / WebFetch / Checklist / Task / Write / Edit / Command / Finish"
+            "未知工具 {other}，可用：Read / List / Search / Glob / Agenda / Todo / Remind / Memory / Knowledge / Life / Info / WebSearch / WebFetch / Checklist / Task / Write / Edit / Command / Finish"
         )),
         None => Err("缺少 tool 字段".to_string()),
     }
@@ -763,12 +763,18 @@ fn edit_miss_hint(view: &str, old: &str, new: &str) -> String {
     format!("{BASE}。文件里最接近的是这几行，按它们改写 old 再试：\n{}", shown.join("\n"))
 }
 
+fn read_text(path: &Path) -> Result<String, String> {
+    crate::storage::knowledge::read_text(path)
+        .and_then(|text| text.ok_or_else(|| "这是二进制文件，不是文本".into()))
+        .map_err(|e| format!("读取 {} 失败：{e}", path.display()))
+}
+
 /// Runs the call. `Err` is a tool failure reported back to the model, not an app error.
 pub fn execute(call: &ToolCall, workspace: &Path) -> Result<String, String> {
     match call {
         ToolCall::Read { path, offset, limit } => {
             let p = resolve_path(workspace, path);
-            let text = std::fs::read_to_string(&p).map_err(|e| format!("读取 {} 失败：{e}", p.display()))?;
+            let text = read_text(&p)?;
             let total = text.lines().count();
             let body = text
                 .lines()
@@ -805,7 +811,7 @@ pub fn execute(call: &ToolCall, workspace: &Path) -> Result<String, String> {
             let re = search_regex(pattern);
             let root = resolve_path(workspace, path);
             if root.is_file() {
-                let text = std::fs::read_to_string(&root).map_err(|e| format!("读取 {} 失败：{e}", root.display()))?;
+                let text = read_text(&root)?;
                 let lines = search_text(&text, &re, MAX_HITS);
                 return Ok(if lines.is_empty() {
                     format!("{} 里没有找到“{pattern}”", root.display())

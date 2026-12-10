@@ -45,6 +45,7 @@ import type {
   DroppedPayload,
   EveningSummary,
   HabitItem,
+  KnowledgeView,
   LifeNote,
   LifeOverview,
   LogicalRect,
@@ -94,6 +95,23 @@ const PREVIEW_VOICE_CATALOG: VoiceModelEntry[] = [
   { id: "tts-kokoro-fp32", kind: "tts", name: "Kokoro 高清原版（24kHz）", note: "未量化原精度，本地最高音质，中英混读，纯离线", size_mb: 348.0 },
   { id: "tts-matcha-zh-en", kind: "tts", name: "Matcha 中英轻量（16kHz）", note: "体积小、CPU 合成最快，音质偏基础，纯离线", size_mb: 133.0 },
 ];
+
+let previewKnowledge: KnowledgeView = {
+  sources: [
+    {
+      id: "notes",
+      path: "D:\\资料\\笔记",
+      added_at: 0,
+      indexed_at: Math.floor(Date.now() / 1000) - 600,
+      docs: 128,
+      without_text: 3,
+      note: null,
+      error: null,
+    },
+    { id: "papers", path: "E:\\论文", added_at: 0, indexed_at: null, docs: 35, without_text: 0, note: null, error: null },
+  ],
+  progress: { source_id: "papers", done: 35, total: 90 },
+};
 
 const previewVoiceListeners = new Set<(ev: VoiceEvent) => void>();
 const previewDownloadListeners = new Set<(ev: VoiceDownloadEvent) => void>();
@@ -169,6 +187,16 @@ export const api = {
   setCapsuleWindowSize: (width: number, height: number, rects?: LogicalRect[]) =>
     invoke<void>("set_capsule_window_size", { width, height, rects: rects ?? null }),
   consumeDroppedInput: () => invoke<DroppedPayload | null>("consume_dropped_input"),
+  knowledgeView: () =>
+    isTauriRuntime() ? invoke<KnowledgeView>("knowledge_view") : Promise.resolve(previewKnowledge),
+  addKnowledgeSources: (paths: string[]) => invoke<KnowledgeView>("add_knowledge_sources", { paths }),
+  removeKnowledgeSource: (id: string) => {
+    if (isTauriRuntime()) return invoke<KnowledgeView>("remove_knowledge_source", { id });
+    previewKnowledge = { ...previewKnowledge, sources: previewKnowledge.sources.filter((s) => s.id !== id) };
+    return Promise.resolve(previewKnowledge);
+  },
+  refreshKnowledge: () => (isTauriRuntime() ? invoke<void>("refresh_knowledge") : Promise.resolve()),
+  onKnowledge: (cb: (view: KnowledgeView) => void) => safeListen<KnowledgeView>("glimpse://knowledge", cb),
   stageDroppedPaths: (paths: string[]) => invoke<StateSnapshot>("stage_dropped_paths", { paths }),
   clipboardFilePaths: () => invoke<string[]>("clipboard_file_paths"),
   savePastedImage: (base64: string, mime: string) => invoke<string>("save_pasted_image", { base64, mime }),

@@ -843,7 +843,7 @@ export function PanelProvider({ children }: { children: ReactNode }) {
       let finalPrompt = [raw || (files.length ? "请看看这些附件" : "请分析附带内容"), refs].filter(Boolean).join("\n");
       const extra: string[] = [];
       if (images.length > 1) extra.push(`附带的 ${images.length} 张图片已从上到下拼成一张。`);
-      if (stagedDrop?.text.trim()) extra.push(stagedDrop.text.trim().slice(0, 6000));
+      if (stagedDrop?.text) extra.push(stagedDrop.text);
       if (extra.length > 0) finalPrompt += `${ATTACHMENT_MARKER}${extra.join("\n\n")}`;
 
       const userUiId = crypto.randomUUID();

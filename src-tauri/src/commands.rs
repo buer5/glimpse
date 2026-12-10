@@ -2,6 +2,7 @@ use crate::engine::approval::{execute_proposal, parse_action_line, ActionKind};
 use crate::engine::async_tasks::{spawn_async_deep_task, spawn_auto_memory_extract};
 use crate::engine::agent::{self, to_llm_messages, AgentStatus};
 use crate::engine::agent_tools::AgentMode;
+use crate::engine::knowledge_index;
 use crate::llm::prompts::{
     build_chat_prompt, build_system_prompt, extract_hook_and_body, implied_agent_request, now_line,
     strip_silent_lines, AUTO_TITLE_PROMPT, PRIVACY_SENTINEL, SILENT_SENTINEL,
@@ -26,6 +27,7 @@ use crate::storage::history::{
     list_sessions, rename_session, toggle_session_pin, truncate_session_messages, MessageItem,
     SessionItem, ORIGIN_USER,
 };
+use crate::storage::knowledge;
 use crate::storage::memory::{
     delete_memory, list_memories, upsert_memory, MemoryItem, UpsertMemoryInput,
 };
@@ -1377,14 +1379,24 @@ pub fn set_capsule_window_size(
 }
 
 /// Files dropped on the orb or the panel, or pasted into the composer, by path. Images travel
-/// as base64 (for vision, at most `MAX_IMAGES`), text files contribute their content, and every
-/// path is kept so the agent can open them. The chat picks the result up as staged attachments.
+/// as base64 (for vision, at most `MAX_IMAGES`), documents and text files contribute their text,
+/// and every path is kept so the agent can open them. The chat picks the result up as staged
+/// attachments. Async so reading a long PDF stays off the UI thread.
 #[tauri::command]
-pub fn stage_dropped_paths(app: AppHandle, state: State<'_, AppState>, paths: Vec<String>) -> StateSnapshot {
+pub async fn stage_dropped_paths(app: AppHandle, state: State<'_, AppState>, paths: Vec<String>) -> Result<StateSnapshot, String> {
+    let payload = tokio::task::spawn_blocking(move || read_dropped(paths)).await.map_err(|e| e.to_string())?;
+    state.runtime.lock().unwrap().dropped_payload = Some(payload);
+    open_panel_window(&app, Some("chat"));
+    Ok(state.snapshot())
+}
+
+fn read_dropped(paths: Vec<String>) -> DroppedPayload {
     const IMAGE_MAX: u64 = 4 * 1024 * 1024;
     const MAX_IMAGES: usize = 6;
-    const TEXT_FILE_MAX: u64 = 1024 * 1024;
-    const TEXT_BUDGET: usize = 6000;
+    const TEXT_FILE_MAX: u64 = 5 * 1024 * 1024;
+    /// Characters of file text one message carries, shared by its files.
+    const TEXT_BUDGET: usize = 30_000;
+    let mut room = TEXT_BUDGET;
     let mut text = String::new();
     let mut images: Vec<DroppedImage> = Vec::new();
     for p in &paths {
@@ -1415,18 +1427,72 @@ pub fn stage_dropped_paths(app: AppHandle, state: State<'_, AppState>, paths: Ve
             }
             continue;
         }
-        if meta.len() <= TEXT_FILE_MAX && text.chars().count() < TEXT_BUDGET {
-            if let Ok(content) = std::fs::read_to_string(path) {
-                let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-                let room = TEXT_BUDGET.saturating_sub(text.chars().count());
-                text.push_str(&format!("### {name}\n{}\n\n", content.chars().take(room).collect::<String>()));
-            }
+        if meta.len() > TEXT_FILE_MAX && !knowledge::is_document(path) {
+            continue;
         }
+        let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+        let part = match knowledge::read_text(path) {
+            Ok(None) => continue,
+            Err(e) => format!("（读不出内容：{e}）"),
+            Ok(Some(_)) if room == 0 => "（前面的附件已经很长，这个没有附上内容）".to_string(),
+            Ok(Some(content)) => {
+                let total = content.chars().count();
+                let shown: String = content.chars().take(room).collect();
+                let note = if total > room { format!("\n（太长，只附上了前 {room} 字，全文 {total} 字）") } else { String::new() };
+                room = room.saturating_sub(total);
+                format!("{shown}{note}")
+            }
+        };
+        text.push_str(&format!("### {name}\n{part}\n\n"));
     }
-    state.runtime.lock().unwrap().dropped_payload =
-        Some(DroppedPayload { text: text.trim_end().to_string(), files: paths, images });
-    open_panel_window(&app, Some("chat"));
-    state.snapshot()
+    DroppedPayload { text: text.trim_end().to_string(), files: paths, images }
+}
+
+/// Runs `work` on the knowledge database, off the UI thread, and returns the folders as they are then.
+async fn with_knowledge(
+    work: impl FnOnce(&rusqlite::Connection) -> Result<(), String> + Send + 'static,
+) -> Result<knowledge_index::View, String> {
+    tokio::task::spawn_blocking(move || {
+        let conn = knowledge::open()?;
+        work(&conn)?;
+        knowledge_index::view(&conn)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// The knowledge base's folders and files, with the indexing under way.
+#[tauri::command]
+pub async fn knowledge_view() -> Result<knowledge_index::View, String> {
+    with_knowledge(|_| Ok(())).await
+}
+
+#[tauri::command]
+pub async fn add_knowledge_sources(paths: Vec<String>) -> Result<knowledge_index::View, String> {
+    with_knowledge(move |conn| {
+        for path in &paths {
+            knowledge::add_source(conn, path)?;
+        }
+        knowledge_index::wake();
+        Ok(())
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn remove_knowledge_source(id: String) -> Result<knowledge_index::View, String> {
+    with_knowledge(move |conn| {
+        knowledge::remove_source(conn, &id)?;
+        knowledge_index::wake();
+        Ok(())
+    })
+    .await
+}
+
+/// Looks for new and changed files now instead of at the next pass.
+#[tauri::command]
+pub fn refresh_knowledge() {
+    knowledge_index::wake();
 }
 
 /// Saves an image pasted from the clipboard (a screenshot has no file behind it) so it can be

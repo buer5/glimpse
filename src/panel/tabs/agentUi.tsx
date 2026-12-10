@@ -4,6 +4,7 @@ import type { LucideProps } from "lucide-react";
 import {
   AgentIcon,
   AutoModeIcon,
+  BookIcon,
   BrainIcon,
   CheckIcon,
   ChevronDownIcon,
@@ -148,6 +149,7 @@ const VERB: Record<string, string> = {
   Todo: "处理待办",
   Remind: "处理提醒",
   Memory: "翻记忆本",
+  Knowledge: "查知识库",
   Agent: "申请 Agents 模式",
   Write: "写入",
   Edit: "修改",
@@ -165,6 +167,7 @@ export function toolIcon(tool: string, cls = "w-3.5 h-3.5 shrink-0") {
   if (tool === "Agenda") return <TodayIcon className={cls} />;
   if (tool === "Remind") return <ClockIcon className={cls} />;
   if (tool === "Memory") return <BrainIcon className={cls} />;
+  if (tool === "Knowledge") return <BookIcon className={cls} />;
   if (tool === "Write" || tool === "Edit") return <EditIcon className={cls} />;
   return <FileIcon className={cls} />;
 }
@@ -186,6 +189,7 @@ function activitySummary(cards: ToolCard[]): string {
   const todos = n((c) => c.tool === "Todo" && !c.detail && c.status === "done");
   const reminds = n((c) => c.tool === "Remind" && c.status === "done");
   const memories = n((c) => c.tool === "Memory" && c.status === "done");
+  const lookups = n((c) => c.tool === "Knowledge");
   if (reads) parts.push(`读取了 ${reads} 个文件`);
   if (looks) parts.push(`查找了 ${looks} 次`);
   if (searches) parts.push(`检索了 ${searches} 次网页`);
@@ -199,6 +203,7 @@ function activitySummary(cards: ToolCard[]): string {
   if (todos) parts.push(`处理了 ${todos} 条待办`);
   if (reminds) parts.push(`处理了 ${reminds} 个提醒`);
   if (memories) parts.push(`翻了 ${memories} 次记忆本`);
+  if (lookups) parts.push(`查了 ${lookups} 次知识库`);
   if (n((c) => todoItems(c) !== null) && parts.length === 0) parts.push("更新了任务清单");
   return parts.join("，");
 }

@@ -109,6 +109,25 @@ export interface LogicalRect {
 }
 
 /** Files attached to the next message: dropped, pasted or picked, all by path. */
+/** A folder or file in the knowledge base. */
+export interface KnowledgeSource {
+  id: string;
+  path: string;
+  added_at: number;
+  indexed_at: number | null;
+  docs: number;
+  /** Documents no text came out of (scans, encrypted files); they are found by name only. */
+  without_text: number;
+  /** What the last pass left out. */
+  note: string | null;
+  error: string | null;
+}
+
+export interface KnowledgeView {
+  sources: KnowledgeSource[];
+  progress: { source_id: string; done: number; total: number } | null;
+}
+
 export interface DroppedPayload {
   /** Content of the text files among `files`. */
   text: string;

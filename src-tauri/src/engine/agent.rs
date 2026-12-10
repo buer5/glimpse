@@ -30,6 +30,8 @@ pub(crate) const COMPACT_AT_CHARS: usize = 60_000;
 /// How often one run may push a model that said what it would do but called no tool.
 const NUDGE: &str = "[系统提示] 上一条回复里没有 tool 代码块，所以什么都没有执行。说要做的事，要在同一条回复里写出 tool 代码块才会执行，例如：\n```tool\n{\"tool\": \"List\", \"path\": \".\"}\n```\n现在直接输出下一步的 tool 代码块；全部做完了，就调用 Finish 结束本轮，summary 写给用户的最终汇报。";
 const FINISH_WITH_OTHERS: &str = "Finish 和其他工具写在了同一条回复里。上面的工具已经执行，请先看结果；确认全部完成后，再单独调用 Finish。";
+/// Files above this size mentioned with `@` are left for the agent to open in parts.
+const MENTION_MAX_BYTES: u64 = 5 * 1024 * 1024;
 /// Project instructions read from the workspace root.
 const PROJECT_DOCS: &[&str] = &["AGENTS.md", "CLAUDE.md"];
 
@@ -363,31 +365,23 @@ fn launch_agent(
 
     let mentions: Vec<ToolCard> = mentioned_paths(&text)
         .into_iter()
-        // Text files are read in up front; images and other binaries stay as paths in the
-        // message for the agent to handle (reading them as text would only fail).
-        .filter(|p| {
-            let path = resolve_path(&workspace, p);
-            path.is_file()
-                && std::fs::metadata(&path).is_ok_and(|m| m.len() <= 2 * 1024 * 1024)
-                && std::fs::read_to_string(&path).is_ok()
-        })
-        .map(|p| {
+        .filter(|p| std::fs::metadata(resolve_path(&workspace, p)).is_ok_and(|m| m.is_file() && m.len() <= MENTION_MAX_BYTES))
+        // Files with text are read in up front; images and other binaries stay as paths in the
+        // message for the agent to handle.
+        .filter_map(|p| {
             let call = ToolCall::Read { path: p, offset: 1, limit: 2000 };
-            let (status, output) = match execute(&call, &workspace) {
-                Ok(o) => ("done", o),
-                Err(e) => ("error", e),
-            };
-            ToolCard {
+            let output = execute(&call, &workspace).ok()?;
+            Some(ToolCard {
                 undo: None,
                 confirm: None,
                 id: Uuid::new_v4().to_string(),
                 tool: call.name().into(),
                 summary: call.summary(),
                 detail: None,
-                status: status.into(),
+                status: "done".into(),
                 output: Some(output),
                 note: None,
-            }
+            })
         })
         .collect();
 

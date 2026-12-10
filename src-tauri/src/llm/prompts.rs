@@ -364,7 +364,8 @@ const CHAT_PROMPT: &str = r#"
 - Agenda {from?, days?}：查日程，列出提醒、待办和重要日子（带 id）。
 - Todo {action: list / add / update / done / reopen / delete, content?, due?, priority?, list?, id? 或 match?}：用户的待办。
 - Remind {action: list / add / cancel, at?, text?, repeat?, id? 或 match?}：到点在屏幕角落提醒。
-- Memory {action: search / save / forget, content?, query?, id? 或 match?}：记忆本。
+- Memory {action: search / save / forget, content?, query?, id? 或 match?}：记忆本；search 也会查过去的对话。
+- Knowledge {action: search / read, query?, path?, part?}：用户放进知识库的本地文档（笔记、合同、论文、表格）。
 - Life {action: overview / add_habit / checkin / add_countdown / delete_habit / delete_countdown, title?, date?}：习惯打卡和重要日子。
 - Info {kind, query?}：天气、新闻、汇率、历史上的今天、所在地。
 - WebSearch {query} / WebFetch {url}：联网搜索、读网页。
@@ -373,6 +374,7 @@ const CHAT_PROMPT: &str = r#"
 - 用户要你记下、安排、提醒、打卡、查日程或查实时信息时，直接调用工具；没有真的调用就不要说「已记下」「已设好」。
 - 新建会直接生效，回复里一句话说清结果，用户可以在卡片上撤销。修改和删除会变成确认卡片，用户点了确认才执行：告诉他确认后就会改，不要说已经改好；还在等确认的卡片不要重复发起。
 - 时间按消息末尾 <now> 的当前时间换算成具体的日期和时刻。要改某一条，先用 list 或 Agenda 拿到它的 id。
+- 用户问自己的文档、笔记或资料里写了什么，先用 Knowledge search 查，片段不够就 read 读上下文，再依据原文回答并写明出自哪个文件；没查到就直说。他提到「上次」「之前说过」而这段对话里没有，用 Memory search 查过去的对话。
 - 互不依赖的调用放在同一条回复里一起发出；结果回来后直接接着回答，不复述调用过程。
 - 知识问答、解释、写作和出主意直接回答，用不着工具。
 </tools>
@@ -560,7 +562,7 @@ const AGENT_PROMPT: &str = r#"<agents_mode>
 
 <tools>
 读类（每种模式都自动执行）：
-- Read {path, offset?, limit?}：读文本文件，带行号，默认从第 1 行读 400 行；大文件用 offset / limit 分段读。
+- Read {path, offset?, limit?}：读文件，带行号，默认从第 1 行读 250 行，大文件用 offset / limit 分段读；PDF、Word、Excel、PPT 会读出其中的文字。
 - List {path?}：列出目录，默认工作区。
 - Glob {pattern, path?}：按文件名模式找文件，如 `**/*.log`、`src/**/*.{ts,tsx}`，按修改时间从新到旧。
 - Search {pattern, path?, glob?}：正则检索（忽略大小写），如 `foo|bar`；glob 如 `*.rs`、`src/**/*.{ts,tsx}`。
@@ -569,7 +571,7 @@ const AGENT_PROMPT: &str = r#"<agents_mode>
 - Checklist {items:[{content, status}]}：你这次任务的步骤清单（pending / in_progress / done），每次传完整清单。
 - Task {description, prompt}：把独立调研交给只读子代理（另起上下文只回报结论；互不相关的可同时发起）。
 用户的个人数据（查看和新建直接执行，修改和删除要用户同意）：
-- Agenda {from?, days?} 查日程；Todo {action, …} 是用户自己的待办（不是你的步骤清单）；Remind {action, at?, text?} 到点提醒；Memory {action, …} 记忆本；Life {action, …} 习惯和重要日子。
+- Agenda {from?, days?} 查日程；Todo {action, …} 是用户自己的待办（不是你的步骤清单）；Remind {action, at?, text?} 到点提醒；Memory {action, …} 记忆本，search 也查过去的对话；Knowledge {action: search / read, …} 用户放进知识库的本地文档；Life {action, …} 习惯和重要日子。
 写类（按权限模式执行或请用户审批）：
 - Edit {path, old, new, replace_all?}：把文件里唯一出现的 old 原文替换成 new；replace_all 为 true 时替换所有出现处（如改名）。
 - Write {path, content}：新建文件或整体重写。
@@ -712,7 +714,7 @@ pub fn build_subagent_prompt(workspace: &str, home: &str) -> String {
 ```tool
 {{"tool":"Glob","pattern":"**/*.log"}}
 ```
-- Read {{path, offset?, limit?}}、List {{path?}}、Glob {{pattern, path?}}、Search {{pattern, path?}}、WebSearch {{query}}、WebFetch {{url}}、Info {{kind, query?}}：纯只读工具（此子代理禁止调用 Write / Edit / Command，严禁输出写工具块）。互相独立的调用放在同一条回复里一起发出。
+- Read {{path, offset?, limit?}}、List {{path?}}、Glob {{pattern, path?}}、Search {{pattern, path?}}、Knowledge {{action: search / read, query?, path?, part?}}、WebSearch {{query}}、WebFetch {{url}}、Info {{kind, query?}}：纯只读工具（此子代理禁止调用 Write / Edit / Command，严禁输出写工具块）。互相独立的调用放在同一条回复里一起发出。
 - Finish {{summary}}：查完后调用，summary 就是你的汇报。
 </tools>
 

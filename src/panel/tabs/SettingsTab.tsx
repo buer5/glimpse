@@ -1,5 +1,5 @@
 import { formatM } from "../../shared/format";
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useState } from "react";
 import { getVersion } from "@tauri-apps/api/app";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { CloseIcon } from "../../shared/icons";
@@ -31,8 +31,10 @@ import type {
   VoiceStatusView,
 } from "../../shared/types";
 import { usePanelStore } from "../store";
+import { ConnectionsSettings } from "./ConnectionsSettings";
+import { FluentToggle, Group, Row } from "./settingsUi";
 
-export type SettingsSection = "model" | "privacy" | "voice" | "agents" | "lab";
+export type SettingsSection = "model" | "privacy" | "voice" | "agents" | "connections" | "lab";
 
 const AGENT_MODE_HELP = [
   { label: "Plan", desc: "先调研出计划，每一步修改都问你" },
@@ -76,60 +78,9 @@ const SECTIONS = [
   { id: "privacy", label: "感知" },
   { id: "voice", label: "语音" },
   { id: "agents", label: "Agents" },
+  { id: "connections", label: "连接" },
   { id: "lab", label: "外观" },
 ] as const;
-
-function Group({ title, aside, children }: { title: string; aside?: ReactNode; children: ReactNode }) {
-  return (
-    <section>
-      <div className="ui-group-title flex items-center justify-between gap-2">
-        <span>{title}</span>
-        {aside}
-      </div>
-      <div className="ui-group">{children}</div>
-    </section>
-  );
-}
-
-function Row({ title, desc, children }: { title: string; desc?: string; children: ReactNode }) {
-  return (
-    <div className="ui-row">
-      <div className="min-w-0">
-        <div className="ui-row-title">{title}</div>
-        {desc && <div className="ui-row-desc">{desc}</div>}
-      </div>
-      <div className="shrink-0">{children}</div>
-    </div>
-  );
-}
-
-function FluentToggle({
-  checked,
-  onChange,
-  label,
-  desc,
-}: {
-  checked: boolean;
-  onChange: (next: boolean) => void;
-  label: string;
-  desc?: string;
-}) {
-  return (
-    <Row title={label} desc={desc}>
-      <button
-        type="button"
-        role="switch"
-        aria-label={label}
-        aria-checked={checked}
-        data-checked={checked ? "true" : "false"}
-        onClick={() => onChange(!checked)}
-        className="win-switch"
-      >
-        <span className="win-switch-thumb" />
-      </button>
-    </Row>
-  );
-}
 
 /** Today: where the weather is for, and whether Today opens on the day's first look. */
 function TodaySettingsGroup() {
@@ -1632,6 +1583,8 @@ export function SettingsTab({ initialSection = "model" }: { initialSection?: Set
             </Group>
           </>
         )}
+
+        {section === "connections" && <ConnectionsSettings />}
 
         {section === "lab" && (
           <>

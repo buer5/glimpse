@@ -7,6 +7,7 @@ pub mod chat_turn;
 pub mod command_guard;
 pub mod context_window;
 pub mod desktop_watch;
+pub mod knowledge_index;
 pub mod live_transcript;
 pub mod reminders;
 pub mod scan_guard;

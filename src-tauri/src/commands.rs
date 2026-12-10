@@ -1847,6 +1847,45 @@ pub fn update_life_note(app: AppHandle, state: State<'_, AppState>, id: String, 
     Ok(items)
 }
 
+/// Sets a todo's due date (`YYYY-MM-DD`, optionally followed by ` HH:MM`; empty clears it),
+/// priority (0 normal · 1 important · 2 urgent) and list (empty for the default list).
+#[tauri::command]
+pub fn update_life_todo(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+    due: String,
+    priority: i64,
+    list: String,
+) -> Result<Vec<crate::storage::life::LifeNote>, String> {
+    if !(0..=2).contains(&priority) {
+        return Err(format!("不支持的优先级：{priority}"));
+    }
+    let (due_date, due_time) = match due.trim() {
+        "" => (String::new(), String::new()),
+        raw => {
+            let (day, time) = crate::engine::assistant::parse_due(raw, chrono::Local::now().date_naive())?;
+            (day, time.unwrap_or_default())
+        }
+    };
+    let conn = state.db.lock().unwrap();
+    crate::storage::life::update_todo(
+        &conn,
+        &id,
+        &crate::storage::life::TodoFields {
+            content: None,
+            due_date: Some(due_date),
+            due_time: Some(due_time),
+            priority: Some(priority),
+            list_name: Some(list),
+        },
+    )?;
+    let items = crate::storage::life::list_notes(&conn)?;
+    drop(conn);
+    let _ = app.emit("glimpse://life-updated", ());
+    Ok(items)
+}
+
 #[tauri::command]
 pub fn convert_note_to_reminder(
     app: AppHandle,

@@ -360,6 +360,15 @@ export interface LifeNote {
   done: boolean;
   reminder_label?: string | null;
   created_at: number;
+  /** `YYYY-MM-DD`, when the todo is due. */
+  due_date: string | null;
+  /** `HH:MM` on `due_date`. */
+  due_time: string | null;
+  /** 0 normal · 1 important · 2 urgent. */
+  priority: number;
+  /** The list it belongs to; `null` is the default list. */
+  list_name: string | null;
+  done_at: number | null;
 }
 
 export interface HabitItem {

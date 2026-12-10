@@ -584,8 +584,28 @@ function defaultOverview(): LifeOverview {
   const today = todayKey();
   return {
     notes: [
-      { id: "n1", content: "买一盒无糖乌龙茶放工位", done: false, created_at: now - 3600 },
-      { id: "n2", content: "周末把台灯的色温调暖一点", done: true, created_at: now - 7200 },
+      {
+        id: "n1",
+        content: "买一盒无糖乌龙茶放工位",
+        done: false,
+        created_at: now - 3600,
+        due_date: today,
+        due_time: "18:00",
+        priority: 1,
+        list_name: "生活",
+        done_at: null,
+      },
+      {
+        id: "n2",
+        content: "周末把台灯的色温调暖一点",
+        done: true,
+        created_at: now - 7200,
+        due_date: null,
+        due_time: null,
+        priority: 0,
+        list_name: null,
+        done_at: now - 600,
+      },
     ],
     habits: [
       { id: "h1", title: "喝够八杯水", streak: 6, done_today: true, last_done_day: today },
@@ -675,6 +695,11 @@ export const previewLifeOps = {
       content: content.trim(),
       done: false,
       created_at: Math.floor(Date.now() / 1000),
+      due_date: null,
+      due_time: null,
+      priority: 0,
+      list_name: null,
+      done_at: null,
     };
     ov.notes = [item, ...ov.notes];
     saveLifePreview(ov);
@@ -682,7 +707,8 @@ export const previewLifeOps = {
   },
   toggleNote: (id: string): LifeNote[] => {
     const ov = loadLifePreview();
-    ov.notes = ov.notes.map((n) => (n.id === id ? { ...n, done: !n.done } : n));
+    const now = Math.floor(Date.now() / 1000);
+    ov.notes = ov.notes.map((n) => (n.id === id ? { ...n, done: !n.done, done_at: n.done ? null : now } : n));
     saveLifePreview(ov);
     return ov.notes;
   },
@@ -701,6 +727,17 @@ export const previewLifeOps = {
     const ov = loadLifePreview();
     if (!clean) return ov.notes;
     ov.notes = ov.notes.map((n) => (n.id === id ? { ...n, content: clean } : n));
+    saveLifePreview(ov);
+    return ov.notes;
+  },
+  updateTodo: (id: string, due: string, priority: number, list: string): LifeNote[] => {
+    const ov = loadLifePreview();
+    const [date, time] = due.trim().split(/\s+/);
+    ov.notes = ov.notes.map((n) =>
+      n.id === id
+        ? { ...n, due_date: date || null, due_time: date ? time || null : null, priority, list_name: list.trim() || null }
+        : n
+    );
     saveLifePreview(ov);
     return ov.notes;
   },

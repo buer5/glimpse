@@ -437,6 +437,11 @@ export const api = {
     isTauriRuntime()
       ? invoke<LifeNote[]>("update_life_note", { id, content })
       : Promise.resolve(previewLifeOps.updateNote(id, content)),
+  /** `due`: `YYYY-MM-DD`, optionally with ` HH:MM`; empty clears it. `list`: empty for the default list. */
+  updateLifeTodo: (id: string, due: string, priority: number, list: string): Promise<LifeNote[]> =>
+    isTauriRuntime()
+      ? invoke<LifeNote[]>("update_life_todo", { id, due, priority, list })
+      : Promise.resolve(previewLifeOps.updateTodo(id, due, priority, list)),
   convertNoteToReminder: async (id: string, text: string): Promise<string> => {
     const slot = smartReminderSlot();
     if (isTauriRuntime()) {

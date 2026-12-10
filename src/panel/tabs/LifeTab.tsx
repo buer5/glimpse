@@ -1,12 +1,137 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { CustomSelect } from "../../shared/CustomSelect";
 import { api } from "../../shared/ipc";
-import { ChatIcon, CheckIcon, ClockIcon, CloseIcon, EditIcon, RefreshIcon } from "../../shared/icons";
+import { ChatIcon, CheckIcon, ClockIcon, CloseIcon, EditIcon, RefreshIcon, TodayIcon } from "../../shared/icons";
 import { daysUntil, formatDaysLeft, shortMonthDay } from "../../shared/lifeParser";
-import type { AutoCareItem, EntryTargetKind, LifeOverview } from "../../shared/types";
+import type { AutoCareItem, EntryTargetKind, LifeNote, LifeOverview } from "../../shared/types";
 import { usePanelStore } from "../store";
 
 const SERIF = '"Source Serif 4", "Source Han Serif SC", "Noto Serif SC", "SimSun", serif';
+
+const PRIORITY_OPTIONS = [
+  { v: 0, label: "普通" },
+  { v: 1, label: "重要" },
+  { v: 2, label: "紧急" },
+];
+
+/** "今天 18:00", "明天", "12-15"; overdue once the day, or the time on it, has passed. */
+function dueLabel(date: string, time: string | null, now = new Date()): { text: string; overdue: boolean } {
+  const days = daysUntil(date, now);
+  const day = days === 0 ? "今天" : days === 1 ? "明天" : days === -1 ? "昨天" : shortMonthDay(date);
+  const hm = `${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}`;
+  return { text: time ? `${day} ${time}` : day, overdue: days < 0 || (days === 0 && !!time && time < hm) };
+}
+
+/** Due time, priority, list and reminder of a todo, as one muted line. */
+function TodoMeta({ note }: { note: LifeNote }) {
+  const open = !note.done;
+  const parts: ReactNode[] = [];
+  if (note.due_date) {
+    const due = dueLabel(note.due_date, note.due_time);
+    const late = open && due.overdue;
+    parts.push(
+      <span key="due" className={`font-mono-num ${late ? "text-[var(--danger)]" : ""}`}>
+        {late ? `${due.text} 已过期` : due.text}
+      </span>
+    );
+  }
+  if (note.priority > 0) {
+    parts.push(
+      <span key="priority" className={open && note.priority === 2 ? "text-[var(--danger)]" : ""}>
+        {note.priority === 2 ? "紧急" : "重要"}
+      </span>
+    );
+  }
+  if (note.list_name) parts.push(<span key="list">{note.list_name}</span>);
+  if (note.reminder_label) parts.push(<span key="reminder">已设 {note.reminder_label} 提醒</span>);
+  if (parts.length === 0) return null;
+  return (
+    <span className="block mt-0.5 text-[11px] text-[var(--text-muted)]">
+      {parts.flatMap((p, i) => (i === 0 ? [p] : [" · ", p]))}
+    </span>
+  );
+}
+
+/** Inline editor for a todo's due date and time, priority and list. */
+function TodoDetails({
+  note,
+  lists,
+  onClose,
+}: {
+  note: LifeNote;
+  lists: string[];
+  onClose: (notes?: LifeNote[]) => void;
+}) {
+  const [date, setDate] = useState(note.due_date ?? "");
+  const [time, setTime] = useState(note.due_time ?? "");
+  const [priority, setPriority] = useState(note.priority);
+  const [list, setList] = useState(note.list_name ?? "");
+  const [error, setError] = useState<string | null>(null);
+
+  const save = async () => {
+    try {
+      const due = date ? (time ? `${date} ${time}` : date) : "";
+      onClose(await api.updateLifeTodo(note.id, due, priority, list.trim()));
+    } catch (e) {
+      setError(String(e));
+    }
+  };
+
+  return (
+    <div className="mt-1.5 mb-1 ml-[22px] space-y-1.5">
+      <div className="flex items-center gap-1.5">
+        <input
+          type="date"
+          aria-label="截止日期"
+          value={date}
+          onChange={(e) => setDate(e.target.value)}
+          className="ui-input !h-7 !w-[128px] px-1.5 font-mono-num text-[12px]"
+        />
+        <input
+          type="time"
+          aria-label="截止时间"
+          value={time}
+          disabled={!date}
+          onChange={(e) => setTime(e.target.value)}
+          className="ui-input !h-7 !w-[84px] px-1.5 font-mono-num text-[12px]"
+        />
+        <div className="ui-seg">
+          {PRIORITY_OPTIONS.map((opt) => (
+            <button key={opt.v} type="button" data-active={priority === opt.v} onClick={() => setPriority(opt.v)}>
+              {opt.label}
+            </button>
+          ))}
+        </div>
+      </div>
+      <div className="flex items-center gap-1.5">
+        <input
+          list={`todo-lists-${note.id}`}
+          aria-label="清单"
+          value={list}
+          onChange={(e) => setList(e.target.value)}
+          placeholder="清单"
+          className="ui-input !h-7 flex-1 min-w-0 px-1.5 text-[12px]"
+        />
+        <datalist id={`todo-lists-${note.id}`}>
+          {lists.map((l) => (
+            <option key={l} value={l} />
+          ))}
+        </datalist>
+        <button
+          type="button"
+          onClick={() => onClose()}
+          className="h-7 px-2.5 shrink-0 win-btn text-[12px] text-[var(--text-primary)] cursor-pointer"
+        >
+          取消
+        </button>
+        <button type="button" onClick={() => void save()} className="ui-btn-primary shrink-0 !h-7 text-[12px]">
+          保存
+        </button>
+      </div>
+      {error && <p className="text-[11px] text-[var(--danger)]">{error}</p>}
+    </div>
+  );
+}
 
 function Section({
   title,
@@ -119,6 +244,8 @@ export function LifeTab() {
   const [input, setInput] = useState("");
   const [targetKind, setTargetKind] = useState<EntryTargetKind>("auto");
   const [noteFilter, setNoteFilter] = useState<"all" | "open">("all");
+  const [listFilter, setListFilter] = useState("");
+  const [detailId, setDetailId] = useState<string | null>(null);
   const [busySummary, setBusySummary] = useState(false);
   const [editingHabitId, setEditingHabitId] = useState<string | null>(null);
   const [editingHabitText, setEditingHabitText] = useState("");
@@ -236,7 +363,11 @@ export function LifeTab() {
     (a, b) => daysUntil(a.target_date) - daysUntil(b.target_date)
   );
   const notes = overview?.notes ?? [];
-  const visibleNotes = noteFilter === "open" ? notes.filter((n) => !n.done) : notes;
+  const lists = [...new Set(notes.map((n) => n.list_name).filter((l): l is string => !!l))];
+  const activeList = lists.includes(listFilter) ? listFilter : "";
+  const visibleNotes = notes.filter(
+    (n) => (noteFilter === "all" || !n.done) && (!activeList || n.list_name === activeList)
+  );
   const summary = overview?.evening_summary ?? null;
   const doneHabits = habits.filter((h) => h.done_today).length;
   const hasDoneNotes = notes.some((n) => n.done);
@@ -496,9 +627,18 @@ export function LifeTab() {
         </Section>
 
         <Section
-          title="随手记"
+          title="待办"
           right={
             <div className="flex items-center gap-2">
+              {lists.length > 0 && (
+                <CustomSelect
+                  ariaLabel="清单"
+                  value={activeList}
+                  onChange={setListFilter}
+                  className="!w-[92px] !h-[18px] text-[11px]"
+                  options={[{ value: "", label: "全部清单" }, ...lists.map((l) => ({ value: l, label: l }))]}
+                />
+              )}
               {notes.length > 0 && (
                 <button
                   type="button"
@@ -524,12 +664,13 @@ export function LifeTab() {
         >
           {visibleNotes.length === 0 ? (
             <p className="py-1 text-[12px] text-[var(--text-muted)]">
-              {noteFilter === "open" && notes.length > 0 ? "没有未完成的随手记" : "想到什么随手记一句，不用分类"}
+              {notes.length > 0 ? "这里没有未完成的待办" : "想到要做的事就记一句，可以带上时间"}
             </p>
           ) : (
             <ul>
               {visibleNotes.map((n) => (
-                <li key={n.id} className="ui-list-item py-1 flex items-start justify-between gap-2">
+                <li key={n.id} data-active={detailId === n.id} className="ui-list-item py-1">
+                  <div className="flex items-start justify-between gap-2">
                   <button
                     type="button"
                     onClick={() => handleToggleNote(n.id)}
@@ -565,23 +706,21 @@ export function LifeTab() {
                         className="ui-input !h-6 px-1.5 text-[12.5px] w-full"
                       />
                     ) : (
-                      <span
-                        onDoubleClick={(e) => {
-                          e.stopPropagation();
-                          setEditingNoteId(n.id);
-                          setEditingNoteText(n.content);
-                        }}
-                        title="双击编辑"
-                        className={`text-[12.5px] leading-snug break-words ${
-                          n.done ? "line-through text-[var(--text-muted)]" : "text-[var(--text-primary)]"
-                        }`}
-                      >
-                        {n.content}
-                        {n.reminder_label && (
-                          <span className="ml-1.5 text-[11px] text-[var(--text-muted)]">
-                            · 已设 {n.reminder_label} 提醒
-                          </span>
-                        )}
+                      <span className="min-w-0">
+                        <span
+                          onDoubleClick={(e) => {
+                            e.stopPropagation();
+                            setEditingNoteId(n.id);
+                            setEditingNoteText(n.content);
+                          }}
+                          title="双击编辑"
+                          className={`text-[12.5px] leading-snug break-words ${
+                            n.done ? "line-through text-[var(--text-muted)]" : "text-[var(--text-primary)]"
+                          }`}
+                        >
+                          {n.content}
+                        </span>
+                        <TodoMeta note={n} />
                       </span>
                     )}
                   </button>
@@ -597,13 +736,21 @@ export function LifeTab() {
                     >
                       <EditIcon className="w-3 h-3" />
                     </button>
+                    <button
+                      type="button"
+                      title="截止时间、优先级和清单"
+                      onClick={() => setDetailId((cur) => (cur === n.id ? null : n.id))}
+                      className="ui-icon-btn !w-5 !h-5"
+                    >
+                      <TodayIcon className="w-3 h-3" />
+                    </button>
                     {!n.done && (
                       <button
                         type="button"
                         title="问 Glimpse 拆解步骤"
                         onClick={() => {
                           setTab("chat");
-                          void sendMessage(`帮我把这条随手记拆成 2-3 个可直接执行的步骤：「${n.content}」`, false);
+                          void sendMessage(`帮我把这条待办拆成 2-3 个可直接执行的步骤：「${n.content}」`, false);
                         }}
                         className="ui-icon-btn !w-5 !h-5"
                       >
@@ -629,6 +776,17 @@ export function LifeTab() {
                       <CloseIcon className="w-3 h-3" />
                     </button>
                   </div>
+                  </div>
+                  {detailId === n.id && (
+                    <TodoDetails
+                      note={n}
+                      lists={lists}
+                      onClose={(updated) => {
+                        setDetailId(null);
+                        if (updated) setOverview((cur) => (cur ? { ...cur, notes: updated } : cur));
+                      }}
+                    />
+                  )}
                 </li>
               ))}
             </ul>
@@ -681,7 +839,7 @@ export function LifeTab() {
             className="!w-[74px] shrink-0 text-[11.5px]"
             options={[
               { value: "auto", label: "自动" },
-              { value: "note", label: "随手记" },
+              { value: "note", label: "待办" },
               { value: "habit", label: "习惯" },
               { value: "countdown", label: "日子" },
               { value: "reminder", label: "提醒" },

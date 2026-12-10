@@ -473,6 +473,7 @@ fn main() {
             commands::clear_done_life_notes,
             commands::delete_life_note,
             commands::update_life_note,
+            commands::update_life_todo,
             commands::convert_note_to_reminder,
             commands::add_habit,
             commands::toggle_habit,

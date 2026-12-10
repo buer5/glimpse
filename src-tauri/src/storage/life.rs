@@ -284,7 +284,7 @@ pub fn delete_note(conn: &Connection, id: &str) -> Result<(), String> {
 pub fn update_note(conn: &Connection, id: &str, content: &str) -> Result<Vec<LifeNote>, String> {
     let clean = content.trim();
     if clean.is_empty() {
-        return Err("随手记内容不能为空".to_string());
+        return Err("待办内容不能为空".to_string());
     }
     conn.execute("UPDATE life_notes SET content = ?1 WHERE id = ?2", params![clean, id])
         .map_err(|e| format!("Failed to update note: {e}"))?;

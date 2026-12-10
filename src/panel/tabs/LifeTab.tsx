@@ -314,14 +314,10 @@ export function LifeTab() {
   }, [load]);
 
   const handleSubmit = async () => {
-    const raw = input.trim();
-    if (!raw) return;
-    setInput("");
-    await submitAssistantEntry({
-      source: "life",
-      target: targetKind,
-      rawText: raw,
-    });
+    const rawText = input.trim();
+    if (!rawText) return;
+    const sent = await submitAssistantEntry({ target: targetKind, rawText });
+    if (!sent) setStatusTip("正在回答上一条，等它说完再发");
   };
 
   const handleToggleHabit = async (id: string) => {
@@ -839,6 +835,7 @@ export function LifeTab() {
             className="!w-[74px] shrink-0 text-[11.5px]"
             options={[
               { value: "auto", label: "自动" },
+              { value: "event", label: "日程" },
               { value: "note", label: "待办" },
               { value: "habit", label: "习惯" },
               { value: "countdown", label: "日子" },

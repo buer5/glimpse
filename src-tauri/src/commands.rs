@@ -2,6 +2,7 @@ use crate::engine::approval::{execute_proposal, parse_action_line, ActionKind};
 use crate::engine::async_tasks::{spawn_async_deep_task, spawn_auto_memory_extract};
 use crate::engine::agent::{self, to_llm_messages, AgentStatus};
 use crate::engine::agent_tools::AgentMode;
+use crate::engine::calendar::{self, EventFields, EventItem, OwnEvent};
 use crate::engine::knowledge_index;
 use crate::llm::prompts::{
     build_chat_prompt, build_system_prompt, extract_hook_and_body, implied_agent_request, now_line,
@@ -54,10 +55,6 @@ pub struct SendChatInput {
     pub attach_screen: bool,
     pub image_base64: Option<String>,
     pub image_mime: Option<String>,
-    #[serde(default)]
-    pub display_text: Option<String>,
-    #[serde(default)]
-    pub suppress_auto_side_effects: bool,
     #[serde(default = "default_true")]
     pub allow_web: bool,
     /// When true, the user turn was already stored in `session_id`; skip appending a duplicate.
@@ -511,7 +508,6 @@ pub fn send_chat_message(
         .map(|f| f.app_name.clone())
         .unwrap_or_else(|| "Glimpse".to_string());
 
-    let suppress_side_effects = input.suppress_auto_side_effects;
     let allow_web = input.allow_web;
     let voice_brief_msg_id = input.voice_brief_msg_id.clone();
     let voice_brief_text = input.voice_brief_text.clone();
@@ -522,24 +518,17 @@ pub fn send_chat_message(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .is_none();
-    let stored_text = input
-        .display_text
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or(&user_text)
-        .to_string();
 
     let (session_id, history_msgs, memories) = {
         let conn = state.db.lock().unwrap();
         let sid = if let Some(existing) = input.session_id.filter(|s| !s.trim().is_empty()) {
             if !input.skip_append_user {
-                append_message(&conn, &existing, "user", &stored_text)?;
-                crate::storage::history::sync_session_on_user_turn(&conn, &existing, &stored_text, false)?;
+                append_message(&conn, &existing, "user", &user_text)?;
+                crate::storage::history::sync_session_on_user_turn(&conn, &existing, &user_text, false)?;
             }
             existing
         } else {
-            let title: String = stored_text.chars().take(26).collect();
+            let title: String = user_text.chars().take(26).collect();
             create_session_with_message(
                 &conn,
                 if title.is_empty() { "视觉对话" } else { &title },
@@ -547,7 +536,7 @@ pub fn send_chat_message(
                 &source_app,
                 ORIGIN_USER,
                 "user",
-                &stored_text,
+                &user_text,
                 Utc::now().timestamp(),
             )?
         };
@@ -582,16 +571,8 @@ pub fn send_chat_message(
     let previous_reply = history_msgs.iter().rev().find(|m| m.role == "assistant").map(|m| m.content.clone());
 
     if let Some(last) = llm_messages.iter_mut().rev().find(|m| m.role == "user") {
-        // The stored turn may show other text than the model gets; it can also share this user
-        // turn with tool results that came just before it, which stay.
-        last.content = match last.content.strip_suffix(stored_text.as_str()) {
-            Some(before) => format!("{before}{user_text}"),
-            None => user_text.clone(),
-        };
-        if !suppress_side_effects {
-            last.content.push_str("\n\n");
-            last.content.push_str(&now_line());
-        }
+        last.content.push_str("\n\n");
+        last.content.push_str(&now_line());
         if let Some(ref frame) = attached_frame {
             last.content = format!(
                 "[已附带当前屏幕截图 · 应用: {} | 窗口: {} | 视野: {}]\n{}",
@@ -692,8 +673,6 @@ pub fn send_chat_message(
             session_id: &sid_clone,
             request_id: &req_id_clone,
             screen_hwnd,
-            // An entry request wants its ```json plan in one plain answer.
-            tools: !suppress_side_effects,
             web: allow_web,
             announce: !is_voice_background,
             keep_last,
@@ -755,11 +734,8 @@ pub fn send_chat_message(
         }
 
         let usage = reply.usage;
-        let agent_task = if suppress_side_effects {
-            None
-        } else {
-            reply.agent_task.or_else(|| implied_agent_request(&reply.text, &asked_text, previous_reply.as_deref()))
-        };
+        let agent_task =
+            reply.agent_task.or_else(|| implied_agent_request(&reply.text, &asked_text, previous_reply.as_deref()));
         let clean_db_text = strip_silent_lines(&reply.text);
         {
             let conn = st.db.lock().unwrap();
@@ -780,7 +756,7 @@ pub fn send_chat_message(
         }
         let _ = app_clone.emit("glimpse://session-updated", sid_clone.clone());
         let _ = app_clone.emit("glimpse://life-updated", ());
-        if is_new_session && !suppress_side_effects {
+        if is_new_session {
             spawn_auto_title(app_clone.clone(), sid_clone.clone(), asked_text.clone(), clean_db_text.clone());
         }
         spawn_auto_memory_extract(app_clone.clone(), sid_clone.clone());
@@ -1066,21 +1042,12 @@ pub async fn refresh_today_insight_inner(
         return Ok(existing);
     }
     let (cfg, model, api_key) = resolve_model_and_key(state)?;
-    let (memories, reminders) = {
-        let conn = state.db.lock().unwrap();
-        (list_memories(&conn, None).unwrap_or_default(), crate::engine::reminders::pending(&conn).unwrap_or_default())
-    };
     let today = chrono::Local::now().date_naive();
-    let todays: Vec<String> = reminders
-        .iter()
-        .filter_map(|r| chrono::DateTime::from_timestamp(r.due_at, 0).map(|t| (t.with_timezone(&chrono::Local), &r.text)))
-        .filter(|(t, _)| t.date_naive() == today)
-        .map(|(t, text)| format!("- {} {text}", t.format("%H:%M")))
-        .collect();
-    let mut material = today::brief_text(&brief);
-    if !todays.is_empty() {
-        material.push_str(&format!("\n\n今天的提醒：\n{}", todays.join("\n")));
-    }
+    let (memories, plan) = {
+        let conn = state.db.lock().unwrap();
+        (list_memories(&conn, None)?, crate::engine::assistant::agenda(&conn, today, 1, today, false)?)
+    };
+    let material = format!("{}\n\n今天的安排：\n{plan}", today::brief_text(&brief));
     let system = format!("{}{}", build_system_prompt("杂活", &memories, false), crate::llm::prompts::TODAY_INSIGHT_RULE);
     let msgs = vec![ChatMessageInput { role: "user".into(), content: format!("[今日资料]\n{material}"), image: None }];
     let (reply, usage) =
@@ -1459,6 +1426,104 @@ async fn with_knowledge(
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+#[derive(serde::Serialize)]
+pub struct CalendarSettings {
+    feeds: Vec<calendar::Feed>,
+    /// Minutes before an event starts that it is announced; negative when it is not.
+    alert_minutes: i64,
+}
+
+#[tauri::command]
+pub fn calendar_settings(state: State<'_, AppState>) -> Result<CalendarSettings, String> {
+    let alert_minutes = state.runtime.lock().unwrap().config.calendar_alert_minutes;
+    let feeds = calendar::list_feeds(&state.db.lock().unwrap())?;
+    Ok(CalendarSettings { feeds, alert_minutes })
+}
+
+#[tauri::command]
+pub fn set_calendar_alert(state: State<'_, AppState>, minutes: i64) -> Result<CalendarSettings, String> {
+    {
+        let mut rt = state.runtime.lock().unwrap();
+        rt.config.calendar_alert_minutes = minutes.clamp(-1, 24 * 60);
+        save_config_to_disk(&rt.config)?;
+    }
+    calendar_settings(state)
+}
+
+#[tauri::command]
+pub async fn add_calendar_feed(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    url: String,
+    name: String,
+) -> Result<CalendarSettings, String> {
+    calendar::add_feed(&app, &url, &name).await?;
+    calendar_settings(state)
+}
+
+#[tauri::command]
+pub fn remove_calendar_feed(app: AppHandle, state: State<'_, AppState>, id: String) -> Result<CalendarSettings, String> {
+    calendar::remove_feed(&state.db.lock().unwrap(), &id)?;
+    let _ = app.emit("glimpse://life-updated", ());
+    calendar_settings(state)
+}
+
+#[tauri::command]
+pub async fn refresh_calendar_feeds(app: AppHandle, state: State<'_, AppState>) -> Result<CalendarSettings, String> {
+    calendar::refresh_feeds(&app).await?;
+    calendar_settings(state)
+}
+
+/// Occurrences that touch the `days` days from `from` (YYYY-MM-DD), subscribed calendars included.
+#[tauri::command]
+pub fn calendar_events(state: State<'_, AppState>, from: String, days: i64) -> Result<Vec<EventItem>, String> {
+    let from = calendar::Moment::read(&from)?.date();
+    calendar::between(&state.db.lock().unwrap(), from, days.clamp(1, 366))
+}
+
+/// An event of the user's own as it was entered: for a repeating one, its first occurrence.
+#[tauri::command]
+pub fn calendar_event(state: State<'_, AppState>, id: String) -> Result<OwnEvent, String> {
+    calendar::own_event(&state.db.lock().unwrap(), &id)
+}
+
+#[tauri::command]
+pub fn save_calendar_event(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: Option<String>,
+    event: EventFields,
+) -> Result<OwnEvent, String> {
+    let saved = {
+        let conn = state.db.lock().unwrap();
+        match id {
+            Some(id) => calendar::update_event(&conn, &id, &event)?,
+            None => calendar::add_event(&conn, &event)?,
+        }
+    };
+    let _ = app.emit("glimpse://life-updated", ());
+    Ok(saved)
+}
+
+/// Deletes an event, or calls off only the occurrence of a repeating one on `day` (YYYY-MM-DD).
+#[tauri::command]
+pub fn delete_calendar_event(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+    day: Option<String>,
+) -> Result<(), String> {
+    {
+        let conn = state.db.lock().unwrap();
+        match day {
+            Some(day) => calendar::skip_day(&conn, &id, calendar::Moment::read(&day)?.date())?,
+            None => calendar::delete_event(&conn, &id)?,
+        };
+    }
+    let _ = app.emit("glimpse://life-updated", ());
+    Ok(())
 }
 
 /// The knowledge base's folders and files, with the indexing under way.
@@ -2051,9 +2116,11 @@ pub async fn generate_evening_summary_inner(
     app: &AppHandle,
     state: &AppState,
 ) -> Result<crate::storage::life::EveningSummary, String> {
-    let (ov, pending_reminders, today_titles) = {
+    let (ov, pending_reminders, today_titles, tomorrow) = {
         let conn = state.db.lock().unwrap();
         let ov = crate::storage::life::get_life_overview(&conn)?;
+        let today = chrono::Local::now().date_naive();
+        let tomorrow = crate::engine::assistant::agenda(&conn, today + chrono::Duration::days(1), 1, today, false)?;
         let reminders = crate::engine::reminders::pending(&conn).unwrap_or_default();
         let start_of_day = chrono::Local::now()
             .date_naive()
@@ -2068,7 +2135,7 @@ pub async fn generate_evening_summary_inner(
             .take(5)
             .map(|s| s.title)
             .collect();
-        (ov, reminders.len(), titles)
+        (ov, reminders.len(), titles, tomorrow)
     };
 
     let done_habits: Vec<String> = ov
@@ -2104,12 +2171,12 @@ pub async fn generate_evening_summary_inner(
         Ok((cfg, _, api_key)) => {
             let model = cfg.light_model.clone();
             let material = format!(
-                "已打卡习惯：{}\n未完成随手记：{open_notes} 条\n今日对话主题：{}\n替你留心：{} 项\n待办提醒：{pending_reminders} 条",
+                "已打卡习惯：{}\n未完成随手记：{open_notes} 条\n今日对话主题：{}\n替你留心：{} 项\n待办提醒：{pending_reminders} 条\n明天的安排：\n{tomorrow}",
                 if done_habits.is_empty() { "无".into() } else { done_habits.join("、") },
                 if today_titles.is_empty() { "无".into() } else { today_titles.join("、") },
                 ov.auto_care.len()
             );
-            let sys = "你是 Glimpse，用一句温暖、平实的话做今日收尾（第一行 `LINE:<30字以内的一句话>`），再附 2 条极简事实要点（每行 `- <25字以内>`）。不要客套和说教。";
+            let sys = "你是 Glimpse，用一句温暖、平实的话做今日收尾（第一行 `LINE:<30字以内的一句话>`），再附 2 条极简事实要点（每行 `- <25字以内>`）；明天有安排时，其中一条写明天最早的一件和时间。不要客套和说教。";
             let msg = ChatMessageInput { role: "user".into(), content: material, image: None };
             match stream_completion_thinking(
                 &state.http_client,

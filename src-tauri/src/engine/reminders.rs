@@ -395,16 +395,21 @@ fn deliver(app: &AppHandle, r: &Reminder) {
     let late = Local::now().timestamp() - r.due_at > 120;
     let when = Local.timestamp_opt(r.due_at, 0).single().map(|t| t.format("%H:%M").to_string()).unwrap_or_default();
     let phrase = if late { format!("{when} 的提醒 · {}", r.text) } else { format!("提醒 · {}", r.text) };
+    announce(app, &phrase, r.session_id.as_deref());
+}
+
+/// Says `phrase` at the corner orb, with a chime unless sounds are off or the orb is hidden.
+pub fn announce(app: &AppHandle, phrase: &str, session_id: Option<&str>) {
     let chime = {
         let st = app.state::<AppState>();
         let rt = st.runtime.lock().unwrap();
         rt.config.sound_enabled && !rt.stealth_hidden && rt.auto_stealth_reason.is_none() && !rt.game_suppressed
     };
-    show_hook_phrase(app, phrase.clone(), 30);
+    show_hook_phrase(app, phrase.to_string(), 30);
     if chime {
         crate::win::sound::play_soft_chime();
     }
-    let _ = app.emit("glimpse://reminder", serde_json::json!({ "text": phrase, "session_id": r.session_id }));
+    let _ = app.emit("glimpse://reminder", serde_json::json!({ "text": phrase, "session_id": session_id }));
     emit_state(app);
 }
 

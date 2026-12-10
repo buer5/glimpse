@@ -1923,8 +1923,6 @@ fn deliver(app: &AppHandle, target: Target, text: String) {
                         attach_screen,
                         image_base64: None,
                         image_mime: None,
-                        display_text: None,
-                        suppress_auto_side_effects: false,
                         allow_web: true,
                         skip_append_user: true,
                         voice_brief_msg_id: Some(mid.clone()),

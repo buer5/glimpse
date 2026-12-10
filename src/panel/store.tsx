@@ -6,11 +6,9 @@ import {
   buildMockAgentRun,
   buildMockChatText,
   buildMockClipboardPrompt,
-  buildMockEntryPlan,
+  buildMockEntry,
   buildMockWebSteps,
-  executeAssistantPlan,
   extractAndRunSilentLife,
-  parseAssistantPlans,
   simulateMockAutoTitle,
   streamMockLookupReply,
   streamMockReply,
@@ -25,6 +23,7 @@ import type {
   FocusTimerState,
   MessageItem,
   PanelTab,
+  ScheduleView,
   StateSnapshot,
   TodayBrief,
   TodayInsight,
@@ -32,6 +31,7 @@ import type {
   UpdateCheckInfo,
 } from "../shared/types";
 import { displayText, extractFollowups } from "./tabs/agentUi";
+import type { SettingsSection } from "./tabs/SettingsTab";
 
 export interface UiMessage {
   id: string;
@@ -119,13 +119,32 @@ interface PanelContextValue {
   setGoal: (g: string | null) => void;
   updateInfo: UpdateCheckInfo | null;
   refreshUpdateCheck: () => Promise<void>;
-  submitAssistantEntry: (req: AssistantEntryRequest) => Promise<void>;
+  /** Hands something typed on another page to the chat, which files it with its tools. False
+   * while another reply is under way. */
+  submitAssistantEntry: (req: AssistantEntryRequest) => Promise<boolean>;
+  scheduleView: ScheduleView;
+  setScheduleView: (view: ScheduleView) => void;
+  /** Opens the schedule page at one of its parts. */
+  openSchedule: (view: ScheduleView) => void;
+  settingsSection: SettingsSection;
+  /** Opens the settings at a section. */
+  openSettings: (section: SettingsSection) => void;
   paletteOpen: boolean;
   setPaletteOpen: (open: boolean | ((prev: boolean) => boolean)) => void;
   simulateRetryChat: () => Promise<void>;
 }
 
 const AGENT_MODE_KEY = "glimpse.agentMode";
+
+/** How an entry from another page is put to the model. */
+const ENTRY_VERB: Record<AssistantEntryRequest["target"], string> = {
+  auto: "记一下",
+  event: "加到日程",
+  note: "加到待办",
+  habit: "加一个习惯",
+  countdown: "加一个重要日子",
+  reminder: "设个提醒",
+};
 
 /** Separates a chat message from the attached files' text, which the bubble does not show. */
 export const ATTACHMENT_MARKER = "\n\n[附件内容]\n";
@@ -206,8 +225,16 @@ export function PanelProvider({ children }: { children: ReactNode }) {
   activeSessionIdRef.current = activeSessionId;
   const mockAbortRef = useRef<AbortController | null>(null);
   const mockApprovalResolveRef = useRef<((approve: boolean) => void) | null>(null);
-  const pendingEntryRef = useRef<{ active: boolean; editId?: string }>({ active: false });
-  const skipSessionReloadRef = useRef<string | null>(null);
+  const [scheduleView, setScheduleView] = useState<ScheduleView>("events");
+  const [settingsSection, setSettingsSection] = useState<SettingsSection>("model");
+  const openSchedule = useCallback((view: ScheduleView) => {
+    setScheduleView(view);
+    setTab("schedule");
+  }, []);
+  const openSettings = useCallback((section: SettingsSection) => {
+    setSettingsSection(section);
+    setTab("settings");
+  }, []);
   const [updateInfo, setUpdateInfo] = useState<UpdateCheckInfo | null>(null);
   const [todayOpen, setTodayOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
@@ -404,7 +431,6 @@ export function PanelProvider({ children }: { children: ReactNode }) {
         streamingRef.current = false;
         setStreaming(false);
         if (ev.error) {
-          pendingEntryRef.current = { active: false };
           setStreamError(ev.error);
         } else {
           const followups = extractFollowups(finalText);
@@ -412,31 +438,6 @@ export function PanelProvider({ children }: { children: ReactNode }) {
             setMessages((prev) =>
               prev.map((m) => (m.id === `stream-${ev.request_id}` ? { ...m, followups } : m))
             );
-          }
-          if (pendingEntryRef.current.active) {
-            const editId = pendingEntryRef.current.editId;
-            pendingEntryRef.current = { active: false };
-            const plans = parseAssistantPlans(finalText);
-            if (plans.length === 0) {
-              setMessages((prev) => [
-                ...prev,
-                { id: crypto.randomUUID(), role: "notice", content: "未能从回复中识别到可写入的 JSON，未自动保存。" },
-              ]);
-            } else {
-              Promise.all(plans.map((p) => executeAssistantPlan(p, editId)))
-                .then((receipts) => {
-                  setMessages((prev) => [
-                    ...prev,
-                    ...receipts.map((r) => ({
-                      id: crypto.randomUUID(),
-                      role: "notice" as const,
-                      content: r.summary,
-                      receiptTab: r.targetTab,
-                    })),
-                  ]);
-                })
-                .catch((err) => setStreamError(String(err)));
-            }
           }
         }
       }
@@ -594,10 +595,6 @@ export function PanelProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     if (!activeSessionId) return;
-    if (skipSessionReloadRef.current === activeSessionId) {
-      skipSessionReloadRef.current = null;
-      return;
-    }
     // Never overwrite in-flight streaming tokens when a brand-new session id is assigned
     if (streamingRef.current) return;
     api
@@ -973,25 +970,13 @@ export function PanelProvider({ children }: { children: ReactNode }) {
     [draft, stagedDrop, attachScreen, activeSessionId, agentEnabled, agentMode, runAgent]
   );
 
-  const submitAssistantEntry = useCallback(async (req: AssistantEntryRequest) => {
-    if (streamingRef.current) return;
-    const targetName: Record<AssistantEntryRequest["target"], string> = {
-      auto: "自动归类",
-      note: "随手记",
-      habit: "习惯",
-      countdown: "日子",
-      reminder: "提醒",
-      memory: "记忆本",
-    };
-    const sourceLabel = req.source === "reminders" ? "提醒" : req.source === "memory" ? "记忆本" : "随手记";
-    const userDisplay = req.editId
-      ? `编辑${sourceLabel}：${req.rawText.trim()}`
-      : `添加到${sourceLabel}（${targetName[req.target]}）：${[req.whenHint, req.rawText.trim()].filter(Boolean).join(" ")}`;
+  const submitAssistantEntry = useCallback(async (req: AssistantEntryRequest): Promise<boolean> => {
+    if (streamingRef.current) return false;
+    const text = `${ENTRY_VERB[req.target]}：${[req.whenHint, req.rawText.trim()].filter(Boolean).join(" ")}`;
 
     setTab("chat");
     setStreamError(null);
-    setMessages((prev) => [...prev, { id: crypto.randomUUID(), role: "user", content: userDisplay }]);
-
+    setMessages((prev) => [...prev, { id: crypto.randomUUID(), role: "user", content: text }]);
     streamBufRef.current = "";
     streamingRef.current = true;
     setStreaming(true);
@@ -1000,11 +985,10 @@ export function PanelProvider({ children }: { children: ReactNode }) {
       const ac = new AbortController();
       mockAbortRef.current = ac;
       const msgId = `mock-entry-${Date.now()}`;
-      const { leadText, plan } = buildMockEntryPlan(req);
-      const fullReply = `${leadText}\n\n\`\`\`json\n${JSON.stringify(plan, null, 2)}\n\`\`\``;
+      const { reply, run } = buildMockEntry(req);
       try {
         await streamMockReply(
-          fullReply,
+          reply,
           (delta) => {
             streamBufRef.current += delta;
             const latest = streamBufRef.current;
@@ -1019,19 +1003,11 @@ export function PanelProvider({ children }: { children: ReactNode }) {
           ac.signal
         );
         if (!ac.signal.aborted) {
-          const plans = parseAssistantPlans(fullReply);
-          if (plans.length > 0) {
-            const receipts = await Promise.all(plans.map((p) => executeAssistantPlan(p, req.editId)));
-            setMessages((prev) => [
-              ...prev,
-              ...receipts.map((r) => ({
-                id: crypto.randomUUID(),
-                role: "notice" as const,
-                content: r.summary,
-                receiptTab: r.targetTab,
-              })),
-            ]);
-          }
+          const receipt = await run();
+          setMessages((prev) => [
+            ...prev,
+            { id: crypto.randomUUID(), role: "notice", content: receipt.summary, receiptTab: receipt.targetTab },
+          ]);
         }
       } catch (e) {
         setStreamError(String(e));
@@ -1041,68 +1017,25 @@ export function PanelProvider({ children }: { children: ReactNode }) {
         streamingRef.current = false;
         setStreaming(false);
       }
-      return;
+      return true;
     }
 
-    // Tauri 运行时：将结构化指令发往真实模型，流结束后由 unStream 解析 JSON 并执行
-    const now = new Date();
-    const weekdays = ["日", "一", "二", "三", "四", "五", "六"];
-    const nowLocal = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(
-      now.getDate()
-    ).padStart(2, "0")}（周${weekdays[now.getDay()]}）${String(now.getHours()).padStart(2, "0")}:${String(
-      now.getMinutes()
-    ).padStart(2, "0")}`;
-
-    const modelPrompt = [
-      `[系统录入请求 · 严格按格式返回]`,
-      `当前本地时间：${nowLocal}`,
-      `来源页面：${sourceLabel}`,
-      `用户指定目标：${req.target === "auto" ? "auto（请根据内容自动判断最合适的唯一目标）" : req.target}`,
-      req.editId ? `操作类型：edit（编辑已有记忆 id="${req.editId}"）` : "操作类型：add",
-      req.category ? `分类参考：${req.category}` : "",
-      req.scene ? `场景参考：${req.scene}` : "",
-      req.whenHint ? `时间参考：${req.whenHint}` : "",
-      `用户输入：${req.rawText.trim()}`,
-      ``,
-      `分类规则（当目标为 auto 时）：`,
-      `- habit：每天/每日/定期坚持的日常习惯`,
-      `- reminder：有具体时间点需要到点弹窗提醒的事项`,
-      `- countdown：有明确将来日期的重要日子、账单、生日或截止日`,
-      `- note：想法、买东西、待办备忘等普通随手记`,
-      `详略规则：简单日常琐事用 concise 简略记录；包含背景/步骤/复杂内容时用 detailed 提炼整理要点。`,
-      ``,
-      `请先写 1 句简短自然的确认（不要输出 REMIND: 或 AGENT: 标签），然后必须输出一个 \`\`\`json 代码块（也可输出数组）：`,
-      `- note: {"action":"add","target":"note","detail_level":"concise|detailed","reason":"...","payload":{"content":"..."}}`,
-      `- habit: {"action":"add","target":"habit","detail_level":"concise","reason":"...","payload":{"title":"..."}}`,
-      `- countdown: {"action":"add","target":"countdown","detail_level":"concise|detailed","reason":"...","payload":{"title":"...","target_date":"YYYY-MM-DD"}}`,
-      `- reminder: {"action":"add","target":"reminder","detail_level":"concise|detailed","reason":"...","payload":{"when":"30m|2h|18:30|明天 09:00|YYYY-MM-DD HH:MM","text":"..."}}`,
-      `- memory: {"action":"add|edit","target":"memory","detail_level":"concise|detailed","reason":"...","payload":{"id":"${req.editId ?? ""}","category":"习惯|进行中项目|偏好","scene":"开发|阅读|生活|通用","content":"..."}}`,
-    ]
-      .filter((line) => line !== "")
-      .join("\n");
-
-    pendingEntryRef.current = { active: true, editId: req.editId };
     try {
       const sid = await api.sendChatMessage({
         session_id: activeSessionIdRef.current,
-        text: modelPrompt,
+        text,
         attach_screen: false,
+        allow_web: true,
         image_base64: null,
         image_mime: null,
-        display_text: userDisplay,
-        suppress_auto_side_effects: true,
       });
-      if (sid && sid !== activeSessionIdRef.current) {
-        skipSessionReloadRef.current = sid;
-        activeSessionIdRef.current = sid;
-        setActiveSessionId(sid);
-      }
+      if (sid !== activeSessionIdRef.current) setActiveSessionId(sid);
     } catch (e) {
-      pendingEntryRef.current = { active: false };
       streamingRef.current = false;
       setStreaming(false);
       setStreamError(String(e));
     }
+    return true;
   }, []);
 
   const stopStream = useCallback(() => {
@@ -1113,7 +1046,6 @@ export function PanelProvider({ children }: { children: ReactNode }) {
       mockApprovalResolveRef.current = null;
       resolve(false);
     }
-    pendingEntryRef.current = { active: false };
     if (isTauriRuntime()) {
       api.stopChatStream().catch(() => {});
     }
@@ -1402,6 +1334,11 @@ export function PanelProvider({ children }: { children: ReactNode }) {
         updateInfo,
         refreshUpdateCheck,
         submitAssistantEntry,
+        scheduleView,
+        setScheduleView,
+        openSchedule,
+        settingsSection,
+        openSettings,
         paletteOpen,
         setPaletteOpen,
         simulateRetryChat,

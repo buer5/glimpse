@@ -409,7 +409,7 @@ fn parse_call_value(v: &Value) -> Result<ToolCall, String> {
             prompt: need("prompt")?,
         }),
         Some(other) => Err(format!(
-            "未知工具 {other}，可用：Read / List / Search / Glob / Agenda / Todo / Remind / Memory / Knowledge / Life / Info / WebSearch / WebFetch / Checklist / Task / Write / Edit / Command / Finish"
+            "未知工具 {other}，可用：Read / List / Search / Glob / Agenda / Calendar / Todo / Remind / Memory / Knowledge / Life / Info / WebSearch / WebFetch / Checklist / Task / Write / Edit / Command / Finish"
         )),
         None => Err("缺少 tool 字段".to_string()),
     }

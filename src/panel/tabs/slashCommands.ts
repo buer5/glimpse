@@ -484,6 +484,7 @@ export const SLASH_COMMANDS: SlashCommand[] = [
     run: (ctx) => ctx.exportChatMarkdown(),
   },
   { name: "today", desc: "打开 Today 今日概览与天气", run: (ctx) => ctx.openToday() },
+  { name: "calendar", desc: "打开日程", run: (ctx) => ctx.setTab("schedule") },
   { name: "memory", desc: "打开记忆本", run: (ctx) => ctx.setTab("memory") },
   { name: "resume", desc: "打开历史会话，接着之前的对话聊", run: (ctx) => ctx.setTab("history") },
   { name: "config", desc: "打开设置", run: (ctx) => ctx.setTab("settings") },

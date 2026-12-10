@@ -11,7 +11,6 @@ import {
 import { upsertPreviewSession } from "./lifePreview";
 import type {
   AgentMode,
-  AssistantEntryPlan,
   AssistantEntryRequest,
   ChatWebStep,
   EntryReceipt,
@@ -27,143 +26,74 @@ function inferScene(text: string, fallback = "日常"): string {
   return fallback;
 }
 
-function shouldUseDetailed(text: string, source: AssistantEntryRequest["source"]): boolean {
-  if (text.length >= 26) return true;
-  if (/[，,；;。]|因为|需要|顺便|步骤|计划|项目|配置/.test(text)) return true;
-  if (source === "memory" && text.length >= 16) return true;
-  return false;
+/** `明天 09:00`, `14:00` or a full time, as the calendar writes it. */
+function previewEventTime(when: string): string {
+  if (/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/.test(when)) return when;
+  const [first, second] = when.split(" ");
+  if (second) return `${addDaysKey(first === "后天" ? 2 : 1)} ${second}`;
+  return /^\d{2}:\d{2}$/.test(first) ? `${addDaysKey(0)} ${first}` : `${addDaysKey(1)} 10:00`;
 }
 
-function refineContent(raw: string, detailed: boolean, source: AssistantEntryRequest["source"]): string {
-  const clean = raw.trim().replace(/\s+/g, " ");
-  if (!detailed) {
-    return clean.replace(/^(记住|帮我记一下|提醒我|每天|每日)\s*/, "").trim() || clean;
-  }
-  if (source === "memory") {
-    return clean.endsWith("。") ? clean : `${clean}（由对话场景整理）`;
-  }
-  // 详细场景：尽量把长句整理成紧凑清晰的重点句
-  return clean
-    .replace(/^(帮我|请)?(记一下|记录一下|记住)\s*/, "")
-    .replace(/，/g, " · ")
-    .trim();
-}
-
-export function buildMockEntryPlan(req: AssistantEntryRequest): { leadText: string; plan: AssistantEntryPlan } {
+/** What the preview answers to an entry, and how it files it. */
+export function buildMockEntry(req: AssistantEntryRequest): { reply: string; run: () => Promise<EntryReceipt> } {
   const raw = req.rawText.trim();
-  const detailed = shouldUseDetailed(raw, req.source);
   const parsed = parseQuickEntry(raw);
+  const target = req.target === "auto" ? parsed.kind : req.target;
 
-  // 1. 记忆本来源（新增或编辑）
-  if (req.source === "memory" || req.target === "memory") {
-    const action: "add" | "edit" = req.editId ? "edit" : "add";
-    const category =
-      req.category ||
-      (/每天|习惯|通常|总是/.test(raw) ? "习惯" : /在做|项目|开发|推进/.test(raw) ? "进行中项目" : "偏好");
-    const scene = req.scene?.trim() || inferScene(raw, "通用");
-    const content = refineContent(raw, detailed, "memory");
-    const plan: AssistantEntryPlan = {
-      action,
-      target: "memory",
-      detail_level: detailed ? "detailed" : "concise",
-      reason: detailed ? "内容包含较多背景信息，已按场景提炼后写入记忆本" : "偏好较明确，保持精简直记",
-      payload: { id: req.editId, category, scene, content },
-    };
+  if (target === "event") {
+    const title = parsed.kind === "reminder" ? parsed.text : raw;
+    const start = previewEventTime(parsed.kind === "reminder" ? parsed.when : "");
+    const hour = String((Number(start.slice(11, 13)) + 1) % 24).padStart(2, "0");
+    const fields = { title, start, end: `${start.slice(0, 11)}${hour}${start.slice(13)}`, repeat: null, until: null, location: null, notes: null };
     return {
-      leadText: `${action === "edit" ? "已按场景整理并修改这条记忆" : "已按场景整理并记进记忆本"}（${
-        detailed ? "详细" : "简略"
-      }）：「${content}」`,
-      plan,
+      reply: `记好了：${shortMonthDay(start.slice(0, 10))} ${start.slice(11)} ${title}，开始前 10 分钟我会叫你。`,
+      run: async () => {
+        await api.saveCalendarEvent(null, fields);
+        return { summary: `已加入日程 · ${start} ${title}`, targetTab: "schedule" };
+      },
     };
   }
-
-  // 2. 提醒页来源，或随手记页明确选了「提醒」
-  if (req.source === "reminders" || req.target === "reminder") {
-    let when = req.whenHint?.trim() || "";
-    let text = raw;
-    let repeat = parsed.kind === "reminder" ? parsed.repeat ?? null : null;
-    if (parsed.kind === "reminder") {
-      when = when || parsed.when;
-      text = parsed.text;
-    } else {
-      const rep = extractReminderRepeat(raw);
-      if (rep.repeat) {
-        repeat = rep.repeat;
-        text = rep.rest;
-      }
-      if (!when) when = smartReminderSlot().when;
-    }
-    const refined = refineContent(text, detailed, "reminders");
-    const plan: AssistantEntryPlan = {
-      action: "add",
-      target: "reminder",
-      detail_level: detailed ? "detailed" : "concise",
-      reason: req.whenHint ? "沿用你指定的时间并梳理提醒内容" : "未指定具体时间，自动匹配最近合适时段",
-      payload: { when, text: refined, repeat },
-    };
+  if (target === "reminder") {
+    const repeat = parsed.kind === "reminder" ? parsed.repeat ?? null : extractReminderRepeat(raw).repeat;
+    const text = parsed.kind === "reminder" ? parsed.text : extractReminderRepeat(raw).rest;
+    const when = normalizeReminderWhen(
+      req.whenHint?.trim() || (parsed.kind === "reminder" ? parsed.when : smartReminderSlot().when)
+    );
     return {
-      leadText: `好，设好了 ${when} 的提醒（${detailed ? "详细" : "简略"}）：「${refined}」`,
-      plan,
+      reply: `好，${when} 提醒你${text}。`,
+      run: async () => {
+        await api.addReminder(when, text, null, repeat);
+        return { summary: `已设提醒 · ${when} ${text}`, targetTab: "schedule" };
+      },
     };
   }
-
-  // 3. 随手记页（指定目标 or 自动判断）
-  const effectiveTarget =
-    req.target !== "auto"
-      ? req.target
-      : parsed.kind === "habit"
-        ? "habit"
-        : parsed.kind === "countdown"
-          ? "countdown"
-          : parsed.kind === "reminder"
-            ? "reminder"
-            : "note";
-
-  if (effectiveTarget === "habit") {
-    const title = parsed.kind === "habit" ? parsed.title : refineContent(raw, false, "life");
-    const plan: AssistantEntryPlan = {
-      action: "add",
-      target: "habit",
-      detail_level: "concise",
-      reason: "属于每日重复动作，精简为习惯条目",
-      payload: { title },
-    };
+  if (target === "habit") {
+    const title = parsed.kind === "habit" ? parsed.title : raw;
     return {
-      leadText: `已加入每日习惯（简略）：「${title}」`,
-      plan,
+      reply: `已加入每天的习惯：${title}。`,
+      run: async () => {
+        await api.addHabit(title);
+        return { summary: `已加入习惯 · ${title}`, targetTab: "life" };
+      },
     };
   }
-
-  if (effectiveTarget === "countdown") {
-    const targetDate =
-      parsed.kind === "countdown"
-        ? parsed.targetDate
-        : new Date(Date.now() + 3 * 86400000).toISOString().slice(0, 10);
-    const title = parsed.kind === "countdown" ? parsed.title : refineContent(raw, detailed, "life");
-    const plan: AssistantEntryPlan = {
-      action: "add",
-      target: "countdown",
-      detail_level: detailed ? "detailed" : "concise",
-      reason: "包含明确日期节点，归入重要日子倒数",
-      payload: { title, target_date: targetDate },
-    };
+  if (target === "countdown") {
+    const date = parsed.kind === "countdown" ? parsed.targetDate : addDaysKey(3);
+    const title = parsed.kind === "countdown" ? parsed.title : raw;
     return {
-      leadText: `已记进日子（${shortMonthDay(targetDate)}）：「${title}」`,
-      plan,
+      reply: `记下了这个日子：${shortMonthDay(date)} ${title}。`,
+      run: async () => {
+        await api.addCountdown(title, date);
+        return { summary: `已加入重要日子 · ${shortMonthDay(date)} ${title}`, targetTab: "life" };
+      },
     };
   }
-
-  const content = refineContent(raw, detailed, "life");
-  const plan: AssistantEntryPlan = {
-    action: "add",
-    target: "note",
-    detail_level: detailed ? "detailed" : "concise",
-    reason: detailed ? "信息较丰富，保留要点便于后续回看" : "零碎想法，保持一句话轻记",
-    payload: { content },
-  };
   return {
-    leadText: `已记进随手记（${detailed ? "详细" : "简略"}）：「${content}」`,
-    plan,
+    reply: `记进待办了：${raw}。`,
+    run: async () => {
+      await api.addLifeNote(raw);
+      return { summary: `已加入待办 · ${raw}`, targetTab: "life" };
+    },
   };
 }
 
@@ -515,135 +445,6 @@ export async function streamMockReply(
   }
 }
 
-function normalizePlanTarget(rawTarget: unknown): AssistantEntryPlan["target"] | null {
-  if (typeof rawTarget !== "string") return null;
-  const k = rawTarget.trim().toLowerCase();
-  if (k === "note" || k === "notes" || k === "随手记" || k === "备忘") return "note";
-  if (k === "habit" || k === "habits" || k === "习惯") return "habit";
-  if (k === "countdown" || k === "countdowns" || k === "日子" || k === "倒数日") return "countdown";
-  if (k === "reminder" || k === "reminders" || k === "提醒") return "reminder";
-  if (k === "memory" || k === "memories" || k === "记忆" || k === "记忆本") return "memory";
-  return null;
-}
-
-function coerceEntryPlan(obj: unknown): AssistantEntryPlan | null {
-  if (!obj || typeof obj !== "object") return null;
-  const rec = obj as Record<string, unknown>;
-  const target = normalizePlanTarget(rec.target ?? rec.type ?? rec.kind);
-  if (!target) return null;
-  const rawPayload =
-    rec.payload && typeof rec.payload === "object"
-      ? (rec.payload as AssistantEntryPlan["payload"])
-      : {
-          id: typeof rec.id === "string" ? rec.id : undefined,
-          content: typeof rec.content === "string" ? rec.content : undefined,
-          title: typeof rec.title === "string" ? rec.title : undefined,
-          target_date: typeof rec.target_date === "string" ? rec.target_date : undefined,
-          when: typeof rec.when === "string" ? rec.when : undefined,
-          text: typeof rec.text === "string" ? rec.text : undefined,
-          category: typeof rec.category === "string" ? rec.category : undefined,
-          scene: typeof rec.scene === "string" ? rec.scene : undefined,
-        };
-  return {
-    action: rec.action === "edit" ? "edit" : "add",
-    target,
-    detail_level: rec.detail_level === "detailed" ? "detailed" : "concise",
-    reason: typeof rec.reason === "string" ? rec.reason : "",
-    payload: rawPayload,
-  };
-}
-
-export function parseAssistantPlans(replyText: string): AssistantEntryPlan[] {
-  const candidates: string[] = [];
-  for (const m of replyText.matchAll(/```(?:json)?\s*([\s\S]*?)```/gi)) {
-    if (m[1]?.trim()) candidates.push(m[1].trim());
-  }
-  // Fallback: extract trailing bare JSON object or array if the model skipped fences.
-  const firstBrace = replyText.indexOf("{");
-  const lastBrace = replyText.lastIndexOf("}");
-  if (firstBrace >= 0 && lastBrace > firstBrace) {
-    candidates.push(replyText.slice(firstBrace, lastBrace + 1));
-  }
-  const firstBracket = replyText.indexOf("[");
-  const lastBracket = replyText.lastIndexOf("]");
-  if (firstBracket >= 0 && lastBracket > firstBracket) {
-    candidates.push(replyText.slice(firstBracket, lastBracket + 1));
-  }
-
-  for (const raw of candidates) {
-    try {
-      const parsed = JSON.parse(raw) as unknown;
-      if (Array.isArray(parsed)) {
-        const list = parsed.map(coerceEntryPlan).filter((x): x is AssistantEntryPlan => x !== null);
-        if (list.length > 0) return list;
-      } else {
-        const one = coerceEntryPlan(parsed);
-        if (one) return [one];
-      }
-    } catch {
-      // try next candidate
-    }
-  }
-  return [];
-}
-
-export function parseAssistantPlan(replyText: string): AssistantEntryPlan | null {
-  return parseAssistantPlans(replyText)[0] ?? null;
-}
-
-export async function executeAssistantPlan(
-  plan: AssistantEntryPlan,
-  fallbackEditId?: string
-): Promise<EntryReceipt> {
-  const levelLabel = plan.detail_level === "detailed" ? "详细" : "简略";
-  const p = plan.payload;
-  switch (plan.target) {
-    case "note": {
-      const content = p.content || p.text || p.title || "";
-      if (!content.trim()) return { summary: "内容为空，未写入随手记", targetTab: "life" };
-      await api.addLifeNote(content.trim());
-      return { summary: `已添加到随手记（${levelLabel}）· ${content.trim()}`, targetTab: "life" };
-    }
-    case "habit": {
-      const title = p.title || p.content || p.text || "";
-      if (!title.trim()) return { summary: "内容为空，未写入习惯", targetTab: "life" };
-      await api.addHabit(title.trim());
-      return { summary: `已添加到习惯（${levelLabel}）· ${title.trim()}`, targetTab: "life" };
-    }
-    case "countdown": {
-      const title = p.title || p.content || p.text || "";
-      const date = p.target_date && /^\d{4}-\d{2}-\d{2}$/.test(p.target_date.trim())
-        ? p.target_date.trim()
-        : addDaysKey(1);
-      if (!title.trim()) return { summary: "内容为空，未写入日子", targetTab: "life" };
-      await api.addCountdown(title.trim(), date);
-      return { summary: `已添加到日子（${shortMonthDay(date)}）· ${title.trim()}`, targetTab: "life" };
-    }
-    case "reminder": {
-      const when = normalizeReminderWhen(p.when || smartReminderSlot().when);
-      const text = p.text || p.content || p.title || "";
-      if (!text.trim()) return { summary: "内容为空，未创建提醒", targetTab: "reminders" };
-      await api.addReminder(when, text.trim(), null, p.repeat ?? null);
-      return { summary: `已创建提醒（${levelLabel}）· ${when} ${text.trim()}`, targetTab: "reminders" };
-    }
-    case "memory": {
-      const content = p.content || p.text || p.title || "";
-      if (!content.trim()) return { summary: "内容为空，未写入记忆本", targetTab: "memory" };
-      const editId = plan.action === "edit" ? p.id || fallbackEditId : undefined;
-      await api.upsertMemory({
-        id: editId,
-        category: p.category || "偏好",
-        scene: p.scene || "通用",
-        content: content.trim(),
-      });
-      return {
-        summary: `${editId ? "已更新" : "已写入"}记忆本（${levelLabel}）· [${p.category || "偏好"}] ${content.trim()}`,
-        targetTab: "memory",
-      };
-    }
-  }
-}
-
 /** Parses and silently executes `LIFE:...` protocol lines embedded in chat replies. */
 export async function extractAndRunSilentLife(replyText: string): Promise<EntryReceipt[]> {
   const receipts: EntryReceipt[] = [];
@@ -671,7 +472,7 @@ export async function extractAndRunSilentLife(replyText: string): Promise<EntryR
           ? repRaw
           : null;
       await api.addReminder(when, parts[2], null, repeat);
-      receipts.push({ summary: `已顺手创建提醒 · ${when} ${parts[2]}`, targetTab: "reminders" });
+      receipts.push({ summary: `已顺手创建提醒 · ${when} ${parts[2]}`, targetTab: "schedule" });
     }
   }
   return receipts;

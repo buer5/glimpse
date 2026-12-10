@@ -1,11 +1,12 @@
-//! The personal-assistant tools: the schedule (todos, reminders, important days), the memory
-//! book, the user's own documents, habits, live info and the web. Chat, voice, the agent and
-//! routines call this one set, so a capability added here reaches every surface.
+//! The personal-assistant tools: the schedule (calendar, todos, reminders, important days), the
+//! memory book, the user's own documents, habits, live info and the web. Chat, voice, the agent
+//! and routines call this one set, so a capability added here reaches every surface.
 //!
 //! Every call has an [`Effect`]. Lookups run at once; additions run at once and leave an undo on
 //! their card; changes and deletions wait for the user (a confirmation card in chat, the approval
 //! flow in the agent; unattended routines cannot make them).
 
+use crate::engine::calendar::{self, EventFields, EventItem, Moment, OwnEvent};
 use crate::engine::reminders;
 use crate::state::AppState;
 use crate::storage::history::search_conversations;
@@ -76,14 +77,15 @@ impl Outcome {
     }
 }
 
-pub const TOOL_NAMES: [&str; 10] =
-    ["Agenda", "Todo", "Remind", "Memory", "Knowledge", "Life", "Info", "WebSearch", "WebFetch", "Agent"];
+pub const TOOL_NAMES: [&str; 11] =
+    ["Agenda", "Calendar", "Todo", "Remind", "Memory", "Knowledge", "Life", "Info", "WebSearch", "WebFetch", "Agent"];
 
 /// The actions of the tools that have them, with their effect; the first read and first create
 /// action are the defaults when a call leaves `action` out.
 fn actions(tool: &str) -> &'static [(&'static str, Effect)] {
     use Effect::*;
     match tool {
+        "Calendar" => &[("list", Read), ("add", Create), ("update", Change), ("delete", Change)],
         "Todo" => &[("list", Read), ("add", Create), ("update", Change), ("done", Change), ("reopen", Change), ("delete", Change)],
         "Remind" => &[("list", Read), ("add", Create), ("cancel", Change)],
         "Memory" => &[("search", Read), ("save", Create), ("forget", Change)],
@@ -105,6 +107,9 @@ fn action_alias(tool: &str, action: &str) -> String {
     let a = action.trim().to_ascii_lowercase();
     let mapped = match (tool, a.as_str()) {
         (_, "create" | "new" | "set") if tool != "Memory" && tool != "Life" => "add",
+        ("Calendar", "search" | "find" | "query" | "show" | "get") => "list",
+        ("Calendar", "edit" | "change" | "modify" | "move" | "reschedule") => "update",
+        ("Calendar", "remove" | "cancel") => "delete",
         ("Todo", "complete" | "finish" | "check" | "close") => "done",
         ("Todo", "undone" | "uncheck" | "open") => "reopen",
         ("Todo", "edit" | "change" | "modify") => "update",
@@ -143,7 +148,7 @@ fn validate(tool: &'static str, obj: &Value) -> Result<Call, String> {
     let text_key = match tool {
         "Todo" | "Memory" => Some("content"),
         "Remind" => Some("text"),
-        "Life" => Some("title"),
+        "Calendar" | "Life" => Some("title"),
         _ => None,
     };
     if let Some(key) = text_key {
@@ -208,6 +213,16 @@ fn validate(tool: &'static str, obj: &Value) -> Result<Call, String> {
                 }
             };
             match (tool, action.as_str()) {
+                ("Calendar", "add") => {
+                    need("title", "日程标题")?;
+                    need("start", "开始时间")?;
+                }
+                ("Calendar", "update") => {
+                    target()?;
+                    if !EVENT_FIELDS.iter().any(|k| args.get(*k).is_some_and(Value::is_string)) {
+                        return Err(format!("Calendar update 至少要改一项：{}", EVENT_FIELDS.join(" / ")));
+                    }
+                }
                 ("Todo", "add") => need("content", "待办内容")?,
                 ("Todo", "update") => {
                     target()?;
@@ -217,7 +232,9 @@ fn validate(tool: &'static str, obj: &Value) -> Result<Call, String> {
                         return Err("Todo update 至少要改一项：content / due / priority / list".into());
                     }
                 }
-                ("Todo", "done" | "reopen" | "delete") | ("Remind", "cancel") | ("Memory", "forget") => target()?,
+                ("Calendar", "delete") | ("Todo", "done" | "reopen" | "delete") | ("Remind", "cancel") | ("Memory", "forget") => {
+                    target()?
+                }
                 ("Remind", "add") => {
                     need("at", "提醒时间")?;
                     need("text", "提醒内容")?;
@@ -261,6 +278,10 @@ pub fn summary(call: &Call) -> String {
                 (Some(f), d) => format!("{f} 起 {d} 天"),
             }
         }
+        ("Calendar", "list") => call.str("query").map_or("查看日程".into(), |q| format!("查找 · {q}")),
+        ("Calendar", "add") => format!("{} · {}", text("start"), text("title")),
+        ("Calendar", "update") => format!("修改 · {}", target()),
+        ("Calendar", "delete") => format!("删除 · {}", target()),
         ("Todo", "list") => "查看待办".into(),
         ("Todo", "add") => match call.str("due") {
             Some(due) => format!("{} · {due}", text("content")),
@@ -328,10 +349,19 @@ pub async fn run(app: &AppHandle, session_id: Option<&str>, call: &Call) -> Resu
         }
         _ => {
             let st = app.state::<AppState>();
-            let out = {
+            let alert = st.runtime.lock().unwrap().config.calendar_alert_minutes;
+            let mut out = {
                 let conn = st.db.lock().unwrap();
                 run_data(&conn, session_id, call)
             };
+            // All-day events are not announced.
+            let timed = call.str("start").is_some_and(|s| s.contains([':', '：']));
+            if let (("Calendar", "add"), Ok(added), 0.., true) = ((call.tool, call.action()), &mut out, alert, timed) {
+                added.output.push_str(&match alert {
+                    0 => "\n开始时会在屏幕角落提醒用户。".to_string(),
+                    minutes => format!("\n开始前 {minutes} 分钟会在屏幕角落提醒用户。"),
+                });
+            }
             if out.is_ok() && effect(call) != Effect::Read {
                 let _ = app.emit("glimpse://life-updated", ());
             }
@@ -344,7 +374,74 @@ fn run_data(conn: &Connection, session_id: Option<&str>, call: &Call) -> Result<
     let now = Local::now();
     let today = now.date_naive();
     match (call.tool, call.action()) {
-        ("Agenda", _) => agenda(conn, call, today),
+        ("Agenda", _) => {
+            let from = match call.str("from") {
+                Some(raw) => parse_day(raw, today)?,
+                None => today,
+            };
+            let days = call.args["days"].as_u64().unwrap_or(1).clamp(1, 31) as i64;
+            Ok(Outcome::text(agenda(conn, from, days, today, true)?))
+        }
+        ("Calendar", "list") => {
+            let from = match call.str("from") {
+                Some(raw) => parse_day(raw, today)?,
+                None => today,
+            };
+            let days = call.args["days"].as_u64().unwrap_or(30).clamp(1, 366) as i64;
+            let query = call.str("query");
+            let found = calendar::search(conn, query, from, days)?;
+            let span = format!("{} 起 {days} 天内", day_label(from, today));
+            if found.is_empty() {
+                return Ok(Outcome::text(match query {
+                    Some(q) => format!("{span}没有和「{q}」有关的日程。"),
+                    None => format!("{span}没有日程。"),
+                }));
+            }
+            let mut lines = vec![format!("{span}的日程（{}，重复的只列最近一次）：", found.len())];
+            for e in found.iter().take(40) {
+                lines.push(format!("- {}", event_line(e, today)));
+                if let Some(notes) = e.notes.as_deref().filter(|_| query.is_some()) {
+                    lines.push(format!("  备注：{}", one_line(notes, 300)));
+                }
+            }
+            if found.len() > 40 {
+                lines.push(format!("…另有 {} 个", found.len() - 40));
+            }
+            Ok(Outcome::text(lines.join("\n")))
+        }
+        ("Calendar", "add") => {
+            let event = calendar::add_event(conn, &event_fields(None, call, today)?)?;
+            let mut out = format!("已加入日程：{}", event_line(&event.item(), today));
+            if event.is_over(today) {
+                out.push_str("\n注意：这个时间已经过去了。");
+            }
+            let clashes = calendar::clashes(conn, &event)?;
+            if !clashes.is_empty() {
+                let lines: Vec<String> =
+                    clashes.iter().take(3).map(|e| format!("{} {}", e.hours(event.start.date()), e.title)).collect();
+                out.push_str(&format!("\n同一时间还有：{}", lines.join("；")));
+            }
+            Ok(Outcome::undoable(out, "event", &event.id))
+        }
+        ("Calendar", "update") => {
+            let target = pick_event(conn, call, today)?;
+            let event = calendar::update_event(conn, &target.id, &event_fields(Some(&target), call, today)?)?;
+            Ok(Outcome::text(format!("已更新日程：{}", event_line(&event.item(), today))))
+        }
+        ("Calendar", "delete") => {
+            let target = pick_event(conn, call, today)?;
+            match call.str("date").filter(|_| target.repeat.is_some()) {
+                Some(raw) => {
+                    let day = parse_day(raw, today)?;
+                    calendar::skip_day(conn, &target.id, day)?;
+                    Ok(Outcome::text(format!("已取消 {} 的「{}」，其他日子照旧", day_label(day, today), target.title)))
+                }
+                None => {
+                    calendar::delete_event(conn, &target.id)?;
+                    Ok(Outcome::text(format!("已删除日程：{}", target.title)))
+                }
+            }
+        }
         ("Todo", "list") => {
             let status = call.str("status").unwrap_or("open");
             let list = call.str("list");
@@ -602,14 +699,51 @@ fn read_knowledge(conn: &Connection, call: &Call) -> Result<Outcome, String> {
 }
 
 /// A change resolved against the current data, before the user is asked: what it will do, and
-/// the call with its target pinned by id so the confirmed call hits the same item.
+/// the call with its target and days pinned, so that confirming it later, even on another day,
+/// does what the card says.
 pub fn prepare(app: &AppHandle, call: &Call) -> Result<(String, Call), String> {
     let st = app.state::<AppState>();
     let conn = st.db.lock().unwrap();
-    let today = Local::now().date_naive();
+    prepare_data(&conn, call, Local::now().date_naive())
+}
+
+fn prepare_data(conn: &Connection, call: &Call, today: NaiveDate) -> Result<(String, Call), String> {
+    let mut pinned = call.clone();
     let (what, id) = match (call.tool, call.action()) {
+        ("Calendar", "update") => {
+            let e = pick_event(conn, call, today)?;
+            let fields = event_fields(Some(&e), call, today)?;
+            let next = e.changed(&fields)?;
+            for (key, value) in [("start", Some(fields.start)), ("end", fields.end), ("until", fields.until)] {
+                if call.args.get(key).is_some_and(Value::is_string) {
+                    pinned.args[key] = json!(value.unwrap_or_default());
+                }
+            }
+            (format!("修改日程「{}」：{}", e.title, event_changes(&e, &next, today)), e.id)
+        }
+        ("Calendar", _) => {
+            let e = pick_event(conn, call, today)?;
+            let what = match call.str("date").filter(|_| e.repeat.is_some()) {
+                Some(raw) => {
+                    let day = parse_day(raw, today)?;
+                    if !calendar::occurs_on(&e, day) {
+                        return Err(format!("「{}」在 {} 没有安排", e.title, day_label(day, today)));
+                    }
+                    pinned.args["date"] = json!(day.format("%Y-%m-%d").to_string());
+                    format!("取消 {} 的「{}」，其他日子照旧", day_label(day, today), e.title)
+                }
+                None => match e.repeat.as_deref() {
+                    Some(r) => format!("删除日程「{}」（{}，以后的每一次都会取消）", e.title, calendar::repeat_label(r)),
+                    None => {
+                        let day = e.start.date();
+                        format!("删除日程「{}」（{} {}）", e.title, day_label(day, today), e.item().hours(day))
+                    }
+                },
+            };
+            (what, e.id)
+        }
         ("Todo", action) => {
-            let t = pick_todo(&conn, call)?;
+            let t = pick_todo(conn, call)?;
             let what = match action {
                 "update" => {
                     let mut changes = Vec::new();
@@ -620,7 +754,9 @@ pub fn prepare(app: &AppHandle, call: &Call) -> Result<(String, Call), String> {
                         Some("") => changes.push("去掉截止时间".into()),
                         Some(raw) => {
                             let (d, tm) = parse_due(raw, today)?;
-                            changes.push(format!("截止改为 {d}{}", tm.map(|t| format!(" {t}")).unwrap_or_default()));
+                            let due = format!("{d}{}", tm.map(|t| format!(" {t}")).unwrap_or_default());
+                            changes.push(format!("截止改为 {due}"));
+                            pinned.args["due"] = json!(due);
                         }
                         None => {}
                     }
@@ -641,28 +777,27 @@ pub fn prepare(app: &AppHandle, call: &Call) -> Result<(String, Call), String> {
             (what, t.id)
         }
         ("Remind", _) => {
-            let list = reminders::pending(&conn)?;
+            let list = reminders::pending(conn)?;
             let r = pick(&list, call, "提醒", |r| &r.id, |r| &r.text)?;
             (format!("取消提醒「{}」（{}）", r.text, reminder_when(r, Local::now())), r.id.clone())
         }
         ("Memory", _) => {
-            let all = memory::list_memories(&conn, None)?;
+            let all = memory::list_memories(conn, None)?;
             let m = pick(&all, call, "记忆", |m| &m.id, |m| &m.content)?;
             (format!("从记忆本删掉「{}」", m.content), m.id.clone())
         }
         ("Life", "delete_habit") => {
-            let habits = life::list_habits(&conn)?;
+            let habits = life::list_habits(conn)?;
             let h = pick(&habits, call, "习惯", |h| &h.id, |h| &h.title)?;
             (format!("删除习惯「{}」（连续 {} 天的记录一起删除）", h.title, h.streak), h.id.clone())
         }
         ("Life", "delete_countdown") => {
-            let days = life::list_countdowns(&conn)?;
+            let days = life::list_countdowns(conn)?;
             let c = pick(&days, call, "重要日子", |c| &c.id, |c| &c.title)?;
             (format!("删除重要日子「{}」（{}）", c.title, c.target_date), c.id.clone())
         }
         (tool, action) => return Err(format!("{tool} {action} 不需要确认")),
     };
-    let mut pinned = call.clone();
     if let Some(o) = pinned.args.as_object_mut() {
         o.remove("match");
         o.insert("id".into(), Value::String(id));
@@ -677,6 +812,7 @@ pub fn undo(app: &AppHandle, undo: &Value) -> Result<String, String> {
     let msg = {
         let conn = st.db.lock().unwrap();
         match undo["kind"].as_str() {
+            Some("event") => calendar::delete_event(&conn, id).map(|_| "已撤销，这个日程删掉了")?,
             Some("todo") => life::delete_note(&conn, id).map(|_| "已撤销，这条待办删掉了")?,
             Some("reminder") => reminders::cancel(&conn, Some(id)).map(|_| "已撤销，这个提醒取消了")?,
             Some("memory") => memory::delete_memory(&conn, id).map(|_| "已撤销，记忆本里删掉了")?,
@@ -720,9 +856,9 @@ fn pick<'a, T>(
     }
     let key = call.str("match").ok_or_else(|| format!("要指明是哪一条{what}：传 id，或用 match 写内容里的关键词"))?;
     let lower = key.to_lowercase();
-    let hits: Vec<&T> = items.iter().filter(|t| text_of(t).to_lowercase().contains(&lower)).collect();
-    if let Some(exact) = hits.iter().find(|t| text_of(t).trim().eq_ignore_ascii_case(key)) {
-        return Ok(exact);
+    let mut hits: Vec<&T> = items.iter().filter(|t| text_of(t).to_lowercase().contains(&lower)).collect();
+    if hits.iter().any(|t| text_of(t).trim().to_lowercase() == lower) {
+        hits.retain(|t| text_of(t).trim().to_lowercase() == lower);
     }
     match hits.as_slice() {
         [] => Err(format!("没有找到包含「{key}」的{what}")),
@@ -759,7 +895,7 @@ fn weekday(day: NaiveDate) -> &'static str {
     WEEKDAYS[day.weekday().num_days_from_monday() as usize]
 }
 
-/// `12-08 周二（明天）`.
+/// `12-08 周二（明天）`, with the year when it is not this one.
 fn day_label(day: NaiveDate, today: NaiveDate) -> String {
     let rel = match (day - today).num_days() {
         0 => "（今天）",
@@ -768,7 +904,8 @@ fn day_label(day: NaiveDate, today: NaiveDate) -> String {
         -1 => "（昨天）",
         _ => "",
     };
-    format!("{} 周{}{rel}", day.format("%m-%d"), weekday(day))
+    let date = day.format(if day.year() == today.year() { "%m-%d" } else { "%Y-%m-%d" });
+    format!("{date} 周{}{rel}", weekday(day))
 }
 
 /// A day as people and models write it: `2026-12-08`, `12-08`, 今天 / 明天 / 后天, 周五, 下周一.
@@ -896,41 +1033,197 @@ fn countdown_when(date: &str, today: NaiveDate) -> String {
     }
 }
 
-/// The schedule for `days` days from `from`: reminders, todos due and important days per day,
-/// then overdue todos, today's open habits and how many todos have no date.
-fn agenda(conn: &Connection, call: &Call, today: NaiveDate) -> Result<Outcome, String> {
-    let from = match call.str("from") {
-        Some(raw) => parse_day(raw, today)?,
-        None => today,
+/// The text in one line, cut to `max` characters.
+fn one_line(text: &str, max: usize) -> String {
+    let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    match line.char_indices().nth(max) {
+        Some((end, _)) => format!("{}…", &line[..end]),
+        None => line,
+    }
+}
+
+/// `设计评审 · 三号会议室 · 每周（id: …）`. Events from a subscribed calendar name it instead of an
+/// id, as they cannot be changed here.
+fn event_text(e: &EventItem, with_id: bool) -> String {
+    let mut parts = vec![e.title.clone()];
+    parts.extend(e.location.as_deref().map(|l| one_line(l, 200)));
+    parts.extend(e.repeat.as_deref().map(|r| calendar::repeat_label(r).to_string()));
+    let origin = match &e.calendar {
+        Some(name) => format!("（「{name}」日历，只读）"),
+        None if with_id => format!("（id: {}）", e.id),
+        None => String::new(),
     };
-    let days = call.args["days"].as_u64().unwrap_or(1).clamp(1, 31) as i64;
+    format!("{}{origin}", parts.join(" · "))
+}
+
+/// `12-08 周二（明天） 15:00–16:00 设计评审 · …`.
+fn event_line(e: &EventItem, today: NaiveDate) -> String {
+    let day = e.start.date();
+    format!("{} {} {}", day_label(day, today), e.hours(day), event_text(e, true))
+}
+
+/// What an `add` or `update` of the calendar may set.
+const EVENT_FIELDS: [&str; 7] = ["title", "start", "end", "repeat", "until", "location", "notes"];
+
+/// The event a call describes: a new one, or `old` with the given fields changed; an empty string
+/// clears a field.
+fn event_fields(old: Option<&OwnEvent>, call: &Call, today: NaiveDate) -> Result<EventFields, String> {
+    let mut fields = old.map(OwnEvent::fields).unwrap_or_default();
+    let given = |key: &str| call.args.get(key).and_then(Value::as_str).map(str::trim);
+    // A time without a day is on the day of the event.
+    let moment = |raw: &str, day: NaiveDate| -> Result<Moment, String> {
+        let bare_time = !raw.contains(|c: char| !c.is_ascii_digit() && !matches!(c, ':' | '：'));
+        let (date, time) = parse_due(raw, if bare_time { day } else { today })?;
+        Moment::read(&format!("{date} {}", time.unwrap_or_default()))
+    };
+    if let Some(title) = call.str("title") {
+        fields.title = title.to_string();
+    }
+    if let Some(raw) = call.str("start") {
+        let mut start = moment(raw, old.map_or(today, |e| e.start.date()))?;
+        // `周五` for an event at 15:00 means Friday at 15:00.
+        if let (Moment::Day(day), Some(Moment::At(was)), None) = (start, old.map(|e| e.start), call.str("end")) {
+            start = Moment::At(day.and_time(was.time()));
+        }
+        // Moving an event keeps its length.
+        fields.end = old.and_then(|e| match (e.start, e.end, start) {
+            (Moment::At(a), Moment::At(b), Moment::At(_)) => Some(start.plus(b - a).to_string()),
+            (Moment::Day(a), Moment::Day(b), Moment::Day(_)) => Some(start.plus(b - a).to_string()),
+            _ => None,
+        });
+        fields.start = start.to_string();
+    }
+    if let Some(raw) = call.str("end") {
+        let start = Moment::read(&fields.start)?;
+        let mut end = moment(raw, start.date())?;
+        // `23:00` to `01:00` ends on the next day.
+        if let (Moment::At(a), Moment::At(b)) = (start, end) {
+            if b <= a && b.date() == a.date() {
+                end = end.plus(Duration::days(1));
+            }
+        }
+        fields.end = Some(end.to_string());
+    }
+    if let Some(raw) = given("until") {
+        fields.until = if raw.is_empty() { None } else { Some(parse_day(raw, today)?.format("%Y-%m-%d").to_string()) };
+    }
+    for (key, field) in [("repeat", &mut fields.repeat), ("location", &mut fields.location), ("notes", &mut fields.notes)] {
+        if let Some(value) = given(key) {
+            *field = Some(value.to_string());
+        }
+    }
+    Ok(fields)
+}
+
+/// `时间改为 12-09 周三 16:00–17:00，地点改为「线上」`.
+fn event_changes(old: &OwnEvent, new: &OwnEvent, today: NaiveDate) -> String {
+    let mut changes = Vec::new();
+    if new.title != old.title {
+        changes.push(format!("标题改为「{}」", new.title));
+    }
+    if (new.start, new.end) != (old.start, old.end) {
+        let day = new.start.date();
+        changes.push(format!("时间改为 {} {}", day_label(day, today), new.item().hours(day)));
+    }
+    if (&new.repeat, new.until) != (&old.repeat, old.until) {
+        changes.push(match (new.repeat.as_deref(), new.until) {
+            (None, _) => "改为不重复".into(),
+            (Some(r), None) => format!("改为{}重复", calendar::repeat_label(r)),
+            (Some(r), Some(until)) => format!("改为{}重复，到 {} 为止", calendar::repeat_label(r), day_label(until, today)),
+        });
+    }
+    for (what, before, after) in [("地点", &old.location, &new.location), ("备注", &old.notes, &new.notes)] {
+        if before != after {
+            changes.push(match after {
+                Some(text) => format!("{what}改为「{}」", one_line(text, 80)),
+                None => format!("去掉{what}"),
+            });
+        }
+    }
+    if changes.is_empty() {
+        return "和现在一样".into();
+    }
+    if old.repeat.is_some() {
+        changes.push("每一次都会改".into());
+    }
+    changes.join("，")
+}
+
+/// The event a change is about, among those that are not over when there are any.
+fn pick_event(conn: &Connection, call: &Call, today: NaiveDate) -> Result<OwnEvent, String> {
+    if let Some(id) = call.str("id") {
+        return calendar::own_event(conn, id);
+    }
+    let key = call.str("match").ok_or("要指明是哪个日程：传 id，或用 match 写标题里的关键词")?;
+    let lower = key.to_lowercase();
+    let mut hits = calendar::own_events(conn)?;
+    hits.retain(|e| e.title.to_lowercase().contains(&lower));
+    if hits.iter().any(|e| !e.is_over(today)) {
+        hits.retain(|e| !e.is_over(today));
+    }
+    if hits.iter().any(|e| e.title.to_lowercase() == lower) {
+        hits.retain(|e| e.title.to_lowercase() == lower);
+    }
+    if hits.len() == 1 {
+        return Ok(hits.remove(0));
+    }
+    if hits.is_empty() {
+        let subscribed = calendar::between(conn, today, 90)?
+            .into_iter()
+            .find(|e| e.calendar.is_some() && e.title.to_lowercase().contains(&lower));
+        return Err(match subscribed {
+            Some(e) => format!(
+                "「{}」在订阅的日历「{}」里，Glimpse 只能看，要到原来的日历应用里改",
+                e.title,
+                e.calendar.unwrap_or_default()
+            ),
+            None => format!("没有找到标题包含「{key}」的日程"),
+        });
+    }
+    let lines: Vec<String> = hits.iter().take(6).map(|e| format!("- {}", event_line(&e.item(), today))).collect();
+    Err(format!("有 {} 个日程的标题都包含「{key}」，用 id 指定是哪一个：\n{}", hits.len(), lines.join("\n")))
+}
+
+/// The schedule for `days` days from `from`: events, reminders, todos due and important days per
+/// day, then overdue todos, today's open habits and how many todos have no date. `with_ids` is for
+/// a model that may go on to change something.
+pub fn agenda(conn: &Connection, from: NaiveDate, days: i64, today: NaiveDate, with_ids: bool) -> Result<String, String> {
     let to = from + Duration::days(days - 1);
     let key = |d: NaiveDate| d.format("%Y-%m-%d").to_string();
+    let id = |id: &str| if with_ids { format!("（id: {id}）") } else { String::new() };
+    let events = calendar::between(conn, from, days)?;
     let todos = life::todos_due_between(conn, &key(from), &key(to))?;
     let pending = reminders::pending(conn)?;
     let countdowns = life::list_countdowns(conn)?;
-    let now = Local::now();
 
     let mut out = Vec::new();
     for offset in 0..days {
         let day = from + Duration::days(offset);
         let day_key = key(day);
-        // (sort key, line): timed entries by time, untimed ones after them.
+        // (sort key, line): whole-day events, timed entries by time, then untimed ones.
         let mut lines: Vec<(String, String)> = Vec::new();
+        for e in events.iter().filter(|e| e.touches(day)) {
+            let at = match e.start {
+                Moment::Day(_) => String::new(),
+                Moment::At(t) if t.date() == day => t.format("%H:%M").to_string(),
+                Moment::At(_) => "00:00".into(),
+            };
+            lines.push((at, format!("- {} 日程：{}", e.hours(day), event_text(e, with_ids))));
+        }
         for r in &pending {
             if let Some(due) = local_time(r.due_at).filter(|d| d.date_naive() == day) {
                 let rep = if r.repeat.is_some() { "（重复）" } else { "" };
-                lines.push((due.format("%H:%M").to_string(), format!("- {} 提醒：{}{rep}（id: {}）", due.format("%H:%M"), r.text, r.id)));
+                lines.push((due.format("%H:%M").to_string(), format!("- {} 提醒：{}{rep}{}", due.format("%H:%M"), r.text, id(&r.id))));
             }
         }
         for t in todos.iter().filter(|t| t.due_date.as_deref() == Some(day_key.as_str())) {
             let time = t.due_time.clone().unwrap_or_else(|| "~".into());
             let at = t.due_time.as_deref().map(|tm| format!("{tm} ")).unwrap_or_default();
             let pri = priority_label(t.priority).map(|p| format!(" · {p}")).unwrap_or_default();
-            lines.push((time, format!("- {at}待办：{}{pri}（id: {}）", t.content, t.id)));
+            lines.push((time, format!("- {at}待办：{}{pri}{}", t.content, id(&t.id))));
         }
         for c in countdowns.iter().filter(|c| c.target_date == day_key) {
-            lines.push(("~".into(), format!("- 重要日子：{}（id: {}）", c.title, c.id)));
+            lines.push(("~".into(), format!("- 重要日子：{}{}", c.title, id(&c.id))));
         }
         lines.sort_by(|a, b| a.0.cmp(&b.0));
         out.push(day_label(day, today));
@@ -956,8 +1249,7 @@ fn agenda(conn: &Connection, call: &Call, today: NaiveDate) -> Result<Outcome, S
     if undated > 0 {
         out.push(format!("另有 {undated} 条没定日期的待办（Todo list 查看）。"));
     }
-    let _ = now;
-    Ok(Outcome::text(out.join("\n")))
+    Ok(out.join("\n"))
 }
 
 /// The tools as OpenAI function definitions for `surface`. Fixed text: it sits in the cached
@@ -980,12 +1272,33 @@ pub fn schema(surface: Surface) -> Vec<Value> {
     let mut out = vec![
         f(
             "Agenda",
-            "查看日程：从某天起若干天的提醒、待办和重要日子（带 id），以及过期待办和今天没打卡的习惯",
+            "查看日程：从某天起若干天的日历安排、提醒、待办和重要日子（带 id），以及过期待办和今天没打卡的习惯",
             json!({
                 "from": s("开始日期：YYYY-MM-DD，或 今天 / 明天 / 周五；默认今天"),
                 "days": { "type": "integer", "description": "天数，默认 1，最多 31" }
             }),
             &[],
+        ),
+        f(
+            "Calendar",
+            "用户的日历，放会议、约会、出行这类占用时段的事，开始前会自动提醒：list 按关键词找 · add 新建 · update 修改 · delete 删除。订阅的外部日历也能查到，只能看",
+            json!({
+                "action": e("操作", &["list", "add", "update", "delete"]),
+                "title": s("标题，简短，如 设计评审"),
+                "start": s("开始：YYYY-MM-DD HH:MM；全天的事只写 YYYY-MM-DD（也认 明天 15:00 / 周五 10:00）"),
+                "end": s("结束，写法同 start，也可以只写 HH:MM；默认一小时，全天的事默认当天。全天跨几天时写最后一天"),
+                "repeat": e("重复", &["none", "daily", "workdays", "weekly", "biweekly", "monthly", "yearly"]),
+                "until": s("重复到哪天为止 YYYY-MM-DD；不写就一直重复"),
+                "location": s("地点或会议链接"),
+                "notes": s("备注"),
+                "query": s("list 的关键词；留空列出全部"),
+                "from": s("list 从哪天开始，默认今天"),
+                "days": { "type": "integer", "description": "list 查多少天，默认 30，最多 366" },
+                "date": s("delete 重复日程时，只取消这一天的那次；不写就整个删除"),
+                "id": id,
+                "match": s("没有 id 时，用标题里的关键词指定日程")
+            }),
+            &["action"],
         ),
         f(
             "Todo",
@@ -1161,11 +1474,82 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    fn data() -> Connection {
+        let conn = Connection::open_in_memory().unwrap();
+        crate::storage::db::init_schema(&conn).unwrap();
+        conn
+    }
+
+    #[test]
+    fn calendar_events_are_added_moved_and_called_off() {
+        let conn = data();
+        let today = Local::now().date_naive();
+        let call = |v: Value| parse(&v).unwrap().unwrap();
+        let run = |v: Value| run_data(&conn, None, &call(v));
+        let added = run(json!({ "tool": "Calendar", "title": "设计评审", "start": "明天 23:30", "end": "01:00" })).unwrap();
+        assert_eq!(added.undo.as_ref().unwrap()["kind"], "event");
+        assert!(added.output.contains("（明天） 23:30–") && added.output.contains("01:00 设计评审"), "{}", added.output);
+        let clash = run(json!({ "tool": "Calendar", "action": "create", "title": "电话", "start": "明天 23:00" })).unwrap();
+        assert!(clash.output.contains("同一时间还有：23:30"), "{}", clash.output);
+        assert!(parse(&json!({ "tool": "Calendar", "title": "没写时间" })).unwrap().is_err());
+        assert!(parse(&json!({ "tool": "Calendar", "action": "update", "match": "评审" })).unwrap().is_err());
+
+        // Moving it keeps its length, and the confirmed call does what the card said on a later day.
+        let moved = call(json!({ "tool": "Calendar", "action": "reschedule", "match": "评审", "start": "后天 10:00" }));
+        assert_eq!(effect(&moved), Effect::Change);
+        let (what, pinned) = prepare_data(&conn, &moved, today).unwrap();
+        let day = today + Duration::days(2);
+        assert!(what.contains("时间改为") && what.contains("（后天） 10:00–11:30"), "{what}");
+        assert_eq!(pinned.str("start"), Some(day.format("%Y-%m-%d 10:00").to_string().as_str()));
+        let done = run_data(&conn, None, &pinned).unwrap().output;
+        assert!(done.contains("10:00–11:30 设计评审"), "{done}");
+        // A day alone keeps the time, and a time alone the day.
+        let to_tomorrow = json!({ "tool": "Calendar", "action": "update", "match": "评审", "start": "明天" });
+        let (what, _) = prepare_data(&conn, &call(to_tomorrow), today).unwrap();
+        assert!(what.contains("（明天） 10:00–11:30"), "{what}");
+        let to_afternoon = json!({ "tool": "Calendar", "action": "update", "match": "评审", "start": "14:00", "location": "线上" });
+        let (what, _) = prepare_data(&conn, &call(to_afternoon), today).unwrap();
+        assert!(what.contains("（后天） 14:00–15:30") && what.contains("地点改为「线上」"), "{what}");
+
+        run(json!({ "tool": "Calendar", "title": "周会", "start": "明天 09:00", "end": "09:30", "repeat": "每周" })).unwrap();
+        let off = call(json!({ "tool": "Calendar", "action": "cancel", "match": "周会", "date": "明天" }));
+        let (what, pinned) = prepare_data(&conn, &off, today).unwrap();
+        assert!(what.contains("（明天） 的「周会」"), "{what}");
+        run_data(&conn, None, &pinned).unwrap();
+        assert!(prepare_data(&conn, &off, today).is_err());
+        let agenda = run(json!({ "tool": "Agenda", "days": 9 })).unwrap().output;
+        assert_eq!(agenda.matches("日程：周会 · 每周（id: ").count(), 1, "{agenda}");
+        assert!(agenda.contains("- 10:00–11:30 日程：设计评审"), "{agenda}");
+        let all = call(json!({ "tool": "Calendar", "action": "delete", "match": "周会" }));
+        let (what, pinned) = prepare_data(&conn, &all, today).unwrap();
+        assert!(what.contains("以后的每一次都会取消"), "{what}");
+        run_data(&conn, None, &pinned).unwrap();
+        assert!(run(json!({ "tool": "Calendar", "query": "周会" })).unwrap().output.contains("没有和「周会」有关的日程"));
+    }
+
+    #[test]
+    fn events_with_the_same_title_are_told_apart() {
+        let conn = data();
+        let today = Local::now().date_naive();
+        let call = |v: Value| parse(&v).unwrap().unwrap();
+        let run = |v: Value| run_data(&conn, None, &call(v));
+        run(json!({ "tool": "Calendar", "title": "体检", "start": "昨天" })).unwrap();
+        run(json!({ "tool": "Calendar", "title": "体检", "start": "后天" })).unwrap();
+        let delete = call(json!({ "tool": "Calendar", "action": "delete", "match": "体检" }));
+        // The one that is over is not meant.
+        assert!(prepare_data(&conn, &delete, today).unwrap().0.contains("（后天） 全天"));
+        run(json!({ "tool": "Calendar", "title": "体检复查", "start": "明天" })).unwrap();
+        assert!(prepare_data(&conn, &delete, today).unwrap().0.contains("（后天） 全天"));
+        run(json!({ "tool": "Calendar", "title": "体检", "start": "明天" })).unwrap();
+        let several = prepare_data(&conn, &delete, today).unwrap_err();
+        assert!(several.contains("有 2 个日程") && several.contains("（明天）"), "{several}");
+        let unknown = call(json!({ "tool": "Calendar", "action": "delete", "match": "牙医" }));
+        assert!(prepare_data(&conn, &unknown, today).is_err());
+    }
+
     #[test]
     fn todo_storage_round_trip_and_agenda() {
-        let conn = Connection::open_in_memory().unwrap();
-        crate::engine::reminders::init_schema(&conn).unwrap();
-        crate::storage::life::init_schema(&conn).unwrap();
+        let conn = data();
         let today = Local::now().date_naive();
         let add = parse(&json!({ "tool": "Todo", "action": "add", "content": "交周报", "due": "明天 18:00", "priority": 1 })).unwrap().unwrap();
         let out = run_data(&conn, None, &add).unwrap();
@@ -1181,6 +1565,10 @@ mod tests {
         assert!(run_data(&conn, None, &done).unwrap().output.contains("已完成待办"));
         // Finished todos no longer match an open-todo completion.
         assert!(run_data(&conn, None, &done).is_err());
+        // What a relative day meant when the user was asked is kept for when they confirm.
+        let later = parse(&json!({ "tool": "Todo", "action": "update", "match": "咖啡豆", "due": "明天 9:00" })).unwrap().unwrap();
+        let (_, pinned) = prepare_data(&conn, &later, today).unwrap();
+        assert_eq!(pinned.str("due"), Some((today + Duration::days(1)).format("%Y-%m-%d 09:00").to_string().as_str()));
         let ambiguous = parse(&json!({ "tool": "Todo", "action": "delete", "match": "a" })).unwrap().unwrap();
         run_data(&conn, None, &parse(&json!({ "tool": "Todo", "content": "a1" })).unwrap().unwrap()).unwrap();
         run_data(&conn, None, &parse(&json!({ "tool": "Todo", "content": "a2" })).unwrap().unwrap()).unwrap();

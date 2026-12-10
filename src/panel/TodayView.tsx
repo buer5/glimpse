@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { api } from "../shared/ipc";
 import { CheckIcon, CloseIcon, MapPinIcon, RefreshIcon, WeatherIcon } from "../shared/icons";
-import { daysUntil, formatDaysLeft } from "../shared/lifeParser";
-import type { LifeOverview, TodayBrief, TodayInsight, TodayWeather } from "../shared/types";
+import { daysUntil, formatDaysLeft, todayKey } from "../shared/lifeParser";
+import { compareOrder, eventLead, eventPlace, isAllDay, momentKey, useCalendarEvents } from "../shared/schedule";
+import type { LifeOverview, ScheduleView, TodayBrief, TodayInsight, TodayWeather } from "../shared/types";
 import { usePanelStore } from "./store";
-import { useReminders } from "./tabs/RemindersTab";
+import { useReminders } from "./tabs/RemindersView";
 
 const WEEKDAY = ["星期日", "星期一", "星期二", "星期三", "星期四", "星期五", "星期六"];
 const LUNAR_DAY_TENS = ["初", "十", "廿", "三"];
@@ -184,14 +185,14 @@ export function TodayView({
   onClose,
   onOpenSettings,
   onOpenLife,
-  onOpenReminders,
+  onOpenSchedule,
   onAskNews,
   onAskTodayPlan,
 }: {
   onClose: () => void;
   onOpenSettings: () => void;
   onOpenLife?: () => void;
-  onOpenReminders?: () => void;
+  onOpenSchedule?: (view: ScheduleView) => void;
   onAskNews?: (headline: string) => void;
   onAskTodayPlan?: (summary: string) => void;
 }) {
@@ -204,6 +205,8 @@ export function TodayView({
   const [now, setNow] = useState(() => new Date());
   const [life, setLife] = useState<LifeOverview | null>(null);
   const { list: reminders, refresh: refreshReminders } = useReminders();
+  const today = todayKey(now);
+  const events = useCalendarEvents(today, 1);
 
   useEffect(() => {
     if (todayBriefCache) setBrief(todayBriefCache);
@@ -292,6 +295,8 @@ export function TodayView({
 
   type PlanRow = {
     key: string;
+    /** When it is on, for the order among things with a time. */
+    at?: string;
     lead: string;
     text: string;
     onClick?: () => void;
@@ -299,12 +304,45 @@ export function TodayView({
     right?: ReactNode;
   };
 
+  const eventRows: PlanRow[] = events
+    .filter((e) => isAllDay(e) || e.end > momentKey(now))
+    .map((e) => ({
+      key: `${e.id}@${e.start}`,
+      at: isAllDay(e) ? "" : eventLead(e, today),
+      lead: eventLead(e, today),
+      text: [e.title, eventPlace(e)].filter(Boolean).join(" · "),
+      onClick: onOpenSchedule && (() => onOpenSchedule("events")),
+      title: "打开日程",
+    }));
+
+  const todoRows: PlanRow[] = (life?.notes ?? [])
+    .filter((n) => !n.done && n.due_date && n.due_date <= today)
+    .map((n) => ({
+      key: n.id,
+      at: n.due_date === today && n.due_time ? n.due_time : "~",
+      lead: n.due_date! < today ? "过期" : n.due_time ?? "待办",
+      text: n.content,
+      onClick: onOpenLife,
+      title: "打开随手记",
+      right: (
+        <button
+          type="button"
+          title="完成待办"
+          onClick={() => void api.toggleLifeNote(n.id).then((notes) => setLife((prev) => (prev ? { ...prev, notes } : prev)))}
+          className="w-5 h-5 rounded-[4px] flex items-center justify-center text-[var(--text-muted)] hover:text-[var(--accent)] hover:bg-[var(--bg-subtle)] cursor-pointer"
+        >
+          <CheckIcon className="w-3 h-3" />
+        </button>
+      ),
+    }));
+
   const reminderRows: PlanRow[] =
     todays.map((r) => ({
       key: r.id,
+      at: hm(r.due_at),
       lead: hm(r.due_at),
       text: r.text,
-      onClick: onOpenReminders,
+      onClick: onOpenSchedule && (() => onOpenSchedule("reminders")),
       title: "打开提醒列表",
       right: (
         <button
@@ -355,13 +393,14 @@ export function TodayView({
     title: "打开随手记",
   }));
 
-  // Main sheet shows up to 3 balanced items (at least 1 unfinished habit when present)
-  const plan: PlanRow[] = [...reminderRows, ...countdownRows, ...habitRows, ...tipRows];
+  const due = [...eventRows, ...reminderRows, ...todoRows].sort((a, b) => compareOrder(a.at!, b.at!));
+  const plan: PlanRow[] = [...due, ...countdownRows, ...habitRows, ...tipRows];
+  // The sheet leads with what is due and keeps a line for a habit and the nearest day.
   const sheetPlan: PlanRow[] = [
-    ...reminderRows.slice(0, 1),
+    ...due.slice(0, 2),
     ...habitRows.slice(0, 1),
     ...countdownRows.slice(0, 1),
-    ...reminderRows.slice(1),
+    ...due.slice(2),
     ...habitRows.slice(1),
     ...tipRows,
   ].slice(0, SHEET_ROWS);
@@ -435,7 +474,7 @@ export function TodayView({
           onMore={() => (plan.length > SHEET_ROWS ? setDrawer("today") : onOpenLife?.())}
         >
           {plan.length === 0 ? (
-            <p className="h-6 flex items-center text-[12px] text-[var(--text-muted)]">还没有安排，在对话里说「下午三点提醒我开会」就能加</p>
+            <p className="h-6 flex items-center text-[12px] text-[var(--text-muted)]">还没有安排，在对话里说「下午三点开会」就能加</p>
           ) : (
             <ul>
               {sheetPlan.map((p) => (

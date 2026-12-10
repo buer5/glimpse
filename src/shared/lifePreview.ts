@@ -28,7 +28,7 @@ const STATE_EVENT = "glimpse:preview-state";
 export const isTauriRuntime = (): boolean =>
   typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 
-function notifyLifeChanged() {
+export function notifyLifeChanged() {
   if (typeof window !== "undefined") {
     window.dispatchEvent(new CustomEvent(LIFE_EVENT));
   }

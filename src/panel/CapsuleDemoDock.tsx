@@ -340,7 +340,6 @@ export function CapsuleDemoDock({
                     setTab("chat");
                     setDraft("帮我总结刚才终端里的编译报错原因");
                     void submitAssistantEntry({
-                      source: "life",
                       target: "note",
                       rawText: "帮我记一条：重译后已成功识别并入随手记",
                     });

@@ -40,7 +40,8 @@ export function useReminders() {
   return { list, refresh };
 }
 
-export function RemindersTab() {
+/** The reminders still to come, and a line to add one. */
+export function RemindersView() {
   const { submitAssistantEntry } = usePanelStore();
   const { list, refresh } = useReminders();
   const [when, setWhen] = useState("");
@@ -99,20 +100,8 @@ export function RemindersTab() {
 
   const add = async () => {
     if (!text.trim()) return;
-    try {
-      const content = text.trim();
-      const whenHint = when.trim() || undefined;
-      setWhen("");
-      setText("");
-      await submitAssistantEntry({
-        source: "reminders",
-        target: "reminder",
-        rawText: content,
-        whenHint,
-      });
-    } catch (e) {
-      setMsg(String(e));
-    }
+    const sent = await submitAssistantEntry({ target: "reminder", rawText: text.trim(), whenHint: when.trim() || undefined });
+    if (!sent) setMsg("正在回答上一条，等它说完再发");
   };
 
   const now = new Date();

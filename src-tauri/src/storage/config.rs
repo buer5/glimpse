@@ -272,6 +272,9 @@ pub struct AppConfig {
     /// Unpinned conversations untouched for this many days are deleted; 0 keeps them all.
     #[serde(default = "default_history_retention_days")]
     pub history_retention_days: u32,
+    /// Calendar events are announced this many minutes before they start; negative turns it off.
+    #[serde(default = "default_calendar_alert_minutes")]
+    pub calendar_alert_minutes: i64,
 }
 
 /// The retention choices the settings page offers; 0 keeps every conversation.
@@ -293,6 +296,10 @@ fn default_chat_per_hour() -> u32 {
 
 fn default_history_retention_days() -> u32 {
     30
+}
+
+fn default_calendar_alert_minutes() -> i64 {
+    10
 }
 
 fn default_pause_secs() -> u32 {
@@ -357,6 +364,7 @@ impl Default for AppConfig {
             today_shown_on: None,
             voice: VoiceConfig::default(),
             history_retention_days: default_history_retention_days(),
+            calendar_alert_minutes: default_calendar_alert_minutes(),
         }
     }
 }

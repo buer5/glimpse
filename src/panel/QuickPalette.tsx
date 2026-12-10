@@ -17,7 +17,8 @@ import {
   SunIcon,
   TodayIcon,
 } from "../shared/icons";
-import { REPEAT_LABEL, shortMonthDay } from "../shared/lifeParser";
+import { REPEAT_LABEL, shortMonthDay, todayKey } from "../shared/lifeParser";
+import { eventPlace, isAllDay, useCalendarEvents } from "../shared/schedule";
 import type { LifeOverview, MemoryItem, ReminderItem, SessionItem } from "../shared/types";
 import {
   evaluatePaletteMath,
@@ -25,7 +26,7 @@ import {
   patchV180State,
 } from "../shared/v180Preview";
 import { usePanelStore } from "./store";
-import { reminderTime } from "./tabs/RemindersTab";
+import { reminderTime } from "./tabs/RemindersView";
 
 const MRU_STORAGE_KEY = "glimpse.palette.mru";
 
@@ -99,6 +100,7 @@ export function QuickPalette({ onClose }: { onClose: () => void }) {
     exportChatMarkdown,
     sendMessage,
     submitAssistantEntry,
+    openSchedule,
     addNotice,
   } = usePanelStore();
 
@@ -110,6 +112,7 @@ export function QuickPalette({ onClose }: { onClose: () => void }) {
   const [memories, setMemories] = useState<MemoryItem[]>([]);
   const [life, setLife] = useState<LifeOverview | null>(null);
   const [reminders, setReminders] = useState<ReminderItem[]>([]);
+  const events = useCalendarEvents(todayKey(), 14);
   const inputRef = useRef<HTMLInputElement | null>(null);
   const itemRefs = useRef<(HTMLButtonElement | null)[]>([]);
 
@@ -240,7 +243,23 @@ export function QuickPalette({ onClose }: { onClose: () => void }) {
           meta: `${r.repeat ? `${REPEAT_LABEL[r.repeat]} · ` : ""}${reminderTime(r.due_at)}`,
           hint: "提醒",
           run: () => {
-            setTab("reminders");
+            openSchedule("reminders");
+            onClose();
+          },
+        });
+      }
+      const eventHits = events.filter((e) => !q || e.title.toLowerCase().includes(q));
+      for (const e of eventHits.slice(0, scope === "life" || q ? 6 : 2)) {
+        out.push({
+          id: `event-${e.id}@${e.start}`,
+          group: "提醒与生活",
+          scope: "life",
+          icon: <TodayIcon className="w-3.5 h-3.5" />,
+          title: e.title,
+          meta: [isAllDay(e) ? shortMonthDay(e.start) : reminderTime(e.start_at), eventPlace(e)].filter(Boolean).join(" · "),
+          hint: "日程",
+          run: () => {
+            openSchedule("events");
             onClose();
           },
         });
@@ -500,7 +519,7 @@ export function QuickPalette({ onClose }: { onClose: () => void }) {
           run: () => {
             setTodayOpen(false);
             onClose();
-            void submitAssistantEntry({ source: "life", target: "auto", rawText });
+            void submitAssistantEntry({ target: "auto", rawText });
           },
         }
       );
@@ -513,6 +532,7 @@ export function QuickPalette({ onClose }: { onClose: () => void }) {
     sessions,
     memories,
     reminders,
+    events,
     life,
     agentEnabled,
     snap?.model_tier,
@@ -527,6 +547,7 @@ export function QuickPalette({ onClose }: { onClose: () => void }) {
     openSession,
     sendMessage,
     submitAssistantEntry,
+    openSchedule,
     addNotice,
     mruIds,
   ]);

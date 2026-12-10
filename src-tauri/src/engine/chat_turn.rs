@@ -31,8 +31,6 @@ pub struct Turn<'a> {
     pub request_id: &'a str,
     /// The window a screenshot on the last user message belongs to.
     pub screen_hwnd: Option<isize>,
-    /// Offer the assistant tools; an entry request answers in one plain round.
-    pub tools: bool,
     /// WebSearch / WebFetch may go out to the web.
     pub web: bool,
     /// Show the cards in the panel as they run; a reply spoken in the background has no panel.
@@ -70,7 +68,7 @@ pub async fn run(
     let mut agent_task = None;
     let mut saved_rounds = false;
     for round in 0.. {
-        let offer = turn.tools && round < MAX_TOOL_ROUNDS;
+        let offer = round < MAX_TOOL_ROUNDS;
         let tools = offer.then_some(&schema);
         let mut filter = FenceFilter::default();
         let mut emit = |d: &str| {

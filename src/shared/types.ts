@@ -152,8 +152,6 @@ export interface SendChatInput {
   attach_screen: boolean;
   image_base64: string | null;
   image_mime: string | null;
-  display_text?: string | null;
-  suppress_auto_side_effects?: boolean;
   allow_web?: boolean;
   use_voice_model?: boolean;
 }
@@ -371,7 +369,59 @@ export interface CaptureAttachedEvent {
   preview_data_url: string;
 }
 
-export type PanelTab = "chat" | "life" | "history" | "reminders" | "memory" | "settings";
+export type PanelTab = "chat" | "life" | "history" | "schedule" | "memory" | "settings";
+
+/** The parts of the schedule page. */
+export type ScheduleView = "events" | "reminders";
+
+export type EventRepeat = "daily" | "workdays" | "weekly" | "biweekly" | "monthly" | "yearly";
+
+export interface EventFields {
+  title: string;
+  /** Local time `2026-12-08 15:00`, or `2026-12-08` for an all-day event. */
+  start: string;
+  /** Written like `start`; the last day, included, for an all-day event. */
+  end: string | null;
+  repeat: EventRepeat | null;
+  /** Last day a repeating event may be on. */
+  until: string | null;
+  location: string | null;
+  notes: string | null;
+}
+
+/** An event kept in Glimpse, as it was entered. */
+export interface OwnEvent extends EventFields {
+  id: string;
+  end: string;
+}
+
+/** One occurrence of an event. */
+export interface CalendarEvent {
+  id: string;
+  title: string;
+  start: string;
+  end: string;
+  start_at: number;
+  repeat: EventRepeat | null;
+  location: string | null;
+  notes: string | null;
+  /** The subscribed calendar it comes from, where it is read-only. */
+  calendar: string | null;
+}
+
+export interface CalendarFeed {
+  id: string;
+  name: string;
+  host: string;
+  checked_at: number;
+  error: string | null;
+}
+
+export interface CalendarSettings {
+  feeds: CalendarFeed[];
+  /** Minutes before an event starts that it is announced; negative when it is not. */
+  alert_minutes: number;
+}
 
 export interface LifeNote {
   id: string;
@@ -440,16 +490,12 @@ export interface UpdateCheckInfo {
   installer_url: string | null;
 }
 
-export type EntryTargetKind = "auto" | "note" | "habit" | "countdown" | "reminder" | "memory";
+export type EntryTargetKind = "auto" | "event" | "note" | "habit" | "countdown" | "reminder";
 
+/** Something typed on another page for Glimpse to file. */
 export interface AssistantEntryRequest {
-  source: "life" | "reminders" | "memory";
   target: EntryTargetKind;
   rawText: string;
-  /** Optional editing context from MemoryTab or RemindersTab */
-  editId?: string;
-  category?: string;
-  scene?: string;
   whenHint?: string;
 }
 
@@ -461,24 +507,6 @@ export interface ReminderItem {
   text: string;
   repeat?: ReminderRepeat | null;
   session_id?: string | null;
-}
-
-export interface AssistantEntryPlan {
-  action: "add" | "edit";
-  target: "note" | "habit" | "countdown" | "reminder" | "memory";
-  detail_level: "concise" | "detailed";
-  reason: string;
-  payload: {
-    id?: string;
-    content?: string;
-    title?: string;
-    target_date?: string;
-    when?: string;
-    text?: string;
-    repeat?: ReminderRepeat | null;
-    category?: string;
-    scene?: string;
-  };
 }
 
 /** A city picked in Settings. */

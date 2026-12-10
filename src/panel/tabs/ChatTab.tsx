@@ -25,11 +25,12 @@ import {
 } from "../../shared/icons";
 import { AssistantAvatar } from "../../shared/AgentCloud";
 import { MarkdownView } from "../../shared/MarkdownView";
-import { daysUntil, formatDaysLeft } from "../../shared/lifeParser";
+import { daysUntil, formatDaysLeft, todayKey } from "../../shared/lifeParser";
+import { isAllDay, useCalendarEvents } from "../../shared/schedule";
 import type { LifeOverview, ToolCard } from "../../shared/types";
 import { AutoHeight } from "../../shared/Motion";
 import { Attachments } from "./Attachments";
-import { reminderTime, useReminders } from "./RemindersTab";
+import { reminderTime, useReminders } from "./RemindersView";
 import { matchSlash, parseSlash, type SlashCommand, type SlashContext } from "./slashCommands";
 import {
   AgentModeMenu,
@@ -58,6 +59,7 @@ const APPROVAL_TITLE: Record<string, string> = {
   Command: "Agent 想运行命令",
   Write: "Agent 想写入文件",
   Edit: "Agent 想修改文件",
+  Calendar: "Glimpse 想改动你的日程",
   Todo: "Glimpse 想改动你的待办",
   Remind: "Glimpse 想改动你的提醒",
   Memory: "Glimpse 想改动你的记忆本",
@@ -229,6 +231,7 @@ export function ChatTab() {
     setGoal,
     startFocus,
     stopFocus,
+    openSchedule,
   } = usePanelStore();
 
   // Slash commands: the menu while typing "/name", and running one instead of sending it.
@@ -344,6 +347,7 @@ export function ChatTab() {
   const listEndRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const { list: upcoming, refresh: refreshUpcoming } = useReminders();
+  const soon = useCalendarEvents(todayKey(), 2);
   const [life, setLife] = useState<LifeOverview | null>(null);
   useEffect(() => {
     if (messages.length > 0) return;
@@ -979,18 +983,22 @@ export function ChatTab() {
                     </button>
                   );
                 }
-                for (const r of upcoming.slice(0, topCare ? 1 : 2)) {
+                const next = [
+                  ...soon
+                    .filter((e) => !isAllDay(e) && e.start_at * 1000 > Date.now())
+                    .map((e) => ({ key: `${e.id}@${e.start}`, at: e.start_at, text: e.title, view: "events" as const })),
+                  ...upcoming.map((r) => ({ key: r.id, at: r.due_at, text: r.text, view: "reminders" as const })),
+                ].sort((a, b) => a.at - b.at);
+                for (const n of next.slice(0, topCare ? 1 : 2)) {
                   rows.push(
                     <button
-                      key={`rem-${r.id}`}
+                      key={n.key}
                       type="button"
-                      onClick={() => setTab("reminders")}
+                      onClick={() => openSchedule(n.view)}
                       className="w-full grid grid-cols-[62px_minmax(0,1fr)] items-baseline gap-2 text-left text-[12px] cursor-pointer hover:text-[var(--accent)]"
                     >
-                      <span className="font-mono-num text-[11px] text-[var(--text-secondary)]">
-                        {reminderTime(r.due_at)}
-                      </span>
-                      <span className="min-w-0 truncate text-[var(--text-primary)]">{r.text}</span>
+                      <span className="font-mono-num text-[11px] text-[var(--text-secondary)]">{reminderTime(n.at)}</span>
+                      <span className="min-w-0 truncate text-[var(--text-primary)]">{n.text}</span>
                     </button>
                   );
                 }

@@ -146,6 +146,7 @@ const VERB: Record<string, string> = {
   Task: "子代理调研",
   Checklist: "更新任务清单",
   Agenda: "查日程",
+  Calendar: "处理日程",
   Todo: "处理待办",
   Remind: "处理提醒",
   Memory: "翻记忆本",
@@ -164,7 +165,7 @@ export function toolIcon(tool: string, cls = "w-3.5 h-3.5 shrink-0") {
   if (tool === "Life") return <NoteIcon className={cls} />;
   if (tool === "Task" || tool === "Agent") return <AgentIcon className={cls} />;
   if (tool === "Todo" || tool === "Checklist") return <ListIcon className={cls} />;
-  if (tool === "Agenda") return <TodayIcon className={cls} />;
+  if (tool === "Agenda" || tool === "Calendar") return <TodayIcon className={cls} />;
   if (tool === "Remind") return <ClockIcon className={cls} />;
   if (tool === "Memory") return <BrainIcon className={cls} />;
   if (tool === "Knowledge") return <BookIcon className={cls} />;
@@ -186,6 +187,7 @@ function activitySummary(cards: ToolCard[]): string {
   const tasks = n((c) => c.tool === "Task");
   const agendas = n((c) => c.tool === "Agenda");
   const infos = n((c) => c.tool === "Info");
+  const events = n((c) => c.tool === "Calendar" && c.status === "done");
   const todos = n((c) => c.tool === "Todo" && !c.detail && c.status === "done");
   const reminds = n((c) => c.tool === "Remind" && c.status === "done");
   const memories = n((c) => c.tool === "Memory" && c.status === "done");
@@ -199,6 +201,7 @@ function activitySummary(cards: ToolCard[]): string {
   if (commands) parts.push(`运行了 ${commands} 个命令`);
   if (lives) parts.push(`记录了 ${lives} 条生活安排`);
   if (agendas) parts.push("查了日程");
+  if (events) parts.push(`处理了 ${events} 次日程`);
   if (infos) parts.push(`查了 ${infos} 次资料`);
   if (todos) parts.push(`处理了 ${todos} 条待办`);
   if (reminds) parts.push(`处理了 ${reminds} 个提醒`);
@@ -451,6 +454,7 @@ export function ChatWebTrace({ steps, live }: { steps: ChatWebStep[]; live?: boo
 
 /** What a chat card added, in plain words; the card's summary says what exactly. */
 const RECEIPT: Record<string, string> = {
+  Calendar: "加进日程",
   Todo: "记了待办",
   Remind: "设了提醒",
   Memory: "记进记忆本",

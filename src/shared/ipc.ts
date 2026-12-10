@@ -31,11 +31,14 @@ import {
   updatePreviewReminder,
   upsertPreviewMemory,
 } from "./lifePreview";
+import { previewCalendar } from "./schedulePreview";
 import type {
   AgentEvent,
   AgentMode,
   AgentRequest,
   AppMode,
+  CalendarEvent,
+  CalendarSettings,
   CaptureAttachedEvent,
   ChatStreamEvent,
   ChatToolEvent,
@@ -43,6 +46,7 @@ import type {
   ConfigView,
   CountdownItem,
   DroppedPayload,
+  EventFields,
   EveningSummary,
   HabitItem,
   KnowledgeView,
@@ -52,6 +56,7 @@ import type {
   MemoryItem,
   MessageItem,
   ModelTier,
+  OwnEvent,
   PanelTab,
   ReminderItem,
   ReminderRepeat,
@@ -197,6 +202,40 @@ export const api = {
   },
   refreshKnowledge: () => (isTauriRuntime() ? invoke<void>("refresh_knowledge") : Promise.resolve()),
   onKnowledge: (cb: (view: KnowledgeView) => void) => safeListen<KnowledgeView>("glimpse://knowledge", cb),
+  calendarEvents: (from: string, days: number) =>
+    isTauriRuntime()
+      ? invoke<CalendarEvent[]>("calendar_events", { from, days })
+      : Promise.resolve(previewCalendar.between(from, days)),
+  /** An own event as it was entered: for a repeating one, its first occurrence. */
+  calendarEvent: (id: string) =>
+    isTauriRuntime() ? invoke<OwnEvent>("calendar_event", { id }) : Promise.resolve(previewCalendar.get(id)),
+  saveCalendarEvent: (id: string | null, event: EventFields) =>
+    isTauriRuntime()
+      ? invoke<OwnEvent>("save_calendar_event", { id, event })
+      : Promise.resolve(previewCalendar.save(id, event)),
+  /** Deletes an event, or calls off only the occurrence of a repeating one on `day`. */
+  deleteCalendarEvent: (id: string, day: string | null) =>
+    isTauriRuntime()
+      ? invoke<void>("delete_calendar_event", { id, day })
+      : Promise.resolve(previewCalendar.delete(id)),
+  calendarSettings: () =>
+    isTauriRuntime() ? invoke<CalendarSettings>("calendar_settings") : Promise.resolve(previewCalendar.settings()),
+  setCalendarAlert: (minutes: number) =>
+    isTauriRuntime()
+      ? invoke<CalendarSettings>("set_calendar_alert", { minutes })
+      : Promise.resolve(previewCalendar.setAlert(minutes)),
+  addCalendarFeed: (url: string, name: string) =>
+    isTauriRuntime()
+      ? invoke<CalendarSettings>("add_calendar_feed", { url, name })
+      : Promise.resolve(previewCalendar.addFeed(url, name)),
+  removeCalendarFeed: (id: string) =>
+    isTauriRuntime()
+      ? invoke<CalendarSettings>("remove_calendar_feed", { id })
+      : Promise.resolve(previewCalendar.removeFeed(id)),
+  refreshCalendarFeeds: () =>
+    isTauriRuntime()
+      ? invoke<CalendarSettings>("refresh_calendar_feeds")
+      : Promise.resolve(previewCalendar.settings()),
   stageDroppedPaths: (paths: string[]) => invoke<StateSnapshot>("stage_dropped_paths", { paths }),
   clipboardFilePaths: () => invoke<string[]>("clipboard_file_paths"),
   savePastedImage: (base64: string, mime: string) => invoke<string>("save_pasted_image", { base64, mime }),

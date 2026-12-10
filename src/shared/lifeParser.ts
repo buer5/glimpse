@@ -105,35 +105,24 @@ function resolveDateToken(token: string, now: Date): string | null {
   return null;
 }
 
+/** A clock time on a named day; without a day, the next time the clock shows it. */
 function normalizeHourMinute(
-  dayWord: string | undefined,
+  day: string | undefined,
+  period: string | undefined,
   rawHour: string,
   rawMin: string | undefined,
   now: Date
 ): { when: string; display: string } | null {
   let h = Number(rawHour);
-  if (Number.isNaN(h) || h > 23) return null;
-  if ((dayWord === "今晚" || dayWord === "晚上" || dayWord === "下午") && h < 12) h += 12;
-  const min = rawMin === "半" ? 30 : rawMin ? Number(rawMin) : 0;
-  if (Number.isNaN(min) || min > 59) return null;
+  const min = rawMin === "半" ? 30 : Number(rawMin ?? 0);
+  if (h > 23 || min > 59) return null;
+  const part = period ?? (day === "今晚" || day === "明晚" ? "晚上" : undefined);
+  if ((part === "下午" || part === "晚上") && h < 12) h += 12;
+  if (part === "中午" && h < 11) h += 12;
   const hm = `${String(h).padStart(2, "0")}:${String(min).padStart(2, "0")}`;
-  if (dayWord === "明早" || dayWord === "明天" || dayWord === "明日") {
-    return { when: `明天 ${hm}`, display: `明天 ${hm}` };
-  }
-  if (dayWord === "后天") {
-    return { when: `后天 ${hm}`, display: `后天 ${hm}` };
-  }
-  if (dayWord === "今晚" || dayWord === "今天" || dayWord === "下午" || dayWord === "晚上") {
-    const cand = new Date(now.getFullYear(), now.getMonth(), now.getDate(), h, min);
-    if (cand.getTime() <= now.getTime()) {
-      return { when: `明天 ${hm}`, display: `明天 ${hm}` };
-    }
-    return { when: hm, display: `今天 ${hm}` };
-  }
-  const cand = new Date(now.getFullYear(), now.getMonth(), now.getDate(), h, min);
-  if (cand.getTime() <= now.getTime()) {
-    return { when: `明天 ${hm}`, display: `明天 ${hm}` };
-  }
+  if (day === "后天") return { when: `后天 ${hm}`, display: `后天 ${hm}` };
+  const passed = new Date(now.getFullYear(), now.getMonth(), now.getDate(), h, min) <= now;
+  if (day?.startsWith("明") || passed) return { when: `明天 ${hm}`, display: `明天 ${hm}` };
   return { when: hm, display: `今天 ${hm}` };
 }
 
@@ -213,7 +202,7 @@ export function parseQuickEntry(raw: string, now = new Date()): ParsedQuickEntry
     );
     if (clockInRepeat) {
       const period = afterRepeat.match(/^(上午|早上|中午|下午|晚上)/)?.[1];
-      const slot = normalizeHourMinute(period, clockInRepeat[1], clockInRepeat[2], now);
+      const slot = normalizeHourMinute(undefined, period, clockInRepeat[1], clockInRepeat[2], now);
       const text = clockInRepeat[3].trim();
       if (slot && text) {
         return {
@@ -275,7 +264,7 @@ export function parseQuickEntry(raw: string, now = new Date()): ParsedQuickEntry
     const dateKey = resolveDateToken(`${wdClockMatch[1]}${wdClockMatch[2]}`, now);
     const text = wdClockMatch[6].trim();
     if (dateKey && text) {
-      const slot = normalizeHourMinute(wdClockMatch[3], wdClockMatch[4], wdClockMatch[5], now);
+      const slot = normalizeHourMinute(undefined, wdClockMatch[3], wdClockMatch[4], wdClockMatch[5], now);
       if (slot) {
         const hm = slot.when.split(" ").pop() ?? slot.when;
         return {
@@ -289,21 +278,17 @@ export function parseQuickEntry(raw: string, now = new Date()): ParsedQuickEntry
   }
 
   const clockMatch = input.match(
-    /^(?:提醒我\s*)?(今晚|明早|明晚|明天|明日|后天|今天|下午|晚上)?\s*(?:上午|早上|中午|下午|晚上)?\s*(\d{1,2})\s*(?:[:：点](\d{1,2}|半)?)\s*(?:提醒我?)?\s*(.+)$/
+    /^(?:提醒我\s*)?(今晚|明早|明晚|明天|明日|后天|今天)?\s*(上午|早上|中午|下午|晚上)?\s*(\d{1,2})\s*(?:[:：点](\d{1,2}|半)?)\s*(?:提醒我?)?\s*(.+)$/
   );
   if (clockMatch) {
-    const text = clockMatch[4].trim();
-    const dayHint = clockMatch[1] === "明晚" ? "明天" : clockMatch[1];
-    const hourShift = clockMatch[1] === "明晚" ? "晚上" : dayHint;
-    const slot = normalizeHourMinute(hourShift, clockMatch[2], clockMatch[3], now);
+    const text = clockMatch[5].trim();
+    const slot = normalizeHourMinute(clockMatch[1], clockMatch[2], clockMatch[3], clockMatch[4], now);
     if (slot && text) {
-      const when = clockMatch[1] === "明晚" ? `明天 ${slot.when.split(" ").pop()}` : slot.when;
-      const display = clockMatch[1] === "明晚" ? `明天 ${slot.when.split(" ").pop()}` : slot.display;
       return {
         kind: "reminder",
-        when,
+        when: slot.when,
         text,
-        hint: `回车设为提醒 · ${display} ${text}`,
+        hint: `回车设为提醒 · ${slot.display} ${text}`,
       };
     }
   }

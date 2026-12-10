@@ -33,8 +33,8 @@ import { ChatTab } from "./tabs/ChatTab";
 import { HistoryTab } from "./tabs/HistoryTab";
 import { LifeTab } from "./tabs/LifeTab";
 import { MemoryTab } from "./tabs/MemoryTab";
-import { RemindersTab } from "./tabs/RemindersTab";
-import { SettingsTab, type SettingsSection } from "./tabs/SettingsTab";
+import { ScheduleTab } from "./tabs/ScheduleTab";
+import { SettingsTab } from "./tabs/SettingsTab";
 import { LiveTranscriptView } from "./LiveTranscriptView";
 import { TodayView } from "./TodayView";
 import { displayText } from "./tabs/agentUi";
@@ -44,7 +44,7 @@ import { getV180State, patchV180State, subscribeV180State } from "../shared/v180
 const NAV: { id: PanelTab; label: string; icon: ReactNode }[] = [
   { id: "chat", label: "对话", icon: <ChatIcon className="w-4 h-4" /> },
   { id: "life", label: "随手记", icon: <NoteIcon className="w-4 h-4" /> },
-  { id: "reminders", label: "提醒", icon: <ClockIcon className="w-4 h-4" /> },
+  { id: "schedule", label: "日程", icon: <TodayIcon className="w-4 h-4" /> },
   { id: "memory", label: "记忆本", icon: <BookIcon className="w-4 h-4" /> },
   { id: "settings", label: "设置", icon: <SettingsIcon className="w-4 h-4" /> },
 ];
@@ -53,7 +53,7 @@ const VIEW_TITLE: Record<PanelTab, string> = {
   chat: "Glimpse",
   life: "随手记",
   history: "历史会话",
-  reminders: "提醒",
+  schedule: "日程",
   memory: "记忆本",
   settings: "设置",
 };
@@ -165,11 +165,13 @@ function PanelShell() {
     stopFocus,
     paletteOpen,
     setPaletteOpen,
+    openSchedule,
+    settingsSection,
+    openSettings,
   } = usePanelStore();
   const [animKey, setAnimKey] = useState(0);
   const [closing, setClosing] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
-  const [settingsSection, setSettingsSection] = useState<SettingsSection>("model");
   const [v180, setV180] = useState(getV180State);
   const [liveTranscriptOpen, setLiveTranscriptOpen] = useState(false);
   const [liveDuplexActive, setLiveDuplexActive] = useState(false);
@@ -266,8 +268,7 @@ function PanelShell() {
     };
     const openVoiceSettings = () => {
       setTodayOpen(false);
-      setSettingsSection("voice");
-      setTab("settings");
+      openSettings("voice");
     };
     const openTranscript = () => {
       setTodayOpen(false);
@@ -317,14 +318,13 @@ function PanelShell() {
       window.removeEventListener("glimpse:open-transcript", openTranscript);
       window.removeEventListener("glimpse:toggle-duplex", toggleDuplex);
     };
-  }, [inTauri, liveDuplexActive, setPaletteOpen, setTab, setTodayOpen, startNewChat]);
+  }, [inTauri, liveDuplexActive, openSettings, setPaletteOpen, setTab, setTodayOpen, startNewChat]);
 
   const closeToday = useCallback(() => setTodayOpen(false), [setTodayOpen]);
   const todaySettings = useCallback(() => {
     setTodayOpen(false);
-    setSettingsSection("privacy");
-    setTab("settings");
-  }, [setTab, setTodayOpen]);
+    openSettings("privacy");
+  }, [openSettings, setTodayOpen]);
 
   const handleClose = useCallback(() => {
     setClosing(true);
@@ -375,8 +375,8 @@ function PanelShell() {
   };
 
   const go = (t: PanelTab) => {
-    if (t === "settings") setSettingsSection("model");
-    setTab(t);
+    if (t === "settings") openSettings("model");
+    else setTab(t);
     setDrawerOpen(false);
   };
 
@@ -408,10 +408,7 @@ function PanelShell() {
                 <button
                   type="button"
                   title={`发现新版本 ${updateInfo.latest}，点击前往更新`}
-                  onClick={() => {
-                    setSettingsSection("lab");
-                    setTab("settings");
-                  }}
+                  onClick={() => openSettings("lab")}
                   className="ui-icon-btn !w-8 !h-8 !text-[var(--accent)]"
                 >
                   <ArrowUpIcon className="w-4 h-4" />
@@ -482,8 +479,7 @@ function PanelShell() {
                     type="button"
                     onClick={() => {
                       setVoiceMenuOpen(false);
-                      setSettingsSection("voice");
-                      setTab("settings");
+                      openSettings("voice");
                     }}
                     className="w-full h-8 px-2.5 rounded-[6px] hover:bg-[var(--bg-subtle)] flex items-center gap-2 cursor-pointer text-left"
                   >
@@ -541,7 +537,7 @@ function PanelShell() {
         {tab === "chat" && <ChatTab />}
         {tab === "life" && <LifeTab />}
         {tab === "history" && <HistoryTab />}
-        {tab === "reminders" && <RemindersTab />}
+        {tab === "schedule" && <ScheduleTab />}
         {tab === "memory" && <MemoryTab />}
         {tab === "settings" && <SettingsTab key={settingsSection} initialSection={settingsSection} />}
       </main>
@@ -554,9 +550,9 @@ function PanelShell() {
             setTodayOpen(false);
             setTab("life");
           }}
-          onOpenReminders={() => {
+          onOpenSchedule={(view) => {
             setTodayOpen(false);
-            setTab("reminders");
+            openSchedule(view);
           }}
           onAskNews={(headline) => {
             setTodayOpen(false);
@@ -681,13 +677,11 @@ function PanelShell() {
     <PreviewShowcase
       onOpenSettingsLab={() => {
         setTodayOpen(false);
-        setSettingsSection("lab");
-        setTab("settings");
+        openSettings("lab");
       }}
       onOpenSettingsVoice={() => {
         setTodayOpen(false);
-        setSettingsSection("voice");
-        setTab("settings");
+        openSettings("voice");
       }}
       onTriggerVoice={() => {
         setTodayOpen(false);

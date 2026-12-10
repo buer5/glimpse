@@ -390,7 +390,7 @@ export function PreviewShowcase({
         setTab("chat");
         const clean = oneShotEval.stripped;
         addNotice(`连说前缀「${oneShotEval.removedPrefix ?? "嗨闪念"}」已剥离 -> ${clean}`);
-        void submitAssistantEntry({ source: "reminders", target: "reminder", rawText: clean });
+        void submitAssistantEntry({ target: "reminder", rawText: clean });
       },
       inspector: {
         openLabel: "收起剥离",

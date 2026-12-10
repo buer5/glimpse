@@ -12,7 +12,7 @@ const SOURCES = [
 ] as const;
 
 export function MemoryTab() {
-  const { submitAssistantEntry, setTab, draft, setDraft } = usePanelStore();
+  const { setTab, draft, setDraft } = usePanelStore();
   const [items, setItems] = useState<MemoryItem[]>([]);
   const [catFilter, setCatFilter] = useState("全部");
   const [sourceFilter, setSourceFilter] = useState<"all" | "auto" | "manual">("all");
@@ -75,20 +75,12 @@ export function MemoryTab() {
     setContent("");
   };
 
-  const handleSave = () => {
-    const raw = content.trim();
-    if (!raw) return;
-    const id = editingId;
-    setEditingId(undefined);
-    setContent("");
-    void submitAssistantEntry({
-      source: "memory",
-      target: "memory",
-      rawText: raw,
-      editId: id,
-      category,
-      scene: scene.trim() || "通用",
-    });
+  const handleSave = async () => {
+    const clean = content.trim();
+    if (!clean) return;
+    await api.upsertMemory({ id: editingId, category, scene: scene.trim() || "通用", content: clean });
+    cancelEdit();
+    load();
   };
 
   return (
@@ -289,10 +281,10 @@ export function MemoryTab() {
             onChange={(e) => setContent(e.target.value)}
             onKeyDown={(e) => {
               if (e.nativeEvent.isComposing || e.keyCode === 229) return;
-              if (e.key === "Enter") handleSave();
+              if (e.key === "Enter") void handleSave();
               if (e.key === "Escape" && editingId) cancelEdit();
             }}
-            placeholder={editingId ? "描述如何修改这条记忆（Esc 取消）" : "描述想记住的习惯或偏好，交给 AI 整理…"}
+            placeholder={editingId ? "改好后回车保存（Esc 取消）" : "想让 Glimpse 记住的习惯或偏好…"}
             className="ui-input flex-1"
           />
           {editingId && (
@@ -307,7 +299,7 @@ export function MemoryTab() {
           <button
             type="button"
             disabled={!content.trim()}
-            onClick={handleSave}
+            onClick={() => void handleSave()}
             className="ui-btn-primary !px-2.5 flex items-center gap-1"
           >
             {!editingId && <PlusIcon className="w-3.5 h-3.5" />}

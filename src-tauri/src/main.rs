@@ -345,6 +345,7 @@ fn main() {
             crate::win::drop_target::spawn(app_handle.clone());
             engine::state_machine::spawn_proactive_engine(app_handle.clone());
             engine::reminders::spawn_reminder_loop(app_handle.clone());
+            engine::calendar::spawn(app_handle.clone());
             engine::today::spawn_today_loop(app_handle.clone());
             engine::knowledge_index::spawn(app_handle.clone());
             spawn_history_retention_loop(app_handle.clone());
@@ -417,6 +418,15 @@ fn main() {
             commands::add_knowledge_sources,
             commands::remove_knowledge_source,
             commands::refresh_knowledge,
+            commands::calendar_settings,
+            commands::set_calendar_alert,
+            commands::add_calendar_feed,
+            commands::remove_calendar_feed,
+            commands::refresh_calendar_feeds,
+            commands::calendar_events,
+            commands::calendar_event,
+            commands::save_calendar_event,
+            commands::delete_calendar_event,
             commands::clipboard_file_paths,
             commands::save_pasted_image,
             commands::compact_session,

@@ -715,13 +715,14 @@ struct McpClient {
 }
 
 impl McpClient {
-    /// Starts `cfg.command` in `cwd` and completes the MCP handshake. A server that exits or
-    /// stays silent fails here, with the end of its stderr, instead of hanging.
+    #[cfg(test)]
     async fn spawn(cfg: &McpServerConfig, cwd: &Path) -> Result<McpClient, String> {
         Self::spawn_with(cfg, cwd, StderrTail::new()).await
     }
 
-    /// `spawn`, collecting stderr into `stderr`, which the caller can watch while it starts.
+    /// Starts `cfg.command` in `cwd` and completes the MCP handshake, collecting stderr into
+    /// `stderr`, which the caller can watch while it starts. A server that exits or stays silent
+    /// fails here, with the end of its stderr, instead of hanging.
     async fn spawn_with(cfg: &McpServerConfig, cwd: &Path, stderr: Arc<StderrTail>) -> Result<McpClient, String> {
         let failed = |e: String| format!("「{}」启动失败：{e}", cfg.name);
         let mut cmd = server_command(cfg).map_err(failed)?;

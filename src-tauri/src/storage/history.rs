@@ -47,6 +47,8 @@ pub struct SessionItem {
     pub scene_tag: String,
     pub source_app: String,
     pub origin: String,
+    /// The project the conversation is in.
+    pub project: Option<String>,
     pub pinned: bool,
     pub preview: String,
     pub matched_snippet: Option<String>,
@@ -218,7 +220,8 @@ pub fn list_sessions(
     let mut sql = String::from(
         "SELECT s.id, s.title, s.scene_tag, s.source_app, s.pinned,
                 COALESCE((SELECT m.content FROM messages m WHERE m.session_id = s.id AND m.role NOT IN ('tool', 'context') ORDER BY m.created_at DESC, m.rowid DESC LIMIT 1), '') AS preview,
-                s.created_at, s.updated_at, s.origin
+                s.created_at, s.updated_at, s.origin,
+                (SELECT p.name FROM projects p WHERE p.id = s.project_id) AS project
          FROM sessions s
          WHERE 1=1",
     );
@@ -259,6 +262,7 @@ pub fn list_sessions(
                 scene_tag: r.get(2)?,
                 source_app: r.get(3)?,
                 origin: r.get(8)?,
+                project: r.get(9)?,
                 pinned: pinned_int != 0,
                 preview: r.get(5)?,
                 matched_snippet: None,

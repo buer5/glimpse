@@ -406,6 +406,33 @@ export const SLASH_COMMANDS: SlashCommand[] = [
     },
   },
   {
+    name: "project",
+    args: "<项目名|->",
+    desc: "把这段对话归进项目（没有就新建）；- 移出项目；不带参数列出项目",
+    run: async (ctx, arg) => {
+      const name = arg.trim();
+      if (!name) {
+        const list = (await api.listProjects()).filter((p) => !p.archived);
+        ctx.addNotice(
+          list.length === 0
+            ? "还没有项目。输入 /project 项目名 把这段对话归进一个新项目。"
+            : ["项目：", ...list.map((p) => `- ${p.name} · ${p.sessions} 段对话`), "", "输入 /project 项目名 把这段对话归进去。"].join("\n")
+        );
+        return;
+      }
+      if (!ctx.activeSessionId) {
+        ctx.addNotice("先发一条消息开始这段对话，再归进项目。");
+        return;
+      }
+      const project = await api.assignSessionProject(ctx.activeSessionId, name === "-" ? null : name);
+      ctx.addNotice(
+        project
+          ? `这段对话已归进项目「${project.name}」：之后会用上项目说明和项目记忆，新记下的事只留在项目里。`
+          : "这段对话已移出项目。"
+      );
+    },
+  },
+  {
     name: "team",
     desc: "列出可以用 @称呼 点名的 Agent 同事",
     run: async (ctx) => {

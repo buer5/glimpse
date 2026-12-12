@@ -17,7 +17,6 @@ use crate::state::{emit_state, AppState, Approval, WAITING_HINT};
 use crate::storage::history::{
     append_message, create_session_with_message, get_session_messages, MessageItem, ORIGIN_USER,
 };
-use crate::storage::memory::list_memories;
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -394,7 +393,12 @@ fn launch_agent(
 ) -> Result<String, String> {
     let st = app.state::<AppState>();
     let (cfg, model, api_key) = crate::commands::resolve_model_and_key(&st)?;
-    let workspace = PathBuf::from(cfg.agent_workspace.trim());
+    // A conversation in a project with its own folder works there.
+    let project_folder = match session_id.as_deref() {
+        Some(sid) => crate::storage::projects::workspace_of(&st.db.lock().unwrap(), sid)?,
+        None => None,
+    };
+    let workspace = PathBuf::from(project_folder.as_deref().unwrap_or(&cfg.agent_workspace).trim());
     std::fs::create_dir_all(&workspace)
         .map_err(|e| format!("工作区 {} 无法创建（{e}），可以在 设置 → Agents 里换一个文件夹。", workspace.display()))?;
 
@@ -459,7 +463,8 @@ fn launch_agent(
         }
         let history = get_session_messages(&conn, &sid)?;
         let connected = Toolset::load(&conn)?.scoped(&sid);
-        (sid, history, list_memories(&conn, None).unwrap_or_default(), connected, bot, run_mode)
+        let memories = crate::storage::projects::memories_for_session(&conn, Some(&sid))?;
+        (sid, history, memories, connected, bot, run_mode)
     };
     let model = match bot.as_ref().map(|b| b.tier.as_str()) {
         Some("light") => cfg.light_model.clone(),
@@ -1255,7 +1260,7 @@ pub fn context_usage(app: &AppHandle, session_id: Option<&str>, agent: bool) -> 
             Some(sid) => get_session_messages(&conn, sid)?,
             None => Vec::new(),
         };
-        (history, list_memories(&conn, None).unwrap_or_default(), Toolset::load(&conn)?.prompt())
+        (history, crate::storage::projects::memories_for_session(&conn, session_id)?, Toolset::load(&conn)?.prompt())
     };
     let system = if agent {
         let home = dirs::home_dir().map(|h| h.to_string_lossy().to_string()).unwrap_or_default();

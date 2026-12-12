@@ -342,6 +342,8 @@ export interface SessionItem {
   scene_tag: string;
   source_app: string;
   origin: SessionOrigin;
+  /** The project the conversation is in. */
+  project?: string | null;
   pinned: boolean;
   preview: string;
   matched_snippet?: string | null;
@@ -819,4 +821,32 @@ export interface Bot {
   /** The most it may do; a stricter mode the user chose wins. */
   mode: AgentMode;
   builtin: boolean;
+}
+
+/** Conversations grouped with their own folder, instructions and memory. */
+export interface Project {
+  id: string;
+  name: string;
+  workspace: string | null;
+  instructions: string;
+  /** Runs in the project also see the personal memory. */
+  inherit_memory: boolean;
+  archived: boolean;
+  created_at: number;
+  sessions: number;
+}
+
+export interface ProjectFields {
+  id: string | null;
+  name: string;
+  workspace: string | null;
+  instructions: string;
+  inherit_memory: boolean;
+}
+
+export interface ProjectMemory {
+  id: string;
+  project_id: string;
+  content: string;
+  created_at: number;
 }

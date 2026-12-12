@@ -547,7 +547,7 @@ pub fn send_chat_message(
         if is_voice_background && msgs.len() <= 1 {
             is_new_session = true;
         }
-        let mems = list_memories(&conn, None).unwrap_or_default();
+        let mems = crate::storage::projects::memories_for_session(&conn, Some(&sid))?;
         let connected = crate::engine::connectors::Toolset::load(&conn)?.scoped(&sid);
         (sid, msgs, mems, connected)
     };
@@ -918,7 +918,7 @@ async fn ephemeral_answer(
             Some(sid) => get_session_messages(&conn, sid)?,
             None => Vec::new(),
         };
-        (history, list_memories(&conn, None).unwrap_or_default())
+        (history, crate::storage::projects::memories_for_session(&conn, session_id.as_deref())?)
     };
     // The tail of the conversation is enough context and keeps the side question cheap.
     let mut msgs = to_llm_messages(&history);
@@ -1281,6 +1281,68 @@ pub fn list_pending_cards(state: State<'_, AppState>) -> Result<Vec<PendingCard>
             (card.status == "pending" && card.confirm.is_some()).then_some(PendingCard { session_id, session_title, card, written_at })
         })
         .collect())
+}
+
+#[tauri::command]
+pub fn list_projects(state: State<'_, AppState>) -> Result<Vec<crate::storage::projects::Project>, String> {
+    crate::storage::projects::list(&state.db.lock().unwrap())
+}
+
+#[tauri::command]
+pub fn save_project(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    fields: crate::storage::projects::ProjectFields,
+) -> Result<crate::storage::projects::Project, String> {
+    let saved = crate::storage::projects::save(&state.db.lock().unwrap(), &fields, Utc::now().timestamp())?;
+    let _ = crate::events::life_updated(&app);
+    Ok(saved)
+}
+
+#[tauri::command]
+pub fn set_project_archived(state: State<'_, AppState>, id: String, archived: bool) -> Result<(), String> {
+    crate::storage::projects::set_archived(&state.db.lock().unwrap(), &id, archived)
+}
+
+#[tauri::command]
+pub fn delete_project(state: State<'_, AppState>, id: String) -> Result<(), String> {
+    crate::storage::projects::delete(&state.db.lock().unwrap(), &id)
+}
+
+/// Puts a conversation in the project named `project` (made if new), or takes it out with `None`.
+/// Returns the project.
+#[tauri::command]
+pub fn assign_session_project(
+    state: State<'_, AppState>,
+    session_id: String,
+    project: Option<String>,
+) -> Result<Option<crate::storage::projects::Project>, String> {
+    use crate::storage::projects;
+    let conn = state.db.lock().unwrap();
+    let target = match project.as_deref().map(str::trim).filter(|p| !p.is_empty()) {
+        Some(name) => Some(match projects::find_by_name(&conn, name)? {
+            Some(p) => p,
+            None => projects::save(&conn, &projects::ProjectFields { name: name.into(), inherit_memory: true, ..Default::default() }, Utc::now().timestamp())?,
+        }),
+        None => None,
+    };
+    projects::assign(&conn, &session_id, target.as_ref().map(|p| p.id.as_str()))?;
+    Ok(target)
+}
+
+#[tauri::command]
+pub fn list_project_memories(state: State<'_, AppState>, project_id: String) -> Result<Vec<crate::storage::projects::ProjectMemory>, String> {
+    crate::storage::projects::memories(&state.db.lock().unwrap(), &project_id)
+}
+
+#[tauri::command]
+pub fn add_project_memory(state: State<'_, AppState>, project_id: String, content: String) -> Result<(), String> {
+    crate::storage::projects::remember(&state.db.lock().unwrap(), &project_id, &content, Utc::now().timestamp()).map(|_| ())
+}
+
+#[tauri::command]
+pub fn forget_project_memory(state: State<'_, AppState>, id: String) -> Result<(), String> {
+    crate::storage::projects::forget(&state.db.lock().unwrap(), &id)
 }
 
 /// The colleagues, built-in ones first.

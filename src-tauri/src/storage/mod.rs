@@ -12,4 +12,5 @@ pub mod logs;
 pub mod memory;
 pub mod migrations;
 pub mod profiles;
+pub mod projects;
 pub mod search;

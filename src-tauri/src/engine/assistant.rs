@@ -661,6 +661,12 @@ fn run_data(conn: &Connection, session_id: Option<&str>, call: &Call) -> Result<
             Ok(Outcome::text(out.join("\n")))
         }
         ("Memory", "save") => {
+            // What is learned in a project stays in it.
+            if let Some(project) = session_id.map(|sid| crate::storage::projects::of_session(conn, sid)).transpose()?.flatten() {
+                let content = call.str("content").unwrap_or("");
+                crate::storage::projects::remember(conn, &project.id, content, chrono::Utc::now().timestamp())?;
+                return Ok(Outcome::text(format!("已记进项目「{}」：{content}", project.name)));
+            }
             let category = match call.str("category") {
                 Some(c @ ("偏好" | "习惯" | "进行中项目")) => c,
                 _ => "偏好",

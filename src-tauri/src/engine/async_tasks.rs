@@ -417,7 +417,15 @@ pub fn spawn_auto_memory_extract(app: AppHandle, session_id: String) {
         let added = {
             let conn = st.db.lock().unwrap();
             let _ = record_usage(&conn, &usage, false, crate::storage::ledger::Origin { source: crate::storage::ledger::source::UPKEEP, session_id: Some(&session_id) });
-            save_auto_memories(&conn, parse_auto_memory_lines(&res))
+            let lines = parse_auto_memory_lines(&res);
+            // A conversation in a project adds to the project's memory, not the personal one.
+            match crate::storage::projects::of_session(&conn, &session_id) {
+                Ok(Some(project)) => {
+                    let now = chrono::Utc::now().timestamp();
+                    lines.iter().filter(|(_, _, content)| matches!(crate::storage::projects::remember(&conn, &project.id, content, now), Ok(Some(_)))).count()
+                }
+                _ => save_auto_memories(&conn, lines),
+            }
         };
         if added > 0 {
             let _ = crate::events::life_updated(&app_clone);

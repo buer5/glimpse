@@ -283,6 +283,7 @@ export function HistoryTab() {
                           )}
                         </div>
                         <span className="text-[10.5px] text-[var(--text-muted)] font-mono-num shrink-0">
+                          {item.project && <span title="所属项目">{item.project} · </span>}
                           {running.includes(item.id) ? <span className="text-[var(--accent)]">Agent 运行中</span> : formatWhen(item.updated_at)}
                         </span>
                       </div>

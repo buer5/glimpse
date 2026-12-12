@@ -39,6 +39,9 @@ import type {
   ActivityPulse,
   Artifact,
   Bot,
+  Project,
+  ProjectFields,
+  ProjectMemory,
   PendingCard,
   ScanDecision,
   AgentEvent,
@@ -194,6 +197,16 @@ function listenEnvelope<T>(event: string, cb: (payload: T) => void): Promise<Unl
     cb(env.payload);
   });
 }
+
+const NEW_PREVIEW_PROJECT: Omit<Project, "id" | "name"> = { workspace: null, instructions: "", inherit_memory: true, archived: false, created_at: 0, sessions: 1 };
+let previewProjects: Project[] = [
+  { ...NEW_PREVIEW_PROJECT, id: "pj1", name: "Glimpse 3.0", workspace: "D:\\project\\247agent", instructions: "提交信息写英文；界面文案用简体中文。", sessions: 4 },
+  { ...NEW_PREVIEW_PROJECT, id: "pj2", name: "搬家", inherit_memory: false, sessions: 2 },
+];
+let previewProjectMemories: ProjectMemory[] = [
+  { id: "pm1", project_id: "pj1", content: "接口统一写在 src/shared/ipc.ts", created_at: 0 },
+  { id: "pm2", project_id: "pj1", content: "小窗 UI 只加不改", created_at: 0 },
+];
 
 let previewBots: Bot[] = [
   { id: "b1", handle: "Lead", name: "总管", tier: "deep", mode: "Default", builtin: true, rules: "你是团队总管。先把用户的目标拆成几步，简单的自己做；需要查资料交给 @Scout，需要改代码交给 @Builder，改完交给 @Critic 审查。" },
@@ -425,6 +438,40 @@ export const api = {
     if (!isTauriRuntime()) return "D:\\Downloads";
     const picked = await openDialog({ directory: true, multiple: false, defaultPath, title });
     return typeof picked === "string" ? picked : null;
+  },
+  listProjects: () => (isTauriRuntime() ? invoke<Project[]>("list_projects") : Promise.resolve([...previewProjects])),
+  saveProject: async (fields: ProjectFields): Promise<Project> => {
+    if (isTauriRuntime()) return invoke<Project>("save_project", { fields });
+    if (!fields.name.trim()) throw new Error("项目要有名字");
+    const old = previewProjects.find((p) => p.id === fields.id);
+    const saved: Project = { ...(old ?? { archived: false, created_at: Date.now() / 1000, sessions: 0 }), ...fields, id: fields.id || crypto.randomUUID(), name: fields.name.trim() };
+    previewProjects = old ? previewProjects.map((p) => (p.id === saved.id ? saved : p)) : [...previewProjects, saved];
+    return saved;
+  },
+  setProjectArchived: async (id: string, archived: boolean) => {
+    if (isTauriRuntime()) return invoke<void>("set_project_archived", { id, archived });
+    previewProjects = previewProjects.map((p) => (p.id === id ? { ...p, archived } : p));
+  },
+  deleteProject: async (id: string) => {
+    if (isTauriRuntime()) return invoke<void>("delete_project", { id });
+    previewProjects = previewProjects.filter((p) => p.id !== id);
+  },
+  /** Puts a conversation in the project named `project` (made if new); `null` takes it out. */
+  assignSessionProject: (sessionId: string, project: string | null) =>
+    isTauriRuntime()
+      ? invoke<Project | null>("assign_session_project", { sessionId, project })
+      : Promise.resolve(project ? ({ ...NEW_PREVIEW_PROJECT, id: crypto.randomUUID(), name: project } as Project) : null),
+  listProjectMemories: (projectId: string) =>
+    isTauriRuntime()
+      ? invoke<ProjectMemory[]>("list_project_memories", { projectId })
+      : Promise.resolve(previewProjectMemories.filter((m) => m.project_id === projectId)),
+  addProjectMemory: async (projectId: string, content: string) => {
+    if (isTauriRuntime()) return invoke<void>("add_project_memory", { projectId, content });
+    previewProjectMemories = [{ id: crypto.randomUUID(), project_id: projectId, content: content.trim(), created_at: Date.now() / 1000 }, ...previewProjectMemories];
+  },
+  forgetProjectMemory: async (id: string) => {
+    if (isTauriRuntime()) return invoke<void>("forget_project_memory", { id });
+    previewProjectMemories = previewProjectMemories.filter((m) => m.id !== id);
   },
   listBots: () => (isTauriRuntime() ? invoke<Bot[]>("list_bots") : Promise.resolve([...previewBots])),
   saveBot: async (bot: Bot): Promise<Bot> => {

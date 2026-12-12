@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import { save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { smartReminderSlot } from "./lifeParser";
 import {
@@ -142,6 +143,30 @@ function emitPreviewDownload(ev: VoiceDownloadEvent) {
 function safeListen<T>(event: string, cb: (payload: T) => void): Promise<UnlistenFn> {
   if (!isTauriRuntime()) return Promise.resolve(noopUnlisten);
   return listen<T>(event, (e) => cb(e.payload));
+}
+
+/** A window-sync event as the backend sends it (`events::EventEnvelope`). */
+interface EventEnvelope<T> {
+  seq: number;
+  ts: number;
+  source_window: string | null;
+  payload: T;
+}
+
+/** Newest sequence number applied, per event, in this window. */
+const appliedSeq = new Map<string, number>();
+
+/** Listens to a window-sync event: a repeat, one older than what this window already applied, or the echo
+ *  of this window's own change, is skipped. */
+function listenEnvelope<T>(event: string, cb: (payload: T) => void): Promise<UnlistenFn> {
+  if (!isTauriRuntime()) return Promise.resolve(noopUnlisten);
+  const self = getCurrentWindow().label;
+  return listen<EventEnvelope<T>>(event, ({ payload: env }) => {
+    if (env.source_window === self) return;
+    if (env.seq <= (appliedSeq.get(event) ?? 0)) return;
+    appliedSeq.set(event, env.seq);
+    cb(env.payload);
+  });
 }
 
 export const api = {
@@ -533,7 +558,7 @@ export const api = {
   onOpenSession: (cb: (sessionId: string) => void): Promise<UnlistenFn> =>
     safeListen<string>("glimpse://open-session", cb),
   onSessionUpdated: (cb: (sessionId: string) => void): Promise<UnlistenFn> =>
-    isTauriRuntime() ? safeListen<string>("glimpse://session-updated", cb) : Promise.resolve(() => {}),
+    isTauriRuntime() ? listenEnvelope<string>("glimpse://session-updated", cb) : Promise.resolve(() => {}),
   onScanError: (cb: (err: string) => void): Promise<UnlistenFn> =>
     safeListen<string>("glimpse://scan-error", cb),
   onCaptureAttached: (cb: (ev: CaptureAttachedEvent) => void): Promise<UnlistenFn> =>
@@ -597,7 +622,7 @@ export const api = {
   dismissAutoCare: (id: string): Promise<void> =>
     isTauriRuntime() ? invoke<void>("dismiss_auto_care", { id }) : Promise.resolve(previewLifeOps.dismissAutoCare(id)),
   onLifeUpdated: (cb: () => void): Promise<UnlistenFn> =>
-    isTauriRuntime() ? safeListen<void>("glimpse://life-updated", () => cb()) : Promise.resolve(onPreviewLifeChange(cb)),
+    isTauriRuntime() ? listenEnvelope<null>("glimpse://life-updated", () => cb()) : Promise.resolve(onPreviewLifeChange(cb)),
   onTodayUpdated: (cb: (brief: TodayBrief) => void): Promise<UnlistenFn> =>
     isTauriRuntime() ? safeListen<TodayBrief>("glimpse://today-updated", cb) : Promise.resolve(() => {}),
   onUpdateAvailable: (cb: (info: UpdateCheckInfo) => void): Promise<UnlistenFn> =>

@@ -689,8 +689,8 @@ pub fn send_chat_message(
                     let brief = voice_brief_text.as_deref().unwrap_or("");
                     let fallback = crate::storage::history::format_voice_reply(brief, Some(brief));
                     let _ = crate::storage::history::update_message_content(&st.db.lock().unwrap(), mid, &sid_clone, &fallback);
-                    let _ = app_clone.emit("glimpse://session-updated", sid_clone.clone());
-                    let _ = app_clone.emit("glimpse://life-updated", ());
+                    let _ = crate::events::session_updated(&app_clone, sid_clone.clone());
+                    let _ = crate::events::life_updated(&app_clone);
                     return;
                 }
                 let _ = app_clone.emit(
@@ -709,7 +709,7 @@ pub fn send_chat_message(
                     },
                 );
                 // Rounds that ran before the failure are saved; show them.
-                let _ = app_clone.emit("glimpse://session-updated", sid_clone);
+                let _ = crate::events::session_updated(&app_clone, sid_clone);
                 return;
             }
         };
@@ -758,8 +758,8 @@ pub fn send_chat_message(
                 maybe_auto_downgrade(&app_clone, &st, &summary);
             }
         }
-        let _ = app_clone.emit("glimpse://session-updated", sid_clone.clone());
-        let _ = app_clone.emit("glimpse://life-updated", ());
+        let _ = crate::events::session_updated(&app_clone, sid_clone.clone());
+        let _ = crate::events::life_updated(&app_clone);
         if is_new_session {
             spawn_auto_title(app_clone.clone(), sid_clone.clone(), asked_text.clone(), clean_db_text.clone());
         }
@@ -837,7 +837,7 @@ fn spawn_auto_title(app: AppHandle, session_id: String, user_text: String, reply
                 let conn = st.db.lock().unwrap();
                 if rename_session(&conn, &session_id, &clean).is_ok() {
                     drop(conn);
-                    let _ = app.emit("glimpse://life-updated", ());
+                    let _ = crate::events::life_updated(&app);
                 }
             }
         }
@@ -970,7 +970,7 @@ pub fn add_reminder(
         session_id.as_deref(),
         repeat.as_deref(),
     )?;
-    let _ = app.emit("glimpse://life-updated", ());
+    let _ = crate::events::life_updated(&app);
     Ok(out)
 }
 
@@ -982,7 +982,7 @@ pub fn set_reminder_repeat(
     repeat: Option<String>,
 ) -> Result<(), String> {
     crate::engine::reminders::set_repeat(&state.db.lock().unwrap(), &id, repeat.as_deref())?;
-    let _ = app.emit("glimpse://life-updated", ());
+    let _ = crate::events::life_updated(&app);
     Ok(())
 }
 
@@ -999,7 +999,7 @@ pub fn complete_reminder(
     id: String,
 ) -> Result<CompleteReminderResult, String> {
     let (rotated, next_due_at) = crate::engine::reminders::complete(&state.db.lock().unwrap(), &id)?;
-    let _ = app.emit("glimpse://life-updated", ());
+    let _ = crate::events::life_updated(&app);
     Ok(CompleteReminderResult { rotated, next_due_at })
 }
 
@@ -1017,14 +1017,14 @@ pub fn cancel_reminders(state: State<'_, AppState>, id: Option<String>) -> Resul
 #[tauri::command]
 pub fn snooze_reminder(app: AppHandle, state: State<'_, AppState>, id: String, minutes: i64) -> Result<(), String> {
     crate::engine::reminders::snooze(&state.db.lock().unwrap(), &id, minutes)?;
-    let _ = app.emit("glimpse://life-updated", ());
+    let _ = crate::events::life_updated(&app);
     Ok(())
 }
 
 #[tauri::command]
 pub fn update_reminder(app: AppHandle, state: State<'_, AppState>, id: String, text: String) -> Result<(), String> {
     crate::engine::reminders::update_text(&state.db.lock().unwrap(), &id, &text)?;
-    let _ = app.emit("glimpse://life-updated", ());
+    let _ = crate::events::life_updated(&app);
     Ok(())
 }
 
@@ -1049,7 +1049,7 @@ pub fn save_routine(
             None => crate::engine::routines::add(&conn, &fields, now),
         }
     }?;
-    let _ = app.emit("glimpse://life-updated", ());
+    let _ = crate::events::life_updated(&app);
     Ok(saved)
 }
 
@@ -1061,14 +1061,14 @@ pub fn set_routine_enabled(
     enabled: bool,
 ) -> Result<crate::engine::routines::Routine, String> {
     let saved = crate::engine::routines::set_enabled(&state.db.lock().unwrap(), &id, enabled, chrono::Local::now())?;
-    let _ = app.emit("glimpse://life-updated", ());
+    let _ = crate::events::life_updated(&app);
     Ok(saved)
 }
 
 #[tauri::command]
 pub fn delete_routine(app: AppHandle, state: State<'_, AppState>, id: String) -> Result<(), String> {
     crate::engine::routines::delete(&state.db.lock().unwrap(), &id)?;
-    let _ = app.emit("glimpse://life-updated", ());
+    let _ = crate::events::life_updated(&app);
     Ok(())
 }
 
@@ -1344,7 +1344,7 @@ pub async fn resolve_tool_card(
         other => return Err(format!("未知操作 {other}")),
     }
     save(&msg_id, &card)?;
-    let _ = app.emit("glimpse://session-updated", session_id.clone());
+    let _ = crate::events::session_updated(&app, session_id.clone());
     Ok(card)
 }
 
@@ -1555,7 +1555,7 @@ pub async fn add_calendar_feed(
 #[tauri::command]
 pub fn remove_calendar_feed(app: AppHandle, state: State<'_, AppState>, id: String) -> Result<CalendarSettings, String> {
     calendar::remove_feed(&state.db.lock().unwrap(), &id)?;
-    let _ = app.emit("glimpse://life-updated", ());
+    let _ = crate::events::life_updated(&app);
     calendar_settings(state)
 }
 
@@ -1645,7 +1645,7 @@ pub fn save_calendar_event(
             None => calendar::add_event(&conn, &event)?,
         }
     };
-    let _ = app.emit("glimpse://life-updated", ());
+    let _ = crate::events::life_updated(&app);
     Ok(saved)
 }
 
@@ -1664,7 +1664,7 @@ pub fn delete_calendar_event(
             None => calendar::delete_event(&conn, &id)?,
         };
     }
-    let _ = app.emit("glimpse://life-updated", ());
+    let _ = crate::events::life_updated(&app);
     Ok(())
 }
 
@@ -1891,7 +1891,7 @@ pub fn rename_session_cmd(app: AppHandle, state: State<'_, AppState>, id: String
     let conn = state.db.lock().unwrap();
     rename_session(&conn, &id, &title)?;
     drop(conn);
-    let _ = app.emit("glimpse://life-updated", ());
+    let _ = crate::events::life_updated(&app);
     Ok(())
 }
 
@@ -2088,35 +2088,35 @@ pub fn get_life_overview(state: State<'_, AppState>) -> Result<crate::storage::l
 #[tauri::command]
 pub fn add_life_note(app: AppHandle, state: State<'_, AppState>, content: String) -> Result<crate::storage::life::LifeNote, String> {
     let item = crate::storage::life::add_note(&state.db.lock().unwrap(), &content)?;
-    let _ = app.emit("glimpse://life-updated", ());
+    let _ = crate::events::life_updated(&app);
     Ok(item)
 }
 
 #[tauri::command]
 pub fn toggle_life_note(app: AppHandle, state: State<'_, AppState>, id: String) -> Result<Vec<crate::storage::life::LifeNote>, String> {
     let items = crate::storage::life::toggle_note(&state.db.lock().unwrap(), &id)?;
-    let _ = app.emit("glimpse://life-updated", ());
+    let _ = crate::events::life_updated(&app);
     Ok(items)
 }
 
 #[tauri::command]
 pub fn clear_done_life_notes(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
     crate::storage::life::clear_done_notes(&state.db.lock().unwrap())?;
-    let _ = app.emit("glimpse://life-updated", ());
+    let _ = crate::events::life_updated(&app);
     Ok(())
 }
 
 #[tauri::command]
 pub fn delete_life_note(app: AppHandle, state: State<'_, AppState>, id: String) -> Result<(), String> {
     crate::storage::life::delete_note(&state.db.lock().unwrap(), &id)?;
-    let _ = app.emit("glimpse://life-updated", ());
+    let _ = crate::events::life_updated(&app);
     Ok(())
 }
 
 #[tauri::command]
 pub fn update_life_note(app: AppHandle, state: State<'_, AppState>, id: String, content: String) -> Result<Vec<crate::storage::life::LifeNote>, String> {
     let items = crate::storage::life::update_note(&state.db.lock().unwrap(), &id, &content)?;
-    let _ = app.emit("glimpse://life-updated", ());
+    let _ = crate::events::life_updated(&app);
     Ok(items)
 }
 
@@ -2155,7 +2155,7 @@ pub fn update_life_todo(
     )?;
     let items = crate::storage::life::list_notes(&conn)?;
     drop(conn);
-    let _ = app.emit("glimpse://life-updated", ());
+    let _ = crate::events::life_updated(&app);
     Ok(items)
 }
 
@@ -2172,35 +2172,35 @@ pub fn convert_note_to_reminder(
     crate::engine::reminders::add(&conn, &when, &text, None)?;
     crate::storage::life::mark_note_reminder(&conn, &id, &label)?;
     drop(conn);
-    let _ = app.emit("glimpse://life-updated", ());
+    let _ = crate::events::life_updated(&app);
     Ok(label)
 }
 
 #[tauri::command]
 pub fn add_habit(app: AppHandle, state: State<'_, AppState>, title: String) -> Result<crate::storage::life::HabitItem, String> {
     let item = crate::storage::life::add_habit(&state.db.lock().unwrap(), &title)?;
-    let _ = app.emit("glimpse://life-updated", ());
+    let _ = crate::events::life_updated(&app);
     Ok(item)
 }
 
 #[tauri::command]
 pub fn toggle_habit(app: AppHandle, state: State<'_, AppState>, id: String) -> Result<Vec<crate::storage::life::HabitItem>, String> {
     let items = crate::storage::life::toggle_habit(&state.db.lock().unwrap(), &id)?;
-    let _ = app.emit("glimpse://life-updated", ());
+    let _ = crate::events::life_updated(&app);
     Ok(items)
 }
 
 #[tauri::command]
 pub fn delete_habit(app: AppHandle, state: State<'_, AppState>, id: String) -> Result<(), String> {
     crate::storage::life::delete_habit(&state.db.lock().unwrap(), &id)?;
-    let _ = app.emit("glimpse://life-updated", ());
+    let _ = crate::events::life_updated(&app);
     Ok(())
 }
 
 #[tauri::command]
 pub fn update_habit(app: AppHandle, state: State<'_, AppState>, id: String, title: String) -> Result<Vec<crate::storage::life::HabitItem>, String> {
     let items = crate::storage::life::update_habit(&state.db.lock().unwrap(), &id, &title)?;
-    let _ = app.emit("glimpse://life-updated", ());
+    let _ = crate::events::life_updated(&app);
     Ok(items)
 }
 
@@ -2212,14 +2212,14 @@ pub fn add_countdown(
     target_date: String,
 ) -> Result<crate::storage::life::CountdownItem, String> {
     let item = crate::storage::life::add_countdown(&state.db.lock().unwrap(), &title, &target_date)?;
-    let _ = app.emit("glimpse://life-updated", ());
+    let _ = crate::events::life_updated(&app);
     Ok(item)
 }
 
 #[tauri::command]
 pub fn delete_countdown(app: AppHandle, state: State<'_, AppState>, id: String) -> Result<(), String> {
     crate::storage::life::delete_countdown(&state.db.lock().unwrap(), &id)?;
-    let _ = app.emit("glimpse://life-updated", ());
+    let _ = crate::events::life_updated(&app);
     Ok(())
 }
 
@@ -2232,7 +2232,7 @@ pub fn update_countdown(
     target_date: String,
 ) -> Result<Vec<crate::storage::life::CountdownItem>, String> {
     let items = crate::storage::life::update_countdown(&state.db.lock().unwrap(), &id, &title, &target_date)?;
-    let _ = app.emit("glimpse://life-updated", ());
+    let _ = crate::events::life_updated(&app);
     Ok(items)
 }
 
@@ -2243,14 +2243,14 @@ pub fn roll_countdown_next_month(
     id: String,
 ) -> Result<Vec<crate::storage::life::CountdownItem>, String> {
     let items = crate::storage::life::roll_countdown_next_month(&state.db.lock().unwrap(), &id)?;
-    let _ = app.emit("glimpse://life-updated", ());
+    let _ = crate::events::life_updated(&app);
     Ok(items)
 }
 
 #[tauri::command]
 pub fn dismiss_auto_care(app: AppHandle, state: State<'_, AppState>, id: String) -> Result<(), String> {
     crate::storage::life::dismiss_auto_care(&state.db.lock().unwrap(), &id)?;
-    let _ = app.emit("glimpse://life-updated", ());
+    let _ = crate::events::life_updated(&app);
     Ok(())
 }
 
@@ -2360,7 +2360,7 @@ pub async fn generate_evening_summary_inner(
     };
 
     let summary = crate::storage::life::save_evening_summary(&state.db.lock().unwrap(), &line, highlights)?;
-    let _ = app.emit("glimpse://life-updated", ());
+    let _ = crate::events::life_updated(&app);
     Ok(summary)
 }
 

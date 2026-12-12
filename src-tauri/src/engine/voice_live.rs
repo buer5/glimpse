@@ -1525,7 +1525,7 @@ fn execute_local_command(app: &AppHandle, cmd: crate::engine::voice_text::LocalV
             };
             match res {
                 Ok(_) => {
-                    let _ = app.emit("glimpse://life-updated", ());
+                    let _ = crate::events::life_updated(&app);
                 }
                 Err(e) => {
                     emit_local_receipt(app, Target::Assistant, user_text, &format!("随手记保存失败：{e}"), "local_cmd");
@@ -1541,7 +1541,7 @@ fn execute_local_command(app: &AppHandle, cmd: crate::engine::voice_text::LocalV
             };
             match res {
                 Ok(msg) => {
-                    let _ = app.emit("glimpse://life-updated", ());
+                    let _ = crate::events::life_updated(&app);
                     emit_local_receipt(app, Target::Assistant, user_text, &msg, "local_cmd");
                     return;
                 }
@@ -1907,8 +1907,8 @@ fn deliver(app: &AppHandle, target: Target, text: String) {
                         .ok()
                         .map(|m| m.id)
                 };
-                let _ = app_brief.emit("glimpse://session-updated", sid_brief.clone());
-                let _ = app_brief.emit("glimpse://life-updated", ());
+                let _ = crate::events::session_updated(&app_brief, sid_brief.clone());
+                let _ = crate::events::life_updated(&app_brief);
                 let _ = app_brief.emit(
                     "glimpse://voice-brief",
                     VoiceBriefEvent {
@@ -1949,8 +1949,8 @@ fn deliver(app: &AppHandle, target: Target, text: String) {
                             &sid_brief,
                             &fallback,
                         );
-                        let _ = app_brief.emit("glimpse://session-updated", sid_brief.clone());
-                        let _ = app_brief.emit("glimpse://life-updated", ());
+                        let _ = crate::events::session_updated(&app_brief, sid_brief.clone());
+                        let _ = crate::events::life_updated(&app_brief);
                     }
                 }
                 // Wait for TTS playback to finish, then optionally enter follow-up / duplex listening.

@@ -9,7 +9,7 @@ use crate::win::capture::{capture_on_demand, CaptureOutcome};
 use crate::win::crypto::decrypt_secret;
 use crate::win::sound::play_soft_chime;
 use chrono::Utc;
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Manager};
 
 const MEMORY_CATEGORIES: [&str; 3] = ["习惯", "进行中项目", "偏好"];
 
@@ -211,7 +211,7 @@ pub fn spawn_desktop_memory_digest(app: AppHandle, trail: String) {
             save_auto_memories(&conn, parse_auto_memory_lines(&res))
         };
         if added > 0 {
-            let _ = app_clone.emit("glimpse://life-updated", ());
+            let _ = crate::events::life_updated(&app_clone);
         }
     });
 }
@@ -420,7 +420,7 @@ pub fn spawn_auto_memory_extract(app: AppHandle, session_id: String) {
             save_auto_memories(&conn, parse_auto_memory_lines(&res))
         };
         if added > 0 {
-            let _ = app_clone.emit("glimpse://life-updated", ());
+            let _ = crate::events::life_updated(&app_clone);
         }
     });
 }

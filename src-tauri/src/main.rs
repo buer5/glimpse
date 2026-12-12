@@ -2,6 +2,7 @@
 
 mod commands;
 mod engine;
+mod events;
 mod llm;
 mod state;
 mod storage;

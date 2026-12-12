@@ -21,7 +21,7 @@ use chrono::{DateTime, Datelike, Duration, Local, NaiveDate, NaiveDateTime, Time
 use rusqlite::{params, Connection, OptionalExtension, Row};
 use serde::{Deserialize, Serialize};
 use std::sync::Mutex;
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Manager};
 use uuid::Uuid;
 
 const CHECK_EVERY: std::time::Duration = std::time::Duration::from_secs(20);
@@ -370,7 +370,7 @@ pub fn start(app: &AppHandle, id: &str, asked: bool) -> Result<(), String> {
 }
 
 fn show_changes(app: &AppHandle) {
-    let _ = app.emit("glimpse://life-updated", ());
+    let _ = crate::events::life_updated(&app);
 }
 
 enum Outcome {

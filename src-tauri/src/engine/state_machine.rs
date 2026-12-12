@@ -31,7 +31,7 @@ use crate::win::stealth::{detect_environment_status, EnvironmentStatus};
 use chrono::Utc;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Manager};
 use tokio::sync::mpsc;
 
 pub const DHASH_SAME_SCREEN_THRESHOLD: u32 = 5;
@@ -127,7 +127,7 @@ fn note_scan_issue_stage_copy(app: &AppHandle, name: &str, task: &str) -> Option
             },
         );
     }
-    let _ = app.emit("glimpse://life-updated", ());
+    let _ = crate::events::life_updated(&app);
     Some(dest_str)
 }
 
@@ -156,7 +156,7 @@ fn handle_scan_reminder(app: &AppHandle, when: &str, text: &str) {
         }
     };
     if added {
-        let _ = app.emit("glimpse://life-updated", ());
+        let _ = crate::events::life_updated(&app);
     }
 }
 

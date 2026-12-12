@@ -14,7 +14,7 @@ use rusqlite::{params, Connection, OptionalExtension, Row};
 use serde::{Deserialize, Serialize, Serializer};
 use std::fmt;
 use std::sync::{Arc, Mutex};
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Manager};
 use uuid::Uuid;
 
 const REFRESH_EVERY: std::time::Duration = std::time::Duration::from_secs(30 * 60);
@@ -725,7 +725,7 @@ pub async fn add_feed(app: &AppHandle, address: &str, name: &str) -> Result<(), 
             params![Uuid::new_v4().to_string(), name, host, url_encrypted, bytes, etag, last_modified, now],
         )
         .map_err(|e| format!("保存日历订阅失败：{e}"))?;
-    let _ = app.emit("glimpse://life-updated", ());
+    let _ = crate::events::life_updated(&app);
     Ok(())
 }
 
@@ -769,7 +769,7 @@ pub async fn refresh_feeds(app: &AppHandle) -> Result<(), String> {
         });
         store_refresh(&st.db.lock().unwrap(), &feed.id, fetched, Utc::now().timestamp())?;
     }
-    let _ = app.emit("glimpse://life-updated", ());
+    let _ = crate::events::life_updated(&app);
     Ok(())
 }
 

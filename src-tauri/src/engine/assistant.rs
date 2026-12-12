@@ -18,7 +18,7 @@ use crate::storage::search::Query;
 use chrono::{Datelike, Duration, Local, NaiveDate, TimeZone};
 use rusqlite::Connection;
 use serde_json::{json, Value};
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Manager};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Effect {
@@ -424,7 +424,7 @@ pub async fn run(app: &AppHandle, session_id: Option<&str>, call: &Call) -> Resu
                 });
             }
             if out.is_ok() && effect(call) != Effect::Read {
-                let _ = app.emit("glimpse://life-updated", ());
+                let _ = crate::events::life_updated(&app);
             }
             out
         }
@@ -933,7 +933,7 @@ pub fn undo(app: &AppHandle, undo: &Value) -> Result<String, String> {
             other => return Err(format!("不认识的撤销类型：{}", other.unwrap_or("?"))),
         }
     };
-    let _ = app.emit("glimpse://life-updated", ());
+    let _ = crate::events::life_updated(&app);
     Ok(msg.to_string())
 }
 

@@ -72,11 +72,13 @@ Everything Glimpse keeps lives in `~/.glimpse`:
 | What | Where |
 | --- | --- |
 | Settings | `config.json`. The API key is encrypted with Windows DPAPI and only decrypts for your account on this machine |
-| Conversations, memory, reminders, usage | `glimpse.db` |
+| Conversations, memory, reminders, usage, activity pulse | `glimpse.db` |
 | Diagnostics | `logs/`: step sizes, timings and errors only; key-like strings are masked |
 | Long tool output, pasted images | `spill/`, `pasted/`, cleaned up automatically |
 
 -   Screenshots are used once and deleted. Unpinned conversations are kept for 30 days by default (3, 7, 30, 90 days or forever in Settings); pinned ones are kept until you remove them.
+-   The activity pulse notes only which app is in front, every 15 seconds while you are at the computer, and keeps 31 days; `/pulse` shows today's. `/scans` shows why the last background scans spoke up or stayed quiet.
+-   On the battery, background scans space out and pause below 20% charge.
 -   Set `GLIMPSE_HOME` to keep the data somewhere else.
 -   The default agent workspace is `~/.glimpse/workspace`; change it in Settings → Agents.
 

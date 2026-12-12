@@ -25,6 +25,7 @@ import {
 } from "../../shared/icons";
 import { AssistantAvatar } from "../../shared/AgentCloud";
 import { MarkdownView } from "../../shared/MarkdownView";
+import { useCopyFeedback } from "../../shared/useCopyFeedback";
 import { daysUntil, formatDaysLeft, todayKey } from "../../shared/lifeParser";
 import { isAllDay, useCalendarEvents } from "../../shared/schedule";
 import type { LifeOverview, ToolCard } from "../../shared/types";
@@ -325,7 +326,7 @@ export function ChatTab() {
     }
   };
 
-  const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [copiedId, markCopied] = useCopyFeedback<string>();
   const [expandedPreviewId, setExpandedPreviewId] = useState<string | null>(null);
   const [starredIds, setStarredIds] = useState<string[]>([]);
   const [historyIdx, setHistoryIdx] = useState(-1);
@@ -535,12 +536,7 @@ export function ChatTab() {
   }, [draft]);
 
   const handleCopyMessage = (id: string, content: string) => {
-    navigator.clipboard.writeText(content).then(() => {
-      setCopiedId(id);
-      window.setTimeout(() => {
-        setCopiedId((curr) => (curr === id ? null : curr));
-      }, 1500);
-    });
+    navigator.clipboard.writeText(content).then(() => markCopied(id));
   };
 
   const handleQuoteReply = (content: string) => {

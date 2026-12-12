@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "../../shared/ipc";
 import { BookIcon, CheckIcon, CloseIcon, CopyIcon, EditIcon, PlusIcon, QuoteIcon, SearchIcon, TrashIcon } from "../../shared/icons";
 import type { MemoryItem } from "../../shared/types";
+import { useCopyFeedback } from "../../shared/useCopyFeedback";
 import { usePanelStore } from "../store";
 
 const CATEGORIES = ["全部", "习惯", "进行中项目", "偏好", "待处理问题", "降噪"];
@@ -16,7 +17,7 @@ export function MemoryTab() {
   const [items, setItems] = useState<MemoryItem[]>([]);
   const [catFilter, setCatFilter] = useState("全部");
   const [sourceFilter, setSourceFilter] = useState<"all" | "auto" | "manual">("all");
-  const [copiedAll, setCopiedAll] = useState(false);
+  const [copiedAll, markCopied] = useCopyFeedback();
   const [editingId, setEditingId] = useState<string | undefined>(undefined);
   const [category, setCategory] = useState("习惯");
   const [scene, setScene] = useState("通用");
@@ -52,10 +53,7 @@ export function MemoryTab() {
   const handleCopyAll = () => {
     if (visibleItems.length === 0) return;
     const text = visibleItems.map((m) => `- [${m.category} / ${m.scene}] ${m.content}`).join("\n");
-    navigator.clipboard?.writeText(text).then(() => {
-      setCopiedAll(true);
-      window.setTimeout(() => setCopiedAll(false), 1500);
-    }).catch(() => {});
+    navigator.clipboard?.writeText(text).then(() => markCopied(true)).catch(() => {});
   };
 
   const load = useCallback(() => {

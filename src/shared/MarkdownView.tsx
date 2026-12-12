@@ -2,18 +2,16 @@ import { useState, type ReactNode } from "react";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { CheckIcon, CopyIcon } from "./icons";
+import { useCopyFeedback } from "./useCopyFeedback";
 
 function CodeBlock({ lang, code }: { lang: string; code: string }) {
-  const [copied, setCopied] = useState(false);
+  const [copied, markCopied] = useCopyFeedback();
   const [wrap, setWrap] = useState(false);
   const [collapsed, setCollapsed] = useState(false);
   const lineCount = code ? code.split("\n").length : 1;
 
   const handleCopy = () => {
-    const done = () => {
-      setCopied(true);
-      window.setTimeout(() => setCopied(false), 1500);
-    };
+    const done = () => markCopied(true);
     if (navigator.clipboard?.writeText) {
       navigator.clipboard.writeText(code).then(done).catch(() => {});
     } else {
@@ -135,7 +133,7 @@ const COMPONENTS: Components = {
 
 export function MarkdownView({ content }: { content: string }) {
   return (
-    <div className="min-w-0 max-w-full break-words [overflow-wrap:anywhere] leading-relaxed">
+    <div className="min-w-0 max-w-full break-words [overflow-wrap:anywhere] [text-wrap:pretty] leading-relaxed">
       <ReactMarkdown remarkPlugins={[remarkGfm]} components={COMPONENTS}>
         {content}
       </ReactMarkdown>

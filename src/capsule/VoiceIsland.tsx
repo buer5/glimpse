@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { api } from "../shared/ipc";
 import { CloseIcon } from "../shared/icons";
 import type { VoiceRewriteEvent } from "../shared/types";
+import { useCopyFeedback } from "../shared/useCopyFeedback";
 import { speechText, type VoiceUi } from "../shared/useVoice";
 
 /** Lines the chat protocol uses for actions; they are not part of the answer. */
@@ -43,7 +44,7 @@ export function VoiceIsland({
   const [visible, setVisible] = useState(false);
   const [hover, setHover] = useState(false);
   const [rewriteCard, setRewriteCard] = useState<VoiceRewriteEvent | null>(null);
-  const [copiedFlag, setCopiedFlag] = useState(false);
+  const [copiedFlag, markCopied] = useCopyFeedback();
   const hoverRef = useRef(false);
   const speakingRef = useRef(false);
   const answeringRef = useRef(false);
@@ -357,8 +358,7 @@ export function VoiceIsland({
                 onClick={(e) => {
                   e.stopPropagation();
                   navigator.clipboard?.writeText(rewriteCard.rewritten).catch(() => {});
-                  setCopiedFlag(true);
-                  window.setTimeout(() => setCopiedFlag(false), 1200);
+                  markCopied(true);
                 }}
                 className="h-6 px-2 rounded-full bg-white/10 hover:bg-white/20 text-[11px] text-zinc-200 cursor-pointer"
               >
@@ -402,8 +402,7 @@ export function VoiceIsland({
                   onClick={(e) => {
                     e.stopPropagation();
                     navigator.clipboard?.writeText(shownReply).catch(() => {});
-                    setCopiedFlag(true);
-                    window.setTimeout(() => setCopiedFlag(false), 1200);
+                    markCopied(true);
                   }}
                   className="h-6 px-2.5 rounded-full bg-white/10 hover:bg-white/20 text-zinc-200 cursor-pointer"
                 >

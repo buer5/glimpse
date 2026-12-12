@@ -3,6 +3,7 @@ import { api } from "../shared/ipc";
 import { isTauriRuntime } from "../shared/lifePreview";
 import { CheckIcon, CloseIcon, CopyIcon, MicIcon, NoteIcon } from "../shared/icons";
 import type { LiveTranscriptLine } from "../shared/types";
+import { useCopyFeedback } from "../shared/useCopyFeedback";
 import { LIVE_TRANSCRIPT_SCRIPT } from "../shared/v180Preview";
 import { usePanelStore } from "./store";
 
@@ -19,7 +20,7 @@ export function LiveTranscriptView({ onClose }: { onClose: () => void }) {
   const [statusNote, setStatusNote] = useState<string | null>(null);
   const [elapsed, setElapsed] = useState(tauri ? 0 : 42);
   const [starred, setStarred] = useState<number[]>(tauri ? [] : [1, 3]);
-  const [copied, setCopied] = useState(false);
+  const [copied, markCopied] = useCopyFeedback();
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -122,8 +123,7 @@ export function LiveTranscriptView({ onClose }: { onClose: () => void }) {
   const handleCopyAll = () => {
     const text = lines.map((l) => `[${l.time}] ${l.speaker}：${l.text}`).join("\n");
     navigator.clipboard?.writeText(text).catch(() => {});
-    setCopied(true);
-    window.setTimeout(() => setCopied(false), 1500);
+    markCopied(true);
   };
 
   return (

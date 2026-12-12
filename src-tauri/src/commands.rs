@@ -627,7 +627,7 @@ pub fn send_chat_message(
             Some((f, head)) if *f == fingerprint => head.clone(),
             _ => {
                 let head = build_chat_prompt(&memories, &asked_text, &tools);
-                rt.agent_heads.insert(key, (fingerprint, head.clone()));
+                rt.remember_head(key, fingerprint, head.clone());
                 head
             }
         }

@@ -44,8 +44,16 @@ pub const SEARCH_TOOL: &str = "ToolSearch";
 /// The tools each conversation has looked up, so later requests in it keep offering them.
 static LOADED: LazyLock<Mutex<HashMap<String, Arc<Mutex<BTreeSet<String>>>>>> = LazyLock::new(Default::default);
 
+/// Conversations whose looked-up tools are remembered; past this, the ones not in use are
+/// forgotten (they look the tools up again if needed).
+const SCOPES_KEPT: usize = 64;
+
 fn loaded_in(scope: &str) -> Arc<Mutex<BTreeSet<String>>> {
-    Arc::clone(LOADED.lock().unwrap().entry(scope.to_string()).or_default())
+    let mut all = LOADED.lock().unwrap();
+    if all.len() >= SCOPES_KEPT && !all.contains_key(scope) {
+        all.retain(|_, set| Arc::strong_count(set) > 1);
+    }
+    Arc::clone(all.entry(scope.to_string()).or_default())
 }
 
 pub fn init_schema(conn: &Connection) -> Result<(), String> {

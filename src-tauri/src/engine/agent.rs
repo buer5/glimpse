@@ -712,7 +712,7 @@ fn session_head(ctx: &RunCtx<'_>, memories: &[crate::storage::memory::MemoryItem
         Some((fp, head)) if *fp == fingerprint => head.clone(),
         _ => {
             let head = build(memories);
-            rt.agent_heads.insert(ctx.session_id.to_string(), (fingerprint, head.clone()));
+            rt.remember_head(ctx.session_id.to_string(), fingerprint, head.clone());
             head
         }
     }
@@ -1294,20 +1294,45 @@ pub struct FileSnapshot {
 }
 
 /// The files one agent run changed, in the order it first touched them.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct RunCheckpoint {
     pub run_id: String,
+    pub started: std::time::Instant,
     pub files: Vec<FileSnapshot>,
+}
+
+/// Runs per conversation that `/rewind` can still undo, newest first.
+const RUNS_KEPT: usize = 20;
+/// Conversations whose runs can be undone; the one with the oldest latest run goes first.
+const SESSIONS_KEPT: usize = 10;
+
+/// Opens a checkpoint for a new run of `session_id`, dropping the oldest ones past the limits.
+fn open_checkpoint(checkpoints: &mut std::collections::HashMap<String, Vec<RunCheckpoint>>, session_id: &str, run_id: &str) {
+    if !checkpoints.contains_key(session_id) && checkpoints.len() >= SESSIONS_KEPT {
+        let stalest = checkpoints
+            .iter()
+            .min_by_key(|(_, runs)| runs.last().map(|r| r.started))
+            .map(|(sid, _)| sid.clone());
+        if let Some(sid) = stalest {
+            checkpoints.remove(&sid);
+        }
+    }
+    let runs = checkpoints.entry(session_id.to_string()).or_default();
+    runs.push(RunCheckpoint { run_id: run_id.to_string(), started: std::time::Instant::now(), files: Vec::new() });
+    if runs.len() > RUNS_KEPT {
+        runs.drain(..runs.len() - RUNS_KEPT);
+    }
 }
 
 /// Records a file's current state the first time this run is about to change it.
 fn snapshot_before_write(ctx: &RunCtx<'_>, path: &Path) {
     let st = ctx.app.state::<AppState>();
     let mut rt = st.runtime.lock().unwrap();
-    let runs = rt.agent_checkpoints.entry(ctx.session_id.to_string()).or_default();
-    if runs.last().is_none_or(|c| c.run_id != ctx.run_id) {
-        runs.push(RunCheckpoint { run_id: ctx.run_id.clone(), files: Vec::new() });
+    let fresh = rt.agent_checkpoints.get(ctx.session_id).and_then(|runs| runs.last()).is_none_or(|c| c.run_id != ctx.run_id);
+    if fresh {
+        open_checkpoint(&mut rt.agent_checkpoints, ctx.session_id, &ctx.run_id);
     }
+    let runs = rt.agent_checkpoints.get_mut(ctx.session_id).expect("opened above");
     let run = runs.last_mut().expect("pushed above");
     if run.files.iter().any(|f| f.path == path) {
         return;
@@ -1324,7 +1349,7 @@ pub fn rewind_last_run(app: &AppHandle, session_id: &str) -> Result<Vec<String>,
         rt.agent_checkpoints.get_mut(session_id).and_then(Vec::pop)
     };
     let Some(checkpoint) = checkpoint else {
-        return Err("Agent 在这段对话里用 Write / Edit 改过文件后就能撤销（改动记录保存到 Glimpse 退出为止）".into());
+        return Err("Agent 在这段对话里用 Write / Edit 改过文件后就能撤销（记录最近 10 段对话、每段最近 20 轮的改动，保存到 Glimpse 退出为止）".into());
     };
     let mut restored = Vec::new();
     for f in checkpoint.files.iter().rev() {
@@ -1624,6 +1649,21 @@ pub fn reset_after_stop(app: &AppHandle) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn undo_history_keeps_recent_runs_of_recent_conversations() {
+        let mut checkpoints = std::collections::HashMap::new();
+        for run in 0..25 {
+            open_checkpoint(&mut checkpoints, "busy", &format!("r{run}"));
+        }
+        let busy = &checkpoints["busy"];
+        assert_eq!((busy.len(), busy[0].run_id.as_str(), busy[RUNS_KEPT - 1].run_id.as_str()), (RUNS_KEPT, "r5", "r24"));
+        for s in 0..SESSIONS_KEPT {
+            open_checkpoint(&mut checkpoints, &format!("s{s}"), "r");
+        }
+        assert_eq!(checkpoints.len(), SESSIONS_KEPT);
+        assert!(!checkpoints.contains_key("busy"), "the conversation touched longest ago goes first");
+    }
 
     #[test]
     fn tells_a_final_answer_from_an_announced_step() {

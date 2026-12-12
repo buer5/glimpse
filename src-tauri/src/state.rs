@@ -129,6 +129,18 @@ pub struct RuntimeState {
     pub agent_steer: Vec<(String, String)>,
 }
 
+/// System prompts kept for reuse; past this, the cache starts over (a dropped one is rebuilt).
+const HEADS_KEPT: usize = 64;
+
+impl RuntimeState {
+    pub fn remember_head(&mut self, key: String, fingerprint: u64, head: String) {
+        if self.agent_heads.len() >= HEADS_KEPT && !self.agent_heads.contains_key(&key) {
+            self.agent_heads.clear();
+        }
+        self.agent_heads.insert(key, (fingerprint, head));
+    }
+}
+
 pub struct AppState {
     pub runtime: Mutex<RuntimeState>,
     pub db: Mutex<Connection>,

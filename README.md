@@ -6,7 +6,8 @@ A Windows desktop AI companion that lives in a corner of the screen:
 
 -   ask about anything on screen: an error, a page, a document;
 -   switch to **Agents** and it reads and edits files, runs PowerShell, and fetches web pages, within the permissions you set;
--   reminders, a memory of your habits and projects, and slash commands for everyday work.
+-   a calendar, todos, reminders and routines, each a sentence away in the chat;
+-   answers from the documents you add to its knowledge base, more tools from MCP servers, a memory of your habits and projects, and slash commands for everyday work.
 
 Built with Tauri 2 (Rust) and React. It works with any OpenAI-compatible API, Gemini or Claude.
 
@@ -21,13 +22,18 @@ Built with Tauri 2 (Rust) and React. It works with any OpenAI-compatible API, Ge
 
 ## Features
 
--   **Chat**: ask anything; attach the current screen, drop files on the orb, or paste a screenshot.
+-   **Chat**: ask anything; attach the current screen, drop files on the orb, or paste a screenshot. Say things like “design review tomorrow at 3pm” or “add milk to my todos” and it is done: new items take effect at once and can be undone, while changes and deletions ask first on a confirmation card.
 -   **Screen glance**: double-click the corner orb to scan the screen. In normal scan mode it also takes a look when you pause, and speaks up only when something is worth it.
 -   **Agents**: Read / List / Glob / Search (regex) / Edit / Write / Command / WebFetch, read-only subagents for research, a task list, and native tool calling with a text-protocol fallback. Five permission modes: Plan, Read-only, Default, Auto, Turbo.
 -   **See the changes**: edits expand into red and green lines; after a run, the changed files are listed under the answer with an **Undo** button. A run bar shows what the agent is doing and for how long.
 -   **Today**: the first time you open Glimpse each day it shows Today: a line written for the day, the weather where you are, your reminders with a few suggestions, the top news and a quote. Open it any time from the calendar button above the chat or with `/today`. The city follows your IP address, or pick one in Settings → 感知与隐私. Chat and agents can look up the same live data (weather, news, exchange rates).
 -   **Voice**: hold Alt+V and talk, or say the wake word ("嗨闪念" / "Hey Glimpse"). What you say appears next to the orb as you speak, it is sent when you pause, and the answer shows in the same bubble and is read aloud. The mic button in the composer types what you say. Speech is recognised on your machine (SenseVoice on sherpa-onnx); download the model in Settings → 语音.
--   **Reminders**: say “remind me in 30 minutes”, type `/remind 18:30 standup`, or use the Reminders page. The orb shows it when it is due, and the home screen lists what is next.
+-   **Calendar**: local events you can add, edit and repeat; Google, Outlook and iCloud calendars can be subscribed to read-only by their iCal address (Settings → 连接). The orb tells you before an event starts.
+-   **Todos**: due dates, priority and lists.
+-   **Reminders**: say “remind me in 30 minutes”, type `/remind 18:30 standup`, or use 提醒 on the schedule page. The orb shows it when it is due, and the home screen lists what is next.
+-   **Routines**: something Glimpse does on its own at a set time, such as summing up the day's events and weather at 8:30 on workdays or checking for new releases each day. Each run is compared with the last one, and the orb speaks up only when there is news. Ask in the chat or set one up under 例行 on the schedule page.
+-   **Knowledge base**: add files or folders in Settings → 连接 (text, Markdown, Word, PDF and more). They are indexed in the background, and chat and agents search them, as well as past conversations, when answering.
+-   **MCP connectors**: paste a launch command or a Claude / Cursor style JSON config in Settings → 连接 to add an MCP server; its tools work in chat, Agents and voice. Read-only tools run directly, tools that change data ask first, and each tool can be set to ask, allow or off.
 -   **Memory**: habits, preferences and ongoing projects, used in later conversations.
 -   **Sessions**: each conversation remembers whether it is a chat or an Agents session. Hover over your message to edit and resend it.
 -   **Updates**: Settings → 外观与自测 → 检查更新, or `/update`; one click installs the new version.

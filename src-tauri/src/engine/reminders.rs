@@ -120,7 +120,8 @@ fn normalize_cn_time(raw: &str, now: DateTime<Local>) -> Option<String> {
             let mut diff = (tgt_num - cur_num + 7) % 7;
             if next_week {
                 diff = if diff == 0 { 7 } else if tgt_num <= cur_num { diff } else { diff + 7 };
-            } else if diff == 0 {
+            } else if diff == 0 && NaiveTime::parse_from_str(&hm, "%H:%M").is_ok_and(|t| t <= now.time()) {
+                // Said on that weekday: today while the time is still ahead, else a week on.
                 diff = 7;
             }
             let d = now.date_naive() + Duration::days(diff);
@@ -435,6 +436,17 @@ mod tests {
         assert_eq!(parse_when("明早", now).unwrap(), at("2026-11-28 09:00"));
         assert!(parse_when("下周", now).is_err());
         assert_eq!(describe(at("2026-11-28 09:05"), now), "明天 09:05");
+    }
+
+    #[test]
+    fn a_weekday_said_on_that_day_is_today_until_its_time_passes() {
+        // 2026-11-27 is a Friday.
+        let now = at("2026-11-27 15:00");
+        assert_eq!(parse_when("周五 17:00", now).unwrap(), at("2026-11-27 17:00"));
+        assert_eq!(parse_when("星期五下午5点", now).unwrap(), at("2026-11-27 17:00"));
+        assert_eq!(parse_when("周五 9:00", now).unwrap(), at("2026-12-04 09:00"));
+        assert_eq!(parse_when("下周五 17:00", now).unwrap(), at("2026-12-04 17:00"));
+        assert_eq!(parse_when("周一 09:30", now).unwrap(), at("2026-11-30 09:30"));
     }
 
     #[test]

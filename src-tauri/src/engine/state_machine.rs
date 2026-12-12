@@ -345,7 +345,7 @@ fn scan_credentials(st: &AppState) -> Option<(AppConfig, String, String)> {
 /// the user allowed that.
 fn record_scan_usage(st: &AppState, usage: &StreamUsage) {
     let conn = st.db.lock().unwrap();
-    let Ok(summary) = record_usage(&conn, usage, true) else { return };
+    let Ok(summary) = record_usage(&conn, usage, true, crate::storage::ledger::Origin { source: crate::storage::ledger::source::SCAN, session_id: None }) else { return };
     let mut rt = st.runtime.lock().unwrap();
     if rt.config.auto_downgrade_on_limit
         && rt.config.mode == AppMode::NormalScan
@@ -782,7 +782,7 @@ fn spawn_proactive_eval(
                         )
                         .await;
                         if let Ok((text, usage)) = talk {
-                            let _ = record_usage(&st.db.lock().unwrap(), &usage, true);
+                            let _ = record_usage(&st.db.lock().unwrap(), &usage, true, crate::storage::ledger::Origin { source: crate::storage::ledger::source::SCAN, session_id: None });
                             if let Some((line, body)) = extract_chat_line(&text) {
                                 deliver_chat(&app_clone, line.clone(), &body, &frame_scene, &frame_app);
                                 let mut tr = tracker.lock().unwrap();

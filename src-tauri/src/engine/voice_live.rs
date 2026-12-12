@@ -1641,7 +1641,7 @@ fn deliver(app: &AppHandle, target: Target, text: String) {
                 Ok((rewritten, usage)) => {
                     {
                         let conn = st.db.lock().unwrap();
-                        let _ = crate::llm::quota::record_usage(&conn, &usage, false);
+                        let _ = crate::llm::quota::record_usage(&conn, &usage, false, crate::storage::ledger::Origin { source: crate::storage::ledger::source::VOICE, session_id: None });
                     }
                     let clean = rewritten.trim().to_string();
                     let _ = app_rw.emit(
@@ -1902,7 +1902,7 @@ fn deliver(app: &AppHandle, target: Target, text: String) {
                 let placeholder = crate::storage::history::format_voice_reply(&brief, None);
                 let msg_id = {
                     let conn = st.db.lock().unwrap();
-                    let _ = crate::llm::quota::record_usage(&conn, &usage, false);
+                    let _ = crate::llm::quota::record_usage(&conn, &usage, false, crate::storage::ledger::Origin { source: crate::storage::ledger::source::VOICE, session_id: Some(&sid_brief) });
                     crate::storage::history::append_message(&conn, &sid_brief, "assistant", &placeholder)
                         .ok()
                         .map(|m| m.id)

@@ -207,7 +207,7 @@ pub fn spawn_desktop_memory_digest(app: AppHandle, trail: String) {
         };
         let added = {
             let conn = st.db.lock().unwrap();
-            let _ = record_usage(&conn, &usage, false);
+            let _ = record_usage(&conn, &usage, false, crate::storage::ledger::Origin { source: crate::storage::ledger::source::UPKEEP, session_id: None });
             save_auto_memories(&conn, parse_auto_memory_lines(&res))
         };
         if added > 0 {
@@ -320,7 +320,7 @@ pub fn spawn_async_deep_task(
                 Utc::now().timestamp(),
             )
             .ok();
-            let _ = record_usage(&conn, &usage, has_vision);
+            let _ = record_usage(&conn, &usage, has_vision, crate::storage::ledger::Origin { source: crate::storage::ledger::source::CHAT, session_id: None });
             sid
         };
 
@@ -416,7 +416,7 @@ pub fn spawn_auto_memory_extract(app: AppHandle, session_id: String) {
 
         let added = {
             let conn = st.db.lock().unwrap();
-            let _ = record_usage(&conn, &usage, false);
+            let _ = record_usage(&conn, &usage, false, crate::storage::ledger::Origin { source: crate::storage::ledger::source::UPKEEP, session_id: Some(&session_id) });
             save_auto_memories(&conn, parse_auto_memory_lines(&res))
         };
         if added > 0 {

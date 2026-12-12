@@ -1,7 +1,8 @@
+import { usdToCny } from "../../shared/currency";
 import { formatM } from "../../shared/format";
 import { api } from "../../shared/ipc";
 import { parseQuickEntry, shortMonthDay } from "../../shared/lifeParser";
-import type { AgentMode, PanelTab, StateSnapshot, ThinkingLevel, TodoItem } from "../../shared/types";
+import type { AgentMode, LedgerTally, PanelTab, StateSnapshot, ThinkingLevel, TodoItem } from "../../shared/types";
 import { MODE_LABEL } from "../status";
 
 /** What a slash command may touch: the panel store plus a few view details. */
@@ -59,6 +60,15 @@ const REVIEW_TASK =
   "/review：审查工作区里还没提交的改动。先运行 `git status` 和 `git diff`（工作区不是 git 仓库就说明一下并结束），然后逐个文件看改动，指出 bug、遗漏的边界情况、和周围代码不一致的写法，按严重程度排序，每条写清文件、位置和建议的改法。这次只做审查，不修改文件。";
 
 const tokens = formatM;
+
+const SOURCE_LABEL: Record<string, string> = {
+  chat: "对话",
+  agent: "Agent",
+  scan: "扫屏",
+  voice: "语音",
+  routine: "例行任务",
+  upkeep: "整理",
+};
 
 export const SLASH_COMMANDS: SlashCommand[] = [
   {
@@ -335,18 +345,49 @@ export const SLASH_COMMANDS: SlashCommand[] = [
   },
   {
     name: "cost",
-    desc: "今天用了多少 token",
+    desc: "今天的 token 明细、缓存命中率和花费",
     run: async (ctx) => {
-      const [u, cfg] = await Promise.all([api.getTodayUsage(), api.getConfig()]);
+      const midnight = new Date();
+      midnight.setHours(0, 0, 0, 0);
+      const from = Math.floor(midnight.getTime() / 1000);
+      const now = Math.floor(Date.now() / 1000);
+      const [u, cfg, stats, recent] = await Promise.all([
+        api.getTodayUsage(),
+        api.getConfig(),
+        api.ledgerStatistics({ from, to: now + 1, step: 3600 }),
+        api.ledgerRecentTokens(),
+      ]);
       const pct = cfg.daily_token_limit > 0 ? Math.round((u.total_tokens / cfg.daily_token_limit) * 100) : 0;
-      const hit = u.input_tokens > 0 ? Math.round((u.cached_tokens / u.input_tokens) * 100) : 0;
-      ctx.addNotice(
-        [
-          `今天（${u.date}）用了 ${tokens(u.total_tokens)} token，每日额度 ${tokens(cfg.daily_token_limit)} 的 ${pct}%。`,
-          `- 输入 ${tokens(u.input_tokens)} · 输出 ${tokens(u.output_tokens)}`,
-          `- 缓存命中 ${tokens(u.cached_tokens)}（输入的 ${hit}%）：命中部分通常按原价一到二成计费，具体看服务商；服务商没返回命中数时这里显示 0`,
-        ].join("\n")
-      );
+      const k = stats.total.kinds;
+      const hit = Math.round((k.cache_read / Math.max(1, k.input + k.cache_write + k.cache_read)) * 100);
+      const lines = [
+        `今天（${u.date}）用了 ${tokens(u.total_tokens)} token，每日额度 ${tokens(cfg.daily_token_limit)} 的 ${pct}%。`,
+        `- 新输入 ${tokens(k.input)} · 缓存写 ${tokens(k.cache_write)} · 缓存命中 ${tokens(k.cache_read)} · 推理 ${tokens(k.reasoning)} · 输出 ${tokens(k.output)}`,
+        `- 缓存命中率 ${hit}%（命中 ÷ 全部输入）`,
+      ];
+      const priced = stats.total.calls - stats.total.unpriced_calls;
+      if (priced > 0) {
+        const usd = stats.total.cost_micros / 1e6;
+        const missing = stats.total.unpriced_calls > 0 ? `；另有 ${stats.total.unpriced_calls} 次调用的模型没设单价，没算进去` : "";
+        lines.push(`- 花费约 $${usd.toFixed(usd < 1 ? 4 : 2)}（¥${(usd * usdToCny()).toFixed(2)}）· ${stats.total.calls} 次调用${missing}`);
+      } else if (stats.total.calls > 0) {
+        lines.push(`- ${stats.total.calls} 次调用；在 设置 → 模型 → 单价 里填上模型单价就能算花费`);
+      }
+      if (cfg.daily_token_limit > u.total_tokens && recent > 0) {
+        const hoursLeft = (cfg.daily_token_limit - u.total_tokens) / (recent / 2);
+        const at = new Date(Date.now() + hoursLeft * 3600_000);
+        lines.push(
+          at.toDateString() === new Date().toDateString()
+            ? `- 按这两小时的速度，约 ${at.toTimeString().slice(0, 5)} 用完今天的额度`
+            : "- 按这两小时的速度，今天的额度用不完"
+        );
+      }
+      const sum = (t: LedgerTally) => t.kinds.input + t.kinds.cache_write + t.kinds.cache_read + t.kinds.reasoning + t.kinds.output;
+      const top = stats.by_model.slice(0, 3).map(([m, t]) => `${m} ${tokens(sum(t))}`);
+      if (top.length > 0) lines.push(`- 按模型：${top.join(" · ")}`);
+      const bySource = stats.by_source.map(([s, t]) => `${SOURCE_LABEL[s] ?? s} ${t.calls} 次`);
+      if (bySource.length > 0) lines.push(`- 按用途：${bySource.join(" · ")}`);
+      ctx.addNotice(lines.join("\n"));
     },
   },
   {

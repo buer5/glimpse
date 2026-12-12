@@ -864,7 +864,7 @@ async fn run_loop(
         );
         {
             let conn = st.db.lock().unwrap();
-            let _ = record_usage(&conn, &usage, false);
+            let _ = record_usage(&conn, &usage, false, crate::storage::ledger::Origin { source: crate::storage::ledger::source::AGENT, session_id: Some(session_id) });
             // The reply is stored whole, tool blocks included (the panel hides them), so a later run
             // sees its own calls next to their results and the reloaded history matches what the
             // model was sent, which keeps the cached prefix.
@@ -1136,7 +1136,7 @@ pub(crate) async fn compact(
         stream_completion(&st.http_client, cfg.provider, &cfg.base_url, api_key, model, prompt, &input, |_| {})
             .await
             .map_err(|e| format!("压缩上下文失败：{e}"))?;
-    let _ = record_usage(&st.db.lock().unwrap(), &usage, false);
+    let _ = record_usage(&st.db.lock().unwrap(), &usage, false, crate::storage::ledger::Origin { source: crate::storage::ledger::source::UPKEEP, session_id: None });
     Ok(summary.trim().to_string())
 }
 
@@ -1224,7 +1224,7 @@ async fn run_subagent(ctx: &RunCtx<'_>, prompt: &str) -> Result<String, String> 
             |_| {},
         )
         .await?;
-        let _ = record_usage(&st.db.lock().unwrap(), &usage, false);
+        let _ = record_usage(&st.db.lock().unwrap(), &usage, false, crate::storage::ledger::Origin { source: crate::storage::ledger::source::AGENT, session_id: Some(ctx.session_id) });
         let (prose, calls) = parse_calls(&reply, &lookups);
         if let Some(summary) = calls.iter().find_map(|c| match c {
             Ok(ToolCall::Finish { summary, .. }) => Some(summary.clone()),

@@ -363,6 +363,68 @@ export interface UsageSummary {
   cached_tokens: number;
 }
 
+/** Tokens of a call or a sum of calls, by kind (`storage::ledger::Kinds`). */
+export interface TokenKinds {
+  /** Prompt tokens neither read from nor written to the cache. */
+  input: number;
+  cache_write: number;
+  cache_read: number;
+  reasoning: number;
+  /** Output tokens other than reasoning. */
+  output: number;
+}
+
+export interface LedgerTally {
+  calls: number;
+  kinds: TokenKinds;
+  cost_micros: number;
+  /** Calls of models without a price; their cost is missing from cost_micros. */
+  unpriced_calls: number;
+}
+
+export interface LedgerPoint extends LedgerTally {
+  start: number;
+}
+
+export interface LedgerQuery {
+  from: number;
+  to: number;
+  /** 900, 1800, 3600 or 86400 seconds. */
+  step: number;
+  source?: string | null;
+  model?: string | null;
+}
+
+export interface LedgerStatistics {
+  total: LedgerTally;
+  points: LedgerPoint[];
+  by_model: [string, LedgerTally][];
+  by_source: [string, LedgerTally][];
+  covered_from: number | null;
+}
+
+/** Micro-dollars per million tokens; reasoning is billed as output. */
+export interface ModelPricing {
+  /** A model name, or a prefix ending in `*`. */
+  model: string;
+  input_micros: number;
+  cache_write_micros: number;
+  cache_read_micros: number;
+  output_micros: number;
+}
+
+export interface ModelProfileView {
+  id: string;
+  name: string;
+  provider: ProviderKind;
+  base_url: string;
+  light_model: string;
+  deep_model: string;
+  has_key: boolean;
+  /** The setup in use is exactly this one. */
+  active: boolean;
+}
+
 export interface CaptureAttachedEvent {
   session_id: string;
   app_name: string;

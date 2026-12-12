@@ -24,6 +24,17 @@ pub struct StreamUsage {
     /// Prompt tokens served from the provider's prompt cache (part of `input_tokens`).
     #[serde(default)]
     pub cached_tokens: u64,
+    /// Prompt tokens written to the provider's cache (part of `input_tokens`; Claude reports them).
+    #[serde(default)]
+    pub cache_write_tokens: u64,
+    /// Thinking tokens (part of `output_tokens`), when the provider reports them.
+    #[serde(default)]
+    pub reasoning_tokens: u64,
+    /// The model and provider that answered, for the ledger.
+    #[serde(default)]
+    pub model: String,
+    #[serde(default)]
+    pub provider: String,
     /// Why the reply ended (`stop`, `length`, `tool_calls` …), when the provider says.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub finish_reason: Option<String>,
@@ -217,7 +228,8 @@ pub fn parse_openai_sse_line(line: &str) -> Option<(Option<String>, Option<Strea
                 .as_u64()
                 .or_else(|| u["prompt_cache_hit_tokens"].as_u64())
                 .unwrap_or(0),
-                finish_reason: None,
+            reasoning_tokens: u["completion_tokens_details"]["reasoning_tokens"].as_u64().unwrap_or(0),
+            ..Default::default()
         })
     });
 
@@ -242,11 +254,14 @@ pub fn parse_gemini_sse_line(line: &str) -> Option<(Option<String>, Option<Strea
         if u.is_null() {
             return None;
         }
+        // Gemini counts thinking apart from the answer; both are billed as output.
+        let thoughts = u["thoughtsTokenCount"].as_u64().unwrap_or(0);
         Some(StreamUsage {
             input_tokens: u["promptTokenCount"].as_u64().unwrap_or(0),
-            output_tokens: u["candidatesTokenCount"].as_u64().unwrap_or(0),
+            output_tokens: u["candidatesTokenCount"].as_u64().unwrap_or(0) + thoughts,
             cached_tokens: u["cachedContentTokenCount"].as_u64().unwrap_or(0),
-            finish_reason: None,
+            reasoning_tokens: thoughts,
+            ..Default::default()
         })
     });
 
@@ -269,18 +284,12 @@ pub fn parse_claude_sse_line(line: &str) -> Option<(Option<String>, Option<Strea
             // Claude's input_tokens excludes cached reads and cache writes; count all three.
             let u = &val["message"]["usage"];
             let cached = u["cache_read_input_tokens"].as_u64().unwrap_or(0);
-            let input_tokens = u["input_tokens"].as_u64().unwrap_or(0)
-                + cached
-                + u["cache_creation_input_tokens"].as_u64().unwrap_or(0);
+            let written = u["cache_creation_input_tokens"].as_u64().unwrap_or(0);
+            let input_tokens = u["input_tokens"].as_u64().unwrap_or(0) + cached + written;
             if input_tokens > 0 {
                 Some((
                     None,
-                    Some(StreamUsage {
-                        input_tokens,
-                        output_tokens: 0,
-                        cached_tokens: cached,
-                        finish_reason: None,
-                    }),
+                    Some(StreamUsage { input_tokens, cached_tokens: cached, cache_write_tokens: written, ..Default::default() }),
                     false,
                 ))
             } else {
@@ -292,12 +301,7 @@ pub fn parse_claude_sse_line(line: &str) -> Option<(Option<String>, Option<Strea
             if output_tokens > 0 {
                 Some((
                     None,
-                    Some(StreamUsage {
-                        input_tokens: 0,
-                        output_tokens,
-                        cached_tokens: 0,
-                        finish_reason: None,
-                    }),
+                    Some(StreamUsage { output_tokens, ..Default::default() }),
                     false,
                 ))
             } else {
@@ -646,6 +650,7 @@ where
                             total_usage.input_tokens = u.input_tokens.max(total_usage.input_tokens);
                             total_usage.output_tokens = u.output_tokens.max(total_usage.output_tokens);
                             total_usage.cached_tokens = u.cached_tokens.max(total_usage.cached_tokens);
+                            total_usage.reasoning_tokens = u.reasoning_tokens.max(total_usage.reasoning_tokens);
                         }
                         if done {
                             break;
@@ -670,6 +675,7 @@ where
                             total_usage.input_tokens = u.input_tokens.max(total_usage.input_tokens);
                             total_usage.output_tokens = u.output_tokens.max(total_usage.output_tokens);
                             total_usage.cached_tokens = u.cached_tokens.max(total_usage.cached_tokens);
+                            total_usage.reasoning_tokens = u.reasoning_tokens.max(total_usage.reasoning_tokens);
                         }
                     }
                 }
@@ -693,6 +699,7 @@ where
                             if u.input_tokens > 0 {
                                 total_usage.input_tokens = u.input_tokens;
                                 total_usage.cached_tokens = u.cached_tokens;
+                                total_usage.cache_write_tokens = u.cache_write_tokens;
                             }
                             if u.output_tokens > 0 {
                                 total_usage.output_tokens = u.output_tokens;
@@ -708,6 +715,8 @@ where
     }
 
     full_text.push_str(&native_calls_as_blocks(&native_calls));
+    total_usage.model = model.to_string();
+    total_usage.provider = format!("{provider:?}");
     Ok((full_text, total_usage))
 }
 

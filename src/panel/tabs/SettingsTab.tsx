@@ -32,6 +32,7 @@ import type {
 } from "../../shared/types";
 import { usePanelStore } from "../store";
 import { ConnectionsSettings } from "./ConnectionsSettings";
+import { PricingGroup, ProfilesBlock } from "./ModelExtras";
 import { FluentToggle, Group, Row } from "./settingsUi";
 
 export type SettingsSection = "model" | "privacy" | "voice" | "agents" | "connections" | "lab";
@@ -1098,7 +1099,7 @@ export function SettingsTab({ initialSection = "model" }: { initialSection?: Set
   const [savedMsg, setSavedMsg] = useState("");
   const [errMsg, setErrMsg] = useState("");
 
-  useEffect(() => {
+  const loadConfig = () =>
     api.getConfig().then((c) => {
       const p = c.blacklist_processes.join(", ");
       const k = c.blacklist_keywords.join(", ");
@@ -1107,6 +1108,8 @@ export function SettingsTab({ initialSection = "model" }: { initialSection?: Set
       setKwText(k);
       setSavedBaseline(snapshotConfig(c, p, k));
     });
+  useEffect(() => {
+    loadConfig();
     api.getTodayUsage().then(setUsage).catch(() => {});
   }, []);
 
@@ -1242,6 +1245,7 @@ export function SettingsTab({ initialSection = "model" }: { initialSection?: Set
         {section === "model" && (
           <>
             <Group title="多模态 Provider 与密钥">
+              <ProfilesBlock dirty={isDirty} onSwitched={loadConfig} />
               <div className="ui-block space-y-3">
                 <div>
                   <span className="ui-label">Provider</span>
@@ -1378,6 +1382,8 @@ export function SettingsTab({ initialSection = "model" }: { initialSection?: Set
                 onChange={(v) => setCfg({ ...cfg, auto_downgrade_on_limit: v })}
               />
             </Group>
+
+            <PricingGroup />
           </>
         )}
 

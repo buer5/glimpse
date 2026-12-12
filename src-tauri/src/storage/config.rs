@@ -254,6 +254,9 @@ pub struct AppConfig {
     /// windows as smaller pictures.
     #[serde(default = "default_true")]
     pub scan_saver: bool,
+    /// Saved model setups (`storage::profiles`).
+    #[serde(default)]
+    pub profiles: Vec<crate::storage::profiles::ModelProfile>,
     /// Thinking depth for chat and agent replies; `None` leaves the model's default.
     #[serde(default)]
     pub thinking_level: Option<crate::llm::provider::ThinkingLevel>,
@@ -367,6 +370,7 @@ impl Default for AppConfig {
             auto_agent_on_repeat: true,
             scan_other_desktops: true,
             scan_saver: true,
+            profiles: Vec::new(),
             agent_workspace: default_agent_workspace(),
             location: None,
             today_on_open: false,

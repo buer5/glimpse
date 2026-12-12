@@ -453,7 +453,7 @@ async fn attempt(app: &AppHandle, routine: &Routine, asked: bool) -> Result<Outc
     let conn = st.db.lock().unwrap();
     let text = match reply {
         Ok(reply) => {
-            let _ = record_usage(&conn, &reply.usage, false);
+            let _ = record_usage(&conn, &reply.usage, false, crate::storage::ledger::Origin { source: crate::storage::ledger::source::ROUTINE, session_id: Some(&session) });
             reply.text
         }
         Err(why) => {

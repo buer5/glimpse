@@ -75,6 +75,10 @@ import type {
   StateSnapshot,
   ToolCard,
   UsageSummary,
+  LedgerQuery,
+  LedgerStatistics,
+  ModelPricing,
+  ModelProfileView,
   VisualState,
   FileChange,
   Place,
@@ -138,6 +142,23 @@ function emitPreviewVoice(ev: VoiceEvent) {
 
 function emitPreviewDownload(ev: VoiceDownloadEvent) {
   previewDownloadListeners.forEach((cb) => cb(ev));
+}
+
+let previewPricing: ModelPricing[] = [
+  { model: "gpt-4o-mini", input_micros: 150_000, cache_write_micros: 0, cache_read_micros: 75_000, output_micros: 600_000 },
+];
+let previewProfiles: ModelProfileView[] = [
+  { id: "p1", name: "日常省钱", provider: "OpenAiCompatible", base_url: "https://api.openai.com/v1", light_model: "gpt-4o-mini", deep_model: "gpt-4o", has_key: true, active: true },
+];
+function savePreviewProfile(name: string): ModelProfileView[] {
+  const kept = previewProfiles.filter((p) => p.name !== name).map((p) => ({ ...p, active: false }));
+  previewProfiles = [...kept, { id: crypto.randomUUID(), name, provider: "OpenAiCompatible", base_url: "https://api.openai.com/v1", light_model: "gpt-4o-mini", deep_model: "gpt-4o", has_key: true, active: true }];
+  return previewProfiles;
+}
+function previewLedger(): LedgerStatistics {
+  const kinds = { input: 9200, cache_write: 0, cache_read: 31_400, reasoning: 1200, output: 3800 };
+  const tally = { calls: 23, kinds, cost_micros: 12_840, unpriced_calls: 4 };
+  return { total: tally, points: [], by_model: [["gpt-4o-mini", tally]], by_source: [["chat", tally]], covered_from: null };
 }
 
 function safeListen<T>(event: string, cb: (payload: T) => void): Promise<UnlistenFn> {
@@ -457,6 +478,44 @@ export const api = {
 
   getConfig: () =>
     isTauriRuntime() ? invoke<ConfigView>("get_config") : Promise.resolve(getPreviewConfig()),
+
+  ledgerStatistics: (query: LedgerQuery) =>
+    isTauriRuntime()
+      ? invoke<LedgerStatistics>("ledger_query_statistics", { query })
+      : Promise.resolve(previewLedger()),
+  ledgerRecentTokens: () => (isTauriRuntime() ? invoke<number>("ledger_recent_tokens") : Promise.resolve(42_000)),
+  /** Saves the calls of the last 31 days as CSV; null when the user cancels. */
+  exportLedgerCsv: async (): Promise<string | null> => {
+    if (!isTauriRuntime()) return "glimpse-usage.csv";
+    const content = await invoke<string>("ledger_export");
+    const targetPath = await saveDialog({ defaultPath: "glimpse-usage.csv", filters: [{ name: "CSV", extensions: ["csv"] }] });
+    if (!targetPath) return null;
+    await invoke<void>("save_markdown_export", { path: targetPath, content });
+    return targetPath;
+  },
+  listPricing: () => (isTauriRuntime() ? invoke<ModelPricing[]>("pricing_list") : Promise.resolve([...previewPricing])),
+  upsertPricing: async (pricing: ModelPricing) => {
+    if (isTauriRuntime()) return invoke<void>("pricing_upsert", { pricing });
+    previewPricing = [...previewPricing.filter((p) => p.model !== pricing.model), pricing].sort((a, b) => a.model.localeCompare(b.model));
+  },
+  deletePricing: async (model: string) => {
+    if (isTauriRuntime()) return invoke<void>("pricing_delete", { model });
+    previewPricing = previewPricing.filter((p) => p.model !== model);
+  },
+  listModelProfiles: () =>
+    isTauriRuntime() ? invoke<ModelProfileView[]>("list_model_profiles") : Promise.resolve([...previewProfiles]),
+  saveModelProfile: (name: string) =>
+    isTauriRuntime()
+      ? invoke<ModelProfileView[]>("save_model_profile", { name })
+      : Promise.resolve(savePreviewProfile(name)),
+  switchModelProfile: (id: string) =>
+    isTauriRuntime()
+      ? invoke<ModelProfileView[]>("switch_model_profile", { id })
+      : Promise.resolve((previewProfiles = previewProfiles.map((p) => ({ ...p, active: p.id === id })))),
+  deleteModelProfile: (id: string) =>
+    isTauriRuntime()
+      ? invoke<ModelProfileView[]>("delete_model_profile", { id })
+      : Promise.resolve((previewProfiles = previewProfiles.filter((p) => p.id !== id))),
   saveConfig: (input: SaveConfigInput) =>
     isTauriRuntime() ? invoke<ConfigView>("save_config", { input }) : Promise.resolve(savePreviewConfig(input)),
 

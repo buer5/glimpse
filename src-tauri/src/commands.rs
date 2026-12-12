@@ -377,7 +377,7 @@ pub fn trigger_manual_scan(app: AppHandle, state: State<'_, AppState>) -> StateS
                 if raw_text.trim().is_empty() || raw_text.contains(SILENT_SENTINEL) {
                     {
                         let conn = st.db.lock().unwrap();
-                        let _ = record_usage(&conn, &usage, true);
+                        let _ = record_usage(&conn, &usage, true, crate::storage::ledger::Origin { source: crate::storage::ledger::source::SCAN, session_id: None });
                         let mut rt = st.runtime.lock().unwrap();
                         rt.visual_state = derive_visual_state(rt.config.mode, rt.temp_privacy_until);
                         rt.hook_phrase = None;
@@ -415,7 +415,7 @@ pub fn trigger_manual_scan(app: AppHandle, state: State<'_, AppState>) -> StateS
                     )
                     .ok();
                     if let Ok(summary) =
-                        record_usage(&conn, &usage, true)
+                        record_usage(&conn, &usage, true, crate::storage::ledger::Origin { source: crate::storage::ledger::source::SCAN, session_id: None })
                     {
                         maybe_auto_downgrade(&app_clone, &st, &summary);
                     }
@@ -754,7 +754,7 @@ pub fn send_chat_message(
             } else if !clean_db_text.trim().is_empty() || !reply.saved_rounds {
                 let _ = append_message(&conn, &sid_clone, "assistant", &clean_db_text);
             }
-            if let Ok(summary) = record_usage(&conn, &usage, has_vision) {
+            if let Ok(summary) = record_usage(&conn, &usage, has_vision, crate::storage::ledger::Origin { source: crate::storage::ledger::source::CHAT, session_id: Some(&sid_clone) }) {
                 maybe_auto_downgrade(&app_clone, &st, &summary);
             }
         }
@@ -823,7 +823,7 @@ fn spawn_auto_title(app: AppHandle, session_id: String, user_text: String, reply
         )
         .await
         {
-            let _ = record_usage(&st.db.lock().unwrap(), &usage, false);
+            let _ = record_usage(&st.db.lock().unwrap(), &usage, false, crate::storage::ledger::Origin { source: crate::storage::ledger::source::UPKEEP, session_id: Some(&session_id) });
             let clean: String = title
                 .lines()
                 .next()
@@ -937,7 +937,7 @@ async fn ephemeral_answer(
     let (answer, usage) =
         stream_completion_thinking(&state.http_client, cfg.provider, &cfg.base_url, &api_key, &model, &system, &msgs, None, |_| {})
             .await?;
-    let _ = record_usage(&state.db.lock().unwrap(), &usage, false);
+    let _ = record_usage(&state.db.lock().unwrap(), &usage, false, crate::storage::ledger::Origin { source: crate::storage::ledger::source::CHAT, session_id: None });
     Ok(answer.trim().to_string())
 }
 
@@ -1106,7 +1106,7 @@ pub async fn refresh_today_insight_inner(
     let msgs = vec![ChatMessageInput { role: "user".into(), content: format!("[今日资料]\n{material}"), image: None }];
     let (reply, usage) =
         stream_completion_thinking(&state.http_client, cfg.provider, &cfg.base_url, &api_key, &model, &system, &msgs, None, |_| {}).await?;
-    let _ = record_usage(&state.db.lock().unwrap(), &usage, false);
+    let _ = record_usage(&state.db.lock().unwrap(), &usage, false, crate::storage::ledger::Origin { source: crate::storage::ledger::source::UPKEEP, session_id: None });
     let insight = today::parse_insight(&reply).ok_or("模型这次没有按格式写，稍后再刷新一次")?;
     today::set_insight(insight.clone());
     Ok(insight)
@@ -2017,6 +2017,82 @@ pub fn get_today_usage_cmd(state: State<'_, AppState>) -> Result<UsageSummary, S
 }
 
 #[tauri::command]
+pub fn ledger_query_statistics(
+    state: State<'_, AppState>,
+    query: crate::storage::ledger::LedgerQuery,
+) -> Result<crate::storage::ledger::Statistics, String> {
+    crate::storage::ledger::statistics(&state.db.lock().unwrap(), &query)
+}
+
+#[tauri::command]
+pub fn ledger_query_heatmap(state: State<'_, AppState>, days: Option<usize>) -> Result<crate::storage::ledger::Heatmap, String> {
+    let days = days.unwrap_or(30).clamp(1, 31);
+    crate::storage::ledger::heatmap(&state.db.lock().unwrap(), chrono::Utc::now().timestamp(), days)
+}
+
+/// Tokens of the last two hours, for how soon today's limit is reached at this pace.
+#[tauri::command]
+pub fn ledger_recent_tokens(state: State<'_, AppState>) -> Result<u64, String> {
+    crate::storage::ledger::recent_tokens(&state.db.lock().unwrap(), chrono::Utc::now().timestamp())
+}
+
+/// The calls of the last 31 days as CSV.
+#[tauri::command]
+pub fn ledger_export(state: State<'_, AppState>) -> Result<String, String> {
+    crate::storage::ledger::export_csv(&state.db.lock().unwrap())
+}
+
+#[tauri::command]
+pub fn pricing_list(state: State<'_, AppState>) -> Result<Vec<crate::storage::ledger::Pricing>, String> {
+    crate::storage::ledger::list_pricing(&state.db.lock().unwrap())
+}
+
+#[tauri::command]
+pub fn pricing_upsert(state: State<'_, AppState>, pricing: crate::storage::ledger::Pricing) -> Result<(), String> {
+    crate::storage::ledger::upsert_pricing(&state.db.lock().unwrap(), &pricing)
+}
+
+#[tauri::command]
+pub fn pricing_delete(state: State<'_, AppState>, model: String) -> Result<(), String> {
+    crate::storage::ledger::delete_pricing(&state.db.lock().unwrap(), &model)
+}
+
+#[tauri::command]
+pub fn list_model_profiles(state: State<'_, AppState>) -> Vec<crate::storage::profiles::ProfileView> {
+    crate::storage::profiles::list(&state.runtime.lock().unwrap().config)
+}
+
+/// Saves the model setup in use under `name`.
+#[tauri::command]
+pub fn save_model_profile(state: State<'_, AppState>, name: String) -> Result<Vec<crate::storage::profiles::ProfileView>, String> {
+    let mut rt = state.runtime.lock().unwrap();
+    crate::storage::profiles::save_current(&mut rt.config, &name)?;
+    save_config_to_disk(&rt.config)?;
+    Ok(crate::storage::profiles::list(&rt.config))
+}
+
+/// Puts a saved model setup in use.
+#[tauri::command]
+pub fn switch_model_profile(app: AppHandle, state: State<'_, AppState>, id: String) -> Result<Vec<crate::storage::profiles::ProfileView>, String> {
+    let profiles = {
+        let mut rt = state.runtime.lock().unwrap();
+        crate::storage::profiles::switch(&mut rt.config, &id)?;
+        save_config_to_disk(&rt.config)?;
+        crate::storage::profiles::list(&rt.config)
+    };
+    emit_state(&app);
+    Ok(profiles)
+}
+
+#[tauri::command]
+pub fn delete_model_profile(state: State<'_, AppState>, id: String) -> Result<Vec<crate::storage::profiles::ProfileView>, String> {
+    let mut rt = state.runtime.lock().unwrap();
+    crate::storage::profiles::delete(&mut rt.config, &id);
+    save_config_to_disk(&rt.config)?;
+    Ok(crate::storage::profiles::list(&rt.config))
+}
+
+#[tauri::command]
 pub fn respond_approval(
     app: AppHandle,
     state: State<'_, AppState>,
@@ -2334,7 +2410,7 @@ pub async fn generate_evening_summary_inner(
             .await
             {
                 Ok((reply, usage)) => {
-                    let _ = record_usage(&state.db.lock().unwrap(), &usage, false);
+                    let _ = record_usage(&state.db.lock().unwrap(), &usage, false, crate::storage::ledger::Origin { source: crate::storage::ledger::source::UPKEEP, session_id: None });
                     let parsed_line = reply
                         .lines()
                         .find_map(|l| l.trim().strip_prefix("LINE:").or_else(|| l.trim().strip_prefix("LINE：")))

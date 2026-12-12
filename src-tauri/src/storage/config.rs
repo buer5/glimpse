@@ -250,6 +250,10 @@ pub struct AppConfig {
     /// Scans also glance at windows on the user's other virtual desktops when they change.
     #[serde(default = "default_true")]
     pub scan_other_desktops: bool,
+    /// Background scans read code, terminal and document windows as text and send other
+    /// windows as smaller pictures.
+    #[serde(default = "default_true")]
+    pub scan_saver: bool,
     /// Thinking depth for chat and agent replies; `None` leaves the model's default.
     #[serde(default)]
     pub thinking_level: Option<crate::llm::provider::ThinkingLevel>,
@@ -362,6 +366,7 @@ impl Default for AppConfig {
             quota_paused_on: None,
             auto_agent_on_repeat: true,
             scan_other_desktops: true,
+            scan_saver: true,
             agent_workspace: default_agent_workspace(),
             location: None,
             today_on_open: false,
@@ -416,6 +421,8 @@ pub struct ConfigView {
     pub history_retention_days: u32,
     #[serde(default = "default_true")]
     pub scan_other_desktops: bool,
+    #[serde(default = "default_true")]
+    pub scan_saver: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -460,6 +467,8 @@ pub struct SaveConfigInput {
     pub history_retention_days: u32,
     #[serde(default = "default_true")]
     pub scan_other_desktops: bool,
+    #[serde(default = "default_true")]
+    pub scan_saver: bool,
 }
 
 impl AppConfig {
@@ -510,6 +519,7 @@ impl AppConfig {
             auto_agent_on_repeat: self.auto_agent_on_repeat,
             history_retention_days: self.history_retention_days,
             scan_other_desktops: self.scan_other_desktops,
+            scan_saver: self.scan_saver,
         }
     }
 
@@ -538,6 +548,7 @@ impl AppConfig {
         self.chat_per_hour = input.chat_per_hour.min(6);
         self.auto_agent_on_repeat = input.auto_agent_on_repeat;
         self.scan_other_desktops = input.scan_other_desktops;
+        self.scan_saver = input.scan_saver;
         if !HISTORY_RETENTION_CHOICES.contains(&input.history_retention_days) {
             return Err(format!("不支持的历史保留天数：{}", input.history_retention_days));
         }
@@ -693,6 +704,7 @@ mod tests {
             auto_agent_on_repeat: cfg.auto_agent_on_repeat,
             history_retention_days: cfg.history_retention_days,
             scan_other_desktops: cfg.scan_other_desktops,
+            scan_saver: cfg.scan_saver,
         };
         cfg.apply_input(input).unwrap();
         let view = cfg.to_view();

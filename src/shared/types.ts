@@ -287,6 +287,8 @@ export interface ConfigView {
   history_retention_days: number;
   /** Scans also glance at windows on the user's other virtual desktops when they change. */
   scan_other_desktops: boolean;
+  /** Background scans read code, terminal and document windows as text and send smaller pictures. */
+  scan_saver: boolean;
 }
 
 export interface SaveConfigInput {
@@ -321,6 +323,8 @@ export interface SaveConfigInput {
   history_retention_days: number;
   /** Scans also glance at windows on the user's other virtual desktops when they change. */
   scan_other_desktops: boolean;
+  /** Background scans read code, terminal and document windows as text and send smaller pictures. */
+  scan_saver: boolean;
 }
 
 /** "user": chats, double-click scans, deep tasks · "auto": background scan tips and small talk. */

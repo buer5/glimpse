@@ -504,6 +504,35 @@ fn capture_rect_jpeg_b64(rect: (i32, i32, i32, i32)) -> Result<(String, u64, u32
     }
 }
 
+/// `jpeg_b64` at most `max_width` px wide; as it was when it is narrower or will not decode.
+pub fn shrink_jpeg_b64(jpeg_b64: &str, max_width: u32) -> String {
+    let shrunk = || -> Option<String> {
+        let bytes = B64.decode(jpeg_b64).ok()?;
+        let img = image::load_from_memory_with_format(&bytes, image::ImageFormat::Jpeg).ok()?.to_rgb8();
+        if img.width() <= max_width {
+            return None;
+        }
+        let height = ((img.height() as f64) * (max_width as f64 / img.width() as f64)).round().max(1.0) as u32;
+        let small = image::imageops::resize(&img, max_width, height, FilterType::Triangle);
+        let mut out = Vec::new();
+        JpegEncoder::new_with_quality(&mut out, 78).encode_image(&small).ok()?;
+        Some(B64.encode(out))
+    };
+    shrunk().unwrap_or_else(|| jpeg_b64.to_string())
+}
+
+/// Whether a background scan can read this app's window as text instead of looking at it:
+/// code editors, terminals and documents, whose text is the point.
+pub fn reads_as_text(app_name: &str) -> bool {
+    const TEXT_APPS: &[&str] = &[
+        "code.exe", "cursor.exe", "windsurf.exe", "idea64.exe", "clion64.exe", "pycharm64.exe", "rustrover64.exe",
+        "devenv.exe", "sublime_text.exe", "notepad.exe", "notepad++.exe", "windowsterminal.exe", "powershell.exe",
+        "pwsh.exe", "cmd.exe", "wezterm-gui.exe", "alacritty.exe", "winword.exe", "obsidian.exe", "typora.exe",
+    ];
+    let app = app_name.to_lowercase();
+    TEXT_APPS.iter().any(|a| app.ends_with(a))
+}
+
 /// Turns a top-down BGRA frame into the JPEG sent to the model (at most 1280 px wide), with
 /// the dHash used to spot an unchanged picture and the encoded size.
 pub(crate) fn encode_bgra(bgra: &[u8], width: u32, height: u32) -> Result<(String, u64, u32, u32), String> {

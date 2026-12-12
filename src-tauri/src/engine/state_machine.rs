@@ -18,8 +18,8 @@ use crate::storage::feedback::{app_cooldown_penalty_secs, list_recent_feedback};
 use crate::storage::history::{create_session_with_message, ORIGIN_AUTO};
 use crate::storage::memory::{list_memories, upsert_memory, UpsertMemoryInput};
 use crate::win::capture::{
-    capture_on_demand, check_privacy_blacklist, classify_scene, get_foreground_context, hamming_distance,
-    CaptureOutcome,
+    capture_on_demand, check_privacy_blacklist, classify_scene, get_foreground_context, hamming_distance, reads_as_text,
+    shrink_jpeg_b64, CaptureOutcome,
 };
 use crate::win::desktops::{capture_window, list_windows};
 use crate::win::ui_text::read_window_text;
@@ -312,6 +312,10 @@ fn deliver_scan_tip(
 
 /// Window text read to check a tip against; the model's own fallback reads the same amount.
 const WINDOW_TEXT_CHARS: usize = 6000;
+/// Less readable text than this and the scan saver sends the picture after all.
+const TEXT_SCAN_MIN_CHARS: usize = 300;
+/// The scan saver sends background pictures at most this wide.
+const SAVER_MAX_WIDTH: u32 = 1024;
 
 /// The tip's hook only repeats what the window shows and the tip gives the user nothing to act
 /// on. The window's text is read here, locally, as the reference; it is not sent anywhere.
@@ -710,18 +714,35 @@ fn spawn_proactive_eval(
             "当前应用：{} | 窗口：{}\n视野范围：{}\n{ask}",
             frame.app_name, frame.window_title, frame.scope
         );
-        let msg = ChatMessageInput {
-            role: "user".to_string(),
-            content: user_prompt,
-            image: Some(ImageInput {
-                mime_type: "image/jpeg".to_string(),
-                base64_data: frame.jpeg_base64.clone(),
-            }),
+        // Scan saver: a code, terminal or document window goes as its text when that can be
+        // read, and any other window as a smaller picture.
+        let window_text = if cfg.scan_saver && reads_as_text(&frame.app_name) {
+            let hwnd = frame.hwnd;
+            tokio::task::spawn_blocking(move || read_window_text(hwnd, WINDOW_TEXT_CHARS, Duration::from_secs(3)))
+                .await
+                .ok()
+                .flatten()
+                .filter(|t| t.trim().chars().count() >= TEXT_SCAN_MIN_CHARS)
+        } else {
+            None
         };
+        let screen_note = window_text
+            .as_deref()
+            .map(|t| format!("\n\n[这次没有截图，下面是通过系统无障碍接口读到的窗口文字，请把它当作画面来分析]\n{t}"))
+            .unwrap_or_default();
+        let image = window_text.is_none().then(|| ImageInput {
+            mime_type: "image/jpeg".to_string(),
+            base64_data: if cfg.scan_saver {
+                shrink_jpeg_b64(&frame.jpeg_base64, SAVER_MAX_WIDTH)
+            } else {
+                frame.jpeg_base64.clone()
+            },
+        });
+        let msg = ChatMessageInput { role: "user".to_string(), content: format!("{user_prompt}{screen_note}"), image };
         let small_talk_msg = ChatMessageInput {
             role: "user".to_string(),
             content: format!(
-                "当前应用：{} | 窗口：{}\n视野范围：{}\n现在是闲聊时间，按要求说一句，或者保持安静。",
+                "当前应用：{} | 窗口：{}\n视野范围：{}\n现在是闲聊时间，按要求说一句，或者保持安静。{screen_note}",
                 frame.app_name, frame.window_title, frame.scope
             ),
             image: msg.image.clone(),

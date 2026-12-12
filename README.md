@@ -37,6 +37,7 @@ Built with Tauri 2 (Rust) and React. It works with any OpenAI-compatible API, Ge
 -   **Memory**: habits, preferences and ongoing projects, used in later conversations.
 -   **Sessions**: each conversation remembers whether it is a chat or an Agents session. Hover over your message to edit and resend it.
 -   **Updates**: Settings → 外观与自测 → 检查更新, or `/update`; one click installs the new version.
+-   **Token ledger**: every call is recorded locally by use and by kind (new input, cache writes, cache reads, reasoning, output) in 15-minute buckets; `/cost` shows today's split, cache hit rate and cost from the prices you set per model, and saved model setups switch in one click.
 -   **Commands**: type `/` for the list: `/today`, `/goal`, `/plan`, `/detail`, `/btw`, `/rewind`, `/diff`, `/remind`, `/cost`, `/context`, `/compact`, `/export` and more.
 
 Agent replies stay short. `/detail` writes out the full version of the last answer, shown once and kept out of the context.

@@ -274,6 +274,12 @@ unsafe extern "system" fn enum_split_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
     BOOL(1)
 }
 
+/// The lock or sign-in screen: nothing of the user's to look at.
+pub fn is_lock_screen(app_name: &str) -> bool {
+    let app = app_name.to_lowercase();
+    app.ends_with("lockapp.exe") || app.ends_with("logonui.exe")
+}
+
 pub fn is_system_shell_window(app_name: &str, title: &str) -> bool {
     let t = title.trim();
     if t.is_empty() {
@@ -619,6 +625,13 @@ pub fn capture_on_demand_with_mode(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn background_scans_skip_the_lock_screen_and_read_text_windows() {
+        assert!(is_lock_screen("LockApp.exe") && is_lock_screen("C:\\Windows\\System32\\LogonUI.exe"));
+        assert!(!is_lock_screen("Code.exe"));
+        assert!(reads_as_text("Code.exe") && reads_as_text("WindowsTerminal.exe") && !reads_as_text("chrome.exe"));
+    }
 
     #[test]
     fn scene_classification_covers_core_scenarios() {

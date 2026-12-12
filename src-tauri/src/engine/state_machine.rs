@@ -18,8 +18,8 @@ use crate::storage::feedback::{app_cooldown_penalty_secs, list_recent_feedback};
 use crate::storage::history::{create_session_with_message, ORIGIN_AUTO};
 use crate::storage::memory::{list_memories, upsert_memory, UpsertMemoryInput};
 use crate::win::capture::{
-    capture_on_demand, check_privacy_blacklist, classify_scene, get_foreground_context, hamming_distance, reads_as_text,
-    shrink_jpeg_b64, CaptureOutcome,
+    capture_on_demand, check_privacy_blacklist, classify_scene, get_foreground_context, hamming_distance, is_lock_screen,
+    reads_as_text, shrink_jpeg_b64, CaptureOutcome,
 };
 use crate::win::desktops::{capture_window, list_windows};
 use crate::win::ui_text::read_window_text;
@@ -635,6 +635,9 @@ fn spawn_proactive_eval(
     let Some((cfg, model, api_key)) = scan_credentials(&st) else {
         return;
     };
+    if get_foreground_context().is_ok_and(|fg| is_lock_screen(&fg.app_name)) {
+        return;
+    }
 
     let outcome = match capture_on_demand(&cfg.blacklist_processes, &cfg.blacklist_keywords) {
         Ok(o) => o,

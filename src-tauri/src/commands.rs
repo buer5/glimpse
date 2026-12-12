@@ -1078,6 +1078,26 @@ pub fn run_routine(app: AppHandle, id: String) -> Result<(), String> {
     crate::engine::routines::start(&app, &id, true)
 }
 
+/// The finished pieces routines left in Make, last touched first.
+#[tauri::command]
+pub fn list_artifacts(state: State<'_, AppState>) -> Result<Vec<crate::storage::artifacts::Artifact>, String> {
+    crate::storage::artifacts::list(&state.db.lock().unwrap())
+}
+
+#[tauri::command]
+pub fn save_artifact(app: AppHandle, state: State<'_, AppState>, id: String, title: String, body: String) -> Result<(), String> {
+    crate::storage::artifacts::update(&state.db.lock().unwrap(), &id, &title, &body, chrono::Local::now().timestamp())?;
+    let _ = crate::events::life_updated(&app);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn delete_artifact(app: AppHandle, state: State<'_, AppState>, id: String) -> Result<(), String> {
+    crate::storage::artifacts::delete(&state.db.lock().unwrap(), &id)?;
+    let _ = crate::events::life_updated(&app);
+    Ok(())
+}
+
 /// Today's brief: weather, news, this day in history and a line to read.
 #[tauri::command]
 pub async fn today_brief(state: State<'_, AppState>, force: bool) -> Result<crate::engine::today::TodayBrief, String> {

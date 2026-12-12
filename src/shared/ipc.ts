@@ -1,7 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { save as saveDialog } from "@tauri-apps/plugin-dialog";
+import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { smartReminderSlot } from "./lifeParser";
 import {
   addPreviewReminder,
@@ -33,9 +33,10 @@ import {
   upsertPreviewMemory,
 } from "./lifePreview";
 import { previewMcp } from "./mcpPreview";
-import { previewRoutines } from "./routinesPreview";
+import { previewArtifacts, previewRoutines } from "./routinesPreview";
 import { previewCalendar } from "./schedulePreview";
 import type {
+  Artifact,
   AgentEvent,
   AgentMode,
   AgentRequest,
@@ -406,6 +407,28 @@ export const api = {
   /** Runs a routine now; its result arrives like a scheduled run's. */
   runRoutine: (id: string) =>
     isTauriRuntime() ? invoke<void>("run_routine", { id }) : Promise.resolve(previewRoutines.run(id)),
+  /** A folder picked in the system dialog; `null` when cancelled. */
+  pickFolder: async (title: string, defaultPath?: string): Promise<string | null> => {
+    if (!isTauriRuntime()) return "D:\\Downloads";
+    const picked = await openDialog({ directory: true, multiple: false, defaultPath, title });
+    return typeof picked === "string" ? picked : null;
+  },
+  listArtifacts: () => (isTauriRuntime() ? invoke<Artifact[]>("list_artifacts") : Promise.resolve(previewArtifacts.list())),
+  saveArtifact: (id: string, title: string, body: string) =>
+    isTauriRuntime()
+      ? invoke<void>("save_artifact", { id, title, body })
+      : Promise.resolve().then(() => previewArtifacts.save(id, title, body)),
+  deleteArtifact: (id: string) =>
+    isTauriRuntime() ? invoke<void>("delete_artifact", { id }) : Promise.resolve(previewArtifacts.remove(id)),
+  /** Saves a piece as a Markdown file the user picks; the path, or `null` when cancelled. */
+  exportArtifact: async (title: string, body: string): Promise<string | null> => {
+    const name = `${title.replace(/[\\/:*?"<>|]/g, " ").trim() || "成品"}.md`;
+    if (!isTauriRuntime()) return name;
+    const targetPath = await saveDialog({ defaultPath: name, filters: [{ name: "Markdown", extensions: ["md"] }] });
+    if (!targetPath) return null;
+    await invoke<void>("save_markdown_export", { path: targetPath, content: `# ${title}\n\n${body}\n` });
+    return targetPath;
+  },
   onReminder: (cb: (text: string) => void) =>
     safeListen<{ text: string }>("glimpse://reminder", (p) => cb(p.text)),
   onReminderSet: (cb: (sessionId: string, text: string) => void) =>

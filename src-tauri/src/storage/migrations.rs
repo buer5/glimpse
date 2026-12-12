@@ -37,6 +37,7 @@ const STEPS: &[(&str, Step)] = &[
             ],
         )
     }),
+    ("routines.folder", |c| add_columns(c, "routines", &[("folder", "TEXT"), ("folder_seen", "INTEGER")])),
 ];
 
 pub const LATEST: u32 = STEPS.len() as u32;

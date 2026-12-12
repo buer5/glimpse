@@ -1,7 +1,8 @@
 //! Routines: prompts the user scheduled, run on their own when they fall due. A run is one chat
 //! turn in a conversation of its own with nobody watching: lookups and additions happen, changes
 //! wait there as cards, and the orb says what came of it. A run with nothing to tell leaves no
-//! conversation behind.
+//! conversation behind. A `watch` routine has no time: it runs when new documents land in its
+//! folder, with their text attached. A long report is also kept in Make as a finished piece.
 
 use crate::commands::resolve_model_and_key;
 use crate::engine::agent::ToolCard;
@@ -20,7 +21,9 @@ use crate::storage::memory::list_memories;
 use chrono::{DateTime, Datelike, Duration, Local, NaiveDate, NaiveDateTime, TimeZone, Timelike, Weekday};
 use rusqlite::{params, Connection, OptionalExtension, Row};
 use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::time::SystemTime;
 use tauri::{AppHandle, Manager};
 use uuid::Uuid;
 
@@ -36,6 +39,14 @@ const LAST_RESULT_CHARS: usize = 2000;
 const HEADLINE_CHARS: usize = 24;
 const NAME_CHARS: usize = 20;
 const MINUTE: &str = "%Y-%m-%d %H:%M";
+/// `next_at` of a `watch` routine that is switched on: it has no time of its own.
+pub const WATCHING: i64 = 253_402_300_799;
+/// A file this new may still be downloading or copying.
+const SETTLE_SECS: i64 = 10;
+const FILES_PER_RUN: usize = 5;
+const FILE_CHARS: usize = 6000;
+/// A report at least this long is also kept in Make.
+const MAKE_MIN_CHARS: usize = 600;
 
 pub fn init_schema(conn: &Connection) -> Result<(), String> {
     conn.execute_batch(
@@ -52,7 +63,9 @@ pub fn init_schema(conn: &Connection) -> Result<(), String> {
             last_session_id TEXT,
             last_result TEXT,
             last_result_at INTEGER,
-            created_at INTEGER NOT NULL
+            created_at INTEGER NOT NULL,
+            folder TEXT,
+            folder_seen INTEGER
         );",
     )
     .map_err(|e| format!("Failed to create routines table: {e}"))
@@ -79,6 +92,8 @@ pub struct Routine {
     pub last_failed: bool,
     /// The conversation that holds the last result.
     pub last_session_id: Option<String>,
+    /// The folder a `watch` routine keeps an eye on.
+    pub folder: Option<String>,
 }
 
 /// What an edit sets; `None` leaves a field as it is.
@@ -90,6 +105,8 @@ pub struct RoutineFields {
     pub at: Option<String>,
     /// `none` runs once.
     pub repeat: Option<String>,
+    /// The folder a `watch` routine keeps an eye on.
+    pub folder: Option<String>,
 }
 
 fn given(text: &Option<String>) -> Option<&str> {
@@ -102,10 +119,12 @@ fn normalize_repeat(raw: &str) -> Result<Option<String>, String> {
         "hourly" | "每小时" => "hourly",
         "daily" | "每天" | "每日" => "daily",
         "workdays" | "workday" | "weekdays" | "工作日" => "workdays",
+        "weekends" | "weekend" | "周末" => "weekends",
+        "watch" | "有新文件时" | "新文件" => "watch",
         "weekly" | "每周" => "weekly",
         "monthly" | "每月" => "monthly",
         other => {
-            return Err(format!("例行任务不能按「{other}」重复，可用：none / hourly / daily / workdays / weekly / monthly"))
+            return Err(format!("例行任务不能按「{other}」重复，可用：none / hourly / daily / workdays / weekends / weekly / monthly / watch"))
         }
     };
     Ok(Some(repeat.into()))
@@ -117,7 +136,11 @@ fn is_weekend(day: NaiveDate) -> bool {
 
 /// The first time after `after` the schedule comes up; `None` when it was to run once and did.
 fn next_after(start: NaiveDateTime, repeat: Option<&str>, after: NaiveDateTime) -> Option<NaiveDateTime> {
-    let starts_off_day = repeat == Some("workdays") && is_weekend(start.date());
+    let starts_off_day = match repeat {
+        Some("workdays") => is_weekend(start.date()),
+        Some("weekends") => !is_weekend(start.date()),
+        _ => false,
+    };
     if start > after && !starts_off_day {
         return Some(start);
     }
@@ -130,6 +153,7 @@ fn next_after(start: NaiveDateTime, repeat: Option<&str>, after: NaiveDateTime) 
         .filter(|day| match repeat {
             "daily" => true,
             "workdays" => !is_weekend(*day),
+            "weekends" => is_weekend(*day),
             "weekly" => (*day - start.date()).num_days() % 7 == 0,
             // The 31st is the last day of a shorter month.
             _ => day.day() == start.day() || (day.day() < start.day() && (*day + Duration::days(1)).day() == 1),
@@ -162,20 +186,43 @@ fn describe(start: NaiveDateTime, repeat: Option<&str>) -> String {
         Some("hourly") => format!("每小时第 {} 分", start.minute()),
         Some("daily") => format!("每天 {time}"),
         Some("workdays") => format!("工作日 {time}"),
+        Some("weekends") => format!("周末 {time}"),
+        Some("watch") => "有新文件时".into(),
         Some("weekly") => format!("每周{} {time}", WEEKDAYS[start.weekday().num_days_from_monday() as usize]),
         Some(_) => format!("每月 {} 号 {time}", start.day()),
     }
 }
 
 const COLUMNS: &str =
-    "id, name, prompt, start, repeat, next_at, last_run_at, last_note, last_failed, last_session_id";
+    "id, name, prompt, start, repeat, next_at, last_run_at, last_note, last_failed, last_session_id, folder";
+
+/// The schedule in words; a `watch` routine names its folder.
+fn when_of(start: NaiveDateTime, repeat: Option<&str>, folder: Option<&str>) -> String {
+    match (repeat, folder) {
+        (Some("watch"), Some(folder)) => format!("{} 有新文件时", folder_name(folder)),
+        _ => describe(start, repeat),
+    }
+}
+
+fn folder_name(folder: &str) -> &str {
+    Path::new(folder).file_name().and_then(|n| n.to_str()).unwrap_or(folder)
+}
+
+fn watched_folder(path: &str) -> Result<String, String> {
+    let path = path.trim();
+    if !Path::new(path).is_dir() {
+        return Err(format!("找不到这个文件夹：{path}"));
+    }
+    Ok(path.to_string())
+}
 
 fn read(r: &Row<'_>) -> rusqlite::Result<Routine> {
     let id: String = r.get(0)?;
     let start: String = r.get(3)?;
     let repeat: Option<String> = r.get(4)?;
+    let folder: Option<String> = r.get(10)?;
     Ok(Routine {
-        when: read_start(&start).map(|s| describe(s, repeat.as_deref())).unwrap_or_default(),
+        when: read_start(&start).map(|s| when_of(s, repeat.as_deref(), folder.as_deref())).unwrap_or_default(),
         running: RUNNING.lock().unwrap().contains(&id),
         id,
         name: r.get(1)?,
@@ -187,6 +234,7 @@ fn read(r: &Row<'_>) -> rusqlite::Result<Routine> {
         last_note: r.get(7)?,
         last_failed: r.get(8)?,
         last_session_id: r.get(9)?,
+        folder,
     })
 }
 
@@ -211,6 +259,9 @@ pub fn get(conn: &Connection, id: &str) -> Result<Routine, String> {
 
 /// When a schedule next runs, for one that is being set or switched on.
 fn upcoming(start: NaiveDateTime, repeat: Option<&str>, now: DateTime<Local>) -> Result<i64, String> {
+    if repeat == Some("watch") {
+        return Ok(WATCHING);
+    }
     next_after(start, repeat, now.naive_local())
         .map(unix)
         .ok_or_else(|| format!("{} 已经过去了，换一个之后的时间", start.format("%m-%d %H:%M")))
@@ -222,13 +273,18 @@ pub fn add(conn: &Connection, fields: &RoutineFields, now: DateTime<Local>) -> R
     let start = match given(&fields.at) {
         Some(at) => parse_when(at, now)?.naive_local(),
         None if repeat.as_deref() == Some("hourly") => now.date_naive().and_hms_opt(now.hour(), 0, 0).expect("a full hour"),
+        None if repeat.as_deref() == Some("watch") => now.naive_local(),
         None => return Err("要写明几点运行".into()),
     };
+    let folder = given(&fields.folder).map(watched_folder).transpose()?;
+    if repeat.as_deref() == Some("watch") && folder.is_none() {
+        return Err("要选一个盯着的文件夹".into());
+    }
     let next_at = upcoming(start, repeat.as_deref(), now)?;
     let id = Uuid::new_v4().to_string();
     conn.execute(
-        "INSERT INTO routines(id, name, prompt, start, repeat, next_at, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-        params![id, short_name(given(&fields.name).unwrap_or(prompt)), prompt, start.format(MINUTE).to_string(), repeat, next_at, now.timestamp()],
+        "INSERT INTO routines(id, name, prompt, start, repeat, next_at, created_at, folder) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        params![id, short_name(given(&fields.name).unwrap_or(prompt)), prompt, start.format(MINUTE).to_string(), repeat, next_at, now.timestamp(), folder],
     )
     .map_err(|e| format!("保存例行任务失败：{e}"))?;
     get(conn, &id)
@@ -253,19 +309,28 @@ pub fn changed(routine: &Routine, fields: &RoutineFields, now: DateTime<Local>) 
     if let Some(repeat) = &fields.repeat {
         next.repeat = normalize_repeat(repeat)?;
     }
-    if (&next.start, &next.repeat) != (&routine.start, &routine.repeat) {
-        let start = read_start(&next.start)?;
-        next.next_at = Some(upcoming(start, next.repeat.as_deref(), now)?);
-        next.when = describe(start, next.repeat.as_deref());
+    if let Some(folder) = given(&fields.folder) {
+        next.folder = Some(watched_folder(folder)?);
     }
+    if next.repeat.as_deref() == Some("watch") && next.folder.is_none() {
+        return Err("要选一个盯着的文件夹".into());
+    }
+    let start = read_start(&next.start)?;
+    if (&next.start, &next.repeat) != (&routine.start, &routine.repeat) {
+        next.next_at = Some(upcoming(start, next.repeat.as_deref(), now)?);
+    }
+    next.when = when_of(start, next.repeat.as_deref(), next.folder.as_deref());
     Ok(next)
 }
 
 pub fn update(conn: &Connection, id: &str, fields: &RoutineFields, now: DateTime<Local>) -> Result<Routine, String> {
     let next = changed(&get(conn, id)?, fields, now)?;
+    // Another folder starts from what is in it now.
     conn.execute(
-        "UPDATE routines SET name = ?2, prompt = ?3, start = ?4, repeat = ?5, next_at = ?6 WHERE id = ?1",
-        params![id, next.name, next.prompt, next.start, next.repeat, next.next_at],
+        "UPDATE routines SET name = ?2, prompt = ?3, start = ?4, repeat = ?5, next_at = ?6,
+            folder_seen = CASE WHEN folder IS ?7 THEN folder_seen END, folder = ?7
+         WHERE id = ?1",
+        params![id, next.name, next.prompt, next.start, next.repeat, next.next_at, next.folder],
     )
     .map_err(|e| format!("保存例行任务失败：{e}"))?;
     get(conn, id)
@@ -277,8 +342,12 @@ pub fn set_enabled(conn: &Connection, id: &str, on: bool, now: DateTime<Local>) 
         true => Some(upcoming(read_start(&routine.start)?, routine.repeat.as_deref(), now)?),
         false => None,
     };
-    conn.execute("UPDATE routines SET next_at = ?2 WHERE id = ?1", params![id, next_at])
-        .map_err(|e| format!("保存例行任务失败：{e}"))?;
+    // Files that arrived while it was off are left alone.
+    conn.execute(
+        "UPDATE routines SET next_at = ?2, folder_seen = CASE WHEN ?3 THEN NULL ELSE folder_seen END WHERE id = ?1",
+        params![id, next_at, on],
+    )
+    .map_err(|e| format!("保存例行任务失败：{e}"))?;
     get(conn, id)
 }
 
@@ -314,6 +383,90 @@ fn take_due(conn: &Connection, now: DateTime<Local>, away: bool) -> Result<Vec<S
     Ok(due)
 }
 
+/// When a file came into the folder: the later of when it was made there and last written, as a
+/// copied file keeps an old write time.
+fn arrived_at(meta: &std::fs::Metadata) -> i64 {
+    let secs = |t: std::io::Result<SystemTime>| {
+        t.ok().and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs() as i64)
+    };
+    secs(meta.created()).max(secs(meta.modified()))
+}
+
+/// The readable documents directly in `folder` that arrived after `after` and settled by `until`,
+/// oldest first.
+fn arrivals(folder: &Path, after: i64, until: i64) -> Vec<(i64, PathBuf)> {
+    let Ok(entries) = std::fs::read_dir(folder) else { return Vec::new() };
+    let mut found: Vec<(i64, PathBuf)> = entries
+        .flatten()
+        .filter(|e| crate::storage::knowledge::is_supported(&e.path()))
+        .filter_map(|e| {
+            let meta = e.metadata().ok().filter(|m| m.is_file())?;
+            Some((arrived_at(&meta), e.path()))
+        })
+        .filter(|(at, _)| *at > after && *at <= until)
+        .collect();
+    found.sort();
+    found
+}
+
+/// The `watch` routines with new documents in their folder, and the documents. A folder seen for
+/// the first time only marks what is there now.
+fn take_arrivals(conn: &Connection, now: i64) -> Result<Vec<(String, Vec<PathBuf>)>, String> {
+    let mut due = Vec::new();
+    for r in list(conn)? {
+        let Some(folder) = r.folder.as_deref() else { continue };
+        if r.repeat.as_deref() != Some("watch") || r.next_at.is_none() || r.running {
+            continue;
+        }
+        let seen: Option<i64> = conn
+            .query_row("SELECT folder_seen FROM routines WHERE id = ?1", [&r.id], |row| row.get(0))
+            .map_err(|e| format!("读取例行任务失败：{e}"))?;
+        let mark = |at: i64| {
+            conn.execute("UPDATE routines SET folder_seen = ?2 WHERE id = ?1", params![r.id, at])
+                .map_err(|e| format!("保存例行任务失败：{e}"))
+        };
+        let Some(seen) = seen else {
+            mark(now)?;
+            continue;
+        };
+        let files = arrivals(Path::new(folder), seen, now - SETTLE_SECS);
+        let Some((newest, _)) = files.last() else { continue };
+        mark(*newest)?;
+        due.push((r.id, files.into_iter().map(|(_, p)| p).collect()));
+    }
+    Ok(due)
+}
+
+/// Documents waiting for their routine's next run.
+static ARRIVED: Mutex<Vec<(String, Vec<PathBuf>)>> = Mutex::new(Vec::new());
+
+fn take_arrived(id: &str) -> Vec<PathBuf> {
+    let mut arrived = ARRIVED.lock().unwrap();
+    let (mine, rest): (Vec<_>, Vec<_>) = arrived.drain(..).partition(|(r, _)| r == id);
+    *arrived = rest;
+    mine.into_iter().flat_map(|(_, files)| files).collect()
+}
+
+/// The documents' text for the request.
+fn files_text(files: &[PathBuf]) -> String {
+    if files.is_empty() {
+        return String::new();
+    }
+    let mut text = String::from("文件夹里新来了这些文件：\n<new_files>\n");
+    for path in files.iter().take(FILES_PER_RUN) {
+        let content = match crate::storage::knowledge::extract_text(path) {
+            Ok(Some(t)) if !t.trim().is_empty() => t.chars().take(FILE_CHARS).collect(),
+            Ok(_) => "（读不出文字，可能是扫描件）".to_string(),
+            Err(e) => format!("（读不出来：{e}）"),
+        };
+        text.push_str(&format!("<file path=\"{}\">\n{}\n</file>\n", path.display(), content.trim()));
+    }
+    if files.len() > FILES_PER_RUN {
+        text.push_str(&format!("另有 {} 个文件没有附上。\n", files.len() - FILES_PER_RUN));
+    }
+    text + "</new_files>"
+}
+
 static RUNNING: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
 /// Marks a routine as running for as long as it is held.
@@ -342,7 +495,20 @@ pub fn spawn(app: AppHandle) {
         loop {
             tokio::time::sleep(CHECK_EVERY).await;
             let away = crate::win::input_monitor::get_system_idle_ms() >= AWAY_MS;
-            let due = take_due(&app.state::<AppState>().db.lock().unwrap(), Local::now(), away);
+            let st = app.state::<AppState>();
+            let (due, arrived) = {
+                let conn = st.db.lock().unwrap();
+                (take_due(&conn, Local::now(), away), take_arrivals(&conn, Local::now().timestamp()))
+            };
+            match arrived {
+                Ok(arrived) => {
+                    for (id, files) in arrived {
+                        ARRIVED.lock().unwrap().push((id.clone(), files));
+                        let _ = start(&app, &id, false);
+                    }
+                }
+                Err(e) => crate::storage::logs::append("app", &format!("routines: {e}")),
+            }
             match due {
                 Ok(due) => {
                     for id in due {
@@ -386,11 +552,17 @@ enum Outcome {
 
 async fn run(app: &AppHandle, id: &str, asked: bool) {
     let mut waits = RETRY_AFTER.iter();
+    let mut files = take_arrived(id);
     loop {
         let found = find(&app.state::<AppState>().db.lock().unwrap(), id);
         // Deleted while it waited for its turn.
         let Ok(Some(routine)) = found else { return };
-        let outcome = match attempt(app, &routine, asked).await {
+        // A watch routine run by hand tries itself on the newest documents already there.
+        if let (true, true, Some(folder)) = (files.is_empty() && asked, routine.repeat.as_deref() == Some("watch"), &routine.folder) {
+            let all = arrivals(Path::new(folder), 0, Local::now().timestamp());
+            files = all.into_iter().rev().take(3).map(|(_, p)| p).collect();
+        }
+        let outcome = match attempt(app, &routine, asked, &files).await {
             Ok(outcome) => outcome,
             Err(why) => match waits.next().filter(|_| !asked) {
                 Some(secs) => {
@@ -406,7 +578,7 @@ async fn run(app: &AppHandle, id: &str, asked: bool) {
 
 /// One run from the start. `Err` when the model could not be reached before anything was done,
 /// so that the run can start over later.
-async fn attempt(app: &AppHandle, routine: &Routine, asked: bool) -> Result<Outcome, String> {
+async fn attempt(app: &AppHandle, routine: &Routine, asked: bool, files: &[PathBuf]) -> Result<Outcome, String> {
     static ONE_AT_A_TIME: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     let _turn = ONE_AT_A_TIME.lock().await;
     let st = app.state::<AppState>();
@@ -423,7 +595,7 @@ async fn attempt(app: &AppHandle, routine: &Routine, asked: bool) -> Result<Outc
         let connected = Toolset::load(&conn)?.scoped(&format!("routine:{}", routine.id));
         let memories = list_memories(&conn, None)?;
         let system = build_chat_prompt(&memories, &routine.prompt, &connected.prompt()) + ROUTINE_RULE;
-        let request = request_text(routine, last_result(&conn, &routine.id)?);
+        let request = request_text(routine, last_result(&conn, &routine.id)?, &files_text(files));
         let now = Local::now().timestamp();
         let session =
             create_session_with_message(&conn, &routine.name, "杂活", "Glimpse", ORIGIN_AUTO, "user", &routine.prompt, now)?;
@@ -468,6 +640,11 @@ async fn attempt(app: &AppHandle, routine: &Routine, asked: bool) -> Result<Outc
     match read_report(&text) {
         Some((headline, body)) => {
             append_message(&conn, &session, "assistant", &body)?;
+            if body.chars().count() >= MAKE_MIN_CHARS {
+                let title = format!("{} · {headline}", routine.name);
+                let now = Local::now().timestamp();
+                crate::storage::artifacts::add(&conn, &title, &body, Some(&routine.id), Some(&session), now)?;
+            }
             Ok(Outcome::Report { session, headline, body })
         }
         None => {
@@ -490,9 +667,13 @@ fn last_result(conn: &Connection, id: &str) -> Result<Option<(i64, String)>, Str
     .map_err(|e| format!("读取例行任务失败：{e}"))
 }
 
-/// What the model is asked: the routine, what it said last time, and the time now.
-fn request_text(routine: &Routine, last_result: Option<(i64, String)>) -> String {
+/// What the model is asked: the routine, what it said last time, the documents that came in and
+/// the time now.
+fn request_text(routine: &Routine, last_result: Option<(i64, String)>, files: &str) -> String {
     let mut text = routine.prompt.clone();
+    if !files.is_empty() {
+        text.push_str(&format!("\n\n{files}"));
+    }
     if let Some((at, result)) = last_result {
         text.push_str(&format!("\n\n<last_result at=\"{}\">\n{result}\n</last_result>", local(at).format(MINUTE)));
     }
@@ -596,7 +777,7 @@ mod tests {
     }
 
     fn fields(prompt: &str, at: &str, repeat: &str) -> RoutineFields {
-        RoutineFields { name: None, prompt: Some(prompt.into()), at: Some(at.into()), repeat: Some(repeat.into()) }
+        RoutineFields { prompt: Some(prompt.into()), at: Some(at.into()), repeat: Some(repeat.into()), ..Default::default() }
     }
 
     #[test]
@@ -608,6 +789,8 @@ mod tests {
         assert_eq!(next("2026-12-11 08:30", "daily", "2026-12-11 08:29").as_deref(), Some("2026-12-11 08:30"));
         assert_eq!(next("2026-12-11 08:30", "daily", "2026-12-11 08:30").as_deref(), Some("2026-12-12 08:30"));
         assert_eq!(next("2026-12-11 08:30", "workdays", "2026-12-11 09:00").as_deref(), Some("2026-12-14 08:30"));
+        assert_eq!(next("2026-12-11 10:00", "weekends", "2026-12-11 09:00").as_deref(), Some("2026-12-12 10:00"));
+        assert_eq!(next("2026-12-11 10:00", "weekends", "2026-12-13 10:00").as_deref(), Some("2026-12-19 10:00"));
         // A first run on a Saturday waits for Monday.
         assert_eq!(next("2026-12-12 08:30", "workdays", "2026-12-11 09:00").as_deref(), Some("2026-12-14 08:30"));
         assert_eq!(next("2026-12-11 17:00", "weekly", "2026-12-20 00:00").as_deref(), Some("2026-12-25 17:00"));
@@ -722,7 +905,7 @@ mod tests {
         let conn = db();
         let r = add(&conn, &fields("看看有没有新版本", "08:30", "daily"), zoned("2026-12-11 07:00")).unwrap();
         assert_eq!(last_result(&conn, &r.id).unwrap(), None);
-        assert!(!request_text(&r, None).contains("last_result"));
+        assert!(!request_text(&r, None, "").contains("last_result"));
         let ran = zoned("2026-12-11 08:31").timestamp();
         record(&conn, &r.id, &Outcome::Report { session: "s1".into(), headline: "出了 2.0".into(), body: "2.0 已发布".into() }, ran).unwrap();
         let after = get(&conn, &r.id).unwrap();
@@ -732,8 +915,48 @@ mod tests {
         record(&conn, &r.id, &Outcome::Failed { why: "连接超时".into(), session: None }, ran + 120).unwrap();
         let after = get(&conn, &r.id).unwrap();
         assert_eq!((after.last_note.as_deref(), after.last_failed, after.last_session_id.as_deref()), (Some("连接超时"), true, Some("s1")));
-        let text = request_text(&after, last_result(&conn, &r.id).unwrap());
+        let text = request_text(&after, last_result(&conn, &r.id).unwrap(), "");
         assert!(text.contains("<last_result at=\"2026-12-11 08:31\">\n2.0 已发布\n</last_result>"), "{text}");
+    }
+
+    #[test]
+    fn a_watch_routine_runs_on_new_documents_in_its_folder() {
+        let dir = std::env::temp_dir().join(format!("glimpse-watch-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let folder = dir.to_string_lossy().to_string();
+        let conn = db();
+        let now = Local::now();
+        let watch = RoutineFields { prompt: Some("提三条要点".into()), repeat: Some("watch".into()), ..Default::default() };
+        assert!(add(&conn, &watch, now).unwrap_err().contains("文件夹"));
+        let missing = RoutineFields { folder: Some(dir.join("nope").to_string_lossy().to_string()), ..watch.clone() };
+        assert!(add(&conn, &missing, now).unwrap_err().contains("找不到"));
+        let r = add(&conn, &RoutineFields { folder: Some(folder.clone()), ..watch }, now).unwrap();
+        assert_eq!(r.next_at, Some(WATCHING));
+        assert!(r.when.ends_with("有新文件时"), "{}", r.when);
+        assert!(take_due(&conn, now, false).unwrap().is_empty());
+
+        // The first look only marks what is there.
+        std::fs::write(dir.join("old.txt"), "旧的").unwrap();
+        let later = now.timestamp() + 60;
+        assert!(take_arrivals(&conn, later).unwrap().is_empty());
+        std::fs::write(dir.join("合同.md"), "押金三个月").unwrap();
+        std::fs::write(dir.join("photo.png"), [0u8; 4]).unwrap();
+        conn.execute("UPDATE routines SET folder_seen = ?1", [now.timestamp() - 5]).unwrap();
+        let found = take_arrivals(&conn, later).unwrap();
+        assert_eq!(found.len(), 1);
+        let names: Vec<_> = found[0].1.iter().map(|p| p.file_name().unwrap().to_string_lossy().to_string()).collect();
+        assert_eq!(names, ["old.txt", "合同.md"]);
+        assert!(take_arrivals(&conn, later).unwrap().is_empty());
+        let text = files_text(&found[0].1);
+        assert!(text.contains("押金三个月") && text.contains("<new_files>"), "{text}");
+        assert!(request_text(&r, None, &text).contains("押金三个月"));
+
+        // Paused, it looks at nothing; switched back on, it starts over from what is there.
+        set_enabled(&conn, &r.id, false, now).unwrap();
+        assert!(take_arrivals(&conn, later).unwrap().is_empty());
+        assert_eq!(set_enabled(&conn, &r.id, true, now).unwrap().next_at, Some(WATCHING));
+        assert!(take_arrivals(&conn, later).unwrap().is_empty());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

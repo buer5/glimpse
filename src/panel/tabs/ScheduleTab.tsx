@@ -32,12 +32,14 @@ import {
 import type { CalendarEvent, EventRepeat, LifeOverview, OwnEvent, ScheduleView } from "../../shared/types";
 import { usePanelStore } from "../store";
 import { RemindersView, useReminders } from "./RemindersView";
+import { ArtifactsView } from "./ArtifactsView";
 import { RoutinesView } from "./RoutinesView";
 
 const VIEWS: { id: ScheduleView; label: string }[] = [
   { id: "events", label: "日程" },
   { id: "reminders", label: "提醒" },
   { id: "routines", label: "例行" },
+  { id: "made", label: "成品" },
 ];
 
 const REPEAT_OPTIONS = [
@@ -62,7 +64,15 @@ export function ScheduleTab() {
         </div>
       </div>
       <div className="flex-1 min-h-0">
-        {scheduleView === "events" ? <EventsView /> : scheduleView === "reminders" ? <RemindersView /> : <RoutinesView />}
+        {scheduleView === "events" ? (
+          <EventsView />
+        ) : scheduleView === "reminders" ? (
+          <RemindersView />
+        ) : scheduleView === "routines" ? (
+          <RoutinesView />
+        ) : (
+          <ArtifactsView />
+        )}
       </div>
     </div>
   );

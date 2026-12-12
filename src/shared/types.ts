@@ -438,7 +438,7 @@ export interface CaptureAttachedEvent {
 export type PanelTab = "chat" | "life" | "history" | "schedule" | "memory" | "settings";
 
 /** The parts of the schedule page. */
-export type ScheduleView = "events" | "reminders" | "routines";
+export type ScheduleView = "events" | "reminders" | "routines" | "made";
 
 export type EventRepeat = "daily" | "workdays" | "weekly" | "biweekly" | "monthly" | "yearly";
 
@@ -603,7 +603,11 @@ export interface ReminderItem {
   session_id?: string | null;
 }
 
-export type RoutineRepeat = "hourly" | "daily" | "workdays" | "weekly" | "monthly";
+/** `watch` has no time: it runs when new documents land in the routine's folder. */
+export type RoutineRepeat = "hourly" | "daily" | "workdays" | "weekends" | "weekly" | "monthly" | "watch";
+
+/** `next_at` of a `watch` routine that is switched on. */
+export const ROUTINE_WATCHING = 253_402_300_799;
 
 /** A prompt the user scheduled; it runs on its own when it falls due. */
 export interface Routine {
@@ -625,6 +629,20 @@ export interface Routine {
   last_failed: boolean;
   /** The conversation that holds the last result. */
   last_session_id: string | null;
+  /** The folder a `watch` routine keeps an eye on. */
+  folder: string | null;
+}
+
+/** A finished piece a routine left in Make. */
+export interface Artifact {
+  id: string;
+  title: string;
+  /** Markdown. */
+  body: string;
+  routine_id: string | null;
+  session_id: string | null;
+  created_at: number;
+  updated_at: number;
 }
 
 /** What a save sets; a missing field stays as it is. `at` takes 08:30, 明天 09:00, 周五 17:00 or a full date. */
@@ -634,6 +652,7 @@ export interface RoutineFields {
   at?: string | null;
   /** A `RoutineRepeat`, or `none` to run once. */
   repeat?: string | null;
+  folder?: string | null;
 }
 
 /** A city picked in Settings. */

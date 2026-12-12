@@ -1,5 +1,5 @@
 import { notifyLifeChanged } from "./lifePreview";
-import type { Routine, RoutineFields, RoutineRepeat } from "./types";
+import { ROUTINE_WATCHING, type Artifact, type Routine, type RoutineFields, type RoutineRepeat } from "./types";
 
 /** The routines the browser preview shows; nothing here runs inside the app. */
 
@@ -23,6 +23,10 @@ function describe(start: Date, repeat: RoutineRepeat | null): string {
       return `每天 ${time}`;
     case "workdays":
       return `工作日 ${time}`;
+    case "weekends":
+      return `周末 ${time}`;
+    case "watch":
+      return "有新文件时";
     case "weekly":
       return `每周${WEEKDAY[start.getDay()]} ${time}`;
     case "monthly":
@@ -34,7 +38,9 @@ function nextRun(start: Date, repeat: RoutineRepeat | null): number | null {
   const now = Date.now();
   const t = new Date(start);
   if (!repeat) return t.getTime() > now ? unix(t) : null;
-  const offDay = () => repeat === "workdays" && (t.getDay() === 0 || t.getDay() === 6);
+  if (repeat === "watch") return ROUTINE_WATCHING;
+  const weekend = () => t.getDay() === 0 || t.getDay() === 6;
+  const offDay = () => (repeat === "workdays" && weekend()) || (repeat === "weekends" && !weekend());
   while (t.getTime() <= now || offDay()) {
     if (repeat === "hourly") t.setHours(t.getHours() + 1);
     else if (repeat === "weekly") t.setDate(t.getDate() + 7);
@@ -69,6 +75,10 @@ function readAt(at: string): Date {
   return d;
 }
 
+const folderName = (folder: string) => folder.split(/[\\/]/).filter(Boolean).pop() ?? folder;
+const whenOf = (start: Date, repeat: RoutineRepeat | null, folder: string | null) =>
+  repeat === "watch" && folder ? `${folderName(folder)} 有新文件时` : describe(start, repeat);
+
 function make(id: string, name: string, prompt: string, start: Date, repeat: RoutineRepeat | null, last: Partial<Routine> = {}): Routine {
   return {
     id,
@@ -83,6 +93,7 @@ function make(id: string, name: string, prompt: string, start: Date, repeat: Rou
     last_note: null,
     last_failed: false,
     last_session_id: null,
+    folder: null,
     ...last,
   };
 }
@@ -109,7 +120,16 @@ let routines: Routine[] = [
 const sorted = () =>
   [...routines].sort((a, b) => (a.next_at === null ? 1 : 0) - (b.next_at === null ? 1 : 0) || (a.next_at ?? 0) - (b.next_at ?? 0));
 
-const REPEATS: Record<string, RoutineRepeat | null> = { none: null, hourly: "hourly", daily: "daily", workdays: "workdays", weekly: "weekly", monthly: "monthly" };
+const REPEATS: Record<string, RoutineRepeat | null> = {
+  none: null,
+  hourly: "hourly",
+  daily: "daily",
+  workdays: "workdays",
+  weekends: "weekends",
+  weekly: "weekly",
+  monthly: "monthly",
+  watch: "watch",
+};
 
 function saved(next: Routine): Routine {
   routines = routines.some((r) => r.id === next.id) ? routines.map((r) => (r.id === next.id ? next : r)) : [...routines, next];
@@ -125,14 +145,25 @@ export const previewRoutines = {
     if (!prompt) throw new Error("要写清每次做什么");
     const repeat = fields.repeat ? REPEATS[fields.repeat] : old ? old.repeat : "daily";
     if (repeat === undefined) throw new Error(`例行任务不能按「${fields.repeat}」重复`);
-    const start = fields.at?.trim() ? readAt(fields.at) : old ? read(old.start) : null;
+    const start = fields.at?.trim() ? readAt(fields.at) : old ? read(old.start) : repeat === "watch" ? new Date() : null;
     if (!start) throw new Error("要写明几点运行");
+    const folder = fields.folder?.trim() || old?.folder || null;
+    if (repeat === "watch" && !folder) throw new Error("要选一个盯着的文件夹");
     // As in the app, a new schedule switches a routine on and anything else leaves it as it is.
     const moved = !old || minute(start) !== old.start || repeat !== old.repeat;
     const next = moved ? nextRun(start, repeat) : old.next_at;
     if (moved && next === null) throw new Error(`${describe(start, null)} 已经过去了，换一个之后的时间`);
     const name = (fields.name?.trim() || old?.name || prompt.split("\n")[0]).slice(0, 20);
-    return saved({ ...(old ?? make(crypto.randomUUID(), name, prompt, start, repeat)), name, prompt, start: minute(start), repeat, when: describe(start, repeat), next_at: next });
+    return saved({
+      ...(old ?? make(crypto.randomUUID(), name, prompt, start, repeat)),
+      name,
+      prompt,
+      start: minute(start),
+      repeat,
+      folder,
+      when: whenOf(start, repeat, folder),
+      next_at: next,
+    });
   },
   setEnabled(id: string, enabled: boolean): Routine {
     const r = routines.find((x) => x.id === id)!;
@@ -151,5 +182,55 @@ export const previewRoutines = {
       const current = routines.find((x) => x.id === id);
       if (current) saved({ ...current, running: false, last_run_at: Math.floor(Date.now() / 1000), last_note: "有结果了", last_failed: false });
     }, 2500);
+  },
+};
+
+const longReport = `## 本周进展
+
+1. **Glimpse 2.1**：本地 Token 账本上线，/cost 可以看到五类 token 和花费。
+2. **例行任务**：新增监控文件夹和周末简报。
+3. **评审**：周三需求评审通过，周四补完测试。
+
+## 下周计划
+
+- 做完成品页的导出和局部改写
+- 周二和设计对一遍大窗口布局
+
+## 需要协调
+
+- 安装包签名证书还没到，需要找行政跟进。
+`;
+
+let artifacts: Artifact[] = [
+  {
+    id: "mk1",
+    title: "周五周报初稿 · 本周三项进展",
+    body: longReport,
+    routine_id: "rt3",
+    session_id: null,
+    created_at: hourAgo,
+    updated_at: hourAgo,
+  },
+  {
+    id: "mk2",
+    title: "新文档要点 · 租房合同",
+    body: "**租房合同.pdf**\n\n- 押金三个月，退租后 30 天内退还\n- 每年 3 月可调租，涨幅不超过 5%\n- 需要在 12 月 20 日前签字寄回",
+    routine_id: null,
+    session_id: null,
+    created_at: hourAgo - 86400,
+    updated_at: hourAgo - 86400,
+  },
+];
+
+export const previewArtifacts = {
+  list: (): Artifact[] => [...artifacts].sort((a, b) => b.updated_at - a.updated_at),
+  save(id: string, title: string, body: string) {
+    if (!title.trim()) throw new Error("成品要有标题");
+    artifacts = artifacts.map((a) => (a.id === id ? { ...a, title: title.trim(), body, updated_at: Math.floor(Date.now() / 1000) } : a));
+    notifyLifeChanged();
+  },
+  remove(id: string) {
+    artifacts = artifacts.filter((a) => a.id !== id);
+    notifyLifeChanged();
   },
 };

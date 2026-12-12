@@ -1128,11 +1128,11 @@ fn reminder_line(r: &reminders::Reminder, now: chrono::DateTime<Local>) -> Strin
     format!("{} · {}（id: {}）", reminder_when(r, now), r.text, r.id)
 }
 
-const ROUTINE_FIELDS: [&str; 4] = ["name", "prompt", "at", "repeat"];
+const ROUTINE_FIELDS: [&str; 5] = ["name", "prompt", "at", "repeat", "folder"];
 
 fn routine_fields(call: &Call) -> RoutineFields {
     let text = |k: &str| call.str(k).map(str::to_string);
-    RoutineFields { name: text("name"), prompt: text("prompt"), at: text("at"), repeat: text("repeat") }
+    RoutineFields { name: text("name"), prompt: text("prompt"), at: text("at"), repeat: text("repeat"), folder: text("folder") }
 }
 
 /// `早报 · 工作日 08:30 · 下次 明天 08:30 · 上次：两个会（id: …）`, then what it does.
@@ -1140,9 +1140,12 @@ fn routine_line(r: &Routine, now: chrono::DateTime<Local>) -> String {
     let state = if r.running {
         "正在运行".to_string()
     } else {
-        match r.next_at.and_then(local_time) {
-            Some(next) => format!("下次 {}", reminders::describe(next, now)),
-            None => "已暂停".into(),
+        match r.next_at {
+            Some(routines::WATCHING) => "等新文件".into(),
+            next => match next.and_then(local_time) {
+                Some(next) => format!("下次 {}", reminders::describe(next, now)),
+                None => "已暂停".into(),
+            },
         }
     };
     let mut line = format!("{} · {} · {state}", r.name, r.when);
@@ -1487,7 +1490,8 @@ pub fn schema(surface: Surface) -> Vec<Value> {
                 "action": e("操作", &["list", "add", "update", "pause", "resume", "delete"]),
                 "prompt": s("每次到点要做的事：写清查什么、怎么汇报、什么情况才值得告诉用户"),
                 "at": s("第一次运行的时间：08:30、明天 09:00、周五 17:00、2026-12-01 09:00；之后按 repeat 在同一时刻重复"),
-                "repeat": e("重复，默认 daily", &["none", "hourly", "daily", "workdays", "weekly", "monthly"]),
+                "repeat": e("重复，默认 daily；watch 不按时间，在 folder 里来了新文档时运行", &["none", "hourly", "daily", "workdays", "weekends", "weekly", "monthly", "watch"]),
+                "folder": s("repeat 为 watch 时盯着的文件夹完整路径；新来的 PDF、Office、文本文件的内容会附在每次运行的请求里"),
                 "name": s("简短的名称，如 早报；不写就取 prompt 的开头"),
                 "id": id,
                 "match": s("没有 id 时，用名称里的关键词指定例行任务")

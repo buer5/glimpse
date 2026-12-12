@@ -99,6 +99,7 @@ pub fn init_schema(conn: &Connection) -> Result<(), String> {
     crate::engine::routines::init_schema(conn)?;
     crate::storage::life::init_schema(conn)?;
     crate::storage::ledger::init_schema(conn)?;
+    crate::storage::artifacts::init_schema(conn)?;
     // Columns added since a table was first created arrive here, for new and old databases alike.
     crate::storage::migrations::run(conn)
 }

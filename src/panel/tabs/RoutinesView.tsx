@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useState } from "react";
 import { CustomSelect } from "../../shared/CustomSelect";
-import { EditIcon, PlayIcon, PlusIcon, RepeatIcon, TrashIcon } from "../../shared/icons";
+import { EditIcon, FolderOpenIcon, PlayIcon, PlusIcon, RepeatIcon, TrashIcon } from "../../shared/icons";
 import { api } from "../../shared/ipc";
-import type { Routine, RoutineRepeat } from "../../shared/types";
+import { ROUTINE_WATCHING, type Routine, type RoutineRepeat } from "../../shared/types";
 import { usePanelStore } from "../store";
 import { reminderTime } from "./RemindersView";
 import { Switch } from "./settingsUi";
@@ -12,9 +12,11 @@ type RepeatChoice = RoutineRepeat | "none";
 const REPEAT_OPTIONS: { value: RepeatChoice; label: string }[] = [
   { value: "daily", label: "每天" },
   { value: "workdays", label: "工作日" },
+  { value: "weekends", label: "周末" },
   { value: "weekly", label: "每周" },
   { value: "monthly", label: "每月" },
   { value: "hourly", label: "每小时" },
+  { value: "watch", label: "有新文件时" },
   { value: "none", label: "只一次" },
 ];
 
@@ -23,41 +25,103 @@ interface Draft {
   at: string;
   repeat: RepeatChoice;
   prompt: string;
+  folder: string;
 }
 
-const EMPTY: Draft = { name: "", at: "", repeat: "daily", prompt: "" };
+const EMPTY: Draft = { name: "", at: "", repeat: "daily", prompt: "", folder: "" };
 
 /** Ready-made routines the empty list offers; picking one fills the form. */
 const TEMPLATES: (Draft & { when: string })[] = [
   {
-    name: "早间简报",
+    name: "工作日晨报",
     when: "工作日 08:30",
     at: "08:30",
     repeat: "workdays",
-    prompt: "汇总今天的日程、待办和天气，写成三五行的早间简报，先说最要紧的一件事。",
+    folder: "",
+    prompt:
+      "写今天的晨报：先列今天最要紧的 3 件事（看日程、今天截止和高优先的待办）；下一个会议从知识库和记忆里找 3 条会前要知道的资料；昨晚到现在例行任务的结果一句话带过；其余不急的放到最后的「其他」里。",
   },
   {
-    name: "下班前收尾",
-    when: "工作日 17:30",
-    at: "17:30",
+    name: "周末轻简报",
+    when: "周末 10:00",
+    at: "10:00",
+    repeat: "weekends",
+    folder: "",
+    prompt: "写一份周末简报：只看个人安排、重要日子、生活类待办和天气，不提工作。",
+  },
+  {
+    name: "收工复盘",
+    when: "工作日 18:30",
+    at: "18:30",
     repeat: "workdays",
-    prompt: "看看今天没完成的待办和明天上午的安排，列出下班前要收尾或准备的事；都安排好了就不用告诉我。",
+    folder: "",
+    prompt: "复盘今天：列出今天完成的待办、还没做完的事和明天上午的安排，给一条明天最该先做的建议。",
   },
   {
-    name: "一周回顾",
+    name: "会前资料包",
+    when: "每小时第 50 分",
+    at: "09:50",
+    repeat: "hourly",
+    folder: "",
+    prompt:
+      "看接下来 70 分钟内有没有开始的日程。有就从知识库和记忆里找和它相关的内容，写 3 条会前要知道的背景；没有就保持安静。",
+  },
+  {
+    name: "新文档要点",
+    when: "文件夹里来了新文档时",
+    at: "",
+    repeat: "watch",
+    folder: "",
+    prompt: "给新来的每个文件写 3 条要点：是什么文件、看得出的话是谁发来的、有没有要我处理的事项和截止日期。",
+  },
+  {
+    name: "临期待办提醒",
+    when: "每小时整点",
+    at: "09:00",
+    repeat: "hourly",
+    folder: "",
+    prompt:
+      "看有没有今天截止、离截止不到 4 小时还没完成的高优先待办；有就温和提醒我，并给一个拆成小步的建议；没有就保持安静。",
+  },
+  {
+    name: "周五周报初稿",
     when: "每周五 17:00",
     at: "周五 17:00",
     repeat: "weekly",
-    prompt: "回顾这周完成的待办和日程，列出下周已经排上的安排和还没定日期的待办，给一条下周最该先做的建议。",
+    folder: "",
+    prompt:
+      "起草本周周报：根据本周完成的待办和参加的日程，按主题归纳成 3–5 项进展，再列下周计划和需要协调的事。写成可以直接修改的完整文档。",
   },
 ];
+
+function TemplateList({ onPick }: { onPick: (draft: Draft) => void }) {
+  return (
+    <div className="w-full rounded-[10px] border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-left">
+      {TEMPLATES.map((t) => (
+        <button
+          key={t.name}
+          type="button"
+          onClick={() => onPick(t)}
+          className="w-full px-3 py-2 border-t first:border-t-0 border-[var(--border-hairline)] flex items-center gap-2 text-left hover:bg-[var(--bg-subtle)] cursor-pointer"
+        >
+          <span className="min-w-0 flex-1">
+            <span className="block text-[13px] text-[var(--text-primary)]">{t.name}</span>
+            <span className="block text-[11px] font-mono-num text-[var(--text-muted)]">{t.when}</span>
+          </span>
+          <PlusIcon className="w-3.5 h-3.5 shrink-0" />
+        </button>
+      ))}
+    </div>
+  );
+}
 
 const WEEKDAY = ["日", "一", "二", "三", "四", "五", "六"];
 
 /** A routine's time the way the form shows it: the time of day, with the weekday or date its repeat keeps. */
 function atOf(r: Routine): string {
   const time = r.start.slice(11);
-  if (r.repeat === "hourly" || r.repeat === "daily" || r.repeat === "workdays") return time;
+  if (r.repeat === "watch") return "";
+  if (r.repeat === "hourly" || r.repeat === "daily" || r.repeat === "workdays" || r.repeat === "weekends") return time;
   if (r.repeat === "weekly") {
     const [y, m, d] = r.start.slice(0, 10).split("-").map(Number);
     return `周${WEEKDAY[new Date(y, m - 1, d).getDay()]} ${time}`;
@@ -89,7 +153,13 @@ function RoutineEntry({ routine: r, onEdit, onChanged }: { routine: Routine; onE
     setError("");
     done.then(onChanged).catch((e) => setError(String(e)));
   };
-  const state = r.running ? "正在运行" : r.next_at !== null ? `下次 ${reminderTime(r.next_at)}` : "已暂停";
+  const state = r.running
+    ? "正在运行"
+    : r.next_at === ROUTINE_WATCHING
+      ? "等新文件"
+      : r.next_at !== null
+        ? `下次 ${reminderTime(r.next_at)}`
+        : "已暂停";
   const last =
     r.last_run_at !== null &&
     [`上次 ${reminderTime(r.last_run_at)}`, r.last_note && `${r.last_failed ? "没做完：" : ""}${r.last_note}`].filter(Boolean).join(" · ");
@@ -102,7 +172,7 @@ function RoutineEntry({ routine: r, onEdit, onChanged }: { routine: Routine; onE
           <div title={r.prompt} className={`text-[13px] leading-snug truncate ${on ? "" : "text-[var(--text-muted)]"}`}>
             {r.name}
           </div>
-          <div className="mt-0.5 text-[11px] font-mono-num text-[var(--text-muted)]">
+          <div title={r.folder ?? undefined} className="mt-0.5 text-[11px] font-mono-num text-[var(--text-muted)]">
             {r.when} · <span className={r.running ? "text-[var(--accent)]" : ""}>{state}</span>
           </div>
           {last &&
@@ -122,7 +192,7 @@ function RoutineEntry({ routine: r, onEdit, onChanged }: { routine: Routine; onE
         <div className="ui-list-actions flex items-center">
           <button
             type="button"
-            title="现在运行一次"
+            title={r.repeat === "watch" ? "用文件夹里最新的 3 个文件试跑一次" : "现在运行一次"}
             disabled={r.running}
             onClick={() => act(api.runRoutine(r.id))}
             className="ui-icon-btn !w-6 !h-6 disabled:opacity-40"
@@ -176,15 +246,25 @@ function RoutineForm({ routine, draft, onClose }: { routine: Routine | null; dra
   const [atEdited, setAtEdited] = useState(false);
   const [repeat, setRepeat] = useState<RepeatChoice>(draft.repeat);
   const [prompt, setPrompt] = useState(draft.prompt);
+  const [folder, setFolder] = useState(draft.folder);
   const [error, setError] = useState("");
+  const watching = repeat === "watch";
+
+  const pick = () => {
+    api
+      .pickFolder("选择要盯着的文件夹", folder || undefined)
+      .then((picked) => picked && setFolder(picked))
+      .catch((e) => setError(String(e)));
+  };
 
   const save = () => {
     api
       .saveRoutine(routine?.id ?? null, {
         name: name.trim() || null,
         prompt: prompt.trim(),
-        at: !routine || atEdited ? at.trim() || null : null,
+        at: watching ? null : !routine || atEdited ? at.trim() || null : null,
         repeat,
+        folder: watching ? folder.trim() || null : null,
       })
       .then(onClose)
       .catch((e) => setError(String(e)));
@@ -212,31 +292,47 @@ function RoutineForm({ routine, draft, onClose }: { routine: Routine | null; dra
           placeholder="名称（可选）"
           className="ui-input flex-1 min-w-0"
         />
-        <input
-          aria-label="时间"
-          title="08:30、明天 09:00、周五 17:00、2026-12-20 09:00"
-          value={at}
-          onChange={(e) => {
-            setAt(e.target.value);
-            setAtEdited(true);
-          }}
-          placeholder={repeat === "hourly" ? "09:15" : "08:30"}
-          className="ui-input !w-[104px] font-mono-num"
-        />
+        {!watching && (
+          <input
+            aria-label="时间"
+            title="08:30、明天 09:00、周五 17:00、2026-12-20 09:00"
+            value={at}
+            onChange={(e) => {
+              setAt(e.target.value);
+              setAtEdited(true);
+            }}
+            placeholder={repeat === "hourly" ? "09:15" : "08:30"}
+            className="ui-input !w-[104px] font-mono-num"
+          />
+        )}
         <CustomSelect
           ariaLabel="重复"
           value={repeat}
           options={REPEAT_OPTIONS}
           onChange={(v) => setRepeat(v as RepeatChoice)}
-          className="!w-[84px]"
+          className={watching ? "!w-[112px]" : "!w-[84px]"}
         />
       </div>
+      {watching && (
+        <div className="flex items-center gap-1.5">
+          <input
+            aria-label="文件夹"
+            value={folder}
+            onChange={(e) => setFolder(e.target.value)}
+            placeholder="要盯着的文件夹，如下载目录"
+            className="ui-input flex-1 min-w-0 font-mono-num"
+          />
+          <button type="button" title="选择文件夹" onClick={pick} className="ui-icon-btn !w-7 !h-7">
+            <FolderOpenIcon className="w-4 h-4" />
+          </button>
+        </div>
+      )}
       <textarea
         aria-label="要做的事"
         value={prompt}
         onChange={(e) => setPrompt(e.target.value)}
         rows={3}
-        placeholder="每次要做的事：查什么、怎么汇报、什么情况才告诉你"
+        placeholder={watching ? "新文件来了要做的事：提要点、找截止日期、归纳成表" : "每次要做的事：查什么、怎么汇报、什么情况才告诉你"}
         className="ui-input !h-auto py-1.5 leading-relaxed resize-none block"
       />
       <div className="flex items-center justify-end gap-1.5">
@@ -244,7 +340,7 @@ function RoutineForm({ routine, draft, onClose }: { routine: Routine | null; dra
         <button type="button" onClick={onClose} className="h-7 px-2.5 win-btn text-[12px] text-[var(--text-primary)] cursor-pointer">
           取消
         </button>
-        <button type="submit" disabled={!prompt.trim()} className="ui-btn-primary">
+        <button type="submit" disabled={!prompt.trim() || (watching && !folder.trim())} className="ui-btn-primary">
           保存
         </button>
       </div>
@@ -259,6 +355,7 @@ export function RoutinesView() {
   const [form, setForm] = useState<{ routine: Routine | null; draft: Draft } | null>(null);
   const [input, setInput] = useState("");
   const [tip, setTip] = useState("");
+  const [showTemplates, setShowTemplates] = useState(false);
   const [, setTick] = useState(0);
 
   useEffect(() => {
@@ -289,40 +386,46 @@ export function RoutinesView() {
               <br />
               有结果时角落小球会告诉你，没有新情况不打扰。
             </p>
-            <div className="w-full rounded-[10px] border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-left">
-              {TEMPLATES.map((t) => (
-                <button
-                  key={t.name}
-                  type="button"
-                  onClick={() => setForm({ routine: null, draft: t })}
-                  className="w-full px-3 py-2 border-t first:border-t-0 border-[var(--border-hairline)] flex items-center gap-2 text-left hover:bg-[var(--bg-subtle)] cursor-pointer"
-                >
-                  <span className="min-w-0 flex-1">
-                    <span className="block text-[13px] text-[var(--text-primary)]">{t.name}</span>
-                    <span className="block text-[11px] font-mono-num text-[var(--text-muted)]">{t.when}</span>
-                  </span>
-                  <PlusIcon className="w-3.5 h-3.5 shrink-0" />
-                </button>
-              ))}
-            </div>
+            <TemplateList onPick={(draft) => setForm({ routine: null, draft })} />
           </div>
         ) : (
-          <div className="rounded-[10px] border border-[var(--border-hairline)] bg-[var(--bg-surface)]">
-            {list.map((r) =>
-              form?.routine?.id === r.id ? (
-                <div key={r.id} className="px-3 py-2.5 border-t first:border-t-0 border-[var(--border-hairline)]">
-                  <RoutineForm routine={r} draft={form.draft} onClose={close} />
-                </div>
-              ) : (
-                <RoutineEntry
-                  key={r.id}
-                  routine={r}
-                  onChanged={refresh}
-                  onEdit={() => setForm({ routine: r, draft: { name: r.name, at: atOf(r), repeat: r.repeat ?? "none", prompt: r.prompt } })}
+          <>
+            <div className="rounded-[10px] border border-[var(--border-hairline)] bg-[var(--bg-surface)]">
+              {list.map((r) =>
+                form?.routine?.id === r.id ? (
+                  <div key={r.id} className="px-3 py-2.5 border-t first:border-t-0 border-[var(--border-hairline)]">
+                    <RoutineForm routine={r} draft={form.draft} onClose={close} />
+                  </div>
+                ) : (
+                  <RoutineEntry
+                    key={r.id}
+                    routine={r}
+                    onChanged={refresh}
+                    onEdit={() =>
+                      setForm({ routine: r, draft: { name: r.name, at: atOf(r), repeat: r.repeat ?? "none", prompt: r.prompt, folder: r.folder ?? "" } })
+                    }
+                  />
+                )
+              )}
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowTemplates((v) => !v)}
+              className="mt-2 text-[11.5px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
+            >
+              {showTemplates ? "收起模板" : "从模板添加"}
+            </button>
+            {showTemplates && (
+              <div className="mt-1.5">
+                <TemplateList
+                  onPick={(draft) => {
+                    setShowTemplates(false);
+                    setForm({ routine: null, draft });
+                  }}
                 />
-              )
+              </div>
             )}
-          </div>
+          </>
         )}
       </div>
 

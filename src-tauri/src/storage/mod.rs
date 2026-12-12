@@ -3,6 +3,7 @@ pub mod db;
 pub mod feedback;
 pub mod history;
 pub mod knowledge;
+pub mod artifacts;
 pub mod ledger;
 pub mod life;
 pub mod logs;

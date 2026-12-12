@@ -348,6 +348,7 @@ fn main() {
             engine::reminders::spawn_reminder_loop(app_handle.clone());
             engine::calendar::spawn(app_handle.clone());
             engine::connectors::spawn(app_handle.clone());
+            engine::routines::spawn(app_handle.clone());
             engine::today::spawn_today_loop(app_handle.clone());
             engine::knowledge_index::spawn(app_handle.clone());
             spawn_history_retention_loop(app_handle.clone());
@@ -462,6 +463,11 @@ fn main() {
             commands::cancel_reminders,
             commands::snooze_reminder,
             commands::update_reminder,
+            commands::list_routines,
+            commands::save_routine,
+            commands::set_routine_enabled,
+            commands::delete_routine,
+            commands::run_routine,
             commands::steer_agent,
             commands::side_question,
             commands::context_usage,

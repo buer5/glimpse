@@ -32,6 +32,7 @@ import {
   upsertPreviewMemory,
 } from "./lifePreview";
 import { previewMcp } from "./mcpPreview";
+import { previewRoutines } from "./routinesPreview";
 import { previewCalendar } from "./schedulePreview";
 import type {
   AgentEvent,
@@ -63,6 +64,8 @@ import type {
   PanelTab,
   ReminderItem,
   ReminderRepeat,
+  Routine,
+  RoutineFields,
   SaveConfigInput,
   SendChatInput,
   SessionItem,
@@ -341,6 +344,22 @@ export const api = {
     isTauriRuntime()
       ? invoke<{ rotated: boolean; next_due_at: number | null }>("complete_reminder", { id })
       : Promise.resolve(completePreviewReminder(id)),
+  listRoutines: () =>
+    isTauriRuntime() ? invoke<Routine[]>("list_routines") : Promise.resolve(previewRoutines.list()),
+  /** Sets up a routine, or edits the one `id` names. */
+  saveRoutine: (id: string | null, fields: RoutineFields) =>
+    isTauriRuntime()
+      ? invoke<Routine>("save_routine", { id, fields })
+      : Promise.resolve().then(() => previewRoutines.save(id, fields)),
+  setRoutineEnabled: (id: string, enabled: boolean) =>
+    isTauriRuntime()
+      ? invoke<Routine>("set_routine_enabled", { id, enabled })
+      : Promise.resolve().then(() => previewRoutines.setEnabled(id, enabled)),
+  deleteRoutine: (id: string) =>
+    isTauriRuntime() ? invoke<void>("delete_routine", { id }) : Promise.resolve(previewRoutines.remove(id)),
+  /** Runs a routine now; its result arrives like a scheduled run's. */
+  runRoutine: (id: string) =>
+    isTauriRuntime() ? invoke<void>("run_routine", { id }) : Promise.resolve(previewRoutines.run(id)),
   onReminder: (cb: (text: string) => void) =>
     safeListen<{ text: string }>("glimpse://reminder", (p) => cb(p.text)),
   onReminderSet: (cb: (sessionId: string, text: string) => void) =>

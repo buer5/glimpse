@@ -3,11 +3,12 @@
 //! and routines call this one set, so a capability added here reaches every surface.
 //!
 //! Every call has an [`Effect`]. Lookups run at once; additions run at once and leave an undo on
-//! their card; changes and deletions wait for the user (a confirmation card in chat, the approval
-//! flow in the agent; unattended routines cannot make them).
+//! their card; changes and deletions wait for the user: a confirmation card in chat, which is
+//! also where an unattended routine leaves its changes, and the approval flow in the agent.
 
 use crate::engine::calendar::{self, EventFields, EventItem, Moment, OwnEvent};
 use crate::engine::reminders;
+use crate::engine::routines::{self, Routine, RoutineFields};
 use crate::state::AppState;
 use crate::storage::history::search_conversations;
 use crate::storage::knowledge;
@@ -34,6 +35,8 @@ pub enum Effect {
 pub enum Surface {
     Chat,
     Agent,
+    /// A routine running on its own.
+    Routine,
 }
 
 /// One validated call: the tool and its JSON arguments, `action` normalised.
@@ -77,8 +80,18 @@ impl Outcome {
     }
 }
 
-pub const TOOL_NAMES: [&str; 11] =
-    ["Agenda", "Calendar", "Todo", "Remind", "Memory", "Knowledge", "Life", "Info", "WebSearch", "WebFetch", "Agent"];
+pub const TOOL_NAMES: [&str; 12] =
+    ["Agenda", "Calendar", "Todo", "Remind", "Routine", "Memory", "Knowledge", "Life", "Info", "WebSearch", "WebFetch", "Agent"];
+
+/// Whether `surface` offers `tool`: Agents mode is asked for from a chat, and a routine does not
+/// set up routines of its own.
+pub fn offers(surface: Surface, tool: &str) -> bool {
+    match tool {
+        "Agent" => surface == Surface::Chat,
+        "Routine" => surface != Surface::Routine,
+        _ => true,
+    }
+}
 
 /// The actions of the tools that have them, with their effect; the first read and first create
 /// action are the defaults when a call leaves `action` out.
@@ -88,6 +101,7 @@ fn actions(tool: &str) -> &'static [(&'static str, Effect)] {
         "Calendar" => &[("list", Read), ("add", Create), ("update", Change), ("delete", Change)],
         "Todo" => &[("list", Read), ("add", Create), ("update", Change), ("done", Change), ("reopen", Change), ("delete", Change)],
         "Remind" => &[("list", Read), ("add", Create), ("cancel", Change)],
+        "Routine" => &[("list", Read), ("add", Create), ("update", Change), ("pause", Change), ("resume", Change), ("delete", Change)],
         "Memory" => &[("search", Read), ("save", Create), ("forget", Change)],
         "Knowledge" => &[("search", Read), ("read", Read)],
         "Life" => &[
@@ -116,6 +130,11 @@ fn action_alias(tool: &str, action: &str) -> String {
         ("Todo", "remove") => "delete",
         ("Todo" | "Remind", "show" | "all" | "query" | "get") => "list",
         ("Remind", "delete" | "remove") => "cancel",
+        ("Routine", "show" | "all" | "query" | "get" | "find" | "search") => "list",
+        ("Routine", "edit" | "change" | "modify" | "reschedule") => "update",
+        ("Routine", "stop" | "disable" | "off" | "suspend") => "pause",
+        ("Routine", "start" | "enable" | "on" | "continue") => "resume",
+        ("Routine", "remove" | "cancel") => "delete",
         ("Memory", "add" | "remember" | "create" | "new") => "save",
         ("Memory", "list" | "find" | "query" | "get") => "search",
         ("Memory", "delete" | "remove") => "forget",
@@ -148,6 +167,7 @@ fn validate(tool: &'static str, obj: &Value) -> Result<Call, String> {
     let text_key = match tool {
         "Todo" | "Memory" => Some("content"),
         "Remind" => Some("text"),
+        "Routine" => Some("prompt"),
         "Calendar" | "Life" => Some("title"),
         _ => None,
     };
@@ -232,12 +252,21 @@ fn validate(tool: &'static str, obj: &Value) -> Result<Call, String> {
                         return Err("Todo update 至少要改一项：content / due / priority / list".into());
                     }
                 }
-                ("Calendar", "delete") | ("Todo", "done" | "reopen" | "delete") | ("Remind", "cancel") | ("Memory", "forget") => {
-                    target()?
-                }
+                ("Calendar", "delete")
+                | ("Todo", "done" | "reopen" | "delete")
+                | ("Remind", "cancel")
+                | ("Routine", "pause" | "resume" | "delete")
+                | ("Memory", "forget") => target()?,
                 ("Remind", "add") => {
                     need("at", "提醒时间")?;
                     need("text", "提醒内容")?;
+                }
+                ("Routine", "add") => need("prompt", "每次到点要做的事")?,
+                ("Routine", "update") => {
+                    target()?;
+                    if !ROUTINE_FIELDS.iter().any(|k| args.get(*k).is_some_and(Value::is_string)) {
+                        return Err(format!("Routine update 至少要改一项：{}", ROUTINE_FIELDS.join(" / ")));
+                    }
                 }
                 ("Memory", "save") => need("content", "要记住的事实")?,
                 ("Knowledge", "search") => need("query", "空格分开的关键词")?,
@@ -294,6 +323,24 @@ pub fn summary(call: &Call) -> String {
         ("Remind", "list") => "查看提醒".into(),
         ("Remind", "add") => format!("{} · {}", text("at"), text("text")),
         ("Remind", "cancel") => format!("取消 · {}", target()),
+        ("Routine", "list") => "查看例行任务".into(),
+        ("Routine", "add") => {
+            let repeat = match call.str("repeat").unwrap_or("daily") {
+                "hourly" => "每小时",
+                "daily" => "每天",
+                "workdays" => "工作日",
+                "weekly" => "每周",
+                "monthly" => "每月",
+                "none" => "一次",
+                other => other,
+            };
+            let name = call.str("name").map_or_else(|| one_line(&text("prompt"), 20), str::to_string);
+            format!("{} · {name}", [repeat, call.str("at").unwrap_or("")].join(" ").trim())
+        }
+        ("Routine", "update") => format!("修改 · {}", target()),
+        ("Routine", "pause") => format!("暂停 · {}", target()),
+        ("Routine", "resume") => format!("恢复 · {}", target()),
+        ("Routine", "delete") => format!("删除 · {}", target()),
         ("Memory", "search") => call.str("query").map_or("最近的记忆".into(), |q| format!("查找 · {q}")),
         ("Memory", "save") => text("content"),
         ("Memory", "forget") => format!("忘掉 · {}", target()),
@@ -544,6 +591,32 @@ fn run_data(conn: &Connection, session_id: Option<&str>, call: &Call) -> Result<
             reminders::cancel(conn, Some(&target.id))?;
             Ok(Outcome::text(format!("已取消提醒：{}", target.text)))
         }
+        ("Routine", "list") => {
+            let all = routines::list(conn)?;
+            if all.is_empty() {
+                return Ok(Outcome::text("还没有例行任务。"));
+            }
+            let mut lines = vec![format!("例行任务（{}）：", all.len())];
+            lines.extend(all.iter().map(|r| format!("- {}", routine_line(r, now))));
+            Ok(Outcome::text(lines.join("\n")))
+        }
+        ("Routine", "add") => {
+            let r = routines::add(conn, &routine_fields(call), now)?;
+            Ok(Outcome::undoable(format!("已加入例行任务：{}", routine_line(&r, now)), "routine", &r.id))
+        }
+        ("Routine", action) => {
+            let r = pick(&routines::list(conn)?, call, "例行任务", |r| &r.id, |r| &r.name)?.clone();
+            let (done, r) = match action {
+                "update" => ("修改", routines::update(conn, &r.id, &routine_fields(call), now)?),
+                "delete" => {
+                    routines::delete(conn, &r.id)?;
+                    return Ok(Outcome::text(format!("已删除例行任务「{}」", r.name)));
+                }
+                "pause" => ("暂停", routines::set_enabled(conn, &r.id, false, now)?),
+                _ => ("恢复", routines::set_enabled(conn, &r.id, true, now)?),
+            };
+            Ok(Outcome::text(format!("已{done}例行任务：{}", routine_line(&r, now))))
+        }
         ("Memory", "search") => {
             let all = memory::list_memories(conn, None)?;
             let query = call.str("query").and_then(Query::parse);
@@ -781,6 +854,24 @@ fn prepare_data(conn: &Connection, call: &Call, today: NaiveDate) -> Result<(Str
             let r = pick(&list, call, "提醒", |r| &r.id, |r| &r.text)?;
             (format!("取消提醒「{}」（{}）", r.text, reminder_when(r, Local::now())), r.id.clone())
         }
+        ("Routine", action) => {
+            let all = routines::list(conn)?;
+            let r = pick(&all, call, "例行任务", |r| &r.id, |r| &r.name)?;
+            let what = match action {
+                "update" => {
+                    let next = routines::changed(r, &routine_fields(call), Local::now())?;
+                    // A time like 明天 09:00 means the day the user said it.
+                    if call.str("at").is_some() {
+                        pinned.args["at"] = json!(next.start);
+                    }
+                    format!("修改例行任务「{}」：{}", r.name, routine_changes(r, &next))
+                }
+                "pause" => format!("暂停例行任务「{}」（{}）", r.name, r.when),
+                "resume" => format!("恢复例行任务「{}」（{}）", r.name, r.when),
+                _ => format!("删除例行任务「{}」（{}）", r.name, r.when),
+            };
+            (what, r.id.clone())
+        }
         ("Memory", _) => {
             let all = memory::list_memories(conn, None)?;
             let m = pick(&all, call, "记忆", |m| &m.id, |m| &m.content)?;
@@ -818,6 +909,7 @@ pub fn undo(app: &AppHandle, undo: &Value) -> Result<String, String> {
             Some("memory") => memory::delete_memory(&conn, id).map(|_| "已撤销，记忆本里删掉了")?,
             Some("habit") => life::delete_habit(&conn, id).map(|_| "已撤销，这个习惯删掉了")?,
             Some("countdown") => life::delete_countdown(&conn, id).map(|_| "已撤销，这个日子删掉了")?,
+            Some("routine") => routines::delete(&conn, id).map(|_| "已撤销，这个例行任务删掉了")?,
             Some("checkin") => {
                 if life::list_habits(&conn)?.iter().any(|h| h.id == id && h.done_today) {
                     life::toggle_habit(&conn, id)?;
@@ -1020,6 +1112,52 @@ fn reminder_when(r: &reminders::Reminder, now: chrono::DateTime<Local>) -> Strin
 
 fn reminder_line(r: &reminders::Reminder, now: chrono::DateTime<Local>) -> String {
     format!("{} · {}（id: {}）", reminder_when(r, now), r.text, r.id)
+}
+
+const ROUTINE_FIELDS: [&str; 4] = ["name", "prompt", "at", "repeat"];
+
+fn routine_fields(call: &Call) -> RoutineFields {
+    let text = |k: &str| call.str(k).map(str::to_string);
+    RoutineFields { name: text("name"), prompt: text("prompt"), at: text("at"), repeat: text("repeat") }
+}
+
+/// `早报 · 工作日 08:30 · 下次 明天 08:30 · 上次：两个会（id: …）`, then what it does.
+fn routine_line(r: &Routine, now: chrono::DateTime<Local>) -> String {
+    let state = if r.running {
+        "正在运行".to_string()
+    } else {
+        match r.next_at.and_then(local_time) {
+            Some(next) => format!("下次 {}", reminders::describe(next, now)),
+            None => "已暂停".into(),
+        }
+    };
+    let mut line = format!("{} · {} · {state}", r.name, r.when);
+    if let Some(note) = &r.last_note {
+        line.push_str(&format!(" · 上次{}：{note}", if r.last_failed { "没做完" } else { "" }));
+    }
+    format!("{line}（id: {}）\n  内容：{}", r.id, one_line(&r.prompt, 200))
+}
+
+/// What an edit changes, for its confirmation card.
+fn routine_changes(old: &Routine, new: &Routine) -> String {
+    let mut changes = Vec::new();
+    if new.name != old.name {
+        changes.push(format!("改名为「{}」", new.name));
+    }
+    if new.prompt != old.prompt {
+        changes.push(format!("要做的事改为「{}」", one_line(&new.prompt, 60)));
+    }
+    if (&new.start, &new.repeat) != (&old.start, &old.repeat) {
+        changes.push(format!("时间改为{}", new.when));
+        if old.next_at.is_none() {
+            changes.push("恢复运行".into());
+        }
+    }
+    if changes.is_empty() {
+        "内容不变".into()
+    } else {
+        changes.join("，")
+    }
 }
 
 fn countdown_when(date: &str, today: NaiveDate) -> String {
@@ -1329,6 +1467,20 @@ pub fn schema(surface: Surface) -> Vec<Value> {
             &["action"],
         ),
         f(
+            "Routine",
+            "例行任务：到点自动替用户做一件事（汇总日程、查资料、看有没有更新），有结果才在屏幕角落告诉用户，没有新情况不打扰：list 查看 · add 新建 · update 修改 · pause 暂停 · resume 恢复 · delete 删除",
+            json!({
+                "action": e("操作", &["list", "add", "update", "pause", "resume", "delete"]),
+                "prompt": s("每次到点要做的事：写清查什么、怎么汇报、什么情况才值得告诉用户"),
+                "at": s("第一次运行的时间：08:30、明天 09:00、周五 17:00、2026-12-01 09:00；之后按 repeat 在同一时刻重复"),
+                "repeat": e("重复，默认 daily", &["none", "hourly", "daily", "workdays", "weekly", "monthly"]),
+                "name": s("简短的名称，如 早报；不写就取 prompt 的开头"),
+                "id": id,
+                "match": s("没有 id 时，用名称里的关键词指定例行任务")
+            }),
+            &["action"],
+        ),
+        f(
             "Memory",
             "用户的记忆本，存长期有用的偏好、习惯和进行中的项目：search 查找记忆本和过去的对话 · save 记住 · forget 删除",
             json!({
@@ -1375,15 +1527,14 @@ pub fn schema(surface: Surface) -> Vec<Value> {
         ),
         f("WebSearch", "联网搜索最新资料、文档或新闻，返回标题、链接和摘要", json!({ "query": s("搜索关键词") }), &["query"]),
         f("WebFetch", "读取一个网页的正文", json!({ "url": s("http(s) 地址") }), &["url"]),
-    ];
-    if surface == Surface::Chat {
-        out.push(f(
+        f(
             "Agent",
             "申请进入 Agents 模式，在用户电脑上动手：读写文件、运行命令、排查本机软件。用户点同意后才开始",
             json!({ "task": s("交给 Agent 的完整任务：动词开头，写清目标、已知线索和完成标准，80 字以内") }),
             &["task"],
-        ));
-    }
+        ),
+    ];
+    out.retain(|t| offers(surface, t["function"]["name"].as_str().unwrap_or_default()));
     out
 }
 
@@ -1573,5 +1724,51 @@ mod tests {
         run_data(&conn, None, &parse(&json!({ "tool": "Todo", "content": "a1" })).unwrap().unwrap()).unwrap();
         run_data(&conn, None, &parse(&json!({ "tool": "Todo", "content": "a2" })).unwrap().unwrap()).unwrap();
         assert!(run_data(&conn, None, &ambiguous).unwrap_err().contains("用 id 指定"));
+    }
+
+    #[test]
+    fn routines_are_set_up_paused_and_moved_through_the_tool() {
+        let conn = data();
+        let today = Local::now().date_naive();
+        let call = |v: Value| parse(&v).unwrap().unwrap();
+        let add = call(json!({ "tool": "Routine", "prompt": "汇总今天的日程和天气，写成早间简报", "at": "08:30", "repeat": "workdays", "name": "早报" }));
+        assert_eq!((add.action(), effect(&add)), ("add", Effect::Create));
+        assert_eq!(summary(&add), "工作日 08:30 · 早报");
+        let added = run_data(&conn, None, &add).unwrap();
+        assert_eq!(added.undo.as_ref().unwrap()["kind"], "routine");
+        assert!(added.output.contains("早报 · 工作日 08:30 · 下次"), "{}", added.output);
+        assert!(parse(&json!({ "tool": "Routine", "action": "update", "match": "早报" })).unwrap().is_err());
+
+        let stop = call(json!({ "tool": "Routine", "action": "stop", "match": "早报" }));
+        assert_eq!((stop.action(), effect(&stop)), ("pause", Effect::Change));
+        let (what, pinned) = prepare_data(&conn, &stop, today).unwrap();
+        assert!(what.starts_with("暂停例行任务「早报」"), "{what}");
+        assert!(run_data(&conn, None, &pinned).unwrap().output.contains("已暂停"));
+        // A new time switches it back on, and confirming later keeps the day the user meant.
+        let moved = call(json!({ "tool": "Routine", "action": "update", "match": "早报", "at": "明天 09:00", "repeat": "daily" }));
+        let (what, pinned) = prepare_data(&conn, &moved, today).unwrap();
+        assert!(what.contains("时间改为每天 09:00") && what.contains("恢复运行"), "{what}");
+        assert_eq!(pinned.str("at"), Some((today + Duration::days(1)).format("%Y-%m-%d 09:00").to_string().as_str()));
+        run_data(&conn, None, &pinned).unwrap();
+        let listed = run_data(&conn, None, &call(json!({ "tool": "Routine" }))).unwrap().output;
+        assert!(listed.contains("早报 · 每天 09:00 · 下次") && listed.contains("内容：汇总今天的日程和天气"), "{listed}");
+
+        let gone = call(json!({ "tool": "Routine", "action": "remove", "match": "早报" }));
+        let (_, pinned) = prepare_data(&conn, &gone, today).unwrap();
+        run_data(&conn, None, &pinned).unwrap();
+        assert!(run_data(&conn, None, &call(json!({ "tool": "Routine", "action": "list" }))).unwrap().output.contains("还没有例行任务"));
+    }
+
+    #[test]
+    fn each_surface_offers_its_own_tools() {
+        let names = |surface: Surface| -> Vec<String> {
+            schema(surface).iter().map(|t| t["function"]["name"].as_str().unwrap().to_string()).collect()
+        };
+        assert_eq!(names(Surface::Chat), TOOL_NAMES.map(str::to_string));
+        assert!(!names(Surface::Agent).contains(&"Agent".to_string()));
+        assert!(names(Surface::Agent).contains(&"Routine".to_string()));
+        let routine = names(Surface::Routine);
+        assert!(!routine.contains(&"Agent".to_string()) && !routine.contains(&"Routine".to_string()));
+        assert!(routine.contains(&"WebSearch".to_string()));
     }
 }

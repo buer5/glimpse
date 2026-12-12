@@ -372,7 +372,7 @@ export interface CaptureAttachedEvent {
 export type PanelTab = "chat" | "life" | "history" | "schedule" | "memory" | "settings";
 
 /** The parts of the schedule page. */
-export type ScheduleView = "events" | "reminders";
+export type ScheduleView = "events" | "reminders" | "routines";
 
 export type EventRepeat = "daily" | "workdays" | "weekly" | "biweekly" | "monthly" | "yearly";
 
@@ -516,7 +516,7 @@ export interface UpdateCheckInfo {
   installer_url: string | null;
 }
 
-export type EntryTargetKind = "auto" | "event" | "note" | "habit" | "countdown" | "reminder";
+export type EntryTargetKind = "auto" | "event" | "note" | "habit" | "countdown" | "reminder" | "routine";
 
 /** Something typed on another page for Glimpse to file. */
 export interface AssistantEntryRequest {
@@ -533,6 +533,39 @@ export interface ReminderItem {
   text: string;
   repeat?: ReminderRepeat | null;
   session_id?: string | null;
+}
+
+export type RoutineRepeat = "hourly" | "daily" | "workdays" | "weekly" | "monthly";
+
+/** A prompt the user scheduled; it runs on its own when it falls due. */
+export interface Routine {
+  id: string;
+  name: string;
+  prompt: string;
+  /** The first run, local `YYYY-MM-DD HH:MM`; repeats keep its time, weekday or day. */
+  start: string;
+  /** `null` runs once. */
+  repeat: RoutineRepeat | null;
+  /** The schedule in words: `工作日 08:30`. */
+  when: string;
+  /** Unix seconds of the next run; `null` while switched off. */
+  next_at: number | null;
+  running: boolean;
+  last_run_at: number | null;
+  /** What came of the last run, in a few words. */
+  last_note: string | null;
+  last_failed: boolean;
+  /** The conversation that holds the last result. */
+  last_session_id: string | null;
+}
+
+/** What a save sets; a missing field stays as it is. `at` takes 08:30, 明天 09:00, 周五 17:00 or a full date. */
+export interface RoutineFields {
+  name?: string | null;
+  prompt?: string | null;
+  at?: string | null;
+  /** A `RoutineRepeat`, or `none` to run once. */
+  repeat?: string | null;
 }
 
 /** A city picked in Settings. */

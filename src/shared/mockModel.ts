@@ -67,6 +67,15 @@ export function buildMockEntry(req: AssistantEntryRequest): { reply: string; run
       },
     };
   }
+  if (target === "routine") {
+    return {
+      reply: `好，每天 08:30 替你做这件事：${raw}。有结果时角落小球会告诉你。`,
+      run: async () => {
+        const routine = await api.saveRoutine(null, { prompt: raw, at: "08:30", repeat: "daily" });
+        return { summary: `已加入例行任务 · ${routine.when} ${routine.name}`, targetTab: "schedule" };
+      },
+    };
+  }
   if (target === "habit") {
     const title = parsed.kind === "habit" ? parsed.title : raw;
     return {

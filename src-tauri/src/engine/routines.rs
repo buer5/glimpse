@@ -1,0 +1,747 @@
+//! Routines: prompts the user scheduled, run on their own when they fall due. A run is one chat
+//! turn in a conversation of its own with nobody watching: lookups and additions happen, changes
+//! wait there as cards, and the orb says what came of it. A run with nothing to tell leaves no
+//! conversation behind.
+
+use crate::commands::resolve_model_and_key;
+use crate::engine::agent::ToolCard;
+use crate::engine::agent_tools::attach_linked_pages;
+use crate::engine::assistant::Surface;
+use crate::engine::chat_turn::{self, Turn};
+use crate::engine::connectors::{is_connected, Toolset};
+use crate::engine::reminders::{announce, parse_when};
+use crate::llm::prompts::{build_chat_prompt, now_line, strip_silent_lines, ROUTINE_RULE, SILENT_SENTINEL};
+use crate::llm::provider::ChatMessageInput;
+use crate::llm::quota::{is_quota_exceeded, record_usage};
+use crate::state::{set_unread_session, AppState, VisualState};
+use crate::storage::db::get_today_usage;
+use crate::storage::history::{append_message, create_session_with_message, delete_session, get_session_messages, ORIGIN_AUTO};
+use crate::storage::memory::list_memories;
+use chrono::{DateTime, Datelike, Duration, Local, NaiveDate, NaiveDateTime, TimeZone, Timelike, Weekday};
+use rusqlite::{params, Connection, OptionalExtension, Row};
+use serde::{Deserialize, Serialize};
+use std::sync::Mutex;
+use tauri::{AppHandle, Emitter, Manager};
+use uuid::Uuid;
+
+const CHECK_EVERY: std::time::Duration = std::time::Duration::from_secs(20);
+const RUN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15 * 60);
+/// Seconds to wait before starting over when a run failed before it did anything, as happens
+/// right after waking up, when there is no network yet.
+const RETRY_AFTER: [u64; 3] = [60, 300, 900];
+/// An hourly routine pauses once nobody has touched the computer for this long.
+const AWAY_MS: u64 = 30 * 60 * 1000;
+/// What of the last result the next run gets to see.
+const LAST_RESULT_CHARS: usize = 2000;
+const HEADLINE_CHARS: usize = 24;
+const NAME_CHARS: usize = 20;
+const MINUTE: &str = "%Y-%m-%d %H:%M";
+
+pub fn init_schema(conn: &Connection) -> Result<(), String> {
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS routines (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            prompt TEXT NOT NULL,
+            start TEXT NOT NULL,
+            repeat TEXT,
+            next_at INTEGER,
+            last_run_at INTEGER,
+            last_note TEXT,
+            last_failed INTEGER NOT NULL DEFAULT 0,
+            last_session_id TEXT,
+            last_result TEXT,
+            last_result_at INTEGER,
+            created_at INTEGER NOT NULL
+        );",
+    )
+    .map_err(|e| format!("Failed to create routines table: {e}"))
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Routine {
+    pub id: String,
+    pub name: String,
+    /// What to do, in the user's words.
+    pub prompt: String,
+    /// The first run in local time, `YYYY-MM-DD HH:MM`; repeats keep its time, weekday or day.
+    pub start: String,
+    /// `hourly`, `daily`, `workdays`, `weekly`, `monthly`; `None` runs once.
+    pub repeat: Option<String>,
+    /// The schedule in words.
+    pub when: String,
+    /// Unix time of the next run; `None` while switched off.
+    pub next_at: Option<i64>,
+    pub running: bool,
+    pub last_run_at: Option<i64>,
+    /// What came of the last run, in a few words.
+    pub last_note: Option<String>,
+    pub last_failed: bool,
+    /// The conversation that holds the last result.
+    pub last_session_id: Option<String>,
+}
+
+/// What an edit sets; `None` leaves a field as it is.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct RoutineFields {
+    pub name: Option<String>,
+    pub prompt: Option<String>,
+    /// The first run, in any form `reminders::parse_when` reads.
+    pub at: Option<String>,
+    /// `none` runs once.
+    pub repeat: Option<String>,
+}
+
+fn given(text: &Option<String>) -> Option<&str> {
+    text.as_deref().map(str::trim).filter(|s| !s.is_empty())
+}
+
+fn normalize_repeat(raw: &str) -> Result<Option<String>, String> {
+    let repeat = match raw.trim().to_ascii_lowercase().as_str() {
+        "" | "none" | "once" | "不重复" | "一次" => return Ok(None),
+        "hourly" | "每小时" => "hourly",
+        "daily" | "每天" | "每日" => "daily",
+        "workdays" | "workday" | "weekdays" | "工作日" => "workdays",
+        "weekly" | "每周" => "weekly",
+        "monthly" | "每月" => "monthly",
+        other => {
+            return Err(format!("例行任务不能按「{other}」重复，可用：none / hourly / daily / workdays / weekly / monthly"))
+        }
+    };
+    Ok(Some(repeat.into()))
+}
+
+fn is_weekend(day: NaiveDate) -> bool {
+    matches!(day.weekday(), Weekday::Sat | Weekday::Sun)
+}
+
+/// The first time after `after` the schedule comes up; `None` when it was to run once and did.
+fn next_after(start: NaiveDateTime, repeat: Option<&str>, after: NaiveDateTime) -> Option<NaiveDateTime> {
+    let starts_off_day = repeat == Some("workdays") && is_weekend(start.date());
+    if start > after && !starts_off_day {
+        return Some(start);
+    }
+    let repeat = repeat?;
+    if repeat == "hourly" {
+        return Some(start + Duration::hours((after - start).num_hours() + 1));
+    }
+    let from = after.date().max(start.date());
+    from.iter_days()
+        .filter(|day| match repeat {
+            "daily" => true,
+            "workdays" => !is_weekend(*day),
+            "weekly" => (*day - start.date()).num_days() % 7 == 0,
+            // The 31st is the last day of a shorter month.
+            _ => day.day() == start.day() || (day.day() < start.day() && (*day + Duration::days(1)).day() == 1),
+        })
+        .map(|day| day.and_time(start.time()))
+        .find(|t| *t > after)
+}
+
+/// Unix time of a local time; one that a clock change skips counts as an hour later.
+fn unix(t: NaiveDateTime) -> i64 {
+    let zoned = |t: NaiveDateTime| Local.from_local_datetime(&t).earliest();
+    zoned(t).or_else(|| zoned(t + Duration::hours(1))).map_or_else(|| t.and_utc().timestamp(), |t| t.timestamp())
+}
+
+fn local(unix: i64) -> NaiveDateTime {
+    DateTime::from_timestamp(unix, 0).unwrap_or_default().with_timezone(&Local).naive_local()
+}
+
+fn read_start(text: &str) -> Result<NaiveDateTime, String> {
+    NaiveDateTime::parse_from_str(text, MINUTE).map_err(|_| format!("读不懂例行任务的时间：{text}"))
+}
+
+/// `工作日 08:30`, `每周五 17:00`, `每月 15 号 09:00`.
+fn describe(start: NaiveDateTime, repeat: Option<&str>) -> String {
+    const WEEKDAYS: [&str; 7] = ["一", "二", "三", "四", "五", "六", "日"];
+    let time = start.format("%H:%M");
+    match repeat {
+        None => start.format("%m-%d %H:%M").to_string(),
+        Some("hourly") if start.minute() == 0 => "每小时整点".into(),
+        Some("hourly") => format!("每小时第 {} 分", start.minute()),
+        Some("daily") => format!("每天 {time}"),
+        Some("workdays") => format!("工作日 {time}"),
+        Some("weekly") => format!("每周{} {time}", WEEKDAYS[start.weekday().num_days_from_monday() as usize]),
+        Some(_) => format!("每月 {} 号 {time}", start.day()),
+    }
+}
+
+const COLUMNS: &str =
+    "id, name, prompt, start, repeat, next_at, last_run_at, last_note, last_failed, last_session_id";
+
+fn read(r: &Row<'_>) -> rusqlite::Result<Routine> {
+    let id: String = r.get(0)?;
+    let start: String = r.get(3)?;
+    let repeat: Option<String> = r.get(4)?;
+    Ok(Routine {
+        when: read_start(&start).map(|s| describe(s, repeat.as_deref())).unwrap_or_default(),
+        running: RUNNING.lock().unwrap().contains(&id),
+        id,
+        name: r.get(1)?,
+        prompt: r.get(2)?,
+        start,
+        repeat,
+        next_at: r.get(5)?,
+        last_run_at: r.get(6)?,
+        last_note: r.get(7)?,
+        last_failed: r.get(8)?,
+        last_session_id: r.get(9)?,
+    })
+}
+
+/// The routines, next to run first and the switched-off ones last.
+pub fn list(conn: &Connection) -> Result<Vec<Routine>, String> {
+    let mut stmt = conn
+        .prepare(&format!("SELECT {COLUMNS} FROM routines ORDER BY next_at IS NULL, next_at, created_at"))
+        .map_err(|e| e.to_string())?;
+    let rows = stmt.query_map([], read).map_err(|e| e.to_string())?;
+    rows.collect::<Result<_, _>>().map_err(|e| format!("读取例行任务失败：{e}"))
+}
+
+fn find(conn: &Connection, id: &str) -> Result<Option<Routine>, String> {
+    conn.query_row(&format!("SELECT {COLUMNS} FROM routines WHERE id = ?1"), [id], read)
+        .optional()
+        .map_err(|e| format!("读取例行任务失败：{e}"))
+}
+
+pub fn get(conn: &Connection, id: &str) -> Result<Routine, String> {
+    find(conn, id)?.ok_or_else(|| "这个例行任务已经不在了".to_string())
+}
+
+/// When a schedule next runs, for one that is being set or switched on.
+fn upcoming(start: NaiveDateTime, repeat: Option<&str>, now: DateTime<Local>) -> Result<i64, String> {
+    next_after(start, repeat, now.naive_local())
+        .map(unix)
+        .ok_or_else(|| format!("{} 已经过去了，换一个之后的时间", start.format("%m-%d %H:%M")))
+}
+
+pub fn add(conn: &Connection, fields: &RoutineFields, now: DateTime<Local>) -> Result<Routine, String> {
+    let prompt = given(&fields.prompt).ok_or("要写清每次做什么")?;
+    let repeat = normalize_repeat(fields.repeat.as_deref().unwrap_or("daily"))?;
+    let start = match given(&fields.at) {
+        Some(at) => parse_when(at, now)?.naive_local(),
+        None if repeat.as_deref() == Some("hourly") => now.date_naive().and_hms_opt(now.hour(), 0, 0).expect("a full hour"),
+        None => return Err("要写明几点运行".into()),
+    };
+    let next_at = upcoming(start, repeat.as_deref(), now)?;
+    let id = Uuid::new_v4().to_string();
+    conn.execute(
+        "INSERT INTO routines(id, name, prompt, start, repeat, next_at, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        params![id, short_name(given(&fields.name).unwrap_or(prompt)), prompt, start.format(MINUTE).to_string(), repeat, next_at, now.timestamp()],
+    )
+    .map_err(|e| format!("保存例行任务失败：{e}"))?;
+    get(conn, &id)
+}
+
+fn short_name(text: &str) -> String {
+    text.lines().next().unwrap_or_default().trim().chars().take(NAME_CHARS).collect()
+}
+
+/// `routine` with the edit applied. A schedule that changed is switched on.
+pub fn changed(routine: &Routine, fields: &RoutineFields, now: DateTime<Local>) -> Result<Routine, String> {
+    let mut next = routine.clone();
+    if let Some(name) = given(&fields.name) {
+        next.name = short_name(name);
+    }
+    if let Some(prompt) = given(&fields.prompt) {
+        next.prompt = prompt.to_string();
+    }
+    if let Some(at) = given(&fields.at) {
+        next.start = parse_when(at, now)?.naive_local().format(MINUTE).to_string();
+    }
+    if let Some(repeat) = &fields.repeat {
+        next.repeat = normalize_repeat(repeat)?;
+    }
+    if (&next.start, &next.repeat) != (&routine.start, &routine.repeat) {
+        let start = read_start(&next.start)?;
+        next.next_at = Some(upcoming(start, next.repeat.as_deref(), now)?);
+        next.when = describe(start, next.repeat.as_deref());
+    }
+    Ok(next)
+}
+
+pub fn update(conn: &Connection, id: &str, fields: &RoutineFields, now: DateTime<Local>) -> Result<Routine, String> {
+    let next = changed(&get(conn, id)?, fields, now)?;
+    conn.execute(
+        "UPDATE routines SET name = ?2, prompt = ?3, start = ?4, repeat = ?5, next_at = ?6 WHERE id = ?1",
+        params![id, next.name, next.prompt, next.start, next.repeat, next.next_at],
+    )
+    .map_err(|e| format!("保存例行任务失败：{e}"))?;
+    get(conn, id)
+}
+
+pub fn set_enabled(conn: &Connection, id: &str, on: bool, now: DateTime<Local>) -> Result<Routine, String> {
+    let routine = get(conn, id)?;
+    let next_at = match on {
+        true => Some(upcoming(read_start(&routine.start)?, routine.repeat.as_deref(), now)?),
+        false => None,
+    };
+    conn.execute("UPDATE routines SET next_at = ?2 WHERE id = ?1", params![id, next_at])
+        .map_err(|e| format!("保存例行任务失败：{e}"))?;
+    get(conn, id)
+}
+
+pub fn delete(conn: &Connection, id: &str) -> Result<(), String> {
+    conn.execute("DELETE FROM routines WHERE id = ?1", [id])
+        .map(|_| ())
+        .map_err(|e| format!("删除例行任务失败：{e}"))
+}
+
+/// Takes the routines to run now, each moved on to its next time first. A run missed while the
+/// computer was off is made up for as long as it is closer to its own time than to the next one.
+fn take_due(conn: &Connection, now: DateTime<Local>, away: bool) -> Result<Vec<String>, String> {
+    let mut due = Vec::new();
+    for r in list(conn)? {
+        let Some(at) = r.next_at.filter(|at| *at <= now.timestamp()) else { continue };
+        let start = read_start(&r.start)?;
+        let next_from = |t: NaiveDateTime| next_after(start, r.repeat.as_deref(), t);
+        let here = now.naive_local();
+        let mut missed = local(at);
+        let mut next = next_from(missed);
+        while let Some(t) = next.filter(|t| *t <= here) {
+            missed = t;
+            next = next_from(t);
+        }
+        conn.execute("UPDATE routines SET next_at = ?2 WHERE id = ?1", params![r.id, next.map(unix)])
+            .map_err(|e| format!("保存例行任务失败：{e}"))?;
+        let timely = next.is_none_or(|next| here - missed <= next - here);
+        let nobody_there = away && r.repeat.as_deref() == Some("hourly");
+        if timely && !nobody_there {
+            due.push(r.id);
+        }
+    }
+    Ok(due)
+}
+
+static RUNNING: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// Marks a routine as running for as long as it is held.
+struct Claim(String);
+
+impl Claim {
+    fn new(id: &str) -> Option<Self> {
+        let mut running = RUNNING.lock().unwrap();
+        if running.iter().any(|r| r == id) {
+            return None;
+        }
+        running.push(id.to_string());
+        Some(Self(id.to_string()))
+    }
+}
+
+impl Drop for Claim {
+    fn drop(&mut self) {
+        RUNNING.lock().unwrap().retain(|r| *r != self.0);
+    }
+}
+
+/// Runs the routines as they fall due.
+pub fn spawn(app: AppHandle) {
+    tauri::async_runtime::spawn(async move {
+        loop {
+            tokio::time::sleep(CHECK_EVERY).await;
+            let away = crate::win::input_monitor::get_system_idle_ms() >= AWAY_MS;
+            let due = take_due(&app.state::<AppState>().db.lock().unwrap(), Local::now(), away);
+            match due {
+                Ok(due) => {
+                    for id in due {
+                        // One still busy with its last run skips this one.
+                        let _ = start(&app, &id, false);
+                    }
+                }
+                Err(e) => crate::storage::logs::append("app", &format!("routines: {e}")),
+            }
+        }
+    });
+}
+
+/// Starts a run in the background. `asked`: the user wants it now, and hears at once when it fails.
+pub fn start(app: &AppHandle, id: &str, asked: bool) -> Result<(), String> {
+    let claim = Claim::new(id).ok_or("这个例行任务正在运行")?;
+    let app = app.clone();
+    show_changes(&app);
+    tauri::async_runtime::spawn(async move {
+        run(&app, &claim.0, asked).await;
+        drop(claim);
+        show_changes(&app);
+    });
+    Ok(())
+}
+
+fn show_changes(app: &AppHandle) {
+    let _ = app.emit("glimpse://life-updated", ());
+}
+
+enum Outcome {
+    Report { session: String, headline: String, body: String },
+    /// Nothing to tell this time.
+    Quiet,
+    Failed {
+        why: String,
+        /// Holds what was done before it failed.
+        session: Option<String>,
+    },
+}
+
+async fn run(app: &AppHandle, id: &str, asked: bool) {
+    let mut waits = RETRY_AFTER.iter();
+    loop {
+        let found = find(&app.state::<AppState>().db.lock().unwrap(), id);
+        // Deleted while it waited for its turn.
+        let Ok(Some(routine)) = found else { return };
+        let outcome = match attempt(app, &routine, asked).await {
+            Ok(outcome) => outcome,
+            Err(why) => match waits.next().filter(|_| !asked) {
+                Some(secs) => {
+                    tokio::time::sleep(std::time::Duration::from_secs(*secs)).await;
+                    continue;
+                }
+                None => Outcome::Failed { why, session: None },
+            },
+        };
+        return finish(app, &routine, outcome);
+    }
+}
+
+/// One run from the start. `Err` when the model could not be reached before anything was done,
+/// so that the run can start over later.
+async fn attempt(app: &AppHandle, routine: &Routine, asked: bool) -> Result<Outcome, String> {
+    static ONE_AT_A_TIME: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _turn = ONE_AT_A_TIME.lock().await;
+    let st = app.state::<AppState>();
+    let (cfg, model, api_key) = match resolve_model_and_key(&st) {
+        Ok(resolved) => resolved,
+        Err(why) => return Ok(Outcome::Failed { why, session: None }),
+    };
+    let (session, system, connected, request) = {
+        let conn = st.db.lock().unwrap();
+        let spent = is_quota_exceeded(&get_today_usage(&conn)?, cfg.daily_token_limit, cfg.daily_call_limit);
+        if spent && cfg.auto_downgrade_on_limit && !asked {
+            return Ok(Outcome::Failed { why: "今天的额度用完了".into(), session: None });
+        }
+        let connected = Toolset::load(&conn)?;
+        let memories = list_memories(&conn, None)?;
+        let system = build_chat_prompt(&memories, &routine.prompt, &connected.prompt()) + ROUTINE_RULE;
+        let request = request_text(routine, last_result(&conn, &routine.id)?);
+        let now = Local::now().timestamp();
+        let session =
+            create_session_with_message(&conn, &routine.name, "杂活", "Glimpse", ORIGIN_AUTO, "user", &routine.prompt, now)?;
+        (session, system, connected, request)
+    };
+    let mut messages = vec![ChatMessageInput { role: "user".into(), content: request, image: None }];
+    attach_linked_pages(&mut messages).await;
+    let turn = Turn {
+        app,
+        cfg: &cfg,
+        api_key: &api_key,
+        model: &model,
+        system: &system,
+        session_id: &session,
+        request_id: &session,
+        screen_hwnd: None,
+        web: true,
+        surface: Surface::Routine,
+        announce: false,
+        keep_last: Vec::new(),
+        connected,
+    };
+    let reply = match tokio::time::timeout(RUN_TIMEOUT, chat_turn::run(turn, messages, |_| {})).await {
+        Ok(reply) => reply,
+        Err(_) => Err(format!("{} 分钟没有做完，已停止", RUN_TIMEOUT.as_secs() / 60)),
+    };
+    let conn = st.db.lock().unwrap();
+    let text = match reply {
+        Ok(reply) => {
+            let _ = record_usage(&conn, &reply.usage, false);
+            reply.text
+        }
+        Err(why) => {
+            if get_session_messages(&conn, &session)?.len() <= 1 {
+                delete_session(&conn, &session)?;
+                return Err(why);
+            }
+            append_message(&conn, &session, "assistant", &format!("这次没有做完：{why}"))?;
+            return Ok(Outcome::Failed { why, session: Some(session) });
+        }
+    };
+    match read_report(&text) {
+        Some((headline, body)) => {
+            append_message(&conn, &session, "assistant", &body)?;
+            Ok(Outcome::Report { session, headline, body })
+        }
+        None => {
+            if !left_traces(&conn, &session)? {
+                delete_session(&conn, &session)?;
+            }
+            Ok(Outcome::Quiet)
+        }
+    }
+}
+
+/// What the routine last reported, and when.
+fn last_result(conn: &Connection, id: &str) -> Result<Option<(i64, String)>, String> {
+    conn.query_row(
+        "SELECT last_result_at, last_result FROM routines WHERE id = ?1 AND last_result IS NOT NULL",
+        [id],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )
+    .optional()
+    .map_err(|e| format!("读取例行任务失败：{e}"))
+}
+
+/// What the model is asked: the routine, what it said last time, and the time now.
+fn request_text(routine: &Routine, last_result: Option<(i64, String)>) -> String {
+    let mut text = routine.prompt.clone();
+    if let Some((at, result)) = last_result {
+        text.push_str(&format!("\n\n<last_result at=\"{}\">\n{result}\n</last_result>", local(at).format(MINUTE)));
+    }
+    format!("{text}\n\n{}", now_line())
+}
+
+/// The headline and text of a run's reply; `None` when it has nothing to tell.
+fn read_report(reply: &str) -> Option<(String, String)> {
+    let text = strip_silent_lines(reply);
+    // A model that adds why it stays silent still means silence; one that wrote a report does not.
+    if text.contains(SILENT_SENTINEL) && text.replace(SILENT_SENTINEL, "").trim().chars().count() < 80 {
+        return None;
+    }
+    let text = text.replace(SILENT_SENTINEL, "");
+    let text = text.trim();
+    let (first, rest) = text.split_once('\n').unwrap_or((text, ""));
+    let headline = first.trim().trim_matches(['`', '*']).strip_prefix("HOOK").and_then(|h| h.strip_prefix([':', '：']));
+    let (headline, body) = match headline {
+        Some(h) if !rest.trim().is_empty() => (h, rest.trim()),
+        Some(h) => (h, h.trim()),
+        None => ("", text),
+    };
+    let headline: String = headline.trim().trim_matches(['`', '*']).chars().take(HEADLINE_CHARS).collect();
+    Some((if headline.is_empty() { "有结果了".into() } else { headline }, body.to_string()))
+}
+
+/// Whether the run added something, left a change to confirm or used a connected service, which
+/// the user should be able to look up.
+fn left_traces(conn: &Connection, session: &str) -> Result<bool, String> {
+    Ok(get_session_messages(conn, session)?
+        .iter()
+        .filter(|m| m.role == "tool")
+        .filter_map(|m| serde_json::from_str::<ToolCard>(&m.content).ok())
+        .any(|card| card.undo.is_some() || card.confirm.is_some() || is_connected(&card.tool)))
+}
+
+/// Notes how the run went and tells the user, unless it has nothing to tell.
+fn finish(app: &AppHandle, routine: &Routine, outcome: Outcome) {
+    let st = app.state::<AppState>();
+    let saved = {
+        let conn = st.db.lock().unwrap();
+        record(&conn, &routine.id, &outcome, Local::now().timestamp())
+    };
+    if let Err(e) = saved {
+        crate::storage::logs::append("app", &format!("routines: {e}"));
+    }
+    let (session, phrase) = match outcome {
+        Outcome::Quiet => return,
+        Outcome::Report { session, headline, .. } => (Some(session), format!("{} · {headline}", routine.name)),
+        Outcome::Failed { why, session } => {
+            let why: String = why.lines().next().unwrap_or_default().chars().take(HEADLINE_CHARS).collect();
+            (session, format!("{} 没有完成 · {why}", routine.name))
+        }
+    };
+    if let Some(session) = &session {
+        let mut rt = st.runtime.lock().unwrap();
+        set_unread_session(&mut rt, session.clone(), &routine.name);
+        if !rt.panel_open {
+            rt.visual_state = VisualState::UnreadResult;
+        }
+    }
+    announce(app, &phrase, session.as_deref());
+}
+
+fn record(conn: &Connection, id: &str, outcome: &Outcome, now: i64) -> Result<(), String> {
+    let (note, failed, session, result) = match outcome {
+        Outcome::Report { session, headline, body } => {
+            let result: String = body.chars().take(LAST_RESULT_CHARS).collect();
+            (headline.as_str(), false, Some(session), Some(result))
+        }
+        Outcome::Quiet => ("没有新情况", false, None, None),
+        Outcome::Failed { why, session } => (why.as_str(), true, session.as_ref(), None),
+    };
+    conn.execute(
+        "UPDATE routines SET last_run_at = ?2, last_note = ?3, last_failed = ?4,
+            last_session_id = COALESCE(?5, last_session_id), last_result = COALESCE(?6, last_result),
+            last_result_at = CASE WHEN ?6 IS NULL THEN last_result_at ELSE ?2 END
+         WHERE id = ?1",
+        params![id, now, note, failed, session, result],
+    )
+    .map(|_| ())
+    .map_err(|e| format!("保存例行任务的结果失败：{e}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn at(s: &str) -> NaiveDateTime {
+        NaiveDateTime::parse_from_str(s, MINUTE).unwrap()
+    }
+
+    fn zoned(s: &str) -> DateTime<Local> {
+        Local.from_local_datetime(&at(s)).unwrap()
+    }
+
+    fn db() -> Connection {
+        let conn = Connection::open_in_memory().unwrap();
+        init_schema(&conn).unwrap();
+        conn
+    }
+
+    fn fields(prompt: &str, at: &str, repeat: &str) -> RoutineFields {
+        RoutineFields { name: None, prompt: Some(prompt.into()), at: Some(at.into()), repeat: Some(repeat.into()) }
+    }
+
+    #[test]
+    fn schedules_come_up_at_their_time() {
+        let next = |start: &str, repeat: &str, after: &str| {
+            next_after(at(start), normalize_repeat(repeat).unwrap().as_deref(), at(after)).map(|t| t.format(MINUTE).to_string())
+        };
+        // 2026-12-11 is a Friday.
+        assert_eq!(next("2026-12-11 08:30", "daily", "2026-12-11 08:29").as_deref(), Some("2026-12-11 08:30"));
+        assert_eq!(next("2026-12-11 08:30", "daily", "2026-12-11 08:30").as_deref(), Some("2026-12-12 08:30"));
+        assert_eq!(next("2026-12-11 08:30", "workdays", "2026-12-11 09:00").as_deref(), Some("2026-12-14 08:30"));
+        // A first run on a Saturday waits for Monday.
+        assert_eq!(next("2026-12-12 08:30", "workdays", "2026-12-11 09:00").as_deref(), Some("2026-12-14 08:30"));
+        assert_eq!(next("2026-12-11 17:00", "weekly", "2026-12-20 00:00").as_deref(), Some("2026-12-25 17:00"));
+        assert_eq!(next("2026-12-11 09:15", "hourly", "2026-12-12 23:15").as_deref(), Some("2026-12-13 00:15"));
+        assert_eq!(next("2026-12-11 09:15", "hourly", "2026-12-12 23:14").as_deref(), Some("2026-12-12 23:15"));
+        assert_eq!(next("2026-12-11 09:15", "none", "2026-12-11 09:00").as_deref(), Some("2026-12-11 09:15"));
+        assert_eq!(next("2026-12-11 09:15", "none", "2026-12-11 09:15"), None);
+        assert!(normalize_repeat("每季度").is_err());
+    }
+
+    #[test]
+    fn a_monthly_routine_keeps_its_day_after_a_short_month() {
+        let start = at("2027-01-31 09:00");
+        let mut runs = vec![start];
+        for _ in 0..3 {
+            runs.push(next_after(start, Some("monthly"), *runs.last().unwrap()).unwrap());
+        }
+        let days: Vec<String> = runs.iter().map(|t| t.format("%m-%d").to_string()).collect();
+        assert_eq!(days, ["01-31", "02-28", "03-31", "04-30"]);
+    }
+
+    #[test]
+    fn schedules_read_as_people_say_them() {
+        let say = |start: &str, repeat: Option<&str>| describe(at(start), repeat);
+        assert_eq!(say("2026-12-11 08:30", Some("workdays")), "工作日 08:30");
+        assert_eq!(say("2026-12-11 17:00", Some("weekly")), "每周五 17:00");
+        assert_eq!(say("2026-12-15 09:00", Some("monthly")), "每月 15 号 09:00");
+        assert_eq!(say("2026-12-11 08:00", Some("hourly")), "每小时整点");
+        assert_eq!(say("2026-12-11 08:20", Some("hourly")), "每小时第 20 分");
+        assert_eq!(say("2026-12-11 08:20", None), "12-11 08:20");
+    }
+
+    #[test]
+    fn routines_are_added_edited_and_switched() {
+        let conn = db();
+        let now = zoned("2026-12-11 07:00");
+        assert!(add(&conn, &RoutineFields { prompt: Some("看邮件".into()), ..Default::default() }, now).is_err());
+        assert!(add(&conn, &fields("看邮件", "2026-12-01 09:00", "none"), now).unwrap_err().contains("已经过去"));
+        let r = add(&conn, &fields("查天气、日程和新闻，写成早间简报\n分三段", "08:30", "workdays"), now).unwrap();
+        assert_eq!((r.name.as_str(), r.when.as_str()), ("查天气、日程和新闻，写成早间简报", "工作日 08:30"));
+        assert_eq!(r.next_at, Some(zoned("2026-12-11 08:30").timestamp()));
+        assert!(!r.running);
+
+        // Renaming keeps the schedule and whether it is on.
+        let off = set_enabled(&conn, &r.id, false, now).unwrap();
+        assert_eq!(off.next_at, None);
+        let renamed = update(&conn, &r.id, &RoutineFields { name: Some("早报".into()), ..Default::default() }, now).unwrap();
+        assert_eq!((renamed.name.as_str(), renamed.next_at), ("早报", None));
+        // A new schedule switches it on.
+        let moved = RoutineFields { at: Some("2026-12-18 17:00".into()), repeat: Some("weekly".into()), ..Default::default() };
+        let moved = update(&conn, &r.id, &moved, now).unwrap();
+        assert_eq!((moved.when.as_str(), moved.next_at), ("每周五 17:00", Some(zoned("2026-12-18 17:00").timestamp())));
+
+        let hourly = RoutineFields { prompt: Some("看看有没有新 PR".into()), repeat: Some("hourly".into()), ..Default::default() };
+        let hourly = add(&conn, &hourly, zoned("2026-12-11 07:20")).unwrap();
+        assert_eq!(hourly.next_at, Some(zoned("2026-12-11 08:00").timestamp()));
+        assert_eq!(list(&conn).unwrap().iter().map(|r| r.name.as_str()).collect::<Vec<_>>(), ["看看有没有新 PR", "早报"]);
+        delete(&conn, &hourly.id).unwrap();
+        assert!(get(&conn, &hourly.id).is_err());
+    }
+
+    #[test]
+    fn due_routines_run_once_and_move_on() {
+        let conn = db();
+        let now = zoned("2026-12-11 07:00");
+        let daily = add(&conn, &fields("早报", "08:30", "daily"), now).unwrap();
+        let once = add(&conn, &fields("查票", "20:00", "none"), now).unwrap();
+        assert!(take_due(&conn, zoned("2026-12-11 08:29"), false).unwrap().is_empty());
+        assert_eq!(take_due(&conn, zoned("2026-12-11 08:30"), false).unwrap(), [daily.id.clone()]);
+        assert!(take_due(&conn, zoned("2026-12-11 08:31"), false).unwrap().is_empty());
+        // Once is made up for however late, then it is off.
+        assert_eq!(take_due(&conn, zoned("2026-12-12 07:00"), false).unwrap(), [once.id.clone()]);
+        assert_eq!(get(&conn, &once.id).unwrap().next_at, None);
+    }
+
+    #[test]
+    fn a_missed_run_is_made_up_for_while_it_is_the_nearest() {
+        let due = |repeat: &str, at: &str, woke: &str, away: bool| {
+            let conn = db();
+            let r = add(&conn, &fields("x", at, repeat), zoned("2026-12-11 07:00")).unwrap();
+            let due = take_due(&conn, zoned(woke), away).unwrap();
+            let next = local(get(&conn, &r.id).unwrap().next_at.unwrap());
+            (!due.is_empty(), next.format("%m-%d %H:%M").to_string())
+        };
+        // Off for three days: one run for this morning, none for the days before.
+        assert_eq!(due("daily", "08:30", "2026-12-14 09:10", false), (true, "12-15 08:30".into()));
+        assert_eq!(due("daily", "08:30", "2026-12-14 22:00", false), (false, "12-15 08:30".into()));
+        // Friday's weekly review on Monday morning.
+        assert_eq!(due("weekly", "2026-12-11 17:00", "2026-12-14 09:00", false), (true, "12-18 17:00".into()));
+        assert_eq!(due("hourly", "08:00", "2026-12-11 10:20", false), (true, "12-11 11:00".into()));
+        assert_eq!(due("hourly", "08:00", "2026-12-11 10:40", false), (false, "12-11 11:00".into()));
+        // Nobody at the computer: the hourly check waits, the morning report is ready when they come.
+        assert_eq!(due("hourly", "08:00", "2026-12-11 10:00", true), (false, "12-11 11:00".into()));
+        assert!(due("daily", "08:30", "2026-12-11 08:30", true).0);
+    }
+
+    #[test]
+    fn reads_the_headline_and_silence_of_a_reply() {
+        let (headline, body) = read_report("HOOK:上午两个会，十点有雨\n## 今天\n- 10:00 评审").unwrap();
+        assert_eq!((headline.as_str(), body.as_str()), ("上午两个会，十点有雨", "## 今天\n- 10:00 评审"));
+        assert_eq!(read_report("**HOOK：有新版本**\n\n发布了 2.0\nFOLLOWUP: 怎么升级").unwrap(), ("有新版本".into(), "发布了 2.0".into()));
+        assert_eq!(read_report("HOOK:都做完了").unwrap(), ("都做完了".into(), "都做完了".into()));
+        assert_eq!(read_report("今天没有安排。").unwrap(), ("有结果了".into(), "今天没有安排。".into()));
+        assert!(read_report("[[SILENT]]").is_none());
+        assert!(read_report("没有新的 PR。\n[[SILENT]]").is_none());
+        let report = format!("HOOK:三个新 PR\n{}\n[[SILENT]]", "- 修复登录页的样式问题\n".repeat(10));
+        assert!(!read_report(&report).unwrap().1.contains("SILENT"));
+    }
+
+    #[test]
+    fn the_next_run_sees_the_last_result() {
+        let conn = db();
+        let r = add(&conn, &fields("看看有没有新版本", "08:30", "daily"), zoned("2026-12-11 07:00")).unwrap();
+        assert_eq!(last_result(&conn, &r.id).unwrap(), None);
+        assert!(!request_text(&r, None).contains("last_result"));
+        let ran = zoned("2026-12-11 08:31").timestamp();
+        record(&conn, &r.id, &Outcome::Report { session: "s1".into(), headline: "出了 2.0".into(), body: "2.0 已发布".into() }, ran).unwrap();
+        let after = get(&conn, &r.id).unwrap();
+        assert_eq!((after.last_note.as_deref(), after.last_session_id.as_deref()), (Some("出了 2.0"), Some("s1")));
+        // A quiet or failed run keeps what was last reported.
+        record(&conn, &r.id, &Outcome::Quiet, ran + 60).unwrap();
+        record(&conn, &r.id, &Outcome::Failed { why: "连接超时".into(), session: None }, ran + 120).unwrap();
+        let after = get(&conn, &r.id).unwrap();
+        assert_eq!((after.last_note.as_deref(), after.last_failed, after.last_session_id.as_deref()), (Some("连接超时"), true, Some("s1")));
+        let text = request_text(&after, last_result(&conn, &r.id).unwrap());
+        assert!(text.contains("<last_result at=\"2026-12-11 08:31\">\n2.0 已发布\n</last_result>"), "{text}");
+    }
+
+    #[test]
+    fn a_routine_runs_one_at_a_time() {
+        let claim = Claim::new("r1").unwrap();
+        assert!(Claim::new("r1").is_none());
+        assert!(Claim::new("r2").is_some());
+        drop(claim);
+        assert!(Claim::new("r1").is_some());
+    }
+}

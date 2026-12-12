@@ -146,6 +146,7 @@ const ENTRY_VERB: Record<AssistantEntryRequest["target"], string> = {
   habit: "加一个习惯",
   countdown: "加一个重要日子",
   reminder: "设个提醒",
+  routine: "加一个例行任务",
 };
 
 /** Separates a chat message from the attached files' text, which the bubble does not show. */

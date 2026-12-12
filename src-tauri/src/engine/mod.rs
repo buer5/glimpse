@@ -14,6 +14,7 @@ pub mod knowledge_index;
 pub mod live_transcript;
 pub mod mcp;
 pub mod reminders;
+pub mod routines;
 pub mod scan_guard;
 pub mod today;
 pub mod updater;

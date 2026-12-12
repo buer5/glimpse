@@ -37,6 +37,8 @@ pub struct Turn<'a> {
     pub screen_hwnd: Option<isize>,
     /// WebSearch / WebFetch may go out to the web.
     pub web: bool,
+    /// Who the reply is for, which decides the tools on offer.
+    pub surface: Surface,
     /// Show the cards in the panel as they run; a reply spoken in the background has no panel.
     pub announce: bool,
     /// Stored rows that stay after a summary when a long conversation is folded: the new user
@@ -64,7 +66,7 @@ pub async fn run(
 ) -> Result<TurnReply, String> {
     let st = turn.app.state::<AppState>();
     let mut messages = compact_if_long(&turn, messages).await?;
-    let mut schema: Vec<Value> = assistant::schema(Surface::Chat)
+    let mut schema: Vec<Value> = assistant::schema(turn.surface)
         .into_iter()
         .filter(|t| turn.web || !matches!(t["function"]["name"].as_str(), Some("WebSearch" | "WebFetch")))
         .collect();
@@ -253,6 +255,10 @@ async fn run_call(turn: &Turn<'_>, call: Result<ChatCall, String>) -> Result<(To
     };
     card.tool = call.tool.to_string();
     card.summary = assistant::summary(&call);
+    if !assistant::offers(turn.surface, call.tool) {
+        card.output = Some(format!("{} 在这里用不了。", call.tool));
+        return Ok((save(turn, card)?, None));
+    }
     if !turn.web && matches!(call.tool, "WebSearch" | "WebFetch") {
         card.output = Some("这次对话没有开启联网，不能搜索或读取网页。".into());
         return Ok((save(turn, card)?, None));

@@ -675,6 +675,7 @@ pub fn send_chat_message(
             request_id: &req_id_clone,
             screen_hwnd,
             web: allow_web,
+            surface: crate::engine::assistant::Surface::Chat,
             announce: !is_voice_background,
             keep_last,
             connected,
@@ -1024,6 +1025,56 @@ pub fn update_reminder(app: AppHandle, state: State<'_, AppState>, id: String, t
     crate::engine::reminders::update_text(&state.db.lock().unwrap(), &id, &text)?;
     let _ = app.emit("glimpse://life-updated", ());
     Ok(())
+}
+
+#[tauri::command]
+pub fn list_routines(state: State<'_, AppState>) -> Result<Vec<crate::engine::routines::Routine>, String> {
+    crate::engine::routines::list(&state.db.lock().unwrap())
+}
+
+/// Adds a routine, or edits the one `id` names.
+#[tauri::command]
+pub fn save_routine(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: Option<String>,
+    fields: crate::engine::routines::RoutineFields,
+) -> Result<crate::engine::routines::Routine, String> {
+    let now = chrono::Local::now();
+    let saved = {
+        let conn = state.db.lock().unwrap();
+        match id {
+            Some(id) => crate::engine::routines::update(&conn, &id, &fields, now),
+            None => crate::engine::routines::add(&conn, &fields, now),
+        }
+    }?;
+    let _ = app.emit("glimpse://life-updated", ());
+    Ok(saved)
+}
+
+#[tauri::command]
+pub fn set_routine_enabled(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+    enabled: bool,
+) -> Result<crate::engine::routines::Routine, String> {
+    let saved = crate::engine::routines::set_enabled(&state.db.lock().unwrap(), &id, enabled, chrono::Local::now())?;
+    let _ = app.emit("glimpse://life-updated", ());
+    Ok(saved)
+}
+
+#[tauri::command]
+pub fn delete_routine(app: AppHandle, state: State<'_, AppState>, id: String) -> Result<(), String> {
+    crate::engine::routines::delete(&state.db.lock().unwrap(), &id)?;
+    let _ = app.emit("glimpse://life-updated", ());
+    Ok(())
+}
+
+/// Runs a routine now, in the background; its result arrives like a scheduled run's.
+#[tauri::command]
+pub fn run_routine(app: AppHandle, id: String) -> Result<(), String> {
+    crate::engine::routines::start(&app, &id, true)
 }
 
 /// Today's brief: weather, news, this day in history and a line to read.

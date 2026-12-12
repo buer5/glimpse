@@ -38,6 +38,7 @@ import { previewCalendar } from "./schedulePreview";
 import type {
   ActivityPulse,
   Artifact,
+  Backup,
   Bot,
   Project,
   ProjectFields,
@@ -207,6 +208,10 @@ function listenEnvelope<T>(event: string, cb: (payload: T) => void): Promise<Unl
   });
 }
 
+let previewBackups: Backup[] = [
+  { name: "20261212-090000-weekly", reason: "weekly", created_at: 1_765_501_200, bytes: 5_120_000 },
+  { name: "20261205-213000-before-upgrade", reason: "before-upgrade", created_at: 1_764_941_400, bytes: 4_960_000 },
+];
 const NEW_PREVIEW_PROJECT: Omit<Project, "id" | "name"> = { workspace: null, instructions: "", inherit_memory: true, archived: false, created_at: 0, sessions: 1 };
 let previewProjects: Project[] = [
   { ...NEW_PREVIEW_PROJECT, id: "pj1", name: "Glimpse 3.0", workspace: "D:\\project\\247agent", instructions: "提交信息写英文；界面文案用简体中文。", sessions: 4 },
@@ -451,6 +456,15 @@ export const api = {
   /** Minutes from a meeting transcript, kept with the made things; returns their title. */
   saveMeetingMinutes: (transcript: string) =>
     isTauriRuntime() ? invoke<string>("save_meeting_minutes", { transcript }) : Promise.resolve("会议纪要 · 预览"),
+  listBackups: () => (isTauriRuntime() ? invoke<Backup[]>("list_backups") : Promise.resolve([...previewBackups])),
+  createBackup: async () => {
+    if (isTauriRuntime()) return invoke<string>("create_backup");
+    const name = `preview-${Date.now()}-manual`;
+    previewBackups = [{ name, reason: "manual", created_at: Date.now() / 1000, bytes: 4_800_000 }, ...previewBackups];
+    return name;
+  },
+  /** Restarts Glimpse with the backup put back. */
+  restoreBackup: (name: string) => (isTauriRuntime() ? invoke<void>("restore_backup", { name }) : Promise.resolve()),
   /** Shows the big window (Glimpse Studio), building it if needed. */
   openWorkspace: () => (isTauriRuntime() ? invoke<void>("open_workspace") : Promise.resolve()),
   listProjects: () => (isTauriRuntime() ? invoke<Project[]>("list_projects") : Promise.resolve([...previewProjects])),

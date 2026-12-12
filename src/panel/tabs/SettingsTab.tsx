@@ -1,4 +1,5 @@
 import { formatM } from "../../shared/format";
+import { BackupGroup } from "./BackupSettings";
 import { ProjectsGroup } from "./ProjectSettings";
 import { TeamGroup } from "./TeamSettings";
 import { useEffect, useState } from "react";
@@ -1515,6 +1516,8 @@ export function SettingsTab({ initialSection = "model" }: { initialSection?: Set
                 </div>
               </Row>
             </Group>
+
+            <BackupGroup />
 
             <Group title="隐私闭眼黑名单">
               <div className="ui-block space-y-3">

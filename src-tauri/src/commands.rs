@@ -1345,6 +1345,23 @@ pub fn forget_project_memory(state: State<'_, AppState>, id: String) -> Result<(
     crate::storage::projects::forget(&state.db.lock().unwrap(), &id)
 }
 
+#[tauri::command]
+pub fn list_backups() -> Result<Vec<crate::storage::backup::Backup>, String> {
+    crate::storage::backup::list()
+}
+
+#[tauri::command]
+pub fn create_backup(state: State<'_, AppState>) -> Result<String, String> {
+    crate::storage::backup::create(&state.db.lock().unwrap(), crate::storage::backup::reason::MANUAL)
+}
+
+/// Puts a backup back: marks it, then restarts so it is copied in before the database opens.
+#[tauri::command]
+pub fn restore_backup(app: AppHandle, name: String) -> Result<(), String> {
+    crate::storage::backup::schedule_restore(&name)?;
+    app.restart()
+}
+
 /// Shows the big window (Glimpse Studio), building it if needed.
 #[tauri::command]
 pub fn open_workspace(app: AppHandle) -> Result<(), String> {

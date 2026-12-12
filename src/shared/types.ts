@@ -844,6 +844,14 @@ export interface ProjectFields {
   inherit_memory: boolean;
 }
 
+export interface Backup {
+  name: string;
+  /** before-upgrade, weekly, manual or before-restore. */
+  reason: string;
+  created_at: number;
+  bytes: number;
+}
+
 export interface ProjectMemory {
   id: string;
   project_id: string;

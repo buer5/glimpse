@@ -14,9 +14,35 @@ pub fn init_db() -> Result<Connection, String> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| format!("Failed to create db dir: {e}"))?;
     }
+    // Startup goes on with the data in use if a restore cannot be done; the marker stays for the next try.
+    if let Err(e) = crate::storage::backup::apply_pending() {
+        eprintln!("{e}");
+    }
     let conn = Connection::open(&path).map_err(|e| format!("Failed to open sqlite: {e}"))?;
+    back_up_before_opening(&conn);
     init_schema(&conn)?;
     Ok(conn)
+}
+
+/// A copy before this version upgrades an existing database, otherwise one a week.
+fn back_up_before_opening(conn: &Connection) {
+    use crate::storage::backup;
+    let Ok(version) = conn.query_row("PRAGMA user_version", [], |r| r.get::<_, u32>(0)) else {
+        return;
+    };
+    if version == 0 {
+        return;
+    }
+    let why = if version < crate::storage::migrations::LATEST {
+        backup::reason::UPGRADE
+    } else if backup::weekly_due(&backup::root(), chrono::Local::now()) {
+        backup::reason::WEEKLY
+    } else {
+        return;
+    };
+    if let Err(e) = backup::create(conn, why) {
+        eprintln!("{e}");
+    }
 }
 
 pub fn init_schema(conn: &Connection) -> Result<(), String> {

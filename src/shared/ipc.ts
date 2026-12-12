@@ -325,7 +325,9 @@ export const api = {
   savePastedImage: (base64: string, mime: string) => invoke<string>("save_pasted_image", { base64, mime }),
 
   sendChatMessage: (input: SendChatInput) => invoke<string>("send_chat_message", { input }),
-  stopChatStream: () => (isTauriRuntime() ? invoke<void>("stop_chat_stream") : Promise.resolve()),
+  /** Stops the chat reply, and the agent working in `sessionId` when given; agents elsewhere go on. */
+  stopChatStream: (sessionId?: string | null) =>
+    isTauriRuntime() ? invoke<void>("stop_chat_stream", { sessionId: sessionId ?? null }) : Promise.resolve(),
   sendAgentMessage: (sessionId: string | null, text: string, mode: AgentMode, goal: string | null) =>
     invoke<string>("send_agent_message", { sessionId, text, mode, goal }),
   steerAgent: (sessionId: string, text: string) => invoke<void>("steer_agent", { sessionId, text }),

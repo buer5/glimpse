@@ -86,10 +86,13 @@ fn emit(app: &AppHandle, ev: AgentEvent) {
     let _ = app.emit("glimpse://agent", ev);
 }
 
-fn set_status(app: &AppHandle, status: AgentStatus, phrase: Option<String>) {
+/// Sets the agent status from the runs going on: off without any, waiting while one of them
+/// waits on the user, running otherwise. `phrase` is what the orb says while waiting.
+fn refresh_status(app: &AppHandle, phrase: Option<String>) {
     {
         let st = app.state::<AppState>();
         let mut rt = st.runtime.lock().unwrap();
+        let status = status_of(!rt.agent_runs.is_empty(), !rt.agent_approvals.is_empty());
         rt.agent_status = status;
         // Waiting on the user while the panel is closed: say so on the orb.
         if status == AgentStatus::WaitingApproval && !rt.panel_open {
@@ -102,6 +105,14 @@ fn set_status(app: &AppHandle, status: AgentStatus, phrase: Option<String>) {
         }
     }
     emit_state(app);
+}
+
+fn status_of(running: bool, waiting: bool) -> AgentStatus {
+    match (running, waiting) {
+        (false, _) => AgentStatus::Off,
+        (true, true) => AgentStatus::WaitingApproval,
+        (true, false) => AgentStatus::Running,
+    }
 }
 
 /// History in provider shape: tool cards become user turns carrying their results, and
@@ -430,26 +441,29 @@ fn launch_agent(
         (sid, history, list_memories(&conn, None).unwrap_or_default(), connected)
     };
 
+    let run_id = Uuid::new_v4().to_string();
     {
         let mut rt = st.runtime.lock().unwrap();
-        if let Some(prev) = rt.agent_task.take() {
-            prev.abort();
+        // A new run in the same conversation replaces the one there; runs elsewhere go on.
+        if let Some(prev) = rt.agent_runs.remove(&session_id) {
+            prev.stop();
         }
-        rt.agent_steer.clear();
-        rt.agent_session_id = Some(session_id.clone());
+        rt.agent_steer.retain(|(sid, _)| *sid != session_id);
+        rt.agent_runs.insert(session_id.clone(), crate::state::AgentRun { run_id: run_id.clone(), handle: None });
         if !background {
             // Approving a model's request to enter agent mode also switches the mode on.
             rt.agent_enabled = true;
             rt.active_session_id = Some(session_id.clone());
         }
     }
-    set_status(&app, AgentStatus::Running, None);
+    refresh_status(&app, None);
     for card in mentions {
         emit(&app, AgentEvent::Tool { session_id: session_id.clone(), card });
     }
 
     let app_clone = app.clone();
     let sid = session_id.clone();
+    let run_id_clone = run_id.clone();
     let handle = tauri::async_runtime::spawn(async move {
         let ctx = RunCtx {
             app: &app_clone,
@@ -459,16 +473,29 @@ fn launch_agent(
             api_key: &api_key,
             mode,
             workspace: &workspace,
-            run_id: Uuid::new_v4().to_string(),
+            run_id: run_id_clone.clone(),
             connected: &connected,
         };
         let error = run_loop(&ctx, history, &memories, goal.as_deref()).await.err();
         crate::storage::logs::agent_log(&sid, &format!("run end: {}", error.as_deref().unwrap_or("finished")));
-        set_status(&app_clone, AgentStatus::Off, None);
+        {
+            let st = app_clone.state::<AppState>();
+            let mut rt = st.runtime.lock().unwrap();
+            if rt.agent_runs.get(&sid).is_some_and(|r| r.run_id == run_id_clone) {
+                rt.agent_runs.remove(&sid);
+            }
+        }
+        refresh_status(&app_clone, None);
         crate::engine::async_tasks::spawn_auto_memory_extract(app_clone.clone(), sid.clone());
         emit(&app_clone, AgentEvent::Done { session_id: sid, error });
     });
-    st.runtime.lock().unwrap().agent_task = Some(handle);
+    let mut rt = st.runtime.lock().unwrap();
+    match rt.agent_runs.get_mut(&session_id).filter(|r| r.run_id == run_id) {
+        Some(run) => run.handle = Some(handle),
+        // Stopped or replaced before it could be held; one that already finished is unaffected.
+        None => handle.abort(),
+    }
+    drop(rt);
     Ok(session_id)
 }
 
@@ -747,7 +774,7 @@ fn steering_pending(ctx: &RunCtx<'_>) -> bool {
 pub fn steer_agent(app: &AppHandle, session_id: &str, text: &str) -> Result<(), String> {
     let st = app.state::<AppState>();
     let mut rt = st.runtime.lock().unwrap();
-    if matches!(rt.agent_status, AgentStatus::Off) || rt.agent_session_id.as_deref() != Some(session_id) {
+    if !rt.agent_runs.contains_key(session_id) {
         return Err("Agent 已经结束了这一轮，直接发送新消息即可。".into());
     }
     rt.agent_steer.push((session_id.to_string(), text.to_string()));
@@ -1531,9 +1558,9 @@ async fn run_tool(ctx: &RunCtx<'_>, call: ToolCall) -> ToolCard {
             };
             let question = Question::ask(app, &card.id, session_id);
             show(&card);
-            set_status(app, AgentStatus::WaitingApproval, Some(format!("待审批 · {}", card.tool)));
+            refresh_status(app, Some(format!("待审批 · {}", card.tool)));
             let approved = question.answer().await.unwrap_or(false);
-            set_status(app, AgentStatus::Running, None);
+            refresh_status(app, None);
             if !approved {
                 card.status = "denied".into();
                 card.note = Some("你拒绝了".into());
@@ -1640,14 +1667,26 @@ pub fn respond(app: &AppHandle, card_id: &str, approve: bool) -> bool {
     waiting.is_some_and(|w| w.answer.send(approve).is_ok())
 }
 
-/// Called when the user stops the run. Its pending approvals end with it: each question is
-/// withdrawn as the stopped run lets go of it.
-pub fn reset_after_stop(app: &AppHandle) {
-    set_status(app, AgentStatus::Off, None);
+/// Stops the agent working in `session_id`. Its pending approvals end with it: each question is
+/// withdrawn as the stopped run lets go of it. `false` when no agent was working there.
+pub fn stop_run(app: &AppHandle, session_id: &str) -> bool {
+    let run = app.state::<AppState>().runtime.lock().unwrap().agent_runs.remove(session_id);
+    let Some(run) = run else { return false };
+    run.stop();
+    refresh_status(app, None);
+    true
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_status_follows_the_runs() {
+        use super::{status_of, AgentStatus};
+        assert_eq!(status_of(false, true), AgentStatus::Off);
+        assert_eq!(status_of(true, false), AgentStatus::Running);
+        assert_eq!(status_of(true, true), AgentStatus::WaitingApproval);
+    }
+
     use super::*;
 
     #[test]

@@ -1089,7 +1089,7 @@ export function PanelProvider({ children }: { children: ReactNode }) {
       resolve(false);
     }
     if (isTauriRuntime()) {
-      api.stopChatStream().catch(() => {});
+      api.stopChatStream(activeSessionIdRef.current).catch(() => {});
     }
     streamingRef.current = false;
     streamBufRef.current = "";

@@ -28,7 +28,8 @@ function highlightQuery(text: string, kw: string) {
 }
 
 export function HistoryTab() {
-  const { activeSessionId, openSession, deleteSession, addNotice } = usePanelStore();
+  const { activeSessionId, openSession, deleteSession, addNotice, snap } = usePanelStore();
+  const running = snap?.agent_running_sessions ?? [];
   const [items, setItems] = useState<SessionItem[]>([]);
   const [query, setQuery] = useState("");
   const [debouncedQuery, setDebouncedQuery] = useState("");
@@ -282,7 +283,7 @@ export function HistoryTab() {
                           )}
                         </div>
                         <span className="text-[10.5px] text-[var(--text-muted)] font-mono-num shrink-0">
-                          {formatWhen(item.updated_at)}
+                          {running.includes(item.id) ? <span className="text-[var(--accent)]">Agent 运行中</span> : formatWhen(item.updated_at)}
                         </span>
                       </div>
                       {debouncedQuery && item.matched_snippet ? (

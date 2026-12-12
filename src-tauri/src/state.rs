@@ -65,6 +65,8 @@ pub struct StateSnapshot {
     pub pending_approval: Option<ActionProposal>,
     pub unread_async_count: u32,
     pub agent_status: AgentStatus,
+    /// The conversations an agent is working in.
+    pub agent_running_sessions: Vec<String>,
     pub agent_enabled: bool,
     pub thinking_level: Option<crate::llm::provider::ThinkingLevel>,
     pub focus_until: Option<i64>,
@@ -106,11 +108,9 @@ pub struct RuntimeState {
     pub unread_session: Option<(String, String)>,
     /// The chat reply or screen scan being streamed; a new one replaces it.
     pub active_stream_task: Option<JoinHandle<()>>,
-    /// The running agent loop. Kept apart from chat and scans so they never cut a run short.
-    pub agent_task: Option<JoinHandle<()>>,
-    /// The session of the latest agent run (foreground or a background handoff): where its
-    /// approval cards live.
-    pub agent_session_id: Option<String>,
+    /// The running agent loops, one per conversation. Kept apart from chat and scans so they
+    /// never cut a run short, and from each other so a run goes on while the user is elsewhere.
+    pub agent_runs: HashMap<String, AgentRun>,
     pub active_proactive_task: Option<JoinHandle<()>>,
     /// Models that turned out not to take images this run; their screen requests send window
     /// text straight away instead of paying for a doomed image request first.
@@ -199,8 +199,7 @@ impl AppState {
                 active_session_id: None,
                 unread_session: None,
                 active_stream_task: None,
-                agent_task: None,
-                agent_session_id: None,
+                agent_runs: HashMap::new(),
                 active_proactive_task: None,
                 text_only_models: HashSet::new(),
                 agent_status: AgentStatus::Off,
@@ -247,6 +246,7 @@ impl AppState {
             pending_approval: rt.pending_approval.clone(),
             unread_async_count: rt.unread_async_count,
             agent_status: rt.agent_status,
+            agent_running_sessions: rt.agent_runs.keys().cloned().collect(),
             agent_enabled: rt.agent_enabled,
             thinking_level: rt.config.thinking_level,
             focus_until: rt.focus_until,
@@ -265,6 +265,20 @@ pub fn set_unread_session(rt: &mut RuntimeState, session_id: String, title: &str
 }
 
 /// A tool call waiting on the user's answer.
+/// One agent loop and the run it belongs to; the handle arrives once the loop is spawned.
+pub struct AgentRun {
+    pub run_id: String,
+    pub handle: Option<JoinHandle<()>>,
+}
+
+impl AgentRun {
+    pub fn stop(self) {
+        if let Some(handle) = self.handle {
+            handle.abort();
+        }
+    }
+}
+
 pub struct Approval {
     /// The conversation its card is in.
     pub session_id: String,
@@ -282,9 +296,7 @@ pub fn open_unread_session(app: &AppHandle) {
     {
         let state = app.state::<AppState>();
         let mut rt = state.runtime.lock().unwrap();
-        let target = if rt.agent_status == AgentStatus::WaitingApproval {
-            rt.agent_session_id.clone()
-        } else if let Some(waiting) = rt.agent_approvals.values().next() {
+        let target = if let Some(waiting) = rt.agent_approvals.values().next() {
             Some(waiting.session_id.clone())
         } else {
             rt.unread_session.as_ref().map(|(id, _)| id.clone())

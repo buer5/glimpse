@@ -60,6 +60,7 @@ let previewState: StateSnapshot = {
   pending_approval: null,
   unread_async_count: 0,
   agent_status: "Off",
+  agent_running_sessions: [],
   agent_enabled: false,
   thinking_level: "low",
   unread_session_id: null,

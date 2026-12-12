@@ -1,6 +1,6 @@
 use crate::engine::approval::{execute_proposal, parse_action_line, ActionKind};
 use crate::engine::async_tasks::{spawn_async_deep_task, spawn_auto_memory_extract};
-use crate::engine::agent::{self, to_llm_messages, AgentStatus};
+use crate::engine::agent::{self, to_llm_messages};
 use crate::engine::agent_tools::AgentMode;
 use crate::engine::calendar::{self, EventFields, EventItem, OwnEvent};
 use crate::engine::knowledge_index;
@@ -844,17 +844,15 @@ fn spawn_auto_title(app: AppHandle, session_id: String, user_text: String, reply
     });
 }
 
+/// Stops the chat reply being streamed, and the agent working in `session_id` when one is given;
+/// agents in other conversations go on.
 #[tauri::command]
-pub fn stop_chat_stream(app: AppHandle, state: State<'_, AppState>) {
-    let agent_running = {
-        let mut rt = state.runtime.lock().unwrap();
-        for handle in [rt.active_stream_task.take(), rt.agent_task.take()].into_iter().flatten() {
-            handle.abort();
-        }
-        rt.agent_status != AgentStatus::Off
-    };
-    if agent_running {
-        agent::reset_after_stop(&app);
+pub fn stop_chat_stream(app: AppHandle, state: State<'_, AppState>, session_id: Option<String>) {
+    if let Some(handle) = state.runtime.lock().unwrap().active_stream_task.take() {
+        handle.abort();
+    }
+    if let Some(sid) = session_id {
+        agent::stop_run(&app, &sid);
     }
 }
 

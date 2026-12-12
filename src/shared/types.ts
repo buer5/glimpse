@@ -197,6 +197,8 @@ export interface StateSnapshot {
   pending_approval: ActionProposal | null;
   unread_async_count: number;
   agent_status: AgentStatus;
+  /** The conversations an agent is working in. */
+  agent_running_sessions: string[];
   /** Agents mode is switched on in the panel (the orb keeps its agent look meanwhile). */
   agent_enabled: boolean;
   /** Thinking depth for chat and agent replies; null leaves the model's default. */

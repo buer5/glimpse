@@ -97,7 +97,12 @@ pub fn init_schema(conn: &Connection) -> Result<(), String> {
             content TEXT NOT NULL,
             done INTEGER NOT NULL DEFAULT 0,
             reminder_label TEXT,
-            created_at INTEGER NOT NULL
+            created_at INTEGER NOT NULL,
+            due_date TEXT,
+            due_time TEXT,
+            priority INTEGER NOT NULL DEFAULT 0,
+            list_name TEXT,
+            done_at INTEGER
         );
 
         CREATE TABLE IF NOT EXISTS life_habits (
@@ -137,23 +142,7 @@ pub fn init_schema(conn: &Connection) -> Result<(), String> {
         );
         ",
     )
-    .map_err(|e| format!("Failed to initialize life schema: {e}"))?;
-    // Notes became todos: due date and time, priority, list and completion time.
-    let has_due = conn
-        .prepare("SELECT 1 FROM pragma_table_info('life_notes') WHERE name = 'due_date'")
-        .and_then(|mut s| s.exists([]))
-        .map_err(|e| format!("Failed to inspect life_notes schema: {e}"))?;
-    if !has_due {
-        conn.execute_batch(
-            "ALTER TABLE life_notes ADD COLUMN due_date TEXT;
-             ALTER TABLE life_notes ADD COLUMN due_time TEXT;
-             ALTER TABLE life_notes ADD COLUMN priority INTEGER NOT NULL DEFAULT 0;
-             ALTER TABLE life_notes ADD COLUMN list_name TEXT;
-             ALTER TABLE life_notes ADD COLUMN done_at INTEGER;",
-        )
-        .map_err(|e| format!("Failed to add todo columns: {e}"))?;
-    }
-    Ok(())
+    .map_err(|e| format!("Failed to initialize life schema: {e}"))
 }
 
 fn note_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<LifeNote> {

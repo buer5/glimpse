@@ -33,7 +33,8 @@ pub fn init_schema(conn: &Connection) -> Result<(), String> {
             origin TEXT NOT NULL DEFAULT 'user',
             pinned INTEGER NOT NULL DEFAULT 0,
             created_at INTEGER NOT NULL,
-            updated_at INTEGER NOT NULL
+            updated_at INTEGER NOT NULL,
+            agent INTEGER NOT NULL DEFAULT 0
         );
 
         CREATE TABLE IF NOT EXISTS messages (
@@ -92,43 +93,13 @@ pub fn init_schema(conn: &Connection) -> Result<(), String> {
     )
     .map_err(|e| format!("Failed to initialize schema: {e}"))?;
 
-    // Databases created before sessions tracked who started them; their rows count as user.
-    let has_origin = conn
-        .prepare("SELECT 1 FROM pragma_table_info('sessions') WHERE name = 'origin'")
-        .and_then(|mut s| s.exists([]))
-        .map_err(|e| format!("Failed to inspect sessions schema: {e}"))?;
-    if !has_origin {
-        conn.execute_batch("ALTER TABLE sessions ADD COLUMN origin TEXT NOT NULL DEFAULT 'user';")
-            .map_err(|e| format!("Failed to add sessions.origin: {e}"))?;
-    }
-    // Databases from before sessions remembered their mode; any session the agent worked in
-    // reopens in Agents.
-    let has_agent = conn
-        .prepare("SELECT 1 FROM pragma_table_info('sessions') WHERE name = 'agent'")
-        .and_then(|mut s| s.exists([]))
-        .map_err(|e| format!("Failed to inspect sessions schema: {e}"))?;
-    if !has_agent {
-        conn.execute_batch(
-            "ALTER TABLE sessions ADD COLUMN agent INTEGER NOT NULL DEFAULT 0;
-             UPDATE sessions SET agent = 1 WHERE id IN (SELECT session_id FROM messages WHERE role IN ('tool', 'context'));",
-        )
-        .map_err(|e| format!("Failed to add sessions.agent: {e}"))?;
-    }
-    // Databases from before prompt-cache tracking.
-    let has_cached = conn
-        .prepare("SELECT 1 FROM pragma_table_info('usage_daily') WHERE name = 'cached_tokens'")
-        .and_then(|mut s| s.exists([]))
-        .map_err(|e| format!("Failed to inspect usage schema: {e}"))?;
-    if !has_cached {
-        conn.execute_batch("ALTER TABLE usage_daily ADD COLUMN cached_tokens INTEGER NOT NULL DEFAULT 0;")
-            .map_err(|e| format!("Failed to add usage_daily.cached_tokens: {e}"))?;
-    }
     crate::engine::reminders::init_schema(conn)?;
     crate::engine::calendar::init_schema(conn)?;
     crate::engine::connectors::init_schema(conn)?;
     crate::engine::routines::init_schema(conn)?;
     crate::storage::life::init_schema(conn)?;
-    Ok(())
+    // Columns added since a table was first created arrive here, for new and old databases alike.
+    crate::storage::migrations::run(conn)
 }
 
 /// Applies the history retention setting (`AppConfig::history_retention_days`); 0 keeps all.

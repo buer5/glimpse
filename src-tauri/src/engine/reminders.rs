@@ -32,17 +32,7 @@ pub fn init_schema(conn: &Connection) -> Result<(), String> {
         );
         CREATE INDEX IF NOT EXISTS idx_reminders_due ON reminders(done, due_at);",
     )
-    .map_err(|e| format!("Failed to create reminders table: {e}"))?;
-
-    let has_repeat = conn
-        .prepare("SELECT 1 FROM pragma_table_info('reminders') WHERE name = 'repeat'")
-        .and_then(|mut s| s.exists([]))
-        .map_err(|e| format!("Failed to inspect reminders schema: {e}"))?;
-    if !has_repeat {
-        conn.execute_batch("ALTER TABLE reminders ADD COLUMN repeat TEXT;")
-            .map_err(|e| format!("Failed to add reminders.repeat: {e}"))?;
-    }
-    Ok(())
+    .map_err(|e| format!("Failed to create reminders table: {e}"))
 }
 
 fn normalize_cn_time(raw: &str, now: DateTime<Local>) -> Option<String> {

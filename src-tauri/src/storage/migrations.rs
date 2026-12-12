@@ -1,0 +1,126 @@
+//! Ordered schema changes for databases made by earlier versions. `PRAGMA user_version` records
+//! the last change applied; each later one runs in its own transaction together with the bump,
+//! so an interrupted upgrade resumes at the change it stopped on.
+//!
+//! Tables are created in their latest shape (`CREATE TABLE IF NOT EXISTS`) before this runs, so
+//! a change that adds columns checks first: a new database already has them.
+
+use rusqlite::Connection;
+
+type Step = fn(&Connection) -> rusqlite::Result<()>;
+
+/// Append only: a step's position is its version number.
+const STEPS: &[(&str, Step)] = &[
+    ("sessions.origin", |c| add_columns(c, "sessions", &[("origin", "TEXT NOT NULL DEFAULT 'user'")])),
+    ("sessions.agent", |c| {
+        if has_column(c, "sessions", "agent")? {
+            return Ok(());
+        }
+        // Any session the agent worked in reopens in Agents.
+        c.execute_batch(
+            "ALTER TABLE sessions ADD COLUMN agent INTEGER NOT NULL DEFAULT 0;
+             UPDATE sessions SET agent = 1 WHERE id IN (SELECT session_id FROM messages WHERE role IN ('tool', 'context'));",
+        )
+    }),
+    ("usage_daily.cached_tokens", |c| add_columns(c, "usage_daily", &[("cached_tokens", "INTEGER NOT NULL DEFAULT 0")])),
+    ("reminders.repeat", |c| add_columns(c, "reminders", &[("repeat", "TEXT")])),
+    ("life_notes todo fields", |c| {
+        add_columns(
+            c,
+            "life_notes",
+            &[
+                ("due_date", "TEXT"),
+                ("due_time", "TEXT"),
+                ("priority", "INTEGER NOT NULL DEFAULT 0"),
+                ("list_name", "TEXT"),
+                ("done_at", "INTEGER"),
+            ],
+        )
+    }),
+];
+
+pub const LATEST: u32 = STEPS.len() as u32;
+
+fn has_column(conn: &Connection, table: &str, column: &str) -> rusqlite::Result<bool> {
+    conn.prepare("SELECT 1 FROM pragma_table_info(?1) WHERE name = ?2")?.exists([table, column])
+}
+
+fn add_columns(conn: &Connection, table: &str, columns: &[(&str, &str)]) -> rusqlite::Result<()> {
+    for (name, decl) in columns {
+        if !has_column(conn, table, name)? {
+            conn.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {name} {decl};"))?;
+        }
+    }
+    Ok(())
+}
+
+/// Brings the database up to `LATEST`. A database from a newer version is left as it is.
+pub fn run(conn: &Connection) -> Result<(), String> {
+    let current: u32 = conn
+        .query_row("PRAGMA user_version", [], |r| r.get(0))
+        .map_err(|e| format!("Failed to read schema version: {e}"))?;
+    if current >= LATEST {
+        return Ok(());
+    }
+    // Everything written so far goes into the main file first, so the upgrade starts from a
+    // complete database rather than one spread over the WAL.
+    conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))
+        .map_err(|e| format!("Failed to checkpoint before upgrading: {e}"))?;
+    for (version, (name, step)) in STEPS.iter().enumerate().skip(current as usize) {
+        let version = version as u32 + 1;
+        let tx = conn.unchecked_transaction().map_err(|e| format!("Failed to start upgrade {version}: {e}"))?;
+        step(&tx).map_err(|e| format!("Failed to upgrade the database ({name}): {e}"))?;
+        tx.pragma_update(None, "user_version", version).map_err(|e| format!("Failed to record upgrade {version}: {e}"))?;
+        tx.commit().map_err(|e| format!("Failed to finish upgrade {version}: {e}"))?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn version(conn: &Connection) -> u32 {
+        conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap()
+    }
+
+    #[test]
+    fn a_new_database_starts_at_the_latest_version() {
+        let conn = Connection::open_in_memory().unwrap();
+        crate::storage::db::init_schema(&conn).unwrap();
+        assert_eq!(version(&conn), LATEST);
+        assert!(has_column(&conn, "life_notes", "due_date").unwrap() && has_column(&conn, "sessions", "agent").unwrap());
+    }
+
+    #[test]
+    fn an_old_database_is_upgraded_once_and_keeps_its_rows() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE sessions (id TEXT PRIMARY KEY, title TEXT NOT NULL, scene_tag TEXT NOT NULL, source_app TEXT NOT NULL,
+                 pinned INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
+             CREATE TABLE messages (id TEXT PRIMARY KEY, session_id TEXT NOT NULL, role TEXT NOT NULL, content TEXT NOT NULL, created_at INTEGER NOT NULL);
+             CREATE TABLE usage_daily (date TEXT PRIMARY KEY, input_tokens INTEGER NOT NULL DEFAULT 0, output_tokens INTEGER NOT NULL DEFAULT 0, vision_calls INTEGER NOT NULL DEFAULT 0);
+             CREATE TABLE life_notes (id TEXT PRIMARY KEY, content TEXT NOT NULL, done INTEGER NOT NULL DEFAULT 0, reminder_label TEXT, created_at INTEGER NOT NULL);
+             INSERT INTO sessions VALUES ('s1', '修构建', '开发', 'Code.exe', 0, 1, 1);
+             INSERT INTO messages VALUES ('m1', 's1', 'tool', '{}', 1);
+             INSERT INTO life_notes VALUES ('n1', '交房租', 0, NULL, 1);",
+        )
+        .unwrap();
+        crate::storage::db::init_schema(&conn).unwrap();
+        assert_eq!(version(&conn), LATEST);
+        let agent: i64 = conn.query_row("SELECT agent FROM sessions WHERE id = 's1'", [], |r| r.get(0)).unwrap();
+        let priority: i64 = conn.query_row("SELECT priority FROM life_notes WHERE id = 'n1'", [], |r| r.get(0)).unwrap();
+        assert_eq!((agent, priority), (1, 0));
+        // Opening it again changes nothing.
+        crate::storage::db::init_schema(&conn).unwrap();
+        assert_eq!(version(&conn), LATEST);
+    }
+
+    #[test]
+    fn a_database_from_a_newer_version_is_left_alone() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.pragma_update(None, "user_version", LATEST + 3).unwrap();
+        run(&conn).unwrap();
+        assert_eq!(version(&conn), LATEST + 3);
+    }
+}

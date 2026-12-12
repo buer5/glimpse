@@ -6,4 +6,5 @@ pub mod knowledge;
 pub mod life;
 pub mod logs;
 pub mod memory;
+pub mod migrations;
 pub mod search;

@@ -170,6 +170,10 @@ pub(crate) fn adaptive_end_silence(target: Target, speech_dur: Duration, partial
         if is_closed_cmd || crate::engine::voice_text::parse_approval_voice(pt).is_some() {
             return Duration::from_millis(520);
         }
+        // "嗯……让我想想那个" is a pause to think, not the end of the request.
+        if crate::engine::voice_text::sounds_unfinished(pt) {
+            return Duration::from_millis(1800);
+        }
     }
     if speech_dur < Duration::from_millis(1800) {
         Duration::from_millis(720)
@@ -1517,6 +1521,29 @@ fn execute_local_command(app: &AppHandle, cmd: crate::engine::voice_text::LocalV
             crate::state::open_panel_window(app, Some("chat"));
             let _ = app.emit("glimpse://open-transcript", ());
         }
+        LocalVoiceCmd::ReadBrief => {
+            let app = app.clone();
+            let user_text = user_text.to_string();
+            tauri::async_runtime::spawn(async move {
+                let st = app.state::<AppState>();
+                let manual = st.runtime.lock().unwrap().config.location.clone();
+                let brief = crate::engine::today::brief(manual, false).await;
+                let today = chrono::Local::now().date_naive();
+                let reminders = crate::engine::reminders::pending(&st.db.lock().unwrap()).unwrap_or_default();
+                let due_today: Vec<(String, String)> = reminders
+                    .into_iter()
+                    .filter_map(|r| {
+                        let due = chrono::DateTime::from_timestamp(r.due_at, 0)?.with_timezone(&chrono::Local);
+                        (due.date_naive() == today).then(|| (due.format("%H:%M").to_string(), r.text))
+                    })
+                    .collect();
+                let waiting = crate::commands::list_pending_cards(app.state()).map(|c| c.len()).unwrap_or(0);
+                let text = crate::engine::today::spoken_brief(&brief, &due_today, waiting);
+                emit_local_receipt(&app, Target::Assistant, &user_text, &text, "local_cmd");
+                crate::commands::voice_speak(app.state(), text);
+            });
+            return;
+        }
         LocalVoiceCmd::AddNote(content) => {
             let st = app.state::<AppState>();
             let res = {
@@ -2165,6 +2192,14 @@ mod tests {
         assert!(out.iter().all(|v| v.is_finite() && *v >= -1.0 && *v <= 1.0));
         let speech_rms = rms(&out[600..1500]);
         assert!(speech_rms > 0.25, "expected speech lifted despite click outlier, got {speech_rms}");
+    }
+
+    #[test]
+    fn adaptive_end_silence_waits_out_a_thinking_pause() {
+        assert_eq!(
+            adaptive_end_silence(Target::Assistant, Duration::from_millis(2500), "帮我找一下嗯……那个"),
+            Duration::from_millis(1800)
+        );
     }
 
     #[test]

@@ -439,6 +439,9 @@ export const api = {
     const picked = await openDialog({ directory: true, multiple: false, defaultPath, title });
     return typeof picked === "string" ? picked : null;
   },
+  /** Minutes from a meeting transcript, kept with the made things; returns their title. */
+  saveMeetingMinutes: (transcript: string) =>
+    isTauriRuntime() ? invoke<string>("save_meeting_minutes", { transcript }) : Promise.resolve("会议纪要 · 预览"),
   listProjects: () => (isTauriRuntime() ? invoke<Project[]>("list_projects") : Promise.resolve([...previewProjects])),
   saveProject: async (fields: ProjectFields): Promise<Project> => {
     if (isTauriRuntime()) return invoke<Project>("save_project", { fields });

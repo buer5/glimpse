@@ -699,6 +699,36 @@ pub fn brief_text(b: &TodayBrief) -> String {
     parts.join("\n\n")
 }
 
+/// The brief as a few sentences to read aloud: the weather, what is due today, how many things
+/// wait for the user's answer and the top headlines.
+pub fn spoken_brief(b: &TodayBrief, due_today: &[(String, String)], waiting: usize) -> String {
+    let mut parts = Vec::new();
+    if let (Some(p), Some(w)) = (&b.place, &b.weather) {
+        let mut s = format!("{}现在{:.0}度，{}", p.name, w.temp, w.text);
+        if let Some(d) = w.days.first() {
+            s.push_str(&format!("，今天{:.0}到{:.0}度", d.min, d.max));
+            if let Some(rain) = d.rain.filter(|r| *r >= 40) {
+                s.push_str(&format!("，降雨概率{rain}%，记得带伞"));
+            }
+        }
+        parts.push(s + "。");
+    }
+    if due_today.is_empty() {
+        parts.push("今天没有提醒。".to_string());
+    } else {
+        let items: Vec<String> = due_today.iter().take(4).map(|(at, text)| format!("{at} {text}")).collect();
+        parts.push(format!("今天有{}个提醒：{}。", due_today.len(), items.join("；")));
+    }
+    if waiting > 0 {
+        parts.push(format!("有{waiting}件事等你确认。"));
+    }
+    if let Some(n) = b.news.as_ref().filter(|n| !n.items.is_empty()) {
+        let heads: Vec<&str> = n.items.iter().take(3).map(|i| i.trim().trim_end_matches('。')).collect();
+        parts.push(format!("新闻：{}。", heads.join("；")));
+    }
+    parts.concat()
+}
+
 /// `weather` / `天气` … as the lookup kind they name.
 pub fn normalize_kind(kind: &str) -> Option<&'static str> {
     Some(match kind.trim().to_ascii_lowercase().as_str() {
@@ -782,6 +812,26 @@ pub fn spawn_today_loop(app: AppHandle) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_the_brief_aloud_in_a_few_sentences() {
+        let brief = TodayBrief {
+            day: "2026-12-12".into(),
+            place: None,
+            place_error: None,
+            weather: None,
+            news: Some(News { items: vec!["第一条。".into(), "第二条".into(), "第三条".into(), "第四条".into()], link: None, source: "x".into() }),
+            history: Vec::new(),
+            quote: None,
+            insight: None,
+            fetched_at: 0,
+        };
+        assert_eq!(
+            spoken_brief(&brief, &[("15:00".into(), "开周会".into())], 2),
+            "今天有1个提醒：15:00 开周会。有2件事等你确认。新闻：第一条；第二条；第三条。"
+        );
+        assert_eq!(spoken_brief(&TodayBrief { news: None, ..brief }, &[], 0), "今天没有提醒。");
+    }
 
     #[test]
     fn parses_open_meteo_weather() {

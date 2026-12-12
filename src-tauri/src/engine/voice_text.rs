@@ -19,6 +19,7 @@ pub enum LocalVoiceCmd {
     SwitchTier(crate::storage::config::ModelTier),
     ToggleDuplex(bool),
     OpenTranscript,
+    ReadBrief,
     AddNote(String),
     AddReminder { when: String, text: String },
 }
@@ -41,6 +42,7 @@ impl LocalVoiceCmd {
             Self::ToggleDuplex(true) => "已进入自由语音对讲".to_string(),
             Self::ToggleDuplex(false) => "已结束自由语音对讲".to_string(),
             Self::OpenTranscript => "已打开实时转录".to_string(),
+            Self::ReadBrief => "正在准备今天的晨报".to_string(),
             Self::AddNote(content) => format!("已记入随手记：{content}"),
             Self::AddReminder { when, text } => format!("已设好提醒（{when}）：{text}"),
         }
@@ -156,6 +158,14 @@ pub fn parse_local_voice_command(text: &str) -> Option<LocalVoiceCmd> {
         return Some(LocalVoiceCmd::OpenTranscript);
     }
 
+    static RE_BRIEF: OnceLock<Regex> = OnceLock::new();
+    let re_brief = RE_BRIEF.get_or_init(|| {
+        Regex::new(r"^(?:(?:念|读|播|说)(?:一下|一遍)?|听)?(?:今天的?)?(?:晨报|简报)$").unwrap()
+    });
+    if re_brief.is_match(t) {
+        return Some(LocalVoiceCmd::ReadBrief);
+    }
+
     static RE_NOTE: OnceLock<Regex> = OnceLock::new();
     let re_note = RE_NOTE.get_or_init(|| Regex::new(r"^(?:记一下|随手记|帮我记|备忘)[:：，,\s]*(.+)$").unwrap());
     if let Some(caps) = re_note.captures(t) {
@@ -205,6 +215,21 @@ fn normalize_voice_when(raw: &str) -> String {
     s.replace("点半", ":30")
         .replace('点', ":00")
         .replace('：', ":")
+}
+
+/// Whether the words so far trail off mid-thought ("嗯……让我想想那个"), so the speaker is
+/// pausing to think rather than done.
+pub fn sounds_unfinished(text: &str) -> bool {
+    let t = text.trim();
+    if t.is_empty() {
+        return false;
+    }
+    if t.ends_with(['…', '，', ',', '、']) || t.ends_with("...") {
+        return true;
+    }
+    const TRAILING: [&str; 14] =
+        ["嗯", "呃", "额", "那个", "就是", "然后", "还有", "以及", "而且", "和", "跟", "想想", "等一下", "比如说"];
+    TRAILING.iter().any(|w| t.ends_with(w))
 }
 
 pub fn parse_approval_voice(text: &str) -> Option<bool> {
@@ -392,6 +417,10 @@ mod tests {
 
     #[test]
     fn parses_local_voice_commands() {
+        assert_eq!(parse_local_voice_command("念一下今天的晨报"), Some(LocalVoiceCmd::ReadBrief));
+        assert_eq!(parse_local_voice_command("听晨报"), Some(LocalVoiceCmd::ReadBrief));
+        assert_eq!(parse_local_voice_command("晨报"), Some(LocalVoiceCmd::ReadBrief));
+        assert_eq!(parse_local_voice_command("晨报里第二条是什么意思"), None);
         assert_eq!(parse_local_voice_command("闭眼。"), Some(LocalVoiceCmd::PrivacyClosed));
         assert_eq!(parse_local_voice_command("专注 25 分钟"), Some(LocalVoiceCmd::Focus(25)));
         assert_eq!(parse_local_voice_command("开始专注"), Some(LocalVoiceCmd::Focus(25)));
@@ -421,6 +450,16 @@ mod tests {
             })
         );
         assert_eq!(parse_local_voice_command("帮我写一段 Rust 代码"), None);
+    }
+
+    #[test]
+    fn hears_a_thinking_pause() {
+        assert!(sounds_unfinished("嗯……让我想想那个"));
+        assert!(sounds_unfinished("帮我把文件发给小王，"));
+        assert!(sounds_unfinished("我想要买牛奶和"));
+        assert!(!sounds_unfinished("半小时后提醒我喝水"));
+        assert!(!sounds_unfinished("帮我查一下今天的工作安排"));
+        assert!(!sounds_unfinished(""));
     }
 
     #[test]

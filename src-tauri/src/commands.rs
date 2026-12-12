@@ -1345,6 +1345,41 @@ pub fn forget_project_memory(state: State<'_, AppState>, id: String) -> Result<(
     crate::storage::projects::forget(&state.db.lock().unwrap(), &id)
 }
 
+/// Turns a meeting transcript into minutes (summary, decisions, action items, open questions)
+/// and keeps them with the made things. Returns the title.
+#[tauri::command]
+pub async fn save_meeting_minutes(app: AppHandle, state: State<'_, AppState>, transcript: String) -> Result<String, String> {
+    const TRANSCRIPT_CHARS: usize = 30_000;
+    let chars: Vec<char> = transcript.trim().chars().collect();
+    if chars.is_empty() {
+        return Err("还没有转录内容".into());
+    }
+    let tail: String = chars[chars.len().saturating_sub(TRANSCRIPT_CHARS)..].iter().collect();
+    let (cfg, model, api_key) = resolve_model_and_key(&state)?;
+    let system = "你把会议转录整理成纪要。用 Markdown，依次写四个小节：## 摘要（三到五句）、## 已拍板、## 待办（每条写成「- [ ] 谁：做什么（何时）」，不知道的部分省略）、## 未决问题。去掉口水词和重复，只写转录里出现过的内容，某一节没有内容就写「无」。只输出纪要本身。";
+    let msg = ChatMessageInput { role: "user".into(), content: tail, image: None };
+    let (body, usage) = crate::llm::provider::stream_completion(
+        &state.http_client,
+        cfg.provider,
+        &cfg.base_url,
+        &api_key,
+        &model,
+        system,
+        &[msg],
+        |_| {},
+    )
+    .await?;
+    let title = format!("会议纪要 · {}", chrono::Local::now().format("%m-%d %H:%M"));
+    {
+        let conn = state.db.lock().unwrap();
+        let origin = crate::storage::ledger::Origin { source: crate::storage::ledger::source::VOICE, session_id: None };
+        record_usage(&conn, &usage, false, origin)?;
+        crate::storage::artifacts::add(&conn, &title, body.trim(), None, None, Utc::now().timestamp())?;
+    }
+    let _ = crate::events::life_updated(&app);
+    Ok(title)
+}
+
 /// The colleagues, built-in ones first.
 #[tauri::command]
 pub fn list_bots(state: State<'_, AppState>) -> Result<Vec<crate::storage::bots::Bot>, String> {

@@ -20,6 +20,7 @@ export function LiveTranscriptView({ onClose }: { onClose: () => void }) {
   const [statusNote, setStatusNote] = useState<string | null>(null);
   const [elapsed, setElapsed] = useState(tauri ? 0 : 42);
   const [starred, setStarred] = useState<number[]>(tauri ? [] : [1, 3]);
+  const [minutes, setMinutes] = useState<"idle" | "saving">("idle");
   const [copied, markCopied] = useCopyFeedback();
 
   useEffect(() => {
@@ -118,6 +119,21 @@ export function LiveTranscriptView({ onClose }: { onClose: () => void }) {
     onClose();
     setTab("chat");
     void sendMessage(`请根据以下双路实时转录内容提炼会议纪要与下一步行动项：\n${transcriptText}`, false);
+  };
+
+  const handleSaveMinutes = () => {
+    const transcriptText = lines.map((l) => `[${l.time}] ${l.speaker}：${l.text}`).join("\n");
+    setMinutes("saving");
+    api
+      .saveMeetingMinutes(transcriptText)
+      .then((title) => {
+        onClose();
+        addNotice(`「${title}」已存进 日程 → 成品。`);
+      })
+      .catch((e) => {
+        setMinutes("idle");
+        addNotice(`整理纪要失败：${e}`);
+      });
   };
 
   const handleCopyAll = () => {
@@ -266,6 +282,15 @@ export function LiveTranscriptView({ onClose }: { onClose: () => void }) {
           >
             <NoteIcon className="w-3.5 h-3.5" />
             <span>存入随手记</span>
+          </button>
+          <button
+            type="button"
+            onClick={handleSaveMinutes}
+            disabled={lines.length === 0 || minutes === "saving"}
+            title="整理成纪要，存进 日程 → 成品"
+            className="h-7 px-2.5 win-btn text-[11.5px] text-[var(--text-primary)] cursor-pointer whitespace-nowrap disabled:opacity-40"
+          >
+            {minutes === "saving" ? "整理中…" : "存为纪要"}
           </button>
           <button
             type="button"

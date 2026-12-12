@@ -479,6 +479,7 @@ fn main() {
             commands::list_bots,
             commands::save_bot,
             commands::delete_bot,
+            commands::save_meeting_minutes,
             commands::list_projects,
             commands::save_project,
             commands::set_project_archived,

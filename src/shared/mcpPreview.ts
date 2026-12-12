@@ -44,6 +44,7 @@ const added = (name: string, command: string, env: string[] = []): McpServerView
   env,
   enabled: true,
   starting: false,
+  progress: null,
   error: null,
   tools: [],
   tokens: 0,
@@ -58,7 +59,11 @@ let servers: McpServerView[] = [
     tokens: tokensOf(OFFERS.filesystem),
   },
   { ...added("github", "npx -y @modelcontextprotocol/server-github"), error: NO_TOKEN },
-  { ...added("context7", "npx -y @upstash/context7-mcp@latest --api-key ***"), starting: true },
+  {
+    ...added("context7", "npx -y @upstash/context7-mcp@latest --api-key ***"),
+    starting: true,
+    progress: "已 14 秒 · npm warn exec The following package was not found and will be installed: @upstash/context7-mcp",
+  },
 ];
 
 const listeners = new Set<(servers: McpServerView[]) => void>();
@@ -78,16 +83,16 @@ function patch(name: string, fields: Partial<McpServerView>): McpServerView[] {
 }
 
 async function start(name: string): Promise<McpServerView[]> {
-  patch(name, { starting: true, error: null });
+  patch(name, { starting: true, progress: null, error: null });
   await new Promise((r) => setTimeout(r, START_MS));
   const server = find(name);
   if (!server?.enabled) throw `「${name}」已经移除或停用`;
   if (name === "github" && server.env.length === 0) {
-    patch(name, { starting: false, error: NO_TOKEN });
+    patch(name, { starting: false, progress: null, error: NO_TOKEN });
     throw NO_TOKEN;
   }
   const tools = server.tools.length > 0 ? server.tools : (OFFERS[name] ?? ANY_OFFER);
-  return patch(name, { starting: false, tools });
+  return patch(name, { starting: false, progress: null, tools });
 }
 
 interface ConfigEntry {

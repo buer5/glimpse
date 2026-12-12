@@ -110,7 +110,25 @@ function CheckAction({ title, onClick }: { title: string; onClick: () => void })
   );
 }
 
-function EventEntry({ event, day, now, onEdit }: { event: CalendarEvent; day: string; now: string; onEdit: () => void }) {
+/** The first other timed event that shares some of `event`'s time. */
+function clashOf(event: CalendarEvent, others: CalendarEvent[]): CalendarEvent | undefined {
+  if (isAllDay(event)) return undefined;
+  return others.find((o) => o !== event && !isAllDay(o) && o.start < event.end && event.start < o.end);
+}
+
+function EventEntry({
+  event,
+  day,
+  now,
+  clash,
+  onEdit,
+}: {
+  event: CalendarEvent;
+  day: string;
+  now: string;
+  clash?: CalendarEvent;
+  onEdit: () => void;
+}) {
   const [deleting, setDeleting] = useState(false);
   const [error, setError] = useState("");
   const timed = !isAllDay(event);
@@ -133,6 +151,7 @@ function EventEntry({ event, day, now, onEdit }: { event: CalendarEvent; day: st
         eventPlace(event),
         event.repeat && EVENT_REPEAT_LABEL[event.repeat],
         event.calendar,
+        clash && `和「${clash.title}」时间重叠`,
       ]}
       actions={
         <>
@@ -354,9 +373,9 @@ function EventsView() {
   /** What `day` holds, in order: whole days, then by time, then what has no time. */
   const entriesOn = (day: string): { key: string; order: string; node: ReactNode }[] => {
     const todos = (life?.notes ?? []).filter((n) => !n.done && n.due_date);
+    const onDay = events.filter((e) => eventTouches(e, day));
     return [
-      ...events
-        .filter((e) => eventTouches(e, day))
+      ...onDay
         .map((e) => ({
           key: `${e.id}@${e.start}`,
           order: isAllDay(e) ? "" : eventLead(e, day),
@@ -371,6 +390,7 @@ function EventsView() {
                 event={e}
                 day={day}
                 now={now}
+                clash={clashOf(e, onDay)}
                 onEdit={() => api.calendarEvent(e.id).then((event) => setEditing({ event, day }))}
               />
             ),

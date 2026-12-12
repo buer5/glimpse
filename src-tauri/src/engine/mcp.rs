@@ -107,6 +107,9 @@ pub struct ToolOutput {
 pub struct ServerStatus {
     pub name: String,
     pub starting: bool,
+    /// While it starts: how long it has taken so far and the last line it wrote, which for
+    /// `npx` / `uvx` is often the package download.
+    pub progress: Option<(Duration, Option<String>)>,
     /// Why the server could not start or went down, until it runs again.
     pub last_error: Option<String>,
 }
@@ -494,6 +497,11 @@ impl StderrTail {
         let _ = tokio::time::timeout(max, finished.wait_for(|done| *done)).await;
     }
 
+    /// The newest line, as a progress note.
+    fn last(&self) -> Option<String> {
+        self.lines.lock().unwrap().back().cloned()
+    }
+
     #[cfg(test)]
     fn lines(&self) -> Vec<String> {
         self.lines.lock().unwrap().iter().cloned().collect()
@@ -710,6 +718,11 @@ impl McpClient {
     /// Starts `cfg.command` in `cwd` and completes the MCP handshake. A server that exits or
     /// stays silent fails here, with the end of its stderr, instead of hanging.
     async fn spawn(cfg: &McpServerConfig, cwd: &Path) -> Result<McpClient, String> {
+        Self::spawn_with(cfg, cwd, StderrTail::new()).await
+    }
+
+    /// `spawn`, collecting stderr into `stderr`, which the caller can watch while it starts.
+    async fn spawn_with(cfg: &McpServerConfig, cwd: &Path, stderr: Arc<StderrTail>) -> Result<McpClient, String> {
         let failed = |e: String| format!("「{}」启动失败：{e}", cfg.name);
         let mut cmd = server_command(cfg).map_err(failed)?;
         // Python writes its pipes in the console code page otherwise, not in the UTF-8 MCP speaks;
@@ -733,7 +746,6 @@ impl McpClient {
         let stdin = child.stdin.take().expect("stdin is piped");
         let stdout = child.stdout.take().expect("stdout is piped");
         let errors = child.stderr.take().expect("stderr is piped");
-        let stderr = StderrTail::new();
         let collector = tokio::spawn(collect_stderr(errors, Arc::clone(&stderr)));
         Self::connect(&cfg.name, stdout, stdin, stderr, Some(child), vec![collector]).await
     }
@@ -1140,6 +1152,8 @@ struct SlotState {
     /// slot must not bring it up again, since nothing would ever stop it.
     retired: bool,
     last_error: Option<String>,
+    /// While a start is under way: when it began and the stderr it is collecting.
+    progress: Option<(Instant, Arc<StderrTail>)>,
     /// Starts that ran to an end, so a caller can tell whether one finished while it waited.
     launches: u64,
     /// Calls under way; the server is not idle while there are any.
@@ -1235,6 +1249,7 @@ impl McpHub {
                 ServerStatus {
                     name: slot.config.name.clone(),
                     starting: state.starting,
+                    progress: state.progress.as_ref().map(|(since, tail)| (since.elapsed(), tail.last().map(|l| slot.mask(&l)))),
                     last_error: state.last_error.as_deref().map(|e| slot.mask(e)),
                 }
             })
@@ -1273,6 +1288,7 @@ impl Slot {
                 starting: false,
                 retired: false,
                 last_error: None,
+                progress: None,
                 launches: 0,
                 calls: 0,
                 last_used: Instant::now(),
@@ -1361,7 +1377,9 @@ impl Slot {
     }
 
     async fn start(&self) -> Result<(Arc<McpClient>, Listing), String> {
-        let client = McpClient::spawn(&self.config, &self.cwd).await?;
+        let stderr = StderrTail::new();
+        self.state.lock().unwrap().progress = Some((Instant::now(), Arc::clone(&stderr)));
+        let client = McpClient::spawn_with(&self.config, &self.cwd, stderr).await?;
         match client.listing().await {
             Ok(listing) => Ok((Arc::new(client), listing)),
             Err(e) => {
@@ -1408,7 +1426,9 @@ struct Starting<'a>(&'a Slot);
 
 impl Drop for Starting<'_> {
     fn drop(&mut self) {
-        self.0.state.lock().unwrap().starting = false;
+        let mut state = self.0.state.lock().unwrap();
+        state.starting = false;
+        state.progress = None;
     }
 }
 
@@ -2364,7 +2384,7 @@ mod tests {
             enabled: true,
         };
         hub.configure(vec![direct.clone(), wrapped.clone(), broken], &cwd()).await;
-        let down = |name: &str, last_error: Option<String>| ServerStatus { name: name.into(), starting: false, last_error };
+        let down = |name: &str, last_error: Option<String>| ServerStatus { name: name.into(), starting: false, progress: None, last_error };
         assert_eq!(hub.status(), [down("demo", None), down("demo-cmd", None), down("broken", None)]);
 
         // The first call starts the server and brings its tools along; later ones reuse it.

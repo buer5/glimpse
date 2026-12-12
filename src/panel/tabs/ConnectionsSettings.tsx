@@ -351,6 +351,11 @@ function McpServer({
             ) : (
               <span className="block">{!on ? "已停用" : starting ? "启动中" : error ? "" : "没有提供工具"}</span>
             )}
+            {starting && server.progress && (
+              <span className="block truncate font-mono-num" title={server.progress}>
+                {server.progress}
+              </span>
+            )}
           </>
         }
       >
@@ -433,6 +438,14 @@ function McpGroup() {
       un.then((fn) => fn());
     };
   }, []);
+
+  // A start sends no news until it ends; while one runs, its progress is read every second.
+  const anyStarting = servers?.some((s) => s.enabled && s.starting) ?? false;
+  useEffect(() => {
+    if (!anyStarting) return;
+    const id = window.setInterval(() => api.mcpServers().then(setServers).catch(() => {}), 1000);
+    return () => window.clearInterval(id);
+  }, [anyStarting]);
 
   const apply = (change: Promise<McpServerView[]>) => {
     setError("");

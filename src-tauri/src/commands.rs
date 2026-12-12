@@ -1237,6 +1237,9 @@ pub fn respond_agent_tool(app: AppHandle, id: String, approve: bool) -> Result<(
     }
 }
 
+/// A change waiting on a card this long is no longer carried out.
+const CARD_EXPIRES_SECS: i64 = 24 * 60 * 60;
+
 /// The user's answer to a chat tool card: `confirm` runs a change that was waiting for them,
 /// `cancel` drops it, `undo` takes back an addition. Returns the updated card.
 #[tauri::command]
@@ -1252,19 +1255,23 @@ pub async fn resolve_tool_card(
         let json = serde_json::to_string(card).map_err(|e| e.to_string())?;
         crate::storage::history::update_message_content(&st.db.lock().unwrap(), msg_id, &session_id, &json)
     };
-    let find = |conn: &rusqlite::Connection| -> Result<(String, agent::ToolCard), String> {
+    // With when the card was written.
+    let find = |conn: &rusqlite::Connection| -> Result<(String, agent::ToolCard, i64), String> {
         get_session_messages(conn, &session_id)?
             .into_iter()
             .filter(|m| m.role == "tool")
             .find_map(|m| {
-                serde_json::from_str::<agent::ToolCard>(&m.content).ok().filter(|c| c.id == card_id).map(|c| (m.id, c))
+                serde_json::from_str::<agent::ToolCard>(&m.content)
+                    .ok()
+                    .filter(|c| c.id == card_id)
+                    .map(|c| (m.id, c, m.created_at))
             })
             .ok_or_else(|| "找不到这张卡片".to_string())
     };
     // A reply still waiting on this card takes the answer and goes on with the call itself.
     let approve = action == "confirm";
     if matches!(action.as_str(), "confirm" | "cancel") && agent::respond(&app, &card_id, approve) {
-        let (_, mut card) = find(&st.db.lock().unwrap())?;
+        let (_, mut card, _) = find(&st.db.lock().unwrap())?;
         card.confirm = None;
         card.status = if approve { "running" } else { "denied" }.into();
         return Ok(card);
@@ -1272,9 +1279,16 @@ pub async fn resolve_tool_card(
     // Claimed under the lock, so a double click cannot run the same change twice.
     let (msg_id, mut card, confirmed) = {
         let conn = st.db.lock().unwrap();
-        let (msg_id, mut card) = find(&conn)?;
+        let (msg_id, mut card, written_at) = find(&conn)?;
         let confirmed = match action.as_str() {
             "confirm" | "cancel" if card.status != "pending" => return Err("这张卡片已经处理过了".into()),
+            // What it would change may have moved on since; the user asks again instead.
+            "confirm" if chrono::Utc::now().timestamp() - written_at > CARD_EXPIRES_SECS => {
+                card.confirm = None;
+                card.status = "denied".into();
+                card.output = Some("这张卡片超过 24 小时了，要改的内容可能已经变了，所以没有执行；还需要的话请再说一次。".into());
+                None
+            }
             "confirm" => {
                 let call = card.confirm.take().ok_or("这张卡片没有待确认的操作")?;
                 card.status = "running".into();
@@ -1287,6 +1301,7 @@ pub async fn resolve_tool_card(
         (msg_id, card, confirmed)
     };
     match action.as_str() {
+        "confirm" if confirmed.is_none() => {}
         "confirm" => {
             let json = confirmed.expect("claimed above");
             let result = match assistant::parse(&json) {

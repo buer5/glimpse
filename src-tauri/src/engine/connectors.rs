@@ -609,6 +609,8 @@ pub struct ServerView {
     env: Vec<String>,
     enabled: bool,
     starting: bool,
+    /// How a slow start is going: `已 35 秒 · <its last line>`.
+    progress: Option<String>,
     error: Option<String>,
     tools: Vec<ToolView>,
     /// Roughly what its tools add to every request.
@@ -638,6 +640,7 @@ pub fn view(app: &AppHandle) -> Result<Vec<ServerView>, String> {
                 // A server without a tool list is started at once, so it is on its way until it
                 // either lists its tools or fails.
                 starting: running.is_some_and(|r| r.starting || (s.tools.is_none() && r.last_error.is_none())),
+                progress: running.and_then(|r| r.progress.as_ref()).and_then(|(took, line)| start_note(*took, line.as_deref())),
                 error,
                 tools: s
                     .tools
@@ -655,6 +658,21 @@ pub fn view(app: &AppHandle) -> Result<Vec<ServerView>, String> {
             }
         })
         .collect())
+}
+
+/// A start past a couple of seconds, in words; the first run of `npx` / `uvx` downloads the
+/// package before the server can answer.
+fn start_note(took: Duration, line: Option<&str>) -> Option<String> {
+    let secs = took.as_secs();
+    if secs < 2 {
+        return None;
+    }
+    let line = line.map(redact_secrets);
+    Some(match line {
+        Some(line) => format!("已 {secs} 秒 · {}", clip(&one_line(&line), 120)),
+        None if secs >= 8 => format!("已 {secs} 秒 · 第一次运行要先下载，可能要一两分钟"),
+        None => format!("已 {secs} 秒"),
+    })
 }
 
 fn masked_command(setup: &Setup) -> String {

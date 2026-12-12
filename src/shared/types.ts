@@ -442,6 +442,8 @@ export interface McpServerView {
   env: string[];
   enabled: boolean;
   starting: boolean;
+  /** How a slow start is going: `已 35 秒 · <its last line>`. */
+  progress: string | null;
   /** Why it did not start or went down, often several lines with the end of its stderr. */
   error: string | null;
   tools: McpToolView[];

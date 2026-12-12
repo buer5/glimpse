@@ -789,15 +789,27 @@ fn store_refresh(conn: &Connection, id: &str, fetched: Result<Fetched, String>, 
     .map_err(|e| format!("保存日历订阅失败：{e}"))
 }
 
+/// How long until the next pass: a subscription that just failed (a dropped connection, a
+/// laptop waking up) is tried again after 1, 2, 4, 8 and 16 minutes, then on the usual round.
+fn refresh_wait(failed_passes: u32) -> std::time::Duration {
+    match failed_passes {
+        0 => REFRESH_EVERY,
+        n => std::time::Duration::from_secs(60 << (n - 1).min(5)).min(REFRESH_EVERY),
+    }
+}
+
 /// Keeps the subscriptions fresh and announces events `calendar_alert_minutes` before they start.
 pub fn spawn(app: AppHandle) {
     let feeds = app.clone();
     tauri::async_runtime::spawn(async move {
+        let mut failed_passes = 0;
         loop {
             if let Err(e) = refresh_feeds(&feeds).await {
                 logs::append("app", &format!("calendar refresh: {e}"));
             }
-            tokio::time::sleep(REFRESH_EVERY).await;
+            let failing = list_feeds(&feeds.state::<AppState>().db.lock().unwrap()).is_ok_and(|f| f.iter().any(|f| f.error.is_some()));
+            failed_passes = if failing { failed_passes + 1 } else { 0 };
+            tokio::time::sleep(refresh_wait(failed_passes)).await;
         }
     });
     tauri::async_runtime::spawn(async move {
@@ -851,6 +863,12 @@ fn short_place(location: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_failing_subscription_backs_off_up_to_the_usual_round() {
+        let mins: Vec<u64> = (0..8).map(|n| refresh_wait(n).as_secs() / 60).collect();
+        assert_eq!(mins, [30, 1, 2, 4, 8, 16, 30, 30]);
+    }
 
     fn conn() -> Connection {
         let conn = Connection::open_in_memory().unwrap();

@@ -84,6 +84,7 @@ fn normalize_shortcut(s: &str) -> String {
 
 fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
     let open_item = MenuItemBuilder::with_id("open_panel", "打开主面板").build(app)?;
+    let workspace_item = MenuItemBuilder::with_id("open_workspace", "打开大窗口（预览）").build(app)?;
     let mode_normal = MenuItemBuilder::with_id("mode_normal", "模式：正常扫描").build(app)?;
     let mode_manual = MenuItemBuilder::with_id("mode_manual", "模式：仅手动召唤").build(app)?;
     let mode_privacy = MenuItemBuilder::with_id("mode_privacy", "模式：彻底闭眼").build(app)?;
@@ -95,6 +96,7 @@ fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
 
     let menu = MenuBuilder::new(app)
         .item(&open_item)
+        .item(&workspace_item)
         .item(&PredefinedMenuItem::separator(app)?)
         .item(&mode_normal)
         .item(&mode_manual)
@@ -120,6 +122,11 @@ fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
     tray_builder
         .on_menu_event(|app, event| match event.id().as_ref() {
             "open_panel" => open_panel_window(app, None),
+            "open_workspace" => {
+                if let Err(e) = win::window_coordinator::open_workspace(app) {
+                    eprintln!("{e}");
+                }
+            }
             "open_settings" => open_panel_window(app, Some("settings")),
             "mode_normal" | "mode_manual" | "mode_privacy" => {
                 let mode = match event.id().as_ref() {
@@ -480,6 +487,7 @@ fn main() {
             commands::save_bot,
             commands::delete_bot,
             commands::save_meeting_minutes,
+            commands::open_workspace,
             commands::list_projects,
             commands::save_project,
             commands::set_project_archived,

@@ -1345,6 +1345,12 @@ pub fn forget_project_memory(state: State<'_, AppState>, id: String) -> Result<(
     crate::storage::projects::forget(&state.db.lock().unwrap(), &id)
 }
 
+/// Shows the big window (Glimpse Studio), building it if needed.
+#[tauri::command]
+pub fn open_workspace(app: AppHandle) -> Result<(), String> {
+    crate::win::window_coordinator::open_workspace(&app)
+}
+
 /// Turns a meeting transcript into minutes (summary, decisions, action items, open questions)
 /// and keeps them with the made things. Returns the title.
 #[tauri::command]

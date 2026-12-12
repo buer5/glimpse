@@ -19,3 +19,13 @@ export function formatWhen(unixSecs: number): string {
   if (d.toDateString() === yesterday.toDateString()) return `昨天 ${hm}`;
   return `${d.toLocaleDateString("zh-CN", { month: "2-digit", day: "2-digit" })} ${hm}`;
 }
+
+/** What a ledger entry was spent on (`storage::ledger::source`). */
+export const SOURCE_LABEL: Record<string, string> = {
+  chat: "对话",
+  agent: "Agent",
+  scan: "扫屏",
+  voice: "语音",
+  routine: "例行任务",
+  upkeep: "整理",
+};

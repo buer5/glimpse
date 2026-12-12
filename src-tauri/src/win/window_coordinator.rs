@@ -1,0 +1,164 @@
+//! The big window ("workspace", Glimpse Studio). It is built the first time it is asked for,
+//! closing it only hides it, and after a while hidden it is destroyed to give its memory back.
+//! Where it was on screen is remembered, and put back on a visible monitor if that one is gone.
+
+use serde::{Deserialize, Serialize};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
+use tauri::{AppHandle, Manager, PhysicalPosition, PhysicalSize, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
+
+pub const LABEL: &str = "workspace";
+const WIDTH: f64 = 1240.0;
+const HEIGHT: f64 = 800.0;
+const MIN_WIDTH: f64 = 960.0;
+const MIN_HEIGHT: f64 = 640.0;
+/// A hidden big window is destroyed after this long.
+const DORMANT_AFTER: Duration = Duration::from_secs(10 * 60);
+
+/// Bumped whenever the window is shown or hidden, so only the latest hide's timer destroys it.
+static HIDDEN_GEN: AtomicU64 = AtomicU64::new(0);
+
+/// Where the window was, in physical pixels.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+struct Geometry {
+    x: i32,
+    y: i32,
+    width: u32,
+    height: u32,
+    maximized: bool,
+}
+
+/// A monitor's rectangle: x, y, width, height in physical pixels.
+type Rect = (i32, i32, u32, u32);
+
+fn geometry_path() -> std::path::PathBuf {
+    crate::storage::config::app_data_dir().join("workspace.json")
+}
+
+fn load_geometry() -> Option<Geometry> {
+    serde_json::from_str(&std::fs::read_to_string(geometry_path()).ok()?).ok()
+}
+
+fn save_geometry(window: &WebviewWindow) {
+    let (Ok(pos), Ok(size), Ok(maximized)) = (window.outer_position(), window.inner_size(), window.is_maximized()) else {
+        return;
+    };
+    // A minimized window reports a position far off screen; keep the last good one.
+    if window.is_minimized().unwrap_or(false) {
+        return;
+    }
+    let g = Geometry { x: pos.x, y: pos.y, width: size.width, height: size.height, maximized };
+    if let Ok(text) = serde_json::to_string(&g) {
+        let _ = std::fs::write(geometry_path(), text);
+    }
+}
+
+/// Whether enough of the window's title bar lies on one of the monitors to grab it.
+fn reachable(g: &Geometry, monitors: &[Rect]) -> bool {
+    const GRAB: i32 = 80;
+    monitors.iter().any(|&(mx, my, mw, mh)| {
+        let (right, bottom) = (mx + mw as i32, my + mh as i32);
+        let visible_x = (g.x + g.width as i32).min(right) - g.x.max(mx);
+        visible_x >= GRAB && g.y >= my && g.y + 8 < bottom
+    })
+}
+
+fn monitor_rects(app: &AppHandle) -> Vec<Rect> {
+    app.available_monitors()
+        .unwrap_or_default()
+        .iter()
+        .map(|m| (m.position().x, m.position().y, m.size().width, m.size().height))
+        .collect()
+}
+
+fn restore_geometry(app: &AppHandle, window: &WebviewWindow) {
+    let Some(g) = load_geometry() else {
+        let _ = window.center();
+        return;
+    };
+    if !reachable(&g, &monitor_rects(app)) {
+        let _ = window.center();
+        return;
+    }
+    let _ = window.set_size(PhysicalSize::new(g.width, g.height));
+    let _ = window.set_position(PhysicalPosition::new(g.x, g.y));
+    if g.maximized {
+        let _ = window.maximize();
+    }
+}
+
+fn hide(window: &WebviewWindow) {
+    save_geometry(window);
+    let _ = window.hide();
+    let generation = HIDDEN_GEN.fetch_add(1, Ordering::SeqCst) + 1;
+    let app = window.app_handle().clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(DORMANT_AFTER).await;
+        if HIDDEN_GEN.load(Ordering::SeqCst) != generation {
+            return;
+        }
+        if let Some(w) = app.get_webview_window(LABEL) {
+            if !w.is_visible().unwrap_or(true) {
+                let _ = w.destroy();
+            }
+        }
+    });
+}
+
+fn build(app: &AppHandle) -> Result<WebviewWindow, String> {
+    let window = WebviewWindowBuilder::new(app, LABEL, WebviewUrl::App("workspace.html".into()))
+        .title("Glimpse Studio")
+        .inner_size(WIDTH, HEIGHT)
+        .min_inner_size(MIN_WIDTH, MIN_HEIGHT)
+        .resizable(true)
+        .visible(false)
+        .build()
+        .map_err(|e| format!("打开大窗口失败：{e}"))?;
+    restore_geometry(app, &window);
+    let handle = window.clone();
+    window.on_window_event(move |event| {
+        if let WindowEvent::CloseRequested { api, .. } = event {
+            // Closing only hides it: the orb, routines and running agents carry on.
+            api.prevent_close();
+            hide(&handle);
+        }
+    });
+    Ok(window)
+}
+
+/// Shows the big window, building it if needed, and brings it to the front.
+pub fn open_workspace(app: &AppHandle) -> Result<(), String> {
+    let window = match app.get_webview_window(LABEL) {
+        Some(w) => w,
+        None => build(app)?,
+    };
+    HIDDEN_GEN.fetch_add(1, Ordering::SeqCst);
+    if window.is_minimized().unwrap_or(false) {
+        let _ = window.unminimize();
+    }
+    window.show().map_err(|e| format!("打开大窗口失败：{e}"))?;
+    let _ = window.set_focus();
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn at(x: i32, y: i32) -> Geometry {
+        Geometry { x, y, width: 1240, height: 800, maximized: false }
+    }
+
+    #[test]
+    fn a_window_left_on_a_missing_monitor_is_not_reachable() {
+        let one = [(0, 0, 1920, 1080)];
+        let two = [(0, 0, 1920, 1080), (1920, 0, 2560, 1440)];
+        assert!(reachable(&at(100, 100), &one));
+        assert!(reachable(&at(2200, 200), &two));
+        assert!(!reachable(&at(2200, 200), &one));
+        // Title bar above the top edge, or only a sliver showing on the right.
+        assert!(!reachable(&at(100, -40), &one));
+        assert!(!reachable(&at(1880, 100), &one));
+        assert!(!reachable(&at(100, 100), &[]));
+    }
+}

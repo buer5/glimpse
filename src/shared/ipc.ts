@@ -163,10 +163,19 @@ function savePreviewProfile(name: string): ModelProfileView[] {
   previewProfiles = [...kept, { id: crypto.randomUUID(), name, provider: "OpenAiCompatible", base_url: "https://api.openai.com/v1", light_model: "gpt-4o-mini", deep_model: "gpt-4o", has_key: true, active: true }];
   return previewProfiles;
 }
-function previewLedger(): LedgerStatistics {
+function previewLedger(query?: LedgerQuery): LedgerStatistics {
   const kinds = { input: 9200, cache_write: 0, cache_read: 31_400, reasoning: 1200, output: 3800 };
   const tally = { calls: 23, kinds, cost_micros: 12_840, unpriced_calls: 4 };
-  return { total: tally, points: [], by_model: [["gpt-4o-mini", tally]], by_source: [["chat", tally]], covered_from: null };
+  const points = [];
+  if (query) {
+    for (let start = query.from, i = 0; start < Math.min(query.to, Date.now() / 1000); start += query.step, i++) {
+      const f = (Math.sin(i * 1.7) + 1.2) / 2.2;
+      if (f < 0.25) continue;
+      const k = { input: Math.round(9200 * f), cache_write: 0, cache_read: Math.round(31_400 * f), reasoning: Math.round(1200 * f), output: Math.round(3800 * f) };
+      points.push({ start, calls: Math.round(23 * f), kinds: k, cost_micros: Math.round(12_840 * f), unpriced_calls: 0 });
+    }
+  }
+  return { total: tally, points, by_model: [["gpt-4o-mini", tally]], by_source: [["chat", tally]], covered_from: null };
 }
 
 function safeListen<T>(event: string, cb: (payload: T) => void): Promise<UnlistenFn> {
@@ -442,6 +451,8 @@ export const api = {
   /** Minutes from a meeting transcript, kept with the made things; returns their title. */
   saveMeetingMinutes: (transcript: string) =>
     isTauriRuntime() ? invoke<string>("save_meeting_minutes", { transcript }) : Promise.resolve("会议纪要 · 预览"),
+  /** Shows the big window (Glimpse Studio), building it if needed. */
+  openWorkspace: () => (isTauriRuntime() ? invoke<void>("open_workspace") : Promise.resolve()),
   listProjects: () => (isTauriRuntime() ? invoke<Project[]>("list_projects") : Promise.resolve([...previewProjects])),
   saveProject: async (fields: ProjectFields): Promise<Project> => {
     if (isTauriRuntime()) return invoke<Project>("save_project", { fields });
@@ -605,7 +616,7 @@ export const api = {
   ledgerStatistics: (query: LedgerQuery) =>
     isTauriRuntime()
       ? invoke<LedgerStatistics>("ledger_query_statistics", { query })
-      : Promise.resolve(previewLedger()),
+      : Promise.resolve(previewLedger(query)),
   ledgerRecentTokens: () => (isTauriRuntime() ? invoke<number>("ledger_recent_tokens") : Promise.resolve(42_000)),
   /** Saves the calls of the last 31 days as CSV; null when the user cancels. */
   exportLedgerCsv: async (): Promise<string | null> => {

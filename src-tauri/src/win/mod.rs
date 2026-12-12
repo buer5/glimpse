@@ -10,3 +10,4 @@ pub mod sound;
 pub mod tts;
 pub mod stealth;
 pub mod ui_text;
+pub mod window_coordinator;

@@ -1,5 +1,5 @@
 import { usdToCny } from "../../shared/currency";
-import { formatM } from "../../shared/format";
+import { formatM, SOURCE_LABEL } from "../../shared/format";
 import { api } from "../../shared/ipc";
 import { parseQuickEntry, shortMonthDay } from "../../shared/lifeParser";
 import type { AgentMode, LedgerTally, PanelTab, ScanDecision, StateSnapshot, ThinkingLevel, TodoItem } from "../../shared/types";
@@ -75,15 +75,6 @@ function duration(secs: number): string {
   const m = Math.round(secs / 60);
   return m >= 60 ? `${Math.floor(m / 60)} 小时${m % 60 ? ` ${m % 60} 分` : ""}` : `${m} 分`;
 }
-
-const SOURCE_LABEL: Record<string, string> = {
-  chat: "对话",
-  agent: "Agent",
-  scan: "扫屏",
-  voice: "语音",
-  routine: "例行任务",
-  upkeep: "整理",
-};
 
 export const SLASH_COMMANDS: SlashCommand[] = [
   {

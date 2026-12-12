@@ -108,6 +108,8 @@ pub struct RuntimeState {
     pub unread_session: Option<(String, String)>,
     /// The chat reply or screen scan being streamed; a new one replaces it.
     pub active_stream_task: Option<JoinHandle<()>>,
+    /// Chat replies asked for in the big window, one per conversation, beside the small window's.
+    pub side_streams: HashMap<String, JoinHandle<()>>,
     /// The running agent loops, one per conversation. Kept apart from chat and scans so they
     /// never cut a run short, and from each other so a run goes on while the user is elsewhere.
     pub agent_runs: HashMap<String, AgentRun>,
@@ -199,6 +201,7 @@ impl AppState {
                 active_session_id: None,
                 unread_session: None,
                 active_stream_task: None,
+                side_streams: HashMap::new(),
                 agent_runs: HashMap::new(),
                 active_proactive_task: None,
                 text_only_models: HashSet::new(),

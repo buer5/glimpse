@@ -68,6 +68,9 @@ pub struct SendChatInput {
     pub voice_brief_text: Option<String>,
     #[serde(default)]
     pub use_voice_model: bool,
+    /// The window asking, when not the small one; its replies stream beside the small window's.
+    #[serde(default)]
+    pub window: Option<String>,
 }
 
 pub(crate) fn resolve_model_and_key(state: &AppState) -> Result<(crate::storage::config::AppConfig, String, String), String> {
@@ -605,7 +608,12 @@ pub fn send_chat_message(
         frame.burn();
     }
 
-    if !is_voice_background {
+    let side = input.window.is_some();
+    if side {
+        if let Some(prev) = state.runtime.lock().unwrap().side_streams.remove(&session_id) {
+            prev.abort();
+        }
+    } else if !is_voice_background {
         let mut rt = state.runtime.lock().unwrap();
         if let Some(prev) = rt.active_stream_task.take() {
             prev.abort();
@@ -640,6 +648,7 @@ pub fn send_chat_message(
         .into_iter()
         .chain(voice_brief_msg_id.clone())
         .collect();
+    let window_tag = input.window.clone();
     let app_clone = app.clone();
     let handle = tauri::async_runtime::spawn(async move {
         let st = app_clone.state::<AppState>();
@@ -654,6 +663,7 @@ pub fn send_chat_message(
                 "glimpse://chat-stream",
                 StreamEventPayload {
                     request_id: req_id_clone.clone(),
+                    window: window_tag.clone(),
                     session_id: sid_clone.clone(),
                     delta: delta.to_string(),
                     done: false,
@@ -697,6 +707,7 @@ pub fn send_chat_message(
                     "glimpse://chat-stream",
                     StreamEventPayload {
                         request_id: req_id_clone,
+                        window: window_tag.clone(),
                         session_id: sid_clone.clone(),
                         delta: String::new(),
                         done: true,
@@ -723,6 +734,7 @@ pub fn send_chat_message(
                 "glimpse://chat-stream",
                 StreamEventPayload {
                     request_id: req_id_clone,
+                    window: window_tag.clone(),
                     session_id: sid_clone,
                     delta: String::new(),
                     done: true,
@@ -777,6 +789,7 @@ pub fn send_chat_message(
                 "glimpse://chat-stream",
                 StreamEventPayload {
                     request_id: req_id_clone,
+                    window: window_tag.clone(),
                     session_id: sid_clone,
                     delta: String::new(),
                     done: true,
@@ -791,7 +804,9 @@ pub fn send_chat_message(
         }
     });
 
-    if !is_voice_background {
+    if side {
+        state.runtime.lock().unwrap().side_streams.insert(session_id.clone(), handle);
+    } else if !is_voice_background {
         let mut rt = state.runtime.lock().unwrap();
         rt.active_stream_task = Some(handle);
     }
@@ -853,6 +868,14 @@ pub fn stop_chat_stream(app: AppHandle, state: State<'_, AppState>, session_id: 
     }
     if let Some(sid) = session_id {
         agent::stop_run(&app, &sid);
+    }
+}
+
+/// Stops a reply streaming in the big window.
+#[tauri::command]
+pub fn stop_side_stream(state: State<'_, AppState>, session_id: String) {
+    if let Some(handle) = state.runtime.lock().unwrap().side_streams.remove(&session_id) {
+        handle.abort();
     }
 }
 
@@ -1369,10 +1392,21 @@ pub fn open_session_in_panel(app: AppHandle, session_id: String) {
     let _ = app.emit("glimpse://open-session", session_id);
 }
 
-/// Shows the big window (Glimpse Studio), building it if needed.
+/// Shows the big window (Glimpse Studio), building it if needed, on `session_id` when given.
 #[tauri::command]
-pub fn open_workspace(app: AppHandle) -> Result<(), String> {
-    crate::win::window_coordinator::open_workspace(&app)
+pub fn open_workspace(app: AppHandle, session_id: Option<String>) -> Result<(), String> {
+    crate::win::window_coordinator::open_workspace_on(&app, session_id)
+}
+
+/// The conversation handed to the big window, once.
+#[tauri::command]
+pub fn take_workspace_session() -> Option<String> {
+    crate::win::window_coordinator::take_handoff()
+}
+
+#[tauri::command]
+pub fn open_panel_settings(app: AppHandle) {
+    crate::state::open_panel_window(&app, Some("settings"));
 }
 
 /// Turns a meeting transcript into minutes (summary, decisions, action items, open questions)

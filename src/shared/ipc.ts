@@ -468,8 +468,17 @@ export const api = {
   /** Opens the small window on a conversation. */
   openSessionInPanel: (sessionId: string) =>
     isTauriRuntime() ? invoke<void>("open_session_in_panel", { sessionId }) : Promise.resolve(),
-  /** Shows the big window (Glimpse Studio), building it if needed. */
-  openWorkspace: () => (isTauriRuntime() ? invoke<void>("open_workspace") : Promise.resolve()),
+  /** Shows the big window (Glimpse Studio), building it if needed, on `sessionId` when given. */
+  openWorkspace: (sessionId?: string | null) =>
+    isTauriRuntime() ? invoke<void>("open_workspace", { sessionId: sessionId ?? null }) : Promise.resolve(),
+  /** The conversation handed to the big window, once. */
+  takeWorkspaceSession: () =>
+    isTauriRuntime() ? invoke<string | null>("take_workspace_session") : Promise.resolve(null),
+  onWorkspaceSession: (cb: (sessionId: string) => void): Promise<UnlistenFn> =>
+    safeListen<string>("glimpse://workspace-session", cb),
+  stopSideStream: (sessionId: string) =>
+    isTauriRuntime() ? invoke<void>("stop_side_stream", { sessionId }) : Promise.resolve(),
+  openPanelSettings: () => (isTauriRuntime() ? invoke<void>("open_panel_settings") : Promise.resolve()),
   listProjects: () => (isTauriRuntime() ? invoke<Project[]>("list_projects") : Promise.resolve([...previewProjects])),
   saveProject: async (fields: ProjectFields): Promise<Project> => {
     if (isTauriRuntime()) return invoke<Project>("save_project", { fields });

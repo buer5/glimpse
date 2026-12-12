@@ -154,6 +154,8 @@ export interface SendChatInput {
   image_mime: string | null;
   allow_web?: boolean;
   use_voice_model?: boolean;
+  /** The window asking, when not the small one; its replies stream beside the small window's. */
+  window?: string;
 }
 
 export interface ChatStreamEvent {
@@ -167,6 +169,8 @@ export interface ChatStreamEvent {
   usage: { input_tokens: number; output_tokens: number } | null;
   reset?: boolean;
   retry_notice?: string | null;
+  /** The window that asked, when not the small one. */
+  window?: string | null;
 }
 
 export interface ActionProposal {

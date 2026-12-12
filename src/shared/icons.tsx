@@ -76,6 +76,8 @@ import {
   Upload,
   Volume2,
   X,
+  Maximize2,
+  Columns2,
   Zap,
   type LucideIcon,
   type LucideProps,
@@ -96,6 +98,8 @@ export const DockIcon = icon(PanelBottom);
 export const ModeIcon = icon(SlidersHorizontal);
 export const PinIcon = icon(Pin);
 export const CloseIcon = icon(X);
+export const ExpandIcon = icon(Maximize2);
+export const ColumnsIcon = icon(Columns2);
 export const ChatIcon = icon(MessageCircle);
 export const HistoryIcon = icon(History);
 export const BookIcon = icon(BookOpen);

@@ -23,6 +23,9 @@ use tauri::{
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
     Emitter, Manager, WindowEvent,
 };
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 
 pub fn register_all_shortcuts(app: &tauri::AppHandle) {
@@ -57,6 +60,30 @@ pub fn register_all_shortcuts(app: &tauri::AppHandle) {
     try_reg("rewrite", &rewrite_hk);
     try_reg("duplex", &duplex_hk);
     try_reg("transcript", &transcript_hk);
+    try_reg("workspace", WORKSPACE_HOTKEY);
+}
+
+/// Opens or brings forward the big window.
+const WORKSPACE_HOTKEY: &str = "Alt+Shift+Space";
+/// A tray click waits this long for a second one: one click toggles the small window, two open
+/// the big one.
+const TRAY_DOUBLE_CLICK: Duration = Duration::from_millis(250);
+static TRAY_CLICKS: AtomicU64 = AtomicU64::new(0);
+static TRAY_LAST_DOUBLE: Mutex<Option<Instant>> = Mutex::new(None);
+
+fn open_workspace_logged(app: &tauri::AppHandle) {
+    if let Err(e) = win::window_coordinator::open_workspace(app) {
+        eprintln!("{e}");
+    }
+}
+
+fn toggle_panel(app: &tauri::AppHandle) {
+    let is_open = { app.state::<AppState>().runtime.lock().unwrap().panel_open };
+    if is_open {
+        close_panel_window(app);
+    } else {
+        open_panel_window(app, None);
+    }
 }
 
 fn normalize_shortcut(s: &str) -> String {
@@ -84,7 +111,7 @@ fn normalize_shortcut(s: &str) -> String {
 
 fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
     let open_item = MenuItemBuilder::with_id("open_panel", "打开主面板").build(app)?;
-    let workspace_item = MenuItemBuilder::with_id("open_workspace", "打开大窗口（预览）").build(app)?;
+    let workspace_item = MenuItemBuilder::with_id("open_workspace", "打开大窗口").build(app)?;
     let mode_normal = MenuItemBuilder::with_id("mode_normal", "模式：正常扫描").build(app)?;
     let mode_manual = MenuItemBuilder::with_id("mode_manual", "模式：仅手动召唤").build(app)?;
     let mode_privacy = MenuItemBuilder::with_id("mode_privacy", "模式：彻底闭眼").build(app)?;
@@ -122,11 +149,7 @@ fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
     tray_builder
         .on_menu_event(|app, event| match event.id().as_ref() {
             "open_panel" => open_panel_window(app, None),
-            "open_workspace" => {
-                if let Err(e) = win::window_coordinator::open_workspace(app) {
-                    eprintln!("{e}");
-                }
-            }
+            "open_workspace" => open_workspace_logged(app),
             "open_settings" => open_panel_window(app, Some("settings")),
             "mode_normal" | "mode_manual" | "mode_privacy" => {
                 let mode = match event.id().as_ref() {
@@ -158,21 +181,28 @@ fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
             "quit" => app.exit(0),
             _ => {}
         })
-        .on_tray_icon_event(|tray, event| {
-            if let TrayIconEvent::Click {
-                button: MouseButton::Left,
-                button_state: MouseButtonState::Up,
-                ..
-            } = event
-            {
-                let app = tray.app_handle();
-                let is_open = { app.state::<AppState>().runtime.lock().unwrap().panel_open };
-                if is_open {
-                    close_panel_window(app);
-                } else {
-                    open_panel_window(app, None);
+        .on_tray_icon_event(|tray, event| match event {
+            TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } => {
+                // The release that ends a double click is not a click of its own.
+                let after_double = TRAY_LAST_DOUBLE.lock().unwrap().is_some_and(|t| t.elapsed() < TRAY_DOUBLE_CLICK * 2);
+                if after_double {
+                    return;
                 }
+                let click = TRAY_CLICKS.fetch_add(1, Ordering::SeqCst) + 1;
+                let app = tray.app_handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    tokio::time::sleep(TRAY_DOUBLE_CLICK).await;
+                    if TRAY_CLICKS.load(Ordering::SeqCst) == click {
+                        toggle_panel(&app);
+                    }
+                });
             }
+            TrayIconEvent::DoubleClick { button: MouseButton::Left, .. } => {
+                TRAY_CLICKS.fetch_add(1, Ordering::SeqCst);
+                *TRAY_LAST_DOUBLE.lock().unwrap() = Some(Instant::now());
+                open_workspace_logged(tray.app_handle());
+            }
+            _ => {}
         })
         .build(app)?;
 
@@ -286,6 +316,8 @@ fn main() {
                     } else if transcript_hk.contains('+') && pressed == normalize_shortcut(&transcript_hk) {
                         open_panel_window(app, Some("chat"));
                         let _ = app.emit("glimpse://open-transcript", ());
+                    } else if pressed == normalize_shortcut(WORKSPACE_HOTKEY) {
+                        open_workspace_logged(app);
                     }
                 })
                 .build(),
@@ -488,7 +520,10 @@ fn main() {
             commands::delete_bot,
             commands::save_meeting_minutes,
             commands::open_workspace,
+            commands::take_workspace_session,
+            commands::open_panel_settings,
             commands::open_session_in_panel,
+            commands::stop_side_stream,
             commands::list_backups,
             commands::create_backup,
             commands::restore_backup,

@@ -1962,6 +1962,7 @@ fn deliver(app: &AppHandle, target: Target, text: String) {
                         voice_brief_msg_id: Some(mid.clone()),
                         voice_brief_text: Some(brief.clone()),
                         use_voice_model: true,
+                        window: None,
                     };
                     if let Err(e) = crate::commands::send_chat_message(
                         app_brief.clone(),

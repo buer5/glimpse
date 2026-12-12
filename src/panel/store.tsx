@@ -403,6 +403,8 @@ export function PanelProvider({ children }: { children: ReactNode }) {
       });
     });
     const unStream = api.onChatStream((ev) => {
+      // Replies asked for in the big window are shown there.
+      if (ev.window) return;
       if (activeSessionIdRef.current && ev.session_id && ev.session_id !== activeSessionIdRef.current) {
         return;
       }

@@ -4,8 +4,9 @@
 
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Mutex;
 use std::time::Duration;
-use tauri::{AppHandle, Manager, PhysicalPosition, PhysicalSize, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
+use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
 
 pub const LABEL: &str = "workspace";
 const WIDTH: f64 = 1240.0;
@@ -17,6 +18,8 @@ const DORMANT_AFTER: Duration = Duration::from_secs(10 * 60);
 
 /// Bumped whenever the window is shown or hidden, so only the latest hide's timer destroys it.
 static HIDDEN_GEN: AtomicU64 = AtomicU64::new(0);
+/// A conversation handed over from the small window, for a big window still loading.
+static HANDOFF: Mutex<Option<String>> = Mutex::new(None);
 
 /// Where the window was, in physical pixels.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -124,6 +127,20 @@ fn build(app: &AppHandle) -> Result<WebviewWindow, String> {
         }
     });
     Ok(window)
+}
+
+/// Shows the big window on a conversation handed over from the small window. A window already
+/// loaded hears of it at once; one being built takes it when its page is ready.
+pub fn open_workspace_on(app: &AppHandle, session_id: Option<String>) -> Result<(), String> {
+    if let Some(sid) = session_id {
+        *HANDOFF.lock().unwrap() = Some(sid.clone());
+        let _ = app.emit_to(LABEL, "glimpse://workspace-session", sid);
+    }
+    open_workspace(app)
+}
+
+pub fn take_handoff() -> Option<String> {
+    HANDOFF.lock().unwrap().take()
 }
 
 /// Shows the big window, building it if needed, and brings it to the front.

@@ -1,0 +1,411 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { MarkdownView } from "../shared/MarkdownView";
+import { formatWhen } from "../shared/format";
+import { CloseIcon, ColumnsIcon, PlusIcon, SearchIcon } from "../shared/icons";
+import { api } from "../shared/ipc";
+import type { MessageItem, SessionItem, ToolCard } from "../shared/types";
+import { displayText } from "../panel/tabs/agentUi";
+
+/** A reply as it streams in, per conversation. */
+interface LiveReply {
+  requestId: string;
+  text: string;
+  done: boolean;
+  error: string | null;
+}
+
+function dayLabel(unixSecs: number): string {
+  const d = new Date(unixSecs * 1000);
+  const today = new Date();
+  const yesterday = new Date();
+  yesterday.setDate(today.getDate() - 1);
+  if (d.toDateString() === today.toDateString()) return "今天";
+  if (d.toDateString() === yesterday.toDateString()) return "昨天";
+  return `${d.getMonth() + 1} 月 ${d.getDate()} 日`;
+}
+
+function ConversationList({
+  sessions,
+  query,
+  onQuery,
+  current,
+  onPick,
+  searchRef,
+}: {
+  sessions: SessionItem[];
+  query: string;
+  onQuery: (q: string) => void;
+  current: (string | null)[];
+  onPick: (sid: string) => void;
+  searchRef: React.RefObject<HTMLInputElement | null>;
+}) {
+  const groups = useMemo(() => {
+    const out: { label: string; items: SessionItem[] }[] = [];
+    for (const s of [...sessions].sort((a, b) => b.updated_at - a.updated_at)) {
+      const label = dayLabel(s.updated_at);
+      const last = out[out.length - 1];
+      if (last?.label === label) last.items.push(s);
+      else out.push({ label, items: [s] });
+    }
+    return out;
+  }, [sessions]);
+  return (
+    <div className="w-[280px] shrink-0 border-r border-[var(--border-hairline)] flex flex-col">
+      <div className="px-3 pt-4 pb-2">
+        <label className="flex items-center gap-2 h-8 px-2.5 rounded-md bg-[var(--bg-subtle)]">
+          <SearchIcon className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
+          <input
+            ref={searchRef}
+            aria-label="搜索对话"
+            value={query}
+            onChange={(e) => onQuery(e.target.value)}
+            placeholder="搜索对话  Ctrl+K"
+            className="flex-1 min-w-0 bg-transparent outline-none text-[12.5px] placeholder:text-[var(--text-muted)]"
+          />
+        </label>
+      </div>
+      <div className="flex-1 overflow-y-auto glass-scroll px-2 pb-3">
+        {groups.map((g) => (
+          <div key={g.label} className="pt-2">
+            <div className="px-2.5 pb-1 text-[11px] text-[var(--text-muted)]">{g.label}</div>
+            {g.items.map((s) => (
+              <button
+                key={s.id}
+                type="button"
+                onClick={() => onPick(s.id)}
+                className={`w-full px-2.5 py-1.5 rounded-md text-left cursor-pointer ${
+                  current.includes(s.id) ? "bg-[var(--bg-subtle)]" : "hover:bg-[var(--bg-subtle)]"
+                }`}
+              >
+                <div className="text-[13px] truncate">{s.title}</div>
+                <div className="text-[11px] text-[var(--text-muted)] truncate">
+                  {[s.project, formatWhen(s.updated_at)].filter(Boolean).join(" · ")}
+                </div>
+              </button>
+            ))}
+          </div>
+        ))}
+        {groups.length === 0 && <p className="px-2.5 py-3 text-[12px] text-[var(--text-muted)]">{query ? "没有找到" : "还没有对话"}</p>}
+      </div>
+    </div>
+  );
+}
+
+function toolSummary(content: string): string {
+  try {
+    return (JSON.parse(content) as ToolCard).summary;
+  } catch {
+    return "";
+  }
+}
+
+function Message({ m }: { m: MessageItem }) {
+  if (m.role === "user") {
+    return (
+      <div className="flex justify-end">
+        <div className="max-w-[80%] px-3.5 py-2 rounded-lg bg-[var(--bg-subtle)] text-[13.5px] leading-relaxed whitespace-pre-wrap break-words">
+          {displayText(m.content)}
+        </div>
+      </div>
+    );
+  }
+  if (m.role === "assistant") {
+    return (
+      <div className="text-[13.5px] leading-[1.75]">
+        <MarkdownView content={displayText(m.content)} />
+      </div>
+    );
+  }
+  if (m.role === "tool") {
+    const summary = toolSummary(m.content);
+    return summary ? <div className="text-[12px] text-[var(--text-muted)] truncate">· {summary}</div> : null;
+  }
+  if (m.role === "summary") return <div className="text-center text-[11.5px] text-[var(--text-muted)]">前面的对话已压缩</div>;
+  return null;
+}
+
+function ChatPane({
+  sessionId,
+  title,
+  reply,
+  focused,
+  closable,
+  onFocus,
+  onSession,
+  onClose,
+  onSettled,
+}: {
+  sessionId: string | null;
+  title: string;
+  reply: LiveReply | undefined;
+  focused: boolean;
+  closable: boolean;
+  onFocus: () => void;
+  onSession: (sid: string) => void;
+  onClose: () => void;
+  onSettled: (sid: string) => void;
+}) {
+  const [messages, setMessages] = useState<MessageItem[]>([]);
+  const [draft, setDraft] = useState("");
+  const [error, setError] = useState("");
+  const [sending, setSending] = useState(false);
+  const bottomRef = useRef<HTMLDivElement>(null);
+  const streaming = Boolean(reply && !reply.done);
+
+  const load = useCallback(() => {
+    if (!sessionId) {
+      setMessages([]);
+      return Promise.resolve();
+    }
+    return api
+      .getSessionMessages(sessionId)
+      .then(setMessages)
+      .catch((e) => setError(String(e)));
+  }, [sessionId]);
+
+  useEffect(() => {
+    setError("");
+    void load();
+  }, [load]);
+
+  // Another window (or an agent run) wrote to this conversation.
+  useEffect(() => {
+    const un = api.onSessionUpdated((sid) => {
+      if (sid === sessionId && !streaming) void load();
+    });
+    return () => {
+      un.then((fn) => fn());
+    };
+  }, [sessionId, streaming, load]);
+
+  useEffect(() => {
+    if (!sessionId || !reply?.done) return;
+    if (reply.error) setError(reply.error);
+    void load().then(() => onSettled(sessionId));
+  }, [sessionId, reply?.done, reply?.error, load, onSettled]);
+
+  useEffect(() => {
+    bottomRef.current?.scrollIntoView({ block: "end" });
+  }, [messages.length, reply?.text]);
+
+  const send = async () => {
+    const text = draft.trim();
+    if (!text || streaming || sending) return;
+    setDraft("");
+    setError("");
+    setSending(true);
+    try {
+      const sid = await api.sendChatMessage({
+        session_id: sessionId,
+        text,
+        attach_screen: false,
+        allow_web: true,
+        image_base64: null,
+        image_mime: null,
+        window: "workspace",
+      });
+      if (sid !== sessionId) onSession(sid);
+      else await load();
+    } catch (e) {
+      setDraft(text);
+      setError(String(e));
+    } finally {
+      setSending(false);
+    }
+  };
+
+  const stop = () => {
+    if (!sessionId) return;
+    void api.stopSideStream(sessionId).then(() => {
+      onSettled(sessionId);
+      void load();
+    });
+  };
+
+  return (
+    <section onMouseDown={onFocus} className="flex-1 min-w-0 flex flex-col">
+      <header
+        className={`h-11 shrink-0 flex items-center gap-2 px-4 border-b border-[var(--border-hairline)] ${focused ? "bg-[var(--bg-subtle)]" : ""}`}
+      >
+        <span className="flex-1 min-w-0 truncate text-[13px] font-medium">{title}</span>
+        {sessionId && (
+          <button
+            type="button"
+            onClick={() => api.openSessionInPanel(sessionId)}
+            className="text-[12px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
+          >
+            在小窗继续
+          </button>
+        )}
+        {closable && (
+          <button type="button" title="关闭这一栏" onClick={onClose} className="ui-icon-btn !w-7 !h-7">
+            <CloseIcon className="w-3.5 h-3.5" />
+          </button>
+        )}
+      </header>
+      <div className="flex-1 overflow-y-auto glass-scroll">
+        <div className="max-w-[760px] mx-auto px-6 py-5 space-y-4">
+          {messages.map((m) => (
+            <Message key={m.id} m={m} />
+          ))}
+          {reply && !reply.done && (
+            <div className="text-[13.5px] leading-[1.75]">
+              {reply.text ? <MarkdownView content={displayText(reply.text)} /> : <span className="text-[var(--text-muted)]">正在想…</span>}
+            </div>
+          )}
+          {!sessionId && messages.length === 0 && <p className="pt-16 text-center text-[13px] text-[var(--text-muted)]">新对话</p>}
+          {error && <p className="text-[12px] text-[var(--danger)]">{error}</p>}
+          <div ref={bottomRef} />
+        </div>
+      </div>
+      <div className="shrink-0 px-6 pb-5">
+        <div className="max-w-[760px] mx-auto flex items-end gap-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3 py-2">
+          <textarea
+            aria-label="消息"
+            value={draft}
+            onChange={(e) => setDraft(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+                e.preventDefault();
+                void send();
+              }
+            }}
+            rows={2}
+            placeholder="发消息，Enter 发送，Shift+Enter 换行"
+            className="flex-1 min-w-0 resize-none bg-transparent outline-none text-[13.5px] leading-relaxed placeholder:text-[var(--text-muted)]"
+          />
+          {streaming ? (
+            <button type="button" onClick={stop} className="h-8 px-3 win-btn text-[12.5px] cursor-pointer shrink-0">
+              停止
+            </button>
+          ) : (
+            <button type="button" onClick={() => void send()} disabled={!draft.trim() || sending} className="ui-btn-primary !h-8 shrink-0">
+              发送
+            </button>
+          )}
+        </div>
+      </div>
+    </section>
+  );
+}
+
+/** Conversations: the list, and one or two of them open side by side. */
+export function ChatModule({ request }: { request: { sid: string; n: number } | null }) {
+  const [sessions, setSessions] = useState<SessionItem[]>([]);
+  const [query, setQuery] = useState("");
+  const [panes, setPanes] = useState<(string | null)[]>([null]);
+  const [focus, setFocus] = useState(0);
+  const [live, setLive] = useState<Record<string, LiveReply>>({});
+  const searchRef = useRef<HTMLInputElement>(null);
+
+  const loadSessions = useCallback(() => {
+    api
+      .listSessions(undefined, query.trim() || undefined)
+      .then(setSessions)
+      .catch(() => {});
+  }, [query]);
+
+  useEffect(() => {
+    const t = window.setTimeout(loadSessions, 200);
+    return () => window.clearTimeout(t);
+  }, [loadSessions]);
+
+  useEffect(() => {
+    const un = api.onSessionUpdated(() => loadSessions());
+    return () => {
+      un.then((fn) => fn());
+    };
+  }, [loadSessions]);
+
+  useEffect(() => {
+    const un = api.onChatStream((ev) => {
+      setLive((cur) => {
+        const prev = cur[ev.session_id];
+        const base = prev && prev.requestId === ev.request_id && !ev.reset ? prev.text : "";
+        return { ...cur, [ev.session_id]: { requestId: ev.request_id, text: base + (ev.delta ?? ""), done: ev.done, error: ev.error } };
+      });
+    });
+    return () => {
+      un.then((fn) => fn());
+    };
+  }, []);
+
+  useEffect(() => {
+    const onSearch = () => searchRef.current?.focus();
+    window.addEventListener("studio:search", onSearch);
+    return () => window.removeEventListener("studio:search", onSearch);
+  }, []);
+
+  const openIn = useCallback((index: number, sid: string | null) => {
+    setPanes((cur) => cur.map((p, i) => (i === index ? sid : p)));
+  }, []);
+
+  useEffect(() => {
+    if (request) openIn(focus, request.sid);
+    // Only a new request opens a conversation; the focused pane is read at that moment.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [request]);
+
+  const settle = useCallback((sid: string) => {
+    setLive((cur) => {
+      const { [sid]: _, ...rest } = cur;
+      return rest;
+    });
+  }, []);
+
+  const titleOf = (sid: string | null) => (sid ? (sessions.find((s) => s.id === sid)?.title ?? "对话") : "新对话");
+
+  return (
+    <div className="h-full flex">
+      <ConversationList
+        sessions={sessions}
+        query={query}
+        onQuery={setQuery}
+        current={panes}
+        onPick={(sid) => openIn(focus, sid)}
+        searchRef={searchRef}
+      />
+      <div className="flex-1 min-w-0 flex flex-col">
+        <div className="h-11 shrink-0 flex items-center justify-end gap-1 px-3 border-b border-[var(--border-hairline)]">
+          <button type="button" title="新对话" onClick={() => openIn(focus, null)} className="ui-icon-btn !w-8 !h-8">
+            <PlusIcon className="w-4 h-4" />
+          </button>
+          <button
+            type="button"
+            title={panes.length > 1 ? "收起并排" : "并排打开两段对话"}
+            data-active={panes.length > 1}
+            onClick={() => {
+              setPanes((cur) => (cur.length > 1 ? [cur[focus] ?? null] : [...cur, null]));
+              setFocus(panes.length > 1 ? 0 : 1);
+            }}
+            className={`ui-icon-btn !w-8 !h-8 ${panes.length > 1 ? "bg-[var(--accent-soft)]" : ""}`}
+          >
+            <ColumnsIcon className="w-4 h-4" />
+          </button>
+        </div>
+        <div className="flex-1 min-h-0 flex divide-x divide-[var(--border-hairline)]">
+          {panes.map((sid, i) => (
+            <ChatPane
+              key={i}
+              sessionId={sid}
+              title={titleOf(sid)}
+              reply={sid ? live[sid] : undefined}
+              focused={panes.length > 1 && focus === i}
+              closable={panes.length > 1}
+              onFocus={() => setFocus(i)}
+              onSession={(newSid) => {
+                openIn(i, newSid);
+                loadSessions();
+              }}
+              onClose={() => {
+                setPanes((cur) => cur.filter((_, j) => j !== i));
+                setFocus(0);
+              }}
+              onSettled={settle}
+            />
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+}

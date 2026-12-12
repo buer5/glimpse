@@ -54,6 +54,9 @@ pub struct StreamEventPayload {
     pub reset: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retry_notice: Option<String>,
+    /// The window that asked, when not the small one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window: Option<String>,
 }
 
 /// The message of an error event sent inside the stream (`{"error": …}` or Claude's

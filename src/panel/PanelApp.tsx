@@ -10,6 +10,7 @@ import {
   ChatIcon,
   ChevronLeftIcon,
   CloseIcon,
+  ExpandIcon,
   HistoryIcon,
   MenuIcon,
   MicIcon,
@@ -168,6 +169,7 @@ function PanelShell() {
     openSchedule,
     settingsSection,
     openSettings,
+    activeSessionId,
   } = usePanelStore();
   const [animKey, setAnimKey] = useState(0);
   const [closing, setClosing] = useState(false);
@@ -518,6 +520,17 @@ function PanelShell() {
               <PlusIcon className="w-4 h-4" />
             </button>
           )}
+          <button
+            type="button"
+            title="展开到大窗口"
+            onClick={() => {
+              api.openWorkspace(activeSessionId).catch(() => {});
+              if (!pinned) handleClose();
+            }}
+            className="ui-icon-btn !w-8 !h-8"
+          >
+            <ExpandIcon className="w-4 h-4" />
+          </button>
           <button
             type="button"
             title={pinned ? "取消固定" : "固定面板，保持展开"}

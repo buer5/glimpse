@@ -26,10 +26,16 @@ use tokio::sync::oneshot;
 use uuid::Uuid;
 
 /// Guards against a model that never stops calling tools.
+const MAX_STEPS: usize = 150;
+/// The same for a subagent, which only looks things up.
+const SUBAGENT_MAX_STEPS: usize = 30;
+const SUBAGENT_WRAP_UP: &str = "[系统提示] 查找的步数用完了，这次直接依据上面的结果写汇报，不要再调用工具。";
 /// Past this many characters of prompt the conversation is summarised before the next call,
 /// well under the context window of the models people configure here.
 pub(crate) const COMPACT_AT_CHARS: usize = 60_000;
-/// How often one run may push a model that said what it would do but called no tool.
+/// How often in a row one run may push a model that said what it would do but called no tool;
+/// past that, what it said is taken as its answer.
+const MAX_NUDGES: usize = 3;
 const NUDGE: &str = "[系统提示] 上一条回复里没有 tool 代码块，所以什么都没有执行。说要做的事，要在同一条回复里写出 tool 代码块才会执行，例如：\n```tool\n{\"tool\": \"List\", \"path\": \".\"}\n```\n现在直接输出下一步的 tool 代码块；全部做完了，就调用 Finish 结束本轮，summary 写给用户的最终汇报。";
 const FINISH_WITH_OTHERS: &str = "Finish 和其他工具写在了同一条回复里。上面的工具已经执行，请先看结果；确认全部完成后，再单独调用 Finish。";
 /// Files above this size mentioned with `@` are left for the agent to open in parts.
@@ -729,7 +735,13 @@ async fn run_loop(
     let mut guard = LoopGuard::default();
     let tools = crate::engine::agent_tools::native_tool_schema(ctx.connected);
 
+    let mut nudges = 0;
+    // Set when the model API refused the conversation as too long.
+    let mut overflowed = false;
     for step in 0usize.. {
+        if step == MAX_STEPS {
+            return Err(format!("这一轮已经走了 {MAX_STEPS} 步还没做完，先停在这里免得白白消耗额度；回复「继续」可以接着做。"));
+        }
         // What the user added while the agent was working steers the current task.
         for text in take_steering(ctx) {
             append_message(&st.db.lock().unwrap(), session_id, "user", &text)?;
@@ -738,8 +750,9 @@ async fn run_loop(
         if clear_old_tool_results(&mut convo, system.chars().count()) {
             guard.forget_reads();
         }
-        let size = system.len() + convo.iter().map(|m| m.content.len()).sum::<usize>();
-        if size > COMPACT_AT_CHARS && convo.len() > 1 {
+        let size = system.chars().count() + convo.iter().map(|m| m.content.chars().count()).sum::<usize>();
+        let compacting = (size > COMPACT_AT_CHARS || std::mem::take(&mut overflowed)) && convo.len() > 1;
+        if compacting {
             let summary = compact(app, ctx.cfg, ctx.model, ctx.api_key, &convo, COMPACT_PROMPT).await?;
             append_message(&st.db.lock().unwrap(), session_id, "summary", &summary)?;
             emit(app, AgentEvent::Compacted { session_id: session_id.to_string(), summary: summary.clone() });
@@ -751,8 +764,8 @@ async fn run_loop(
         // Milliseconds to the first streamed text, plus one (0 = none yet).
         let first_token = std::sync::atomic::AtomicU64::new(0);
         let mut attempt = 0;
-        let (reply, usage) = loop {
-            let (reply, usage) = crate::llm::provider::stream_completion_tools(
+        let sent = loop {
+            let sent = crate::llm::provider::stream_completion_tools(
                 &st.http_client,
                 ctx.cfg.provider,
                 &ctx.cfg.base_url,
@@ -773,14 +786,23 @@ async fn run_loop(
                 },
             )
             .await
-            .inspect_err(|e| crate::storage::logs::agent_log(session_id, &format!("step {step}: request failed: {e}")))?;
+            .inspect_err(|e| crate::storage::logs::agent_log(session_id, &format!("step {step}: request failed: {e}")));
+            let (reply, usage) = match sent {
+                // Folded into a summary, the conversation fits again; once per step.
+                Err(e) if !compacting && convo.len() > 1 && crate::llm::provider::context_overflow(&e) => break None,
+                sent => sent?,
+            };
             // An empty reply is a gateway or model hiccup; asking again usually gets a real one.
             if !reply.trim().is_empty() || attempt >= EMPTY_REPLY_RETRIES {
-                break (reply, usage);
+                break Some((reply, usage));
             }
             attempt += 1;
             crate::storage::logs::agent_log(session_id, &format!("step {step}: empty reply, retry {attempt}"));
             tokio::time::sleep(std::time::Duration::from_millis(1500 * attempt as u64)).await;
+        };
+        let Some((reply, usage)) = sent else {
+            overflowed = true;
+            continue;
         };
         if reply.trim().is_empty() {
             return Err(EMPTY_REPLIES.into());
@@ -820,7 +842,16 @@ async fn run_loop(
         }
         // A run ends only through Finish, so a reply that just talks ("我继续……") never ends it;
         // the prompt sets the rule and this reminder points back to it.
+        if calls.is_empty() && nudges == MAX_NUDGES {
+            let prose = prose.trim();
+            if !prose.is_empty() {
+                append_message(&st.db.lock().unwrap(), session_id, "assistant", prose)?;
+            }
+            crate::storage::logs::agent_log(session_id, &format!("step {step}: no tool call after {MAX_NUDGES} reminders, ending"));
+            return Ok(());
+        }
         if calls.is_empty() {
+            nudges += 1;
             // The text-only reply stays out of the context: a model that sees itself announce the
             // same step again and again starts repeating it. One reminder at the end is enough.
             match convo.last_mut() {
@@ -834,6 +865,7 @@ async fn run_loop(
             }
             continue;
         }
+        nudges = 0;
         let finish = calls.iter().find_map(|c| match c {
             Ok(ToolCall::Finish { summary, goal_met }) => Some((summary.clone(), *goal_met)),
             _ => None,
@@ -1112,7 +1144,8 @@ async fn run_subagent(ctx: &RunCtx<'_>, prompt: &str) -> Result<String, String> 
     let system = build_subagent_prompt(&ctx.workspace.to_string_lossy(), &home, &lookups.prompt());
     let mut convo = vec![ChatMessageInput { role: "user".into(), content: prompt.to_string(), image: None }];
     let tools = crate::engine::agent_tools::native_tool_schema(&lookups);
-    loop {
+    for step in 0..=SUBAGENT_MAX_STEPS {
+        let last = step == SUBAGENT_MAX_STEPS;
         clear_old_tool_results(&mut convo, system.chars().count());
         let (reply, usage) = crate::llm::provider::stream_completion_tools(
             &st.http_client,
@@ -1123,7 +1156,7 @@ async fn run_subagent(ctx: &RunCtx<'_>, prompt: &str) -> Result<String, String> 
             &system,
             &convo,
             None,
-            Some(&tools),
+            (!last).then_some(&tools),
             |_| {},
         )
         .await?;
@@ -1135,7 +1168,7 @@ async fn run_subagent(ctx: &RunCtx<'_>, prompt: &str) -> Result<String, String> 
         }) {
             return Ok(if summary.trim().is_empty() { prose } else { summary });
         }
-        if calls.is_empty() {
+        if calls.is_empty() || last {
             return Ok(prose);
         }
         convo.push(ChatMessageInput { role: "assistant".into(), content: reply, image: None });
@@ -1181,8 +1214,12 @@ async fn run_subagent(ctx: &RunCtx<'_>, prompt: &str) -> Result<String, String> 
             };
             results.push(text);
         }
+        if step + 1 == SUBAGENT_MAX_STEPS {
+            results.push(SUBAGENT_WRAP_UP.into());
+        }
         convo.push(ChatMessageInput { role: "user".into(), content: results.join("\n\n"), image: None });
     }
+    unreachable!("the last step always returns")
 }
 
 /// One file's state before this run first changed it: its bytes, or `None` if it did not exist.

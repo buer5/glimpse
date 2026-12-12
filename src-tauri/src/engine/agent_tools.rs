@@ -275,7 +275,8 @@ pub fn split_tool_calls(text: &str, known: &[&str]) -> (String, Vec<Result<Value
 
 /// One object of a ```tool block in the `{"tool": …}` shape, its name spelled as in `known`.
 fn block_object(json: &str, known: &[&str]) -> Result<Value, String> {
-    let v: Value = serde_json::from_str(json).map_err(|e| format!("tool 代码块不是合法 JSON：{e}"))?;
+    let v: Value = serde_json::from_str(json)
+        .map_err(|e| format!("tool 代码块不是合法 JSON（参数太长时会被截断，把内容拆成几次写）：{e}"))?;
     Ok(normalize_call(&v, Some(known)).or_else(|| normalize_call(&v, None)).unwrap_or(v))
 }
 

@@ -144,7 +144,7 @@ pub async fn run(
 /// Folds a long conversation into a summary before answering, as the agent does, so the
 /// request stays within the model's context; the new message is kept as written.
 async fn compact_if_long(turn: &Turn<'_>, mut messages: Vec<ChatMessageInput>) -> Result<Vec<ChatMessageInput>, String> {
-    let size = turn.system.len() + messages.iter().map(|m| m.content.len()).sum::<usize>();
+    let size = turn.system.chars().count() + messages.iter().map(|m| m.content.chars().count()).sum::<usize>();
     if size <= crate::engine::agent::COMPACT_AT_CHARS || messages.len() < 3 {
         return Ok(messages);
     }

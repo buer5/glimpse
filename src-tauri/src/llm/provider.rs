@@ -151,17 +151,38 @@ fn gemini_tools(tools: &Value) -> Value {
     json!([{ "functionDeclarations": decls.collect::<Vec<_>>() }])
 }
 
+/// Whether a request failed because the conversation is longer than the model takes, as the
+/// providers word it.
+pub fn context_overflow(error: &str) -> bool {
+    let e = error.to_ascii_lowercase();
+    [
+        "context_length_exceeded",
+        "maximum context length",
+        "context window",
+        "prompt is too long",
+        "input is too long",
+        "too many tokens",
+        "exceeds the maximum number of tokens",
+        "上下文长度",
+        "上下文过长",
+    ]
+    .iter()
+    .any(|k| e.contains(k))
+}
+
 /// Native calls rewritten as ```tool blocks, the protocol the agent loop parses.
 fn native_calls_as_blocks(calls: &std::collections::BTreeMap<u64, (String, String)>) -> String {
     calls
         .values()
         .filter(|(name, _)| !name.is_empty())
         .map(|(name, args)| {
-            let args = serde_json::from_str::<Value>(if args.trim().is_empty() { "{}" } else { args })
-                .ok()
-                .and_then(|v| v.as_object().cloned())
-                .unwrap_or_default();
-            format!("\n```tool\n{}\n```", crate::engine::agent_tools::call_object(name, args))
+            let body = match serde_json::from_str::<Value>(if args.trim().is_empty() { "{}" } else { args }) {
+                Ok(Value::Object(args)) => crate::engine::agent_tools::call_object(name, args).to_string(),
+                // Cut off where the reply hit its length limit: left broken, so the call is
+                // reported back to the model instead of running with no arguments.
+                _ => format!("{{\"tool\": {}, \"arguments\": {args}", Value::String(name.clone())),
+            };
+            format!("\n```tool\n{body}\n```")
         })
         .collect()
 }
@@ -570,7 +591,8 @@ where
 
     let mut full_text = String::new();
     let mut total_usage = StreamUsage::default();
-    let mut buffer = String::new();
+    // Raw bytes until a whole line is in: a network chunk can end inside a character.
+    let mut buffer: Vec<u8> = Vec::new();
     let mut byte_stream = resp.bytes_stream();
     let mut native_calls: std::collections::BTreeMap<u64, (String, String)> = std::collections::BTreeMap::new();
 
@@ -580,10 +602,10 @@ where
             .map_err(|_| format!("模型 {} 秒没有任何输出，这次请求先停下", STREAM_STALL.as_secs()))?;
         let Some(chunk_res) = next else { break };
         let chunk = chunk_res.map_err(|e| format!("流式读取中断: {e}"))?;
-        buffer.push_str(&String::from_utf8_lossy(&chunk));
+        buffer.extend_from_slice(&chunk);
 
-        while let Some(pos) = buffer.find('\n') {
-            let line = buffer[..pos].to_string();
+        while let Some(pos) = buffer.iter().position(|&b| b == b'\n') {
+            let line = String::from_utf8_lossy(&buffer[..pos]).into_owned();
             buffer.drain(..=pos);
             if line.trim().is_empty() {
                 continue;
@@ -727,6 +749,17 @@ mod tests {
             native_calls_as_blocks(&calls),
             "\n```tool\n{\"arguments\":{\"tool\":\"drill\"},\"tool\":\"mcp__shop__order\"}\n```"
         );
+        let mut calls = std::collections::BTreeMap::new();
+        calls.insert(0, ("Write".to_string(), "{\"path\": \"a.md\", \"content\": \"# 标".to_string()));
+        let (_, parsed) = crate::engine::agent_tools::split_tool_calls(&native_calls_as_blocks(&calls), &["Write"]);
+        assert!(parsed[0].as_ref().unwrap_err().contains("截断"), "{parsed:?}");
+    }
+
+    #[test]
+    fn tells_a_too_long_conversation_from_other_failures() {
+        assert!(context_overflow("模型接口返回 400 Bad Request: {\"error\":{\"code\":\"context_length_exceeded\"}}"));
+        assert!(context_overflow("模型接口返回 400: prompt is too long: 210000 tokens > 200000 maximum"));
+        assert!(!context_overflow("模型接口返回 401 Unauthorized: invalid api key"));
     }
 
     #[test]

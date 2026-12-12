@@ -267,7 +267,7 @@ async fn run_call(turn: &Turn<'_>, call: Result<ChatCall, String>) -> Result<(To
     if call.tool == "Agent" {
         card.status = "done".into();
         card.output = Some("已向用户申请进入 Agents 模式，他点同意后 Agent 才会开始。".into());
-        let task = call.args["task"].as_str().map(str::to_string);
+        let task = call.args["task"].as_str().map(|_| assistant::agent_handoff(&call.args));
         return Ok((save(turn, card)?, task));
     }
     match assistant::effect(&call) {

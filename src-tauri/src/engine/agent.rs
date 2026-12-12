@@ -542,6 +542,19 @@ const CONNECTED_REPEAT_LIMIT: u32 = 10;
 const CHANGED_SINCE_READ: &str = "在你上次读取后被改动过（不是这次 Agent 改的，可能是用户正在编辑），所以这次没有写入。先 Read 看最新内容，再在它的基础上修改。";
 const WRITE_UNREAD: &str = "已经存在，这一轮还没读过，所以这次没有覆盖。先 Read 确认里面的内容；局部修改用 Edit，确实要整体重写再 Write。";
 const REPEATED_CALL: &str = "这个调用和前面完全相同（同样的参数已经执行过 2 次，期间没有改动文件），结果不会变，所以这次没有执行。换一个思路，或者调用 Finish 说明卡在哪里。";
+const SAME_CAUSE_STOP: &str = "[系统提示] 这个工具已经因为同一个原因连续失败 2 次。不要再微调参数重试：先核对前提（路径、原文、环境、权限），换一个思路；确实走不通，就调用 Finish 向用户说明卡在哪里、需要用户做什么。";
+
+/// What a failure was about, without the numbers and details that change from try to try:
+/// the first line up to its first Chinese clause (the tools' own messages), and for a command
+/// the first line it printed instead of its exit code.
+fn failure_cause(output: &str) -> String {
+    let mut lines = output.lines().map(str::trim).filter(|l| !l.is_empty());
+    let first = lines.next().unwrap_or_default();
+    let line = if first.starts_with("退出码") { lines.next().unwrap_or(first) } else { first };
+    let clause = line.split(['，', '：', '。']).next().unwrap_or(line);
+    clause.chars().map(|c| if c.is_ascii_digit() { '#' } else { c }).take(60).collect()
+}
+
 const REPEATED_CONNECTED_CALL: &str = "这个外部工具已经用同样的参数调用了 10 次，这次没有执行。换一个思路，或者调用 Finish 说明卡在哪里。";
 
 /// Per-run bookkeeping that saves round trips: repeated reads of unchanged files and calls
@@ -552,6 +565,8 @@ struct LoopGuard {
     reads: std::collections::HashMap<String, (std::time::SystemTime, u64)>,
     repeats: std::collections::HashMap<String, u32>,
     consecutive_errors: std::collections::HashMap<String, u32>,
+    /// Per tool: the reason it last failed and how many times in a row, whatever the arguments.
+    causes: std::collections::HashMap<String, (String, u32)>,
     /// Files the agent has read or written this run, stamped as it last saw them.
     seen: std::collections::HashMap<String, (std::time::SystemTime, u64)>,
 }
@@ -604,16 +619,32 @@ impl LoopGuard {
         }
     }
 
-    fn record(&mut self, ctx: &RunCtx<'_>, call: &ToolCall, card: &ToolCard) {
+    /// Counts a failure of `tool` by its reason; the second in a row for the same reason
+    /// returns the note that tells the model to stop retrying it.
+    fn note_failure(&mut self, tool: &str, output: &str) -> Option<&'static str> {
+        let cause = failure_cause(output);
+        let entry = self.causes.entry(tool.to_string()).or_insert_with(|| (cause.clone(), 0));
+        if entry.0 != cause {
+            *entry = (cause, 0);
+        }
+        entry.1 += 1;
+        (entry.1 >= 2).then_some(SAME_CAUSE_STOP)
+    }
+
+    fn record(&mut self, ctx: &RunCtx<'_>, call: &ToolCall, card: &mut ToolCard) {
         let err_key = Self::error_key(call);
         if card.status == "error" {
             *self.consecutive_errors.entry(err_key).or_default() += 1;
+            if let Some(stop) = self.note_failure(call.name(), card.output.as_deref().unwrap_or("")) {
+                card.output = Some(format!("{}\n\n{stop}", card.output.as_deref().unwrap_or("")));
+            }
             return;
         }
         if card.status != "done" {
             return;
         }
         self.consecutive_errors.remove(&err_key);
+        self.causes.remove(call.name());
         match call {
             ToolCall::Read { path, .. } => {
                 if let Some(stamp) = Self::file_stamp(ctx, path) {
@@ -735,6 +766,8 @@ async fn run_loop(
     let mut convo = to_llm_messages(&history);
     let mut guard = LoopGuard::default();
     let mut nudges = 0;
+    // Whether the latest Checklist still has steps to do.
+    let mut open_steps = false;
     // Set when the model API refused the conversation as too long.
     let mut overflowed = false;
     for step in 0usize.. {
@@ -841,14 +874,20 @@ async fn run_loop(
                 append_message(&conn, session_id, "assistant", reply.trim())?;
             }
         }
-        // A run ends only through Finish, so a reply that just talks ("我继续……") never ends it;
-        // the prompt sets the rule and this reminder points back to it.
-        if calls.is_empty() && nudges == MAX_NUDGES {
+        // A run ends through Finish, so a reply that just talks ("我继续……") does not end it;
+        // the prompt sets the rule and this reminder points back to it. A reply that reads as the
+        // final answer, with no steps left and no goal to report on, ends it as Finish would.
+        let answered = goal.is_none()
+            && !open_steps
+            && usage.finish_reason.as_deref() != Some("length")
+            && reads_as_final(&prose);
+        if calls.is_empty() && (nudges == MAX_NUDGES || answered) {
             let prose = prose.trim();
             if !prose.is_empty() {
                 append_message(&st.db.lock().unwrap(), session_id, "assistant", prose)?;
             }
-            crate::storage::logs::agent_log(session_id, &format!("step {step}: no tool call after {MAX_NUDGES} reminders, ending"));
+            let why = if answered { "reply reads as the final answer".to_string() } else { format!("no tool call after {MAX_NUDGES} reminders") };
+            crate::storage::logs::agent_log(session_id, &format!("step {step}: {why}, ending"));
             return Ok(());
         }
         if calls.is_empty() {
@@ -867,6 +906,12 @@ async fn run_loop(
             continue;
         }
         nudges = 0;
+        if let Some(items) = calls.iter().rev().find_map(|c| match c {
+            Ok(ToolCall::Checklist { items }) => Some(items),
+            _ => None,
+        }) {
+            open_steps = items.iter().any(|i| i.status != "done");
+        }
         let finish = calls.iter().find_map(|c| match c {
             Ok(ToolCall::Finish { summary, goal_met }) => Some((summary.clone(), *goal_met)),
             _ => None,
@@ -940,8 +985,8 @@ async fn run_loop(
                 }
             }))
             .await;
-            for (idx, call, card) in ran {
-                guard.record(ctx, &call, &card);
+            for (idx, call, mut card) in ran {
+                guard.record(ctx, &call, &mut card);
                 out[idx] = Some(card);
             }
             out.into_iter().flatten().collect()
@@ -966,8 +1011,8 @@ async fn run_loop(
                             card
                         }
                         None => {
-                            let card = run_tool(ctx, call.clone()).await;
-                            guard.record(ctx, &call, &card);
+                            let mut card = run_tool(ctx, call.clone()).await;
+                            guard.record(ctx, &call, &mut card);
                             card
                         }
                     },
@@ -997,6 +1042,21 @@ async fn run_loop(
         convo.push(ChatMessageInput { role: "user".into(), content: results.join("\n\n"), image: None });
     }
     unreachable!("the agent loop only exits by returning")
+}
+
+/// Whether a reply without tool calls is a finished answer rather than an announcement of
+/// the next step: long enough to say something and not ending on what it is about to do.
+fn reads_as_final(prose: &str) -> bool {
+    const NEXT_STEP: &[&str] = &[
+        "我来", "让我", "接下来", "下一步", "我将", "我会", "我先", "马上", "稍等", "现在开始", "我去", "我继续", "继续执行",
+        "let me", "i'll", "i will", "next,",
+    ];
+    let prose = prose.trim();
+    if prose.chars().count() < 40 || prose.ends_with(['：', ':', '…']) {
+        return false;
+    }
+    let tail: String = prose.chars().rev().take(80).collect::<Vec<_>>().into_iter().rev().collect::<String>().to_lowercase();
+    !NEXT_STEP.iter().any(|w| tail.contains(w))
 }
 
 const EMPTY_REPLY_RETRIES: usize = 2;
@@ -1564,6 +1624,26 @@ pub fn reset_after_stop(app: &AppHandle) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tells_a_final_answer_from_an_announced_step() {
+        assert!(reads_as_final("构建失败的原因是 Cargo.toml 里 tokio 少了 macros 特性。已经补上并重新构建通过，现在 `cargo run` 可以正常启动了。"));
+        assert!(!reads_as_final("我已经看过了目录结构，入口在 src/main.rs，配置在 config.toml。接下来我读一下 main.rs 看看启动流程。"));
+        assert!(!reads_as_final("找到了三个相关文件，分别处理登录、注册和找回密码的逻辑，下面是它们的关系："));
+        assert!(!reads_as_final("好的，完成了。"));
+    }
+
+    #[test]
+    fn a_second_failure_for_the_same_reason_says_stop() {
+        let mut guard = LoopGuard::default();
+        let miss = |line: u32| format!("old 内容在文件里找不到，最接近的是第 {line} 行：\n…");
+        assert_eq!(guard.note_failure("Edit", &miss(12)), None);
+        assert_eq!(guard.note_failure("Edit", &miss(40)), Some(SAME_CAUSE_STOP));
+        assert_eq!(guard.note_failure("Edit", "old 内容出现了 3 次（第 1、5、9 行）。"), None);
+        assert_eq!(guard.note_failure("Command", "退出码 1\nerror[E0425]: cannot find value `x`"), None);
+        assert_eq!(guard.note_failure("Command", "退出码 1\nerror[E0308]: mismatched types"), None);
+        assert_eq!(guard.note_failure("Command", "退出码 101\nerror[E0308]: mismatched types"), Some(SAME_CAUSE_STOP));
+    }
 
     fn msg(role: &str, content: &str) -> MessageItem {
         MessageItem { id: "x".into(), session_id: "s".into(), role: role.into(), content: content.into(), created_at: 0 }

@@ -103,6 +103,10 @@ interface PanelContextValue {
   setAgentMode: (m: AgentMode) => void;
   agentRequest: AgentRequest | null;
   answerAgentRequest: (approve: boolean) => void;
+  /** A Plan run ended with a plan and no changes: it can be carried out from here. */
+  planReady: boolean;
+  /** Carries out the plan in the same conversation, under `mode`; `null` puts it aside. */
+  answerPlan: (mode: AgentMode | null) => void;
   respondTool: (card: ToolCard, approve: boolean) => void;
   /** Agrees to a connected tool's call and lets that tool run without asking from now on. */
   alwaysAllowTool: (card: ToolCard) => void;
@@ -215,6 +219,9 @@ export function PanelProvider({ children }: { children: ReactNode }) {
     () => (localStorage.getItem(AGENT_MODE_KEY) as AgentMode | null) ?? "Default"
   );
   const [agentRequest, setAgentRequest] = useState<AgentRequest | null>(null);
+  const [planReady, setPlanReady] = useState(false);
+  // The permission mode of the latest agent run, to tell a finished plan from finished work.
+  const runModeRef = useRef<AgentMode>("Default");
 
   const setAgentMode = useCallback((m: AgentMode) => {
     localStorage.setItem(AGENT_MODE_KEY, m);
@@ -519,10 +526,15 @@ export function PanelProvider({ children }: { children: ReactNode }) {
         setStreaming(false);
         if (ev.error) setStreamError(ev.error);
         const sid = ev.session_id;
+        const planned = runModeRef.current === "Plan" && !ev.error;
         api
           .lastRunChanges(sid)
           .then((changes) => {
-            if (changes.length === 0 || sid !== activeSessionIdRef.current) return;
+            if (sid !== activeSessionIdRef.current) return;
+            if (changes.length === 0) {
+              if (planned) setPlanReady(true);
+              return;
+            }
             setMessages((prev) => [...prev, { id: crypto.randomUUID(), role: "changes", content: "", changes }]);
           })
           .catch(() => {});
@@ -614,6 +626,7 @@ export function PanelProvider({ children }: { children: ReactNode }) {
     streamingRef.current = false;
     setStreaming(false);
     setStreamError(null);
+    setPlanReady(false);
     setActiveSessionId(sid);
     adoptSessionMode(sid);
     setTab("chat");
@@ -646,6 +659,7 @@ export function PanelProvider({ children }: { children: ReactNode }) {
     setMessages([]);
     setStreamError(null);
     setAgentRequest(null);
+    setPlanReady(false);
     adoptSessionMode(null);
   }, [adoptSessionMode]);
 
@@ -657,6 +671,8 @@ export function PanelProvider({ children }: { children: ReactNode }) {
     async (task: string, sessionId: string | null, mode: AgentMode) => {
       setStreamError(null);
       setAgentRequest(null);
+      setPlanReady(false);
+      runModeRef.current = mode;
       agentStepBufRef.current = {};
       streamingRef.current = true;
       setStreaming(true);
@@ -725,6 +741,7 @@ export function PanelProvider({ children }: { children: ReactNode }) {
           }
           if (!ac.signal.aborted) {
             simulateMockAutoTitle(sid, task, finalReply || plan.scopeNote);
+            if (mode === "Plan" && !emitChanges?.length) setPlanReady(true);
           }
         } finally {
           mockAbortRef.current = null;
@@ -758,6 +775,18 @@ export function PanelProvider({ children }: { children: ReactNode }) {
       runAgent(req.task, req.session_id, agentMode);
     },
     [agentRequest, agentMode, runAgent]
+  );
+
+  const answerPlan = useCallback(
+    (mode: AgentMode | null) => {
+      setPlanReady(false);
+      if (!mode || streamingRef.current) return;
+      setAgentMode(mode);
+      const task = "按上面的计划开始执行：用 Checklist 跟踪每一步，做完验证结果再 Finish。";
+      setMessages((prev) => [...prev, { id: crypto.randomUUID(), role: "user", content: task }]);
+      runAgent(task, activeSessionIdRef.current, mode);
+    },
+    [runAgent, setAgentMode]
   );
 
   const addNotice = useCallback((text: string) => {
@@ -1336,6 +1365,8 @@ export function PanelProvider({ children }: { children: ReactNode }) {
         setAgentMode,
         agentRequest,
         answerAgentRequest,
+        planReady,
+        answerPlan,
         respondTool,
         alwaysAllowTool,
         undoToolCard,

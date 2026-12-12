@@ -220,6 +220,8 @@ export function ChatTab() {
     setAgentMode,
     agentRequest,
     answerAgentRequest,
+    planReady,
+    answerPlan,
     respondTool,
     alwaysAllowTool,
     undoToolCard,
@@ -1309,6 +1311,28 @@ export function ChatTab() {
             />
           ) : (
           <>
+          {planReady && !streaming && (
+            <div className="ui-pop px-3.5 pt-2.5 flex items-center gap-1.5 text-[11.5px] text-[var(--text-secondary)]">
+              <span className="min-w-0 flex-1 truncate text-[var(--accent)] font-medium">计划已就绪</span>
+              <button
+                type="button"
+                title="在输入框里说要怎么改"
+                className="h-6 px-2.5 rounded-full text-[11.5px] text-[var(--text-secondary)] hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)] cursor-pointer"
+                onClick={() => {
+                  answerPlan(null);
+                  textareaRef.current?.focus();
+                }}
+              >
+                修改计划
+              </button>
+              <button type="button" className="h-6 px-2.5 rounded-full text-[11.5px] text-[var(--text-secondary)] hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)] cursor-pointer" onClick={() => answerPlan("Auto")}>
+                Auto 执行
+              </button>
+              <button type="button" className="h-6 px-3 rounded-full text-[11.5px] font-medium bg-[var(--accent)] text-white hover:opacity-90 cursor-pointer" onClick={() => answerPlan("Default")}>
+                执行 · 逐步审批
+              </button>
+            </div>
+          )}
           {goal && agentEnabled && (
             <div className="ui-pop px-3.5 pt-2.5 flex items-center gap-1.5 text-[11.5px] text-[var(--text-secondary)]">
               <span className="shrink-0 text-[var(--accent)] font-medium">目标</span>

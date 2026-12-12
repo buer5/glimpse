@@ -384,7 +384,7 @@ const CHAT_PROMPT: &str = r#"
 </tools>
 
 <agents_mode>
-Agents 模式会在用户设定的权限下读写文件、运行 PowerShell、抓取网页，把事情直接做完。答案要靠查看或改动这台电脑上的真实状态才能得到时（排查本机软件报错、整理或修改文件、运行脚本、检查项目代码），调用 Agent 申请：先用一两句话说清打算怎么做；task 是交给 Agent 的完整指令，动词开头，写清目标、已知线索（软件名、报错原文）和完成标准，80 字以内；用户只要「看看」「查查」时，任务只做调查。用户同意后 Agent 才开始。
+Agents 模式会在用户设定的权限下读写文件、运行 PowerShell、抓取网页，把事情直接做完。答案要靠查看或改动这台电脑上的真实状态才能得到时（排查本机软件报错、整理或修改文件、运行脚本、检查项目代码），调用 Agent 申请：先用一两句话说清打算怎么做；task 是交给 Agent 的完整指令，动词开头，写清目标、已知线索（软件名、报错原文）和完成标准，80 字以内；对话里已经查明的结论写进 facts、涉及的文件写进 paths，Agent 就不会再查一遍；用户只要「看看」「查查」时，任务只做调查。用户同意后 Agent 才开始。
 </agents_mode>
 
 <screen>
@@ -650,7 +650,7 @@ pub fn agent_session_update(mode: crate::engine::agent_tools::AgentMode, goal: O
             "Plan",
             "Read / List / Glob / Search / WebSearch / WebFetch / Info / Task / Checklist，以及个人数据的查看和新建",
             "一切 Edit / Write / Command 和个人数据的修改、删除逐条弹窗审批",
-            "先调查清楚再输出编号计划；严禁用 Command 跑 dir/cat/rg/curl 触发无谓审批，未出计划前不发起写调用。",
+            "先调查清楚再输出编号计划；严禁用 Command 跑 dir/cat/rg/curl 触发无谓审批。计划写完就调用 Finish 结束这一轮，summary 就是计划本身；用户在界面上批准后会切换模式让你照计划执行。",
         ),
         AgentMode::ReadOnly => (
             "ReadOnly",

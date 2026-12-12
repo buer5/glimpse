@@ -294,6 +294,20 @@ pub fn effect(call: &Call) -> Effect {
 }
 
 /// One line for the call's card.
+/// The instruction an approved `Agent` request starts the agent with: the task, then what the
+/// conversation already found and where, so the agent starts from there instead of looking again.
+pub fn agent_handoff(args: &Value) -> String {
+    let mut out = args["task"].as_str().unwrap_or_default().trim().to_string();
+    if let Some(facts) = args["facts"].as_str().map(str::trim).filter(|f| !f.is_empty()) {
+        out.push_str(&format!("\n已查明（不用再查）：{facts}"));
+    }
+    let paths: Vec<&str> = args["paths"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::trim).filter(|p| !p.is_empty()).collect();
+    if !paths.is_empty() {
+        out.push_str(&format!("\n相关路径：{}", paths.join("、")));
+    }
+    out
+}
+
 pub fn summary(call: &Call) -> String {
     let target = || call.str("match").or_else(|| call.str("id")).unwrap_or("").to_string();
     let text = |k: &str| call.str(k).unwrap_or("").to_string();
@@ -1530,7 +1544,11 @@ pub fn schema(surface: Surface) -> Vec<Value> {
         f(
             "Agent",
             "申请进入 Agents 模式，在用户电脑上动手：读写文件、运行命令、排查本机软件。用户点同意后才开始",
-            json!({ "task": s("交给 Agent 的完整任务：动词开头，写清目标、已知线索和完成标准，80 字以内") }),
+            json!({
+                "task": s("交给 Agent 的完整任务：动词开头，写清目标、已知线索和完成标准，80 字以内"),
+                "facts": s("对话里已经查明、Agent 不用再查的结论（报错原因、查到的资料要点），没有就不传"),
+                "paths": { "type": "array", "items": { "type": "string" }, "description": "已经知道的相关文件或目录" }
+            }),
             &["task"],
         ),
     ];
@@ -1541,6 +1559,13 @@ pub fn schema(surface: Surface) -> Vec<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_agent_request_carries_what_chat_found() {
+        let args = json!({"task": "修好 agy 启动报错", "facts": "日志显示端口 8080 被占用", "paths": ["C:\\agy\\config.json", " "]});
+        assert_eq!(agent_handoff(&args), "修好 agy 启动报错\n已查明（不用再查）：日志显示端口 8080 被占用\n相关路径：C:\\agy\\config.json");
+        assert_eq!(agent_handoff(&json!({"task": "整理下载文件夹"})), "整理下载文件夹");
+    }
 
     fn day(s: &str) -> NaiveDate {
         NaiveDate::parse_from_str(s, "%Y-%m-%d").unwrap()

@@ -3,7 +3,7 @@ import { ChatIcon, ChevronLeftIcon, DownloadIcon, FileIcon, TrashIcon } from "..
 import { api } from "../../shared/ipc";
 import { MarkdownView } from "../../shared/MarkdownView";
 import type { Artifact } from "../../shared/types";
-import { usePanelStore } from "../store";
+import { useHost } from "../../shared/host";
 import { reminderTime } from "./RemindersView";
 
 function useArtifacts() {
@@ -23,7 +23,7 @@ function useArtifacts() {
 
 /** One piece: read it, touch it up, export it. */
 function ArtifactPage({ artifact, onBack }: { artifact: Artifact; onBack: () => void }) {
-  const { openSession } = usePanelStore();
+  const { openSession } = useHost();
   const [title, setTitle] = useState(artifact.title);
   const [body, setBody] = useState(artifact.body);
   const [editing, setEditing] = useState(false);

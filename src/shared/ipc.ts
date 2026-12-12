@@ -465,6 +465,9 @@ export const api = {
   },
   /** Restarts Glimpse with the backup put back. */
   restoreBackup: (name: string) => (isTauriRuntime() ? invoke<void>("restore_backup", { name }) : Promise.resolve()),
+  /** Opens the small window on a conversation. */
+  openSessionInPanel: (sessionId: string) =>
+    isTauriRuntime() ? invoke<void>("open_session_in_panel", { sessionId }) : Promise.resolve(),
   /** Shows the big window (Glimpse Studio), building it if needed. */
   openWorkspace: () => (isTauriRuntime() ? invoke<void>("open_workspace") : Promise.resolve()),
   listProjects: () => (isTauriRuntime() ? invoke<Project[]>("list_projects") : Promise.resolve([...previewProjects])),

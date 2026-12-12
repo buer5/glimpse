@@ -488,6 +488,7 @@ fn main() {
             commands::delete_bot,
             commands::save_meeting_minutes,
             commands::open_workspace,
+            commands::open_session_in_panel,
             commands::list_backups,
             commands::create_backup,
             commands::restore_backup,

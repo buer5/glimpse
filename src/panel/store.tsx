@@ -1,5 +1,6 @@
-import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { composeImages } from "../shared/composeImages";
+import { entryText, HostProvider } from "../shared/host";
 import { api } from "../shared/ipc";
 import { appendPreviewSessionMessage, isTauriRuntime } from "../shared/lifePreview";
 import {
@@ -143,15 +144,6 @@ interface PanelContextValue {
 const AGENT_MODE_KEY = "glimpse.agentMode";
 
 /** How an entry from another page is put to the model. */
-const ENTRY_VERB: Record<AssistantEntryRequest["target"], string> = {
-  auto: "记一下",
-  event: "加到日程",
-  note: "加到待办",
-  habit: "加一个习惯",
-  countdown: "加一个重要日子",
-  reminder: "设个提醒",
-  routine: "加一个例行任务",
-};
 
 /** Separates a chat message from the attached files' text, which the bubble does not show. */
 export const ATTACHMENT_MARKER = "\n\n[附件内容]\n";
@@ -1014,7 +1006,7 @@ export function PanelProvider({ children }: { children: ReactNode }) {
 
   const submitAssistantEntry = useCallback(async (req: AssistantEntryRequest): Promise<boolean> => {
     if (streamingRef.current) return false;
-    const text = `${ENTRY_VERB[req.target]}：${[req.whenHint, req.rawText.trim()].filter(Boolean).join(" ")}`;
+    const text = entryText(req);
 
     setTab("chat");
     setStreamError(null);
@@ -1317,6 +1309,8 @@ export function PanelProvider({ children }: { children: ReactNode }) {
       .catch(() => {});
   }, []);
 
+  const host = useMemo(() => ({ openSession, submitAssistantEntry }), [openSession, submitAssistantEntry]);
+
   return (
     <PanelContext.Provider
       value={{
@@ -1389,7 +1383,7 @@ export function PanelProvider({ children }: { children: ReactNode }) {
         simulateRetryChat,
       }}
     >
-      {children}
+      <HostProvider value={host}>{children}</HostProvider>
     </PanelContext.Provider>
   );
 }

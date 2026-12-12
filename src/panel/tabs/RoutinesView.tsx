@@ -3,7 +3,7 @@ import { CustomSelect } from "../../shared/CustomSelect";
 import { EditIcon, FolderOpenIcon, PlayIcon, PlusIcon, RepeatIcon, TrashIcon } from "../../shared/icons";
 import { api } from "../../shared/ipc";
 import { ROUTINE_WATCHING, type Routine, type RoutineRepeat } from "../../shared/types";
-import { usePanelStore } from "../store";
+import { useHost } from "../../shared/host";
 import { reminderTime } from "./RemindersView";
 import { Switch } from "./settingsUi";
 
@@ -145,7 +145,7 @@ function useRoutines() {
 }
 
 function RoutineEntry({ routine: r, onEdit, onChanged }: { routine: Routine; onEdit: () => void; onChanged: () => void }) {
-  const { openSession } = usePanelStore();
+  const { openSession } = useHost();
   const [deleting, setDeleting] = useState(false);
   const [error, setError] = useState("");
   const on = r.next_at !== null;
@@ -350,7 +350,7 @@ function RoutineForm({ routine, draft, onClose }: { routine: Routine | null; dra
 
 /** The routines, and a line to set one up in words or by hand. */
 export function RoutinesView() {
-  const { submitAssistantEntry } = usePanelStore();
+  const { submitAssistantEntry } = useHost();
   const { list, refresh } = useRoutines();
   const [form, setForm] = useState<{ routine: Routine | null; draft: Draft } | null>(null);
   const [input, setInput] = useState("");

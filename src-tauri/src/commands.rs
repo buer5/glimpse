@@ -1362,6 +1362,13 @@ pub fn restore_backup(app: AppHandle, name: String) -> Result<(), String> {
     app.restart()
 }
 
+/// Opens the small window on a conversation.
+#[tauri::command]
+pub fn open_session_in_panel(app: AppHandle, session_id: String) {
+    crate::state::open_panel_window(&app, Some("chat"));
+    let _ = app.emit("glimpse://open-session", session_id);
+}
+
 /// Shows the big window (Glimpse Studio), building it if needed.
 #[tauri::command]
 pub fn open_workspace(app: AppHandle) -> Result<(), String> {

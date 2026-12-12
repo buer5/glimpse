@@ -4,7 +4,7 @@ import { api } from "../../shared/ipc";
 import type { Project, ProjectMemory } from "../../shared/types";
 import { Group, Switch } from "./settingsUi";
 
-const NEW_PROJECT: Project = {
+export const NEW_PROJECT: Project = {
   id: "",
   name: "",
   workspace: null,
@@ -73,7 +73,7 @@ function ProjectMemories({ projectId }: { projectId: string }) {
   );
 }
 
-function ProjectForm({ project, onDone }: { project: Project; onDone: (changed: boolean) => void }) {
+export function ProjectForm({ project, onDone }: { project: Project; onDone: (changed: boolean) => void }) {
   const [draft, setDraft] = useState(project);
   const [deleting, setDeleting] = useState(false);
   const [err, setErr] = useState("");

@@ -260,9 +260,13 @@ pub struct AppConfig {
     /// Where Today's weather is for; `None` follows the IP address.
     #[serde(default)]
     pub location: Option<Place>,
-    /// Today opens by itself the first time the panel is opened each day.
-    #[serde(default = "default_true")]
+    /// Today opens by itself the first time the panel is opened each day; off until the user
+    /// turns it on.
+    #[serde(default)]
     pub today_on_open: bool,
+    /// Which of the one-time changes in `migrate` this file has had; files from before it read 0.
+    #[serde(default)]
+    pub config_version: u32,
     /// Local date (YYYY-MM-DD) Today last opened by itself.
     #[serde(default)]
     pub today_shown_on: Option<String>,
@@ -360,7 +364,8 @@ impl Default for AppConfig {
             scan_other_desktops: true,
             agent_workspace: default_agent_workspace(),
             location: None,
-            today_on_open: true,
+            today_on_open: false,
+            config_version: CONFIG_VERSION,
             today_shown_on: None,
             voice: VoiceConfig::default(),
             history_retention_days: default_history_retention_days(),
@@ -593,12 +598,26 @@ pub fn config_path() -> PathBuf {
     app_data_dir().join("config.json")
 }
 
+/// The newest step of `migrate`.
+const CONFIG_VERSION: u32 = 1;
+
+/// One-time changes to a config written by an older version; `true` when something changed.
+fn migrate(cfg: &mut AppConfig) -> bool {
+    if cfg.config_version >= CONFIG_VERSION {
+        return false;
+    }
+    // 2.0.1: Today no longer opens by itself unless the user turns it back on.
+    cfg.today_on_open = false;
+    cfg.config_version = CONFIG_VERSION;
+    true
+}
+
 pub fn load_config() -> AppConfig {
     let path = config_path();
     if let Ok(content) = fs::read_to_string(&path) {
-        if let Ok(cfg) = serde_json::from_str::<AppConfig>(content.trim_start_matches('\u{feff}')) {
+        if let Ok(mut cfg) = serde_json::from_str::<AppConfig>(content.trim_start_matches('\u{feff}')) {
             // Settings added since the file was written are stored with their defaults.
-            if !content.contains("\"agent_workspace\"") {
+            if migrate(&mut cfg) || !content.contains("\"agent_workspace\"") {
                 let _ = save_config_to_disk(&cfg);
             }
             return cfg;
@@ -625,6 +644,22 @@ pub fn save_config_to_disk(cfg: &AppConfig) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_older_config_has_today_switched_off_once() {
+        // A file from before the field reads it as 0.
+        let mut old = AppConfig { today_on_open: true, config_version: 0, ..AppConfig::default() };
+        assert!(migrate(&mut old));
+        assert!(!old.today_on_open);
+        assert_eq!(old.config_version, CONFIG_VERSION);
+        // Turned back on by the user, it stays on.
+        old.today_on_open = true;
+        assert!(!migrate(&mut old));
+        assert!(old.today_on_open);
+        let mut fresh = AppConfig::default();
+        assert!(!fresh.today_on_open);
+        assert!(!migrate(&mut fresh));
+    }
 
     #[test]
     fn config_view_never_leaks_plaintext_key() {

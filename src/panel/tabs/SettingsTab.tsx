@@ -85,7 +85,7 @@ const SECTIONS = [
 /** Today: where the weather is for, and whether Today opens on the day's first look. */
 function TodaySettingsGroup() {
   const [manual, setManual] = useState<Place | null>(null);
-  const [onOpen, setOnOpen] = useState(true);
+  const [onOpen, setOnOpen] = useState(false);
   const [detected, setDetected] = useState<PlaceInfo | null>(null);
   const [detectMsg, setDetectMsg] = useState("正在根据 IP 判断…");
   const [picking, setPicking] = useState(false);

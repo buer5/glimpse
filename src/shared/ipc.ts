@@ -375,7 +375,7 @@ export const api = {
   todaySettings: () =>
     isTauriRuntime()
       ? invoke<{ location: Place | null; today_on_open: boolean }>("today_settings")
-      : Promise.resolve({ location: null, today_on_open: true }),
+      : Promise.resolve({ location: null, today_on_open: false }),
   setTodayLocation: (place: Place | null) =>
     isTauriRuntime() ? invoke<void>("set_today_location", { place }) : Promise.resolve(),
   setTodayOnOpen: (enabled: boolean) =>

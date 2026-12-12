@@ -96,6 +96,7 @@ let previewConfig: ConfigView = {
   history_retention_days: 30,
   scan_other_desktops: true,
   scan_saver: true,
+  battery_saver: true,
 };
 
 let previewReminders: ReminderItem[] = [
@@ -301,6 +302,7 @@ export function savePreviewConfig(input: SaveConfigInput): ConfigView {
     history_retention_days: input.history_retention_days,
     scan_other_desktops: input.scan_other_desktops,
     scan_saver: input.scan_saver,
+    battery_saver: input.battery_saver,
   };
   patchPreviewState({
     mode: input.mode as AppMode,

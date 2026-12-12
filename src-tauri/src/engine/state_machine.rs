@@ -1,4 +1,5 @@
 use crate::engine::approval::parse_action_line;
+use crate::storage::activity::decision;
 use crate::engine::async_tasks::spawn_desktop_memory_digest;
 use crate::engine::context_window::{ActivityTrail, ContextWindow};
 use crate::engine::desktop_watch::{DesktopWatch, DesktopWindow};
@@ -357,6 +358,14 @@ fn record_scan_usage(st: &AppState, usage: &StreamUsage) {
     }
 }
 
+/// Notes what a background scan concluded, for `/scans`.
+fn note_decision(st: &AppState, app_name: &str, title: &str, decision: &str, note: Option<&str>) {
+    use crate::storage::activity::log_decision;
+    if let Err(e) = log_decision(&st.db.lock().unwrap(), Utc::now().timestamp(), app_name, title, decision, note) {
+        crate::storage::logs::append("app", &format!("scan decisions: {e}"));
+    }
+}
+
 fn back_to_idle(app: &AppHandle) {
     let st = app.state::<AppState>();
     let mut rt = st.runtime.lock().unwrap();
@@ -502,6 +511,20 @@ pub fn is_in_penalty_cooldown(
     penalty_secs > 0 && (now - prev_eval_ts) < (base_cooldown + penalty_secs)
 }
 
+/// Below this charge on the battery, background scans stop until the charger is back.
+const LOW_BATTERY: u8 = 20;
+/// On the battery, scans wait this many times as long between them.
+const BATTERY_SPACING: i64 = 3;
+
+/// Whether the battery saver lets a scan run `since` seconds after the last one.
+fn battery_allows(battery: Option<u8>, since: i64, cooldown_secs: i64) -> bool {
+    match battery {
+        None => true,
+        Some(charge) if charge <= LOW_BATTERY => false,
+        Some(_) => since >= cooldown_secs * BATTERY_SPACING,
+    }
+}
+
 fn can_run_proactive(app: &AppHandle, cooldown_secs: i64, last_eval_ts: i64) -> bool {
     let now = Utc::now().timestamp();
     if now - last_eval_ts < cooldown_secs {
@@ -509,6 +532,9 @@ fn can_run_proactive(app: &AppHandle, cooldown_secs: i64, last_eval_ts: i64) -> 
     }
     let st = app.state::<AppState>();
     let rt = st.runtime.lock().unwrap();
+    if rt.config.battery_saver && !battery_allows(crate::win::power::on_battery(), now - last_eval_ts, cooldown_secs) {
+        return false;
+    }
     rt.config.mode == AppMode::NormalScan
         && !rt.stealth_hidden
         && rt.auto_stealth_reason.is_none()
@@ -767,6 +793,7 @@ fn spawn_proactive_eval(
                 record_scan_usage(&st, &usage);
 
                 if raw_text.contains(PRIVACY_SENTINEL) {
+                    note_decision(&st, &frame_app, &frame_title, decision::PRIVACY, None);
                     let mut rt = st.runtime.lock().unwrap();
                     rt.auto_privacy_closed = true;
                     rt.visual_state = VisualState::PrivacyClosed;
@@ -784,6 +811,7 @@ fn spawn_proactive_eval(
                         if let Ok((text, usage)) = talk {
                             let _ = record_usage(&st.db.lock().unwrap(), &usage, true, crate::storage::ledger::Origin { source: crate::storage::ledger::source::SCAN, session_id: None });
                             if let Some((line, body)) = extract_chat_line(&text) {
+                                note_decision(&st, &frame_app, &frame_title, decision::CHAT, Some(&line));
                                 deliver_chat(&app_clone, line.clone(), &body, &frame_scene, &frame_app);
                                 let mut tr = tracker.lock().unwrap();
                                 tr.record_chat(Utc::now().timestamp(), cfg.chat_per_hour, line.clone());
@@ -792,6 +820,7 @@ fn spawn_proactive_eval(
                             }
                         }
                     }
+                    note_decision(&st, &frame_app, &frame_title, decision::SILENT, None);
                     let mut rt = st.runtime.lock().unwrap();
                     rt.visual_state =
                         derive_visual_state(rt.config.mode, rt.temp_privacy_until);
@@ -803,11 +832,13 @@ fn spawn_proactive_eval(
                 if let Some((line, body)) = extract_chat_line(&raw_text) {
                     // A chat line without a granted slot is the model overstepping; drop it.
                     if chat_recent.is_some() {
+                        note_decision(&st, &frame_app, &frame_title, decision::CHAT, Some(&line));
                         deliver_chat(&app_clone, line.clone(), &body, &frame_scene, &frame_app);
                         let mut tr = tracker.lock().unwrap();
                         tr.record_chat(Utc::now().timestamp(), cfg.chat_per_hour, line.clone());
                         tr.record_tip_shown(frame_dhash, line);
                     } else {
+                        note_decision(&st, &frame_app, &frame_title, decision::SILENT, Some("闲聊还没到时间"));
                         let mut rt = st.runtime.lock().unwrap();
                         rt.visual_state =
                             derive_visual_state(rt.config.mode, rt.temp_privacy_until);
@@ -822,17 +853,21 @@ fn spawn_proactive_eval(
                 if let Some(hook) = extract_hook_and_body(&raw_text).0 {
                     let repeat = !is_return && tracker.lock().unwrap().recent_tips.repeats(&hook, Utc::now().timestamp());
                     if repeat || restates_window(&hook, &raw_text, frame_hwnd, &frame_title).await {
+                        let why = if repeat { "和最近的提醒重复" } else { "只是复述了画面" };
+                        note_decision(&st, &frame_app, &frame_title, decision::HELD, Some(&format!("{why}：{hook}")));
                         tracker.lock().unwrap().record_held_back(frame_dhash);
                         back_to_idle(&app_clone);
                         return;
                     }
                 }
                 let hook = deliver_scan_tip(&app_clone, &tracker, &raw_text, &frame_title, &frame_scene, &frame_app);
+                note_decision(&st, &frame_app, &frame_title, decision::TIP, Some(&hook));
                 let mut tr = tracker.lock().unwrap();
                 tr.recent_tips.record(&hook, Utc::now().timestamp());
                 tr.record_tip_shown(frame_dhash, hook);
             }
-            Err(_) => {
+            Err(e) => {
+                note_decision(&st, &frame_app, &frame_title, decision::ERROR, Some(&e));
                 let mut rt = st.runtime.lock().unwrap();
                 rt.visual_state = derive_visual_state(rt.config.mode, rt.temp_privacy_until);
                 drop(rt);
@@ -1201,6 +1236,14 @@ mod tests {
         assert!(tr.consume_return_trigger().is_none());
         assert!(tr.should_skip_by_dhash(0xABCD, true));
         assert!(!tr.should_skip_by_dhash(!0xABCDu64, false));
+    }
+
+    #[test]
+    fn the_battery_saver_spaces_scans_and_stops_them_when_low() {
+        assert!(battery_allows(None, 30, 30));
+        assert!(!battery_allows(Some(80), 60, 30));
+        assert!(battery_allows(Some(80), 90, 30));
+        assert!(!battery_allows(Some(LOW_BATTERY), 10_000, 30));
     }
 
     #[test]

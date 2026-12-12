@@ -1261,6 +1261,42 @@ pub fn respond_agent_tool(app: AppHandle, id: String, approve: bool) -> Result<(
 /// A change waiting on a card this long is no longer carried out.
 const CARD_EXPIRES_SECS: i64 = 24 * 60 * 60;
 
+/// A change in some conversation that waits for the user to confirm it.
+#[derive(serde::Serialize)]
+pub struct PendingCard {
+    pub session_id: String,
+    pub session_title: String,
+    pub card: agent::ToolCard,
+    pub written_at: i64,
+}
+
+/// The changes still waiting for the user across conversations, newest first; ones past 24
+/// hours are left out, as they would no longer run.
+#[tauri::command]
+pub fn list_pending_cards(state: State<'_, AppState>) -> Result<Vec<PendingCard>, String> {
+    let since = chrono::Utc::now().timestamp() - CARD_EXPIRES_SECS;
+    let rows = crate::storage::history::pending_card_messages(&state.db.lock().unwrap(), since)?;
+    Ok(rows
+        .into_iter()
+        .filter_map(|(session_id, session_title, content, written_at)| {
+            let card = serde_json::from_str::<agent::ToolCard>(&content).ok()?;
+            (card.status == "pending" && card.confirm.is_some()).then_some(PendingCard { session_id, session_title, card, written_at })
+        })
+        .collect())
+}
+
+/// Which apps were in front between `from` and `to`, and for how long.
+#[tauri::command]
+pub fn activity_pulse(state: State<'_, AppState>, from: i64, to: i64) -> Result<crate::storage::activity::Pulse, String> {
+    crate::storage::activity::pulse(&state.db.lock().unwrap(), from, to)
+}
+
+/// What the latest background scans concluded, newest first.
+#[tauri::command]
+pub fn scan_decisions(state: State<'_, AppState>, limit: u32) -> Result<Vec<crate::storage::activity::ScanDecision>, String> {
+    crate::storage::activity::recent_decisions(&state.db.lock().unwrap(), limit.clamp(1, 100))
+}
+
 /// The user's answer to a chat tool card: `confirm` runs a change that was waiting for them,
 /// `cancel` drops it, `undo` takes back an addition. Returns the updated card.
 #[tauri::command]

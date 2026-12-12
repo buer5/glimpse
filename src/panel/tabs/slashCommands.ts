@@ -2,7 +2,7 @@ import { usdToCny } from "../../shared/currency";
 import { formatM } from "../../shared/format";
 import { api } from "../../shared/ipc";
 import { parseQuickEntry, shortMonthDay } from "../../shared/lifeParser";
-import type { AgentMode, LedgerTally, PanelTab, StateSnapshot, ThinkingLevel, TodoItem } from "../../shared/types";
+import type { AgentMode, LedgerTally, PanelTab, ScanDecision, StateSnapshot, ThinkingLevel, TodoItem } from "../../shared/types";
 import { MODE_LABEL } from "../status";
 
 /** What a slash command may touch: the panel store plus a few view details. */
@@ -60,6 +60,21 @@ const REVIEW_TASK =
   "/review：审查工作区里还没提交的改动。先运行 `git status` 和 `git diff`（工作区不是 git 仓库就说明一下并结束），然后逐个文件看改动，指出 bug、遗漏的边界情况、和周围代码不一致的写法，按严重程度排序，每条写清文件、位置和建议的改法。这次只做审查，不修改文件。";
 
 const tokens = formatM;
+
+const DECISION_LABEL: Record<ScanDecision["decision"], string> = {
+  tip: "提醒",
+  chat: "闲聊",
+  silent: "安静",
+  held: "想说但忍住了",
+  privacy: "看到隐私内容，闭眼",
+  error: "出错",
+};
+
+/** `2 小时 5 分`, `12 分`. */
+function duration(secs: number): string {
+  const m = Math.round(secs / 60);
+  return m >= 60 ? `${Math.floor(m / 60)} 小时${m % 60 ? ` ${m % 60} 分` : ""}` : `${m} 分`;
+}
 
 const SOURCE_LABEL: Record<string, string> = {
   chat: "对话",
@@ -388,6 +403,47 @@ export const SLASH_COMMANDS: SlashCommand[] = [
       const bySource = stats.by_source.map(([s, t]) => `${SOURCE_LABEL[s] ?? s} ${t.calls} 次`);
       if (bySource.length > 0) lines.push(`- 按用途：${bySource.join(" · ")}`);
       ctx.addNotice(lines.join("\n"));
+    },
+  },
+  {
+    name: "pulse",
+    desc: "今天各个应用在前台的时间（只看窗口，不截图）",
+    run: async (ctx) => {
+      const midnight = new Date();
+      midnight.setHours(0, 0, 0, 0);
+      const p = await api.activityPulse(Math.floor(midnight.getTime() / 1000), Math.floor(Date.now() / 1000) + 1);
+      if (p.apps.length === 0) {
+        ctx.addNotice("今天还没有记录。Glimpse 在你用电脑时每 15 秒看一眼前台是哪个应用，离开、锁屏、闭眼和隐私黑名单里的窗口不记。");
+        return;
+      }
+      const hm = (ts: number) => new Date(ts * 1000).toTimeString().slice(0, 5);
+      const span = p.first !== null && p.last !== null ? ` · ${hm(p.first)}–${hm(p.last)}` : "";
+      ctx.addNotice(
+        [
+          `今天在电脑前约 ${duration(p.active_secs)}${span}`,
+          ...p.apps.slice(0, 8).map((a) => `- ${a.app.replace(/\.exe$/i, "")} ${duration(a.secs)}`),
+        ].join("\n")
+      );
+    },
+  },
+  {
+    name: "scans",
+    desc: "最近几次后台扫屏的判断：为什么开口、为什么安静",
+    run: async (ctx) => {
+      const list = await api.scanDecisions(10);
+      if (list.length === 0) {
+        ctx.addNotice("还没有后台扫屏的记录。");
+        return;
+      }
+      const hm = (ts: number) => new Date(ts * 1000).toTimeString().slice(0, 5);
+      ctx.addNotice(
+        [
+          "最近的后台扫屏：",
+          ...list.map((d) => `- ${hm(d.ts)} ${d.app.replace(/\.exe$/i, "")} · ${DECISION_LABEL[d.decision]}${d.note ? `：${d.note}` : ""}`),
+          "",
+          "某个应用总被打扰，可以在 设置 → 感知 → 隐私黑名单 里加上它。",
+        ].join("\n")
+      );
     },
   },
   {

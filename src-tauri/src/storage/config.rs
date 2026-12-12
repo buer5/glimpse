@@ -254,6 +254,9 @@ pub struct AppConfig {
     /// windows as smaller pictures.
     #[serde(default = "default_true")]
     pub scan_saver: bool,
+    /// On the battery, background scans space out, and stop when the charge runs low.
+    #[serde(default = "default_true")]
+    pub battery_saver: bool,
     /// Saved model setups (`storage::profiles`).
     #[serde(default)]
     pub profiles: Vec<crate::storage::profiles::ModelProfile>,
@@ -370,6 +373,7 @@ impl Default for AppConfig {
             auto_agent_on_repeat: true,
             scan_other_desktops: true,
             scan_saver: true,
+            battery_saver: true,
             profiles: Vec::new(),
             agent_workspace: default_agent_workspace(),
             location: None,
@@ -427,6 +431,8 @@ pub struct ConfigView {
     pub scan_other_desktops: bool,
     #[serde(default = "default_true")]
     pub scan_saver: bool,
+    #[serde(default = "default_true")]
+    pub battery_saver: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -473,6 +479,8 @@ pub struct SaveConfigInput {
     pub scan_other_desktops: bool,
     #[serde(default = "default_true")]
     pub scan_saver: bool,
+    #[serde(default = "default_true")]
+    pub battery_saver: bool,
 }
 
 impl AppConfig {
@@ -524,6 +532,7 @@ impl AppConfig {
             history_retention_days: self.history_retention_days,
             scan_other_desktops: self.scan_other_desktops,
             scan_saver: self.scan_saver,
+            battery_saver: self.battery_saver,
         }
     }
 
@@ -553,6 +562,7 @@ impl AppConfig {
         self.auto_agent_on_repeat = input.auto_agent_on_repeat;
         self.scan_other_desktops = input.scan_other_desktops;
         self.scan_saver = input.scan_saver;
+        self.battery_saver = input.battery_saver;
         if !HISTORY_RETENTION_CHOICES.contains(&input.history_retention_days) {
             return Err(format!("不支持的历史保留天数：{}", input.history_retention_days));
         }
@@ -709,6 +719,7 @@ mod tests {
             history_retention_days: cfg.history_retention_days,
             scan_other_desktops: cfg.scan_other_desktops,
             scan_saver: cfg.scan_saver,
+            battery_saver: cfg.battery_saver,
         };
         cfg.apply_input(input).unwrap();
         let view = cfg.to_view();

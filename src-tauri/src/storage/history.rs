@@ -505,6 +505,20 @@ pub fn sync_session_on_user_turn(
     Ok(())
 }
 
+/// Tool messages that may hold a card still waiting for the user, written since `since`, newest
+/// first: session id, session title, card JSON and when it was written.
+pub fn pending_card_messages(conn: &Connection, since: i64) -> Result<Vec<(String, String, String, i64)>, String> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT m.session_id, s.title, m.content, m.created_at FROM messages m JOIN sessions s ON s.id = m.session_id
+             WHERE m.role = 'tool' AND m.created_at >= ?1 AND m.content LIKE '%\"status\":\"pending\"%'
+             ORDER BY m.created_at DESC LIMIT 50",
+        )
+        .map_err(|e| e.to_string())?;
+    let rows = stmt.query_map([since], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))).map_err(|e| e.to_string())?;
+    rows.collect::<Result<_, _>>().map_err(|e| format!("读取待确认的卡片失败：{e}"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

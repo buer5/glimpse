@@ -36,7 +36,10 @@ import { previewMcp } from "./mcpPreview";
 import { previewArtifacts, previewRoutines } from "./routinesPreview";
 import { previewCalendar } from "./schedulePreview";
 import type {
+  ActivityPulse,
   Artifact,
+  PendingCard,
+  ScanDecision,
   AgentEvent,
   AgentMode,
   AgentRequest,
@@ -413,6 +416,30 @@ export const api = {
     const picked = await openDialog({ directory: true, multiple: false, defaultPath, title });
     return typeof picked === "string" ? picked : null;
   },
+  /** Changes waiting for the user across conversations, newest first. */
+  listPendingCards: () => (isTauriRuntime() ? invoke<PendingCard[]>("list_pending_cards") : Promise.resolve([] as PendingCard[])),
+  activityPulse: (from: number, to: number) =>
+    isTauriRuntime()
+      ? invoke<ActivityPulse>("activity_pulse", { from, to })
+      : Promise.resolve<ActivityPulse>({
+          active_secs: 19_380,
+          apps: [
+            { app: "Code.exe", secs: 9_840 },
+            { app: "chrome.exe", secs: 5_220 },
+            { app: "WeChat.exe", secs: 2_460 },
+            { app: "WindowsTerminal.exe", secs: 1_860 },
+          ],
+          first: Math.floor(Date.now() / 1000) - 8 * 3600,
+          last: Math.floor(Date.now() / 1000) - 120,
+        }),
+  scanDecisions: (limit: number) =>
+    isTauriRuntime()
+      ? invoke<ScanDecision[]>("scan_decisions", { limit })
+      : Promise.resolve<ScanDecision[]>([
+          { ts: Math.floor(Date.now() / 1000) - 300, app: "Code.exe", title: "state_machine.rs", decision: "tip", note: "第 812 行少了一个右括号" },
+          { ts: Math.floor(Date.now() / 1000) - 900, app: "chrome.exe", title: "新闻", decision: "silent", note: null },
+          { ts: Math.floor(Date.now() / 1000) - 1500, app: "Code.exe", title: "main.rs", decision: "held", note: "只是复述了画面：正在编辑 main.rs" },
+        ]),
   listArtifacts: () => (isTauriRuntime() ? invoke<Artifact[]>("list_artifacts") : Promise.resolve(previewArtifacts.list())),
   saveArtifact: (id: string, title: string, body: string) =>
     isTauriRuntime()

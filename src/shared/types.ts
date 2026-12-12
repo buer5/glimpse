@@ -289,6 +289,8 @@ export interface ConfigView {
   scan_other_desktops: boolean;
   /** Background scans read code, terminal and document windows as text and send smaller pictures. */
   scan_saver: boolean;
+  /** On the battery, background scans space out, and stop when the charge runs low. */
+  battery_saver: boolean;
 }
 
 export interface SaveConfigInput {
@@ -325,6 +327,8 @@ export interface SaveConfigInput {
   scan_other_desktops: boolean;
   /** Background scans read code, terminal and document windows as text and send smaller pictures. */
   scan_saver: boolean;
+  /** On the battery, background scans space out, and stop when the charge runs low. */
+  battery_saver: boolean;
 }
 
 /** "user": chats, double-click scans, deep tasks · "auto": background scan tips and small talk. */
@@ -775,4 +779,29 @@ export interface VoiceRewriteEvent {
   instruction: string;
   rewritten: string;
   mode: string;
+}
+
+/** A change in some conversation that waits for the user to confirm it. */
+export interface PendingCard {
+  session_id: string;
+  session_title: string;
+  card: ToolCard;
+  written_at: number;
+}
+
+/** Which apps were in front over a span, from window titles only. */
+export interface ActivityPulse {
+  active_secs: number;
+  apps: { app: string; secs: number }[];
+  first: number | null;
+  last: number | null;
+}
+
+/** What a background scan concluded. */
+export interface ScanDecision {
+  ts: number;
+  app: string;
+  title: string;
+  decision: "tip" | "chat" | "silent" | "held" | "privacy" | "error";
+  note: string | null;
 }

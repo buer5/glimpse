@@ -5,6 +5,7 @@ pub mod desktops;
 pub mod drop_target;
 pub mod input_monitor;
 pub mod overlay;
+pub mod power;
 pub mod sound;
 pub mod tts;
 pub mod stealth;

@@ -28,7 +28,7 @@ import { MarkdownView } from "../../shared/MarkdownView";
 import { useCopyFeedback } from "../../shared/useCopyFeedback";
 import { daysUntil, formatDaysLeft, todayKey } from "../../shared/lifeParser";
 import { isAllDay, useCalendarEvents } from "../../shared/schedule";
-import type { LifeOverview, ToolCard } from "../../shared/types";
+import type { LifeOverview, PendingCard, ToolCard } from "../../shared/types";
 import { AutoHeight } from "../../shared/Motion";
 import { Attachments } from "./Attachments";
 import { reminderTime, useReminders } from "./RemindersView";
@@ -237,6 +237,7 @@ export function ChatTab() {
     startFocus,
     stopFocus,
     openSchedule,
+    openSession,
   } = usePanelStore();
 
   // Slash commands: the menu while typing "/name", and running one instead of sending it.
@@ -354,13 +355,18 @@ export function ChatTab() {
   const { list: upcoming, refresh: refreshUpcoming } = useReminders();
   const soon = useCalendarEvents(todayKey(), 2);
   const [life, setLife] = useState<LifeOverview | null>(null);
+  const [pendingCards, setPendingCards] = useState<PendingCard[]>([]);
   useEffect(() => {
     if (messages.length > 0) return;
     const loadLife = () => api.getLifeOverview().then(setLife).catch(() => {});
+    const loadPending = () => api.listPendingCards().then(setPendingCards).catch(() => {});
     loadLife();
+    loadPending();
     const un = api.onLifeUpdated(loadLife);
+    const unSession = api.onSessionUpdated(loadPending);
     return () => {
       un.then((fn) => fn());
+      unSession.then((fn) => fn());
     };
   }, [messages.length]);
   // `@` file picker: where the token starts in the draft and what follows the @.
@@ -973,6 +979,23 @@ export function ChatTab() {
                     .sort((a, b) => a.days - b.days)[0] ?? null;
                 const nextHabit = life?.habits.find((h) => !h.done_today) ?? null;
                 const rows: ReactNode[] = [];
+                const waiting = pendingCards[0];
+                if (waiting) {
+                  rows.push(
+                    <button
+                      key={`wait-${waiting.card.id}`}
+                      type="button"
+                      title={`${waiting.session_title} · ${waiting.card.summary}`}
+                      onClick={() => openSession(waiting.session_id)}
+                      className="w-full grid grid-cols-[62px_minmax(0,1fr)] items-baseline gap-2 text-left text-[12px] cursor-pointer hover:text-[var(--accent)]"
+                    >
+                      <span className="text-[11px] text-[var(--accent)]">
+                        待你确认{pendingCards.length > 1 ? ` ${pendingCards.length}` : ""}
+                      </span>
+                      <span className="min-w-0 truncate text-[var(--text-primary)]">{waiting.card.summary}</span>
+                    </button>
+                  );
+                }
                 if (topCare) {
                   rows.push(
                     <button

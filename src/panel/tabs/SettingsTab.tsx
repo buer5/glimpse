@@ -1007,6 +1007,7 @@ function snapshotConfig(c: ConfigView, procText: string, kwText: string): string
     history_retention_days: c.history_retention_days,
     scan_other_desktops: c.scan_other_desktops,
     scan_saver: c.scan_saver,
+    battery_saver: c.battery_saver,
   });
 }
 
@@ -1199,6 +1200,7 @@ export function SettingsTab({ initialSection = "model" }: { initialSection?: Set
         history_retention_days: cfg.history_retention_days,
         scan_other_desktops: cfg.scan_other_desktops,
         scan_saver: cfg.scan_saver,
+        battery_saver: cfg.battery_saver,
       });
       const p = saved.blacklist_processes.join(", ");
       const k = saved.blacklist_keywords.join(", ");
@@ -1447,6 +1449,12 @@ export function SettingsTab({ initialSection = "model" }: { initialSection?: Set
                 desc="代码编辑器、终端和文档读窗口文字，不发截图；其他窗口的截图缩小后再发 · 你主动提问时照常发清晰截图"
                 checked={cfg.scan_saver}
                 onChange={(v) => setCfg({ ...cfg, scan_saver: v })}
+              />
+              <FluentToggle
+                label="用电池时省电"
+                desc="笔记本拔掉电源时，后台扫屏的间隔拉长到三倍；电量低于 20% 暂停后台扫屏 · 插上电自动恢复"
+                checked={cfg.battery_saver}
+                onChange={(v) => setCfg({ ...cfg, battery_saver: v })}
               />
               <Row title="闲聊频率" desc="画面平静时随口聊几句 · 每小时上限，间隔随机">
                 <div className="ui-seg">

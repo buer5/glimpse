@@ -350,6 +350,7 @@ fn main() {
             engine::calendar::spawn(app_handle.clone());
             engine::connectors::spawn(app_handle.clone());
             engine::routines::spawn(app_handle.clone());
+            engine::activity::spawn(app_handle.clone());
             engine::today::spawn_today_loop(app_handle.clone());
             engine::knowledge_index::spawn(app_handle.clone());
             spawn_history_retention_loop(app_handle.clone());
@@ -472,6 +473,9 @@ fn main() {
             commands::list_artifacts,
             commands::save_artifact,
             commands::delete_artifact,
+            commands::list_pending_cards,
+            commands::activity_pulse,
+            commands::scan_decisions,
             commands::ledger_query_statistics,
             commands::ledger_query_heatmap,
             commands::ledger_recent_tokens,

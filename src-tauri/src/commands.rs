@@ -1283,6 +1283,22 @@ pub fn list_pending_cards(state: State<'_, AppState>) -> Result<Vec<PendingCard>
         .collect())
 }
 
+/// The colleagues, built-in ones first.
+#[tauri::command]
+pub fn list_bots(state: State<'_, AppState>) -> Result<Vec<crate::storage::bots::Bot>, String> {
+    crate::storage::bots::list(&state.db.lock().unwrap())
+}
+
+#[tauri::command]
+pub fn save_bot(state: State<'_, AppState>, bot: crate::storage::bots::Bot) -> Result<crate::storage::bots::Bot, String> {
+    crate::storage::bots::save(&state.db.lock().unwrap(), &bot, chrono::Utc::now().timestamp())
+}
+
+#[tauri::command]
+pub fn delete_bot(state: State<'_, AppState>, id: String) -> Result<(), String> {
+    crate::storage::bots::delete(&state.db.lock().unwrap(), &id)
+}
+
 /// Which apps were in front between `from` and `to`, and for how long.
 #[tauri::command]
 pub fn activity_pulse(state: State<'_, AppState>, from: i64, to: i64) -> Result<crate::storage::activity::Pulse, String> {

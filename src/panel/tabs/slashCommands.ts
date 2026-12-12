@@ -406,6 +406,20 @@ export const SLASH_COMMANDS: SlashCommand[] = [
     },
   },
   {
+    name: "team",
+    desc: "列出可以用 @称呼 点名的 Agent 同事",
+    run: async (ctx) => {
+      const team = await api.listBots();
+      ctx.addNotice(
+        [
+          "在 Agents 模式里用 @称呼 开头点名；同事回复最后一行写「@另一位 要做的事」就会接力。",
+          ...team.map((b) => `- @${b.handle} · ${b.name} · ${b.tier === "light" ? "轻量" : "深度"} · ${b.rules.slice(0, 40)}`),
+          "在 设置 → Agents → 同事 里修改或添加。",
+        ].join("\n")
+      );
+    },
+  },
+  {
     name: "pulse",
     desc: "今天各个应用在前台的时间（只看窗口，不截图）",
     run: async (ctx) => {

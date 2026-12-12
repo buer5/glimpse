@@ -807,3 +807,16 @@ export interface ScanDecision {
   decision: "tip" | "chat" | "silent" | "held" | "privacy" | "error";
   note: string | null;
 }
+
+/** A colleague called with `@handle` in Agents mode. */
+export interface Bot {
+  id: string;
+  handle: string;
+  /** The role in a word or two. */
+  name: string;
+  rules: string;
+  tier: "light" | "deep" | string;
+  /** The most it may do; a stricter mode the user chose wins. */
+  mode: AgentMode;
+  builtin: boolean;
+}

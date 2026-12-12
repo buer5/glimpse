@@ -38,6 +38,7 @@ import { previewCalendar } from "./schedulePreview";
 import type {
   ActivityPulse,
   Artifact,
+  Bot,
   PendingCard,
   ScanDecision,
   AgentEvent,
@@ -193,6 +194,13 @@ function listenEnvelope<T>(event: string, cb: (payload: T) => void): Promise<Unl
     cb(env.payload);
   });
 }
+
+let previewBots: Bot[] = [
+  { id: "b1", handle: "Lead", name: "总管", tier: "deep", mode: "Default", builtin: true, rules: "你是团队总管。先把用户的目标拆成几步，简单的自己做；需要查资料交给 @Scout，需要改代码交给 @Builder，改完交给 @Critic 审查。" },
+  { id: "b2", handle: "Scout", name: "调研员", tier: "light", mode: "ReadOnly", builtin: true, rules: "你是调研员，只读不写。把事实查清楚，结论都带上出处。" },
+  { id: "b3", handle: "Builder", name: "工程师", tier: "deep", mode: "Auto", builtin: true, rules: "你是工程师。按要求修改代码并运行测试验证。需要审查时交给 @Critic。" },
+  { id: "b4", handle: "Critic", name: "审查员", tier: "deep", mode: "ReadOnly", builtin: true, rules: "你是反方审查员，只读不写。逐条找出错误和漏掉的边界情况。" },
+];
 
 export const api = {
   getState: () =>
@@ -417,6 +425,19 @@ export const api = {
     if (!isTauriRuntime()) return "D:\\Downloads";
     const picked = await openDialog({ directory: true, multiple: false, defaultPath, title });
     return typeof picked === "string" ? picked : null;
+  },
+  listBots: () => (isTauriRuntime() ? invoke<Bot[]>("list_bots") : Promise.resolve([...previewBots])),
+  saveBot: async (bot: Bot): Promise<Bot> => {
+    if (isTauriRuntime()) return invoke<Bot>("save_bot", { bot });
+    const handle = bot.handle.trim().replace(/^@/, "");
+    if (!handle) throw new Error("称呼不能为空");
+    const saved = { ...bot, handle, id: bot.id || crypto.randomUUID() };
+    previewBots = previewBots.some((b) => b.id === saved.id) ? previewBots.map((b) => (b.id === saved.id ? saved : b)) : [...previewBots, saved];
+    return saved;
+  },
+  deleteBot: async (id: string) => {
+    if (isTauriRuntime()) return invoke<void>("delete_bot", { id });
+    previewBots = previewBots.filter((b) => b.id !== id);
   },
   /** Changes waiting for the user across conversations, newest first. */
   listPendingCards: () => (isTauriRuntime() ? invoke<PendingCard[]>("list_pending_cards") : Promise.resolve([] as PendingCard[])),

@@ -1,4 +1,5 @@
 import { formatM } from "../../shared/format";
+import { TeamGroup } from "./TeamSettings";
 import { useEffect, useState } from "react";
 import { getVersion } from "@tauri-apps/api/app";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
@@ -1596,6 +1597,7 @@ export function SettingsTab({ initialSection = "model" }: { initialSection?: Set
                 onChange={(v) => setCfg({ ...cfg, auto_agent_on_repeat: v })}
               />
             </Group>
+            <TeamGroup />
             <Group title="权限模式说明">
               {AGENT_MODE_HELP.map((m) => (
                 <Row key={m.label} title={m.label} desc={m.desc}>

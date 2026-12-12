@@ -359,14 +359,28 @@ pub fn start_agent(
     mode: AgentMode,
     goal: Option<String>,
 ) -> Result<String, String> {
-    launch_agent(app, session_id, text, mode, goal, false)
+    launch_agent(app, session_id, text, mode, goal, false, Relay::default())
 }
 
 /// Runs a task Glimpse started on its own (a problem the scan saw twice) in a new session. The
 /// user's conversation and the Agents switch stay as they are; the caller parks the session as
 /// the unread result.
 pub fn start_background_agent(app: AppHandle, text: String, mode: AgentMode) -> Result<String, String> {
-    launch_agent(app, None, text, mode, None, true)
+    launch_agent(app, None, text, mode, None, true, Relay::default())
+}
+
+/// Hand-offs between colleagues in one conversation stop after this many in a row.
+const MAX_HOPS: u8 = 6;
+/// The reviewer may send the work back this many times before the user decides.
+const MAX_SENDBACKS: u8 = 2;
+/// The colleague whose hand-offs count as sending the work back.
+const REVIEWER: &str = "Critic";
+
+/// Where a run stands in a chain of hand-offs that started with the user's message.
+#[derive(Clone, Copy, Default)]
+struct Relay {
+    hops: u8,
+    sendbacks: u8,
 }
 
 fn launch_agent(
@@ -376,6 +390,7 @@ fn launch_agent(
     mode: AgentMode,
     goal: Option<String>,
     background: bool,
+    relay: Relay,
 ) -> Result<String, String> {
     let st = app.state::<AppState>();
     let (cfg, model, api_key) = crate::commands::resolve_model_and_key(&st)?;
@@ -405,8 +420,11 @@ fn launch_agent(
         })
         .collect();
 
-    let (session_id, history, memories, connected) = {
+    let (session_id, history, memories, connected, bot, run_mode) = {
         let conn = st.db.lock().unwrap();
+        // A message that calls a colleague runs as that colleague: its tier, and at most its mode.
+        let bot = crate::storage::bots::addressed(&conn, &text)?.map(|(bot, _)| bot);
+        let run_mode = bot.as_ref().map_or(mode, |b| crate::storage::bots::stricter(mode, b.mode));
         let sid = match session_id.filter(|s| !s.trim().is_empty()) {
             Some(existing) => {
                 append_message(&conn, &existing, "user", &text)?;
@@ -426,7 +444,10 @@ fn launch_agent(
         };
         // Date, mode and goal travel as a stored `context` message, written only when they change,
         // so the system prompt and earlier turns stay identical (cacheable) across runs.
-        let update = agent_session_update(mode, goal.as_deref());
+        let mut update = agent_session_update(run_mode, goal.as_deref());
+        if let Some(bot) = &bot {
+            update = format!("{update}\n{}", crate::storage::bots::role_text(bot, &crate::storage::bots::list(&conn)?));
+        }
         let last_update = get_session_messages(&conn, &sid)?.into_iter().rev().find(|m| m.role == "context");
         if last_update.is_none_or(|m| m.content != update) {
             append_message(&conn, &sid, "context", &update)?;
@@ -438,7 +459,12 @@ fn launch_agent(
         }
         let history = get_session_messages(&conn, &sid)?;
         let connected = Toolset::load(&conn)?.scoped(&sid);
-        (sid, history, list_memories(&conn, None).unwrap_or_default(), connected)
+        (sid, history, list_memories(&conn, None).unwrap_or_default(), connected, bot, run_mode)
+    };
+    let model = match bot.as_ref().map(|b| b.tier.as_str()) {
+        Some("light") => cfg.light_model.clone(),
+        Some(_) => cfg.deep_model.clone(),
+        None => model,
     };
 
     let run_id = Uuid::new_v4().to_string();
@@ -464,6 +490,7 @@ fn launch_agent(
     let app_clone = app.clone();
     let sid = session_id.clone();
     let run_id_clone = run_id.clone();
+    let from = bot.map(|b| b.handle);
     let handle = tauri::async_runtime::spawn(async move {
         let ctx = RunCtx {
             app: &app_clone,
@@ -471,11 +498,12 @@ fn launch_agent(
             cfg: &cfg,
             model: &model,
             api_key: &api_key,
-            mode,
+            mode: run_mode,
             workspace: &workspace,
             run_id: run_id_clone.clone(),
             connected: &connected,
         };
+        let goal_clone = goal.clone();
         let error = run_loop(&ctx, history, &memories, goal.as_deref()).await.err();
         crate::storage::logs::agent_log(&sid, &format!("run end: {}", error.as_deref().unwrap_or("finished")));
         {
@@ -487,7 +515,11 @@ fn launch_agent(
         }
         refresh_status(&app_clone, None);
         crate::engine::async_tasks::spawn_auto_memory_extract(app_clone.clone(), sid.clone());
-        emit(&app_clone, AgentEvent::Done { session_id: sid, error });
+        let finished = error.is_none();
+        emit(&app_clone, AgentEvent::Done { session_id: sid.clone(), error });
+        if let (true, Some(from)) = (finished, from) {
+            relay_on(&app_clone, &sid, &from, mode, goal_clone, relay);
+        }
     });
     let mut rt = st.runtime.lock().unwrap();
     match rt.agent_runs.get_mut(&session_id).filter(|r| r.run_id == run_id) {
@@ -497,6 +529,41 @@ fn launch_agent(
     }
     drop(rt);
     Ok(session_id)
+}
+
+/// Passes the work on when a colleague's reply ends with `@Name what to do`, within the limits
+/// on hand-offs and send-backs; past them, the user is asked to decide.
+fn relay_on(app: &AppHandle, session_id: &str, from: &str, mode: AgentMode, goal: Option<String>, relay: Relay) {
+    let st = app.state::<AppState>();
+    let next = {
+        let conn = st.db.lock().unwrap();
+        let reply = get_session_messages(&conn, session_id)
+            .map(|list| list.into_iter().rev().find(|m| m.role == "assistant").map(|m| m.content));
+        reply.and_then(|reply| reply.map_or(Ok(None), |r| crate::storage::bots::handoff(&conn, &r).map(|h| h.map(|(b, t)| (b, t.to_string())))))
+    };
+    let (bot, task) = match next {
+        Ok(Some(next)) if !next.0.handle.eq_ignore_ascii_case(from) => next,
+        Ok(_) => return,
+        Err(e) => return crate::storage::logs::agent_log(session_id, &format!("hand-off: {e}")),
+    };
+    let relay = Relay { hops: relay.hops + 1, sendbacks: relay.sendbacks + u8::from(from.eq_ignore_ascii_case(REVIEWER)) };
+    if relay.hops > MAX_HOPS || relay.sendbacks > MAX_SENDBACKS {
+        let why = if relay.sendbacks > MAX_SENDBACKS { format!("@{REVIEWER} 已经打回 {MAX_SENDBACKS} 次") } else { format!("已经接力 {MAX_HOPS} 次") };
+        let note = format!("{why}，先停在这里：请看看上面各位的意见，再决定下一步。");
+        let saved = append_message(&st.db.lock().unwrap(), session_id, "assistant", &note);
+        if let Err(e) = saved {
+            crate::storage::logs::agent_log(session_id, &format!("hand-off: {e}"));
+        }
+        let _ = crate::events::session_updated(app, session_id.to_string());
+        return;
+    }
+    let text = format!("@{} {task}\n（@{from} 转交）", bot.handle);
+    match launch_agent(app.clone(), Some(session_id.to_string()), text, mode, goal, true, relay) {
+        Ok(_) => {
+            let _ = crate::events::session_updated(app, session_id.to_string());
+        }
+        Err(e) => crate::storage::logs::agent_log(session_id, &format!("hand-off: {e}")),
+    }
 }
 
 /// Everything one agent run needs, passed down to tools and subagents.

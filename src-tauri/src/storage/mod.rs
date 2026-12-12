@@ -5,6 +5,7 @@ pub mod history;
 pub mod knowledge;
 pub mod activity;
 pub mod artifacts;
+pub mod bots;
 pub mod ledger;
 pub mod life;
 pub mod logs;

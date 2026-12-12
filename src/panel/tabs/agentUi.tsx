@@ -16,6 +16,7 @@ import {
   ListIcon,
   NoteIcon,
   PlanModeIcon,
+  PlugIcon,
   ReadOnlyModeIcon,
   SearchIcon,
   TerminalIcon,
@@ -157,6 +158,13 @@ const VERB: Record<string, string> = {
   Command: "运行",
 };
 
+/** Tools of the MCP servers the user connected are called `mcp__{server}__{tool}`. */
+export const isConnectedTool = (tool: string) => tool.startsWith("mcp__");
+
+const toolVerb = (tool: string) => (isConnectedTool(tool) ? "外部工具" : (VERB[tool] ?? tool));
+
+const toolDoing = (tool: string) => `正在${isConnectedTool(tool) ? "调用" : ""}${toolVerb(tool)}`;
+
 export function toolIcon(tool: string, cls = "w-3.5 h-3.5 shrink-0") {
   if (tool === "Command") return <TerminalIcon className={cls} />;
   if (tool === "List") return <FolderIcon className={cls} />;
@@ -170,6 +178,7 @@ export function toolIcon(tool: string, cls = "w-3.5 h-3.5 shrink-0") {
   if (tool === "Memory") return <BrainIcon className={cls} />;
   if (tool === "Knowledge") return <BookIcon className={cls} />;
   if (tool === "Write" || tool === "Edit") return <EditIcon className={cls} />;
+  if (isConnectedTool(tool)) return <PlugIcon className={cls} />;
   return <FileIcon className={cls} />;
 }
 
@@ -192,6 +201,7 @@ function activitySummary(cards: ToolCard[]): string {
   const reminds = n((c) => c.tool === "Remind" && c.status === "done");
   const memories = n((c) => c.tool === "Memory" && c.status === "done");
   const lookups = n((c) => c.tool === "Knowledge");
+  const connected = n((c) => isConnectedTool(c.tool) && c.status === "done");
   if (reads) parts.push(`读取了 ${reads} 个文件`);
   if (looks) parts.push(`查找了 ${looks} 次`);
   if (searches) parts.push(`检索了 ${searches} 次网页`);
@@ -207,6 +217,7 @@ function activitySummary(cards: ToolCard[]): string {
   if (reminds) parts.push(`处理了 ${reminds} 个提醒`);
   if (memories) parts.push(`翻了 ${memories} 次记忆本`);
   if (lookups) parts.push(`查了 ${lookups} 次知识库`);
+  if (connected) parts.push(`调用了 ${connected} 次外部工具`);
   if (n((c) => todoItems(c) !== null) && parts.length === 0) parts.push("更新了任务清单");
   return parts.join("，");
 }
@@ -252,7 +263,7 @@ function ToolLine({ card }: { card: ToolCard }) {
         className="w-full py-0.5 flex items-center gap-1.5 text-left text-[11.5px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer disabled:cursor-default disabled:hover:text-[var(--text-secondary)]"
       >
         <span className="text-[var(--text-muted)]">{toolIcon(card.tool, "w-3 h-3 shrink-0")}</span>
-        <span className="shrink-0">{VERB[card.tool] ?? card.tool}</span>
+        <span className="shrink-0">{toolVerb(card.tool)}</span>
         {!todos && <span className="min-w-0 truncate font-mono-num text-[11px] text-[var(--text-muted)]">{card.summary}</span>}
         {todos && <span className="shrink-0 text-[var(--text-muted)]">{card.summary}</span>}
         {status && <span className={`shrink-0 ${TONE[status.tone]}`}>· {status.text}</span>}
@@ -325,7 +336,7 @@ export function RunBar({ cards, startedAt, waiting }: { cards: ToolCard[]; start
   const doing = waiting
     ? "等你同意"
     : running
-      ? `正在${VERB[running.tool] ?? running.tool} ${running.summary}`
+      ? `${toolDoing(running.tool)} ${running.summary}`
       : "在想下一步";
   return (
     <div className="mb-1.5 px-2 h-6 flex items-center gap-2 text-[11.5px] text-[var(--text-muted)]">
@@ -468,7 +479,7 @@ function ReceiptLine({ card, onUndo }: { card: ToolCard; onUndo?: (card: ToolCar
     <div className="flex items-center gap-1.5 text-[12px] text-[var(--text-secondary)]">
       <span className="text-[var(--text-muted)]">{toolIcon(card.tool, "w-3 h-3 shrink-0")}</span>
       <span className={`min-w-0 truncate ${undone ? "line-through text-[var(--text-muted)]" : ""}`}>
-        {RECEIPT[card.tool] ?? VERB[card.tool] ?? card.tool}
+        {RECEIPT[card.tool] ?? toolVerb(card.tool)}
         <span className="text-[var(--text-muted)]"> · {card.summary}</span>
       </span>
       {undone ? (
@@ -519,12 +530,12 @@ function FoldedActivity({ cards }: { cards: ToolCard[] }) {
       >
         {waiting ? (
           <span className="min-w-0 truncate text-[var(--accent)]">
-            待你同意：{VERB[waiting.tool] ?? waiting.tool}
+            待你同意：{toolVerb(waiting.tool)}
             <span className="font-mono-num text-[11px]"> {waiting.summary}</span>
           </span>
         ) : running ? (
           <span className="min-w-0 truncate">
-            正在{VERB[running.tool] ?? running.tool}
+            {toolDoing(running.tool)}
             <span className="font-mono-num text-[11px]"> {running.summary}</span>
           </span>
         ) : (
@@ -625,6 +636,7 @@ export function ApprovalBar({
   reason,
   embedded = false,
   onRespond,
+  onAlways,
 }: {
   /** Drawn inside the composer frame instead of as a bar of its own. */
   embedded?: boolean;
@@ -635,6 +647,8 @@ export function ApprovalBar({
   /** Why this one needs a yes, e.g. the command-review hit "递归删除 build". */
   reason?: string | null;
   onRespond: (approve: boolean) => void;
+  /** Agrees now and from here on, for calls that can be let through for good. */
+  onAlways?: () => void;
 }) {
   const [open, setOpen] = useState(false);
   return (
@@ -658,17 +672,29 @@ export function ApprovalBar({
         </button>
       </div>
       {reason && <div className="mt-0.5 text-[11px] text-[#f97316]">{reason}</div>}
-      <button
-        type="button"
-        disabled={!detail}
-        onClick={() => setOpen((v) => !v)}
-        className="mt-1 w-full flex items-start gap-1 text-left text-[11px] font-mono-num text-[var(--text-secondary)] cursor-pointer disabled:cursor-default"
-      >
-        <span className={`min-w-0 break-all ${open ? "" : "line-clamp-2"}`}>{summary}</span>
-        {detail && (
-          <ChevronRightIcon className={`mt-0.5 w-3 h-3 shrink-0 text-[var(--text-muted)] transition-transform ${open ? "rotate-90" : ""}`} />
+      <div className="mt-1 flex items-start gap-2">
+        <button
+          type="button"
+          disabled={!detail}
+          onClick={() => setOpen((v) => !v)}
+          className="min-w-0 flex-1 flex items-start gap-1 text-left text-[11px] font-mono-num text-[var(--text-secondary)] cursor-pointer disabled:cursor-default"
+        >
+          <span className={`min-w-0 break-all ${open ? "" : "line-clamp-2"}`}>{summary}</span>
+          {detail && (
+            <ChevronRightIcon className={`mt-0.5 w-3 h-3 shrink-0 text-[var(--text-muted)] transition-transform ${open ? "rotate-90" : ""}`} />
+          )}
+        </button>
+        {onAlways && (
+          <button
+            type="button"
+            title="同意这一次，以后这个工具都不再询问；可以在 设置 → 连接 里改回来"
+            onClick={onAlways}
+            className="shrink-0 h-5 px-1.5 rounded-[5px] text-[11.5px] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-subtle)] cursor-pointer"
+          >
+            以后直接执行
+          </button>
         )}
-      </button>
+      </div>
       {detail && (
         <Collapse open={open}>
           {detail.split("\n").some((l) => l.startsWith("- ") || l.startsWith("+ ")) ? (

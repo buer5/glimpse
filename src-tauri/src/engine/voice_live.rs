@@ -1570,18 +1570,25 @@ fn try_voice_approval(app: &AppHandle, text: &str) -> bool {
         emit_local_receipt(app, Target::Assistant, text, msg, "approval");
         return true;
     }
-    let agent_id = {
+    let waiting: Vec<String> = {
         let st = app.state::<AppState>();
         let rt = st.runtime.lock().unwrap();
-        rt.agent_approvals.keys().next().cloned()
+        rt.agent_approvals.keys().cloned().collect()
     };
-    if let Some(id) = agent_id {
-        let _ = crate::commands::respond_agent_tool(app.clone(), id, approve);
-        let msg = if approve { "已批准 Agent 执行该操作" } else { "已拒绝 Agent 操作" };
-        emit_local_receipt(app, Target::Assistant, text, msg, "approval");
-        return true;
+    match waiting.as_slice() {
+        [] => false,
+        [id] => {
+            let _ = crate::commands::respond_agent_tool(app.clone(), id.clone(), approve);
+            let msg = if approve { "已批准这次操作" } else { "已拒绝这次操作" };
+            emit_local_receipt(app, Target::Assistant, text, msg, "approval");
+            true
+        }
+        // Which one the user means is not something to guess.
+        _ => {
+            emit_local_receipt(app, Target::Assistant, text, "有几项操作在等你批准，请在面板里逐个处理", "approval");
+            true
+        }
     }
-    false
 }
 
 /// A finished request: rewrite/dictate goes to the active window or composer; a question goes

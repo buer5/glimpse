@@ -51,6 +51,17 @@ pub fn decide(mode: AgentMode, class: ToolClass, in_workspace: bool) -> Decision
     }
 }
 
+/// `decide` for a connected tool: the user's rule for it counts, and read-only mode still refuses
+/// whatever changes something.
+pub fn decide_connected(mode: AgentMode, call: &crate::engine::connectors::ConnectedCall) -> Decision {
+    match mode {
+        AgentMode::ReadOnly if !call.read_only => Decision::Deny,
+        AgentMode::Turbo => Decision::Allow,
+        _ if call.asks => Decision::Ask,
+        _ => Decision::Allow,
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ToolCall {
     Read { path: String, offset: usize, limit: usize },
@@ -74,6 +85,8 @@ pub enum ToolCall {
     /// One of the personal-assistant tools (`engine::assistant`): the user's schedule and
     /// memory, live info, the web.
     Assistant(crate::engine::assistant::Call),
+    /// A tool of a service the user connected (`engine::connectors`).
+    Connected(crate::engine::connectors::ConnectedCall),
 }
 
 /// One row of the agent's step list (`Checklist`); the whole list is resent on every update.
@@ -85,7 +98,7 @@ pub struct TodoItem {
 }
 
 impl ToolCall {
-    pub fn name(&self) -> &'static str {
+    pub fn name(&self) -> &str {
         match self {
             ToolCall::Read { .. } => "Read",
             ToolCall::List { .. } => "List",
@@ -98,6 +111,7 @@ impl ToolCall {
             ToolCall::Finish { .. } => "Finish",
             ToolCall::Task { .. } => "Task",
             ToolCall::Assistant(call) => call.tool,
+            ToolCall::Connected(call) => &call.exposed,
         }
     }
 
@@ -115,6 +129,9 @@ impl ToolCall {
                 crate::engine::assistant::Effect::Change => ToolClass::Edit,
                 _ => ToolClass::Read,
             },
+            // Lookups the user lets run on their own go along with the other reads.
+            ToolCall::Connected(call) if call.read_only && !call.asks => ToolClass::Read,
+            ToolCall::Connected(_) => ToolClass::Edit,
             ToolCall::Write { .. } | ToolCall::Edit { .. } => ToolClass::Edit,
             ToolCall::Command { .. } => ToolClass::Command,
         }
@@ -138,6 +155,7 @@ impl ToolCall {
             ToolCall::Finish { .. } => "结束本轮".to_string(),
             ToolCall::Task { description, .. } => description.clone(),
             ToolCall::Assistant(call) => crate::engine::assistant::summary(call),
+            ToolCall::Connected(call) => call.summary(),
         }
     }
 
@@ -153,14 +171,16 @@ impl ToolCall {
             ToolCall::Command { cwd, .. } => cwd.as_ref().map(|c| format!("工作目录：{c}")),
             // The panel renders the checklist from this JSON.
             ToolCall::Checklist { items } => serde_json::to_string(items).ok(),
+            ToolCall::Connected(call) => call.detail(),
             _ => None,
         }
     }
 }
 
 /// The tools as OpenAI function definitions, declared on agent requests so models that call tools
-/// natively get a proper channel for it. Fixed text: it sits in the cached prefix.
-pub fn native_tool_schema() -> Value {
+/// natively get a proper channel for it. The same on every request of a run: it sits in the
+/// cached prefix.
+pub fn native_tool_schema(connected: &crate::engine::connectors::Toolset) -> Value {
     fn f(name: &str, desc: &str, props: Value, required: &[&str]) -> Value {
         serde_json::json!({
             "type": "function",
@@ -188,15 +208,37 @@ pub fn native_tool_schema() -> Value {
         f("Command", "运行 PowerShell 命令", serde_json::json!({ "command": s("命令"), "cwd": s("工作目录"), "timeout": n("超时秒数，最多 600") }), &["command"]),
         f("Finish", "结束本轮并给用户最终汇报", serde_json::json!({ "summary": s("最终汇报"), "goal_met": { "type": "boolean" } }), &["summary"]),
     ]);
+    tools.extend(connected.schema());
     Value::Array(tools)
 }
 
-/// Splits a reply into its prose (tool blocks removed) and the parsed calls. A block that is
-/// not valid JSON or names an unknown tool comes back as an error string for the model.
+/// Splits a reply into its prose (tool blocks removed) and the parsed calls of the built-in
+/// tools. A block that is not valid JSON or names an unknown tool comes back as an error string
+/// for the model.
 pub fn parse_tool_blocks(text: &str) -> (String, Vec<Result<ToolCall, String>>) {
-    let known: Vec<&str> = AGENT_TOOL_NAMES.iter().chain(crate::engine::assistant::TOOL_NAMES.iter()).copied().collect();
+    parse_calls(text, &crate::engine::connectors::Toolset::default())
+}
+
+/// `parse_tool_blocks` for a run that also has the `connected` tools.
+pub fn parse_calls(text: &str, connected: &crate::engine::connectors::Toolset) -> (String, Vec<Result<ToolCall, String>>) {
+    let known: Vec<&str> = AGENT_TOOL_NAMES
+        .iter()
+        .chain(crate::engine::assistant::TOOL_NAMES.iter())
+        .copied()
+        .chain(connected.names())
+        .collect();
     let (prose, calls) = split_tool_calls(text, &known);
-    (prose, calls.into_iter().map(|c| c.and_then(|v| parse_call_value(&v))).collect())
+    (prose, calls.into_iter().map(|c| c.and_then(|v| parse_call_value(&v, connected))).collect())
+}
+
+/// A call in the `{"tool": …, …args}` shape the parsers read. A connected tool keeps its
+/// arguments apart, under `arguments`: one of them may itself be called `tool`.
+pub fn call_object(name: &str, mut args: serde_json::Map<String, Value>) -> Value {
+    if crate::engine::connectors::is_connected(name) {
+        return serde_json::json!({ "tool": name, "arguments": args });
+    }
+    args.insert("tool".into(), Value::String(name.to_string()));
+    Value::Object(args)
 }
 
 /// Splits a reply into its prose and the JSON object of each call, in the `{"tool": …, …args}`
@@ -335,9 +377,13 @@ fn matching_brace(text: &str, open: usize) -> Option<usize> {
     None
 }
 
-/// `{"tool": …}` as is, or `{"name": <tool>, "args"|"arguments"|"input"|"parameters": {…}}`
-/// rewritten to the `{"tool": …, …args}` shape. With `known`, only a call naming one of those
-/// tools counts, and its name is spelled as listed.
+/// Where models put the arguments when they do not write them next to the name.
+const ARGUMENT_KEYS: [&str; 4] = ["args", "arguments", "input", "parameters"];
+
+/// `{"tool": …, …args}`, also with the arguments wrapped as `{"tool": …, "arguments": {…}}`, or
+/// `{"name": <tool>, "args"|"arguments"|"input"|"parameters": {…}}`, rewritten to the shape
+/// `call_object` makes. With `known`, only a call naming one of those tools counts, and its name
+/// is spelled as listed.
 fn normalize_call(v: &Value, known: Option<&[&str]>) -> Option<Value> {
     let obj = v.as_object()?;
     let canonical = |n: &str| -> Option<String> {
@@ -347,21 +393,30 @@ fn normalize_call(v: &Value, known: Option<&[&str]>) -> Option<Value> {
         }
     };
     if let Some(name) = obj.get("tool").and_then(Value::as_str) {
-        let mut o = obj.clone();
-        o.insert("tool".into(), Value::String(canonical(name)?));
-        return Some(Value::Object(o));
+        let name = canonical(name)?;
+        let mut call = obj.clone();
+        call.insert("tool".into(), Value::String(name.clone()));
+        // A connected tool reads its own arguments, wrapped or not (`Toolset::parse`).
+        if call.len() == 2 && !crate::engine::connectors::is_connected(&name) {
+            if let Some(Value::Object(args)) = ARGUMENT_KEYS.iter().find_map(|k| call.get(*k)) {
+                return Some(call_object(&name, args.clone()));
+            }
+        }
+        return Some(Value::Object(call));
     }
     let name = canonical(obj.get("name").and_then(Value::as_str)?)?;
-    let args = ["args", "arguments", "input", "parameters"].iter().find_map(|k| obj.get(*k))?;
-    let mut args = match args {
+    let args = ARGUMENT_KEYS.iter().find_map(|k| obj.get(*k))?;
+    let args = match args {
         Value::String(s) => serde_json::from_str::<Value>(s).ok()?,
         other => other.clone(),
     };
-    args.as_object_mut()?.insert("tool".into(), Value::String(name));
-    Some(args)
+    Some(call_object(&name, args.as_object()?.clone()))
 }
 
-fn parse_call_value(v: &Value) -> Result<ToolCall, String> {
+fn parse_call_value(v: &Value, connected: &crate::engine::connectors::Toolset) -> Result<ToolCall, String> {
+    if let Some(call) = connected.parse(v) {
+        return Ok(ToolCall::Connected(call));
+    }
     let s = |k: &str| v.get(k).and_then(Value::as_str).map(str::to_string);
     let need = |k: &str| s(k).ok_or_else(|| format!("缺少参数 {k}"));
     let n = |k: &str, d: usize| v.get(k).and_then(Value::as_u64).map(|x| x as usize).unwrap_or(d);
@@ -408,6 +463,9 @@ fn parse_call_value(v: &Value) -> Result<ToolCall, String> {
             description: s("description").unwrap_or_else(|| "子代理调研".into()),
             prompt: need("prompt")?,
         }),
+        Some(other) if crate::engine::connectors::is_connected(other) => Err(format!(
+            "外部工具 {other} 现在用不了：它所在的服务没有接入或已停用，或者这个工具被关掉了。"
+        )),
         Some(other) => Err(format!(
             "未知工具 {other}，可用：Read / List / Search / Glob / Agenda / Calendar / Todo / Remind / Memory / Knowledge / Life / Info / WebSearch / WebFetch / Checklist / Task / Write / Edit / Command / Finish"
         )),
@@ -477,8 +535,9 @@ impl ToolCall {
             | ToolCall::Edit { path, .. }
             | ToolCall::Glob { path, .. } => is_inside(workspace, &resolve_path(workspace, path)),
             ToolCall::Checklist { .. } | ToolCall::Finish { .. } | ToolCall::Task { .. } => true,
-            // The user's own data is outside any workspace, so Auto asks before changing it.
-            ToolCall::Assistant(_) => false,
+            // The user's own data and outside services are outside any workspace, so Auto asks
+            // before changing them.
+            ToolCall::Assistant(_) | ToolCall::Connected(_) => false,
         }
     }
 }
@@ -501,7 +560,7 @@ const SPILL_KEEP_DAYS: u64 = 3;
 
 /// Keeps output within `MAX_OUTPUT_CHARS`: the head and the tail inline (errors and totals sit at
 /// the end), the whole text in a spill file the model can `Read` / `Search`.
-fn spill(s: &str) -> String {
+pub(crate) fn spill(s: &str) -> String {
     let n = s.chars().count();
     if n <= MAX_OUTPUT_CHARS {
         return s.to_string();
@@ -918,7 +977,9 @@ pub fn execute(call: &ToolCall, workspace: &Path) -> Result<String, String> {
         )),
         ToolCall::Finish { .. } => unreachable!("Finish ends the loop in agent::run_loop and never executes"),
         ToolCall::Task { .. } => unreachable!("Task runs a subagent in agent::run_subagent"),
-        ToolCall::Assistant(_) => unreachable!("assistant tools run on the async path in agent::run_tool"),
+        ToolCall::Assistant(_) | ToolCall::Connected(_) => {
+            unreachable!("assistant and connected tools run on the async path in agent::run_tool")
+        }
     }
 }
 

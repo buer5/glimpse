@@ -224,6 +224,7 @@ fn main() {
 
     tauri::Builder::default()
         .manage(app_state)
+        .manage(engine::mcp::McpHub::default())
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             open_panel_window(app, None);
         }))
@@ -346,6 +347,7 @@ fn main() {
             engine::state_machine::spawn_proactive_engine(app_handle.clone());
             engine::reminders::spawn_reminder_loop(app_handle.clone());
             engine::calendar::spawn(app_handle.clone());
+            engine::connectors::spawn(app_handle.clone());
             engine::today::spawn_today_loop(app_handle.clone());
             engine::knowledge_index::spawn(app_handle.clone());
             spawn_history_retention_loop(app_handle.clone());
@@ -419,6 +421,13 @@ fn main() {
             commands::remove_knowledge_source,
             commands::refresh_knowledge,
             commands::calendar_settings,
+            commands::mcp_servers,
+            commands::add_mcp_servers,
+            commands::set_mcp_server_enabled,
+            commands::remove_mcp_server,
+            commands::restart_mcp_server,
+            commands::set_mcp_tool_rule,
+            commands::always_allow_tool,
             commands::set_calendar_alert,
             commands::add_calendar_feed,
             commands::remove_calendar_feed,
@@ -525,6 +534,15 @@ fn main() {
             commands::set_orb_anchor,
             commands::voice_rewrite_apply,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running Glimpse");
+        .build(tauri::generate_context!())
+        .expect("error while building Glimpse")
+        .run(|app, event| {
+            if let tauri::RunEvent::Exit = event {
+                // A server that ignores its closed stdin would outlive Glimpse.
+                let hub = app.state::<engine::mcp::McpHub>();
+                tauri::async_runtime::block_on(async {
+                    let _ = tokio::time::timeout(std::time::Duration::from_secs(4), hub.stop_all()).await;
+                });
+            }
+        });
 }

@@ -4,14 +4,16 @@
 //! calling a tool.
 
 use crate::engine::agent_tools::{
-    decide, execute, parse_tool_blocks, resolve_path, walk_files, AgentMode, Decision, ToolCall, ToolClass,
+    decide, decide_connected, execute, parse_calls, parse_tool_blocks, resolve_path, spill, walk_files, AgentMode,
+    Decision, ToolCall, ToolClass,
 };
+use crate::engine::connectors::Toolset;
 use crate::llm::prompts::{
     agent_session_update, build_agent_prompt, build_subagent_prompt, AgentContext, SkillInfo, COMPACT_PROMPT,
 };
 use crate::llm::provider::{stream_completion, ChatMessageInput};
 use crate::llm::quota::record_usage;
-use crate::state::{emit_state, AppState};
+use crate::state::{emit_state, AppState, Approval, WAITING_HINT};
 use crate::storage::history::{
     append_message, create_session_with_message, get_session_messages, MessageItem, ORIGIN_USER,
 };
@@ -87,6 +89,7 @@ fn set_status(app: &AppHandle, status: AgentStatus, phrase: Option<String>) {
         if status == AgentStatus::WaitingApproval && !rt.panel_open {
             rt.hook_phrase = phrase;
         } else if status != AgentStatus::WaitingApproval
+            && rt.agent_approvals.is_empty()
             && rt.hook_phrase.as_deref().is_some_and(|p| p.starts_with("待审批"))
         {
             rt.hook_phrase = None;
@@ -385,7 +388,7 @@ fn launch_agent(
         })
         .collect();
 
-    let (session_id, history, memories) = {
+    let (session_id, history, memories, connected) = {
         let conn = st.db.lock().unwrap();
         let sid = match session_id.filter(|s| !s.trim().is_empty()) {
             Some(existing) => {
@@ -417,7 +420,7 @@ fn launch_agent(
             append_message(&conn, &sid, "tool", &serde_json::to_string(card).map_err(|e| e.to_string())?)?;
         }
         let history = get_session_messages(&conn, &sid)?;
-        (sid, history, list_memories(&conn, None).unwrap_or_default())
+        (sid, history, list_memories(&conn, None).unwrap_or_default(), Toolset::load(&conn)?)
     };
 
     {
@@ -425,7 +428,6 @@ fn launch_agent(
         if let Some(prev) = rt.agent_task.take() {
             prev.abort();
         }
-        rt.agent_approvals.clear();
         rt.agent_steer.clear();
         rt.agent_session_id = Some(session_id.clone());
         if !background {
@@ -451,6 +453,7 @@ fn launch_agent(
             mode,
             workspace: &workspace,
             run_id: Uuid::new_v4().to_string(),
+            connected: &connected,
         };
         let error = run_loop(&ctx, history, &memories, goal.as_deref()).await.err();
         crate::storage::logs::agent_log(&sid, &format!("run end: {}", error.as_deref().unwrap_or("finished")));
@@ -473,6 +476,8 @@ struct RunCtx<'a> {
     workspace: &'a Path,
     /// Groups this run's file snapshots for `/rewind`.
     run_id: String,
+    /// The tools of the services the user connected.
+    connected: &'a Toolset,
 }
 
 /// Every step resends the whole conversation, so old tool output is where most tokens go. Pruning
@@ -525,9 +530,12 @@ fn clear_old_tool_results(convo: &mut [ChatMessageInput], system_chars: usize) -
 
 /// Same call, same arguments, nothing changed in between: the third time is a loop.
 const REPEAT_LIMIT: u32 = 2;
+/// Outside services change on their own, so asking one the same thing again can bring news.
+const CONNECTED_REPEAT_LIMIT: u32 = 10;
 const CHANGED_SINCE_READ: &str = "在你上次读取后被改动过（不是这次 Agent 改的，可能是用户正在编辑），所以这次没有写入。先 Read 看最新内容，再在它的基础上修改。";
 const WRITE_UNREAD: &str = "已经存在，这一轮还没读过，所以这次没有覆盖。先 Read 确认里面的内容；局部修改用 Edit，确实要整体重写再 Write。";
 const REPEATED_CALL: &str = "这个调用和前面完全相同（同样的参数已经执行过 2 次，期间没有改动文件），结果不会变，所以这次没有执行。换一个思路，或者调用 Finish 说明卡在哪里。";
+const REPEATED_CONNECTED_CALL: &str = "这个外部工具已经用同样的参数调用了 10 次，这次没有执行。换一个思路，或者调用 Finish 说明卡在哪里。";
 
 /// Per-run bookkeeping that saves round trips: repeated reads of unchanged files and calls
 /// stuck in a loop are answered without running them.
@@ -550,7 +558,7 @@ impl LoopGuard {
     /// An answer for `call` without running it, when running it would only repeat itself.
     /// `Ok` stands in for a successful result, `Err` explains why the call was not run.
     fn shortcut(&mut self, ctx: &RunCtx<'_>, call: &ToolCall) -> Option<Result<String, String>> {
-        let err_key = format!("{}:{}", call.name(), call.summary());
+        let err_key = Self::error_key(call);
         if self.consecutive_errors.get(&err_key).copied().unwrap_or(0) >= 2 {
             return Some(Err("该操作已连续失败 2 次，请先核对前提或换方案，不要原样重试。".into()));
         }
@@ -571,13 +579,26 @@ impl LoopGuard {
         if matches!(call, ToolCall::Checklist { .. } | ToolCall::Task { .. }) {
             return None;
         }
+        let (limit, why) = match call {
+            ToolCall::Connected(_) => (CONNECTED_REPEAT_LIMIT, REPEATED_CONNECTED_CALL),
+            _ => (REPEAT_LIMIT, REPEATED_CALL),
+        };
         let n = self.repeats.entry(format!("{call:?}")).or_default();
         *n += 1;
-        (*n > REPEAT_LIMIT).then(|| Err(REPEATED_CALL.to_string()))
+        (*n > limit).then(|| Err(why.to_string()))
+    }
+
+    /// Failures of the same operation are counted together. A connected call's summary shows
+    /// only some of its arguments, so all of them make its key.
+    fn error_key(call: &ToolCall) -> String {
+        match call {
+            ToolCall::Connected(_) => format!("{call:?}"),
+            _ => format!("{}:{}", call.name(), call.summary()),
+        }
     }
 
     fn record(&mut self, ctx: &RunCtx<'_>, call: &ToolCall, card: &ToolCard) {
-        let err_key = format!("{}:{}", call.name(), call.summary());
+        let err_key = Self::error_key(call);
         if card.status == "error" {
             *self.consecutive_errors.entry(err_key).or_default() += 1;
             return;
@@ -632,6 +653,7 @@ fn session_head(ctx: &RunCtx<'_>, memories: &[crate::storage::memory::MemoryItem
     let home = dirs::home_dir().map(|h| h.to_string_lossy().to_string()).unwrap_or_default();
     let (global_docs, project_docs, skills) =
         (global_instructions(), project_instructions(ctx.workspace), discover_skills(ctx.workspace));
+    let connected = ctx.connected.prompt();
     let build = |memories| {
         build_agent_prompt(&AgentContext {
             workspace: &workspace_str,
@@ -640,6 +662,7 @@ fn session_head(ctx: &RunCtx<'_>, memories: &[crate::storage::memory::MemoryItem
             global_docs: global_docs.as_deref(),
             project_docs: project_docs.as_deref(),
             skills: &skills,
+            connected: &connected,
         })
     };
     let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -704,7 +727,7 @@ async fn run_loop(
     let system = session_head(ctx, memories);
     let mut convo = to_llm_messages(&history);
     let mut guard = LoopGuard::default();
-    let tools = crate::engine::agent_tools::native_tool_schema();
+    let tools = crate::engine::agent_tools::native_tool_schema(ctx.connected);
 
     for step in 0usize.. {
         // What the user added while the agent was working steers the current task.
@@ -765,7 +788,7 @@ async fn run_loop(
 
         let raw_chars = reply.chars().count();
         let reply = collapse_repeats(&reply);
-        let (prose, calls) = parse_tool_blocks(&reply);
+        let (prose, calls) = parse_calls(&reply, ctx.connected);
         if reply.chars().count() != raw_chars {
             crate::storage::logs::agent_log(session_id, &format!("step {step}: repeated lines collapsed ({raw_chars} -> {} chars)", reply.chars().count()));
         }
@@ -874,7 +897,7 @@ async fn run_loop(
                 let sem = sem.clone();
                 async move {
                     let needs_permit = match &call {
-                        ToolCall::Task { .. } => true,
+                        ToolCall::Task { .. } | ToolCall::Connected(_) => true,
                         ToolCall::Assistant(c) => matches!(c.tool, "WebSearch" | "WebFetch"),
                         _ => false,
                     };
@@ -1036,13 +1059,13 @@ pub struct ContextUsage {
 pub fn context_usage(app: &AppHandle, session_id: Option<&str>, agent: bool) -> Result<ContextUsage, String> {
     let st = app.state::<AppState>();
     let workspace = PathBuf::from(st.runtime.lock().unwrap().config.agent_workspace.trim());
-    let (history, memories) = {
+    let (history, memories, connected) = {
         let conn = st.db.lock().unwrap();
         let history = match session_id {
             Some(sid) => get_session_messages(&conn, sid)?,
             None => Vec::new(),
         };
-        (history, list_memories(&conn, None).unwrap_or_default())
+        (history, list_memories(&conn, None).unwrap_or_default(), Toolset::load(&conn)?.prompt())
     };
     let system = if agent {
         let home = dirs::home_dir().map(|h| h.to_string_lossy().to_string()).unwrap_or_default();
@@ -1056,10 +1079,11 @@ pub fn context_usage(app: &AppHandle, session_id: Option<&str>, agent: bool) -> 
                 global_docs: global_docs.as_deref(),
                 project_docs: project_docs.as_deref(),
                 skills: &skills,
+                connected: &connected,
             },
         )
     } else {
-        crate::llm::prompts::build_chat_prompt(&memories, "")
+        crate::llm::prompts::build_chat_prompt(&memories, "", &connected)
     };
     let convo = to_llm_messages(&history);
     let tool_chars: usize = convo
@@ -1083,9 +1107,11 @@ pub fn context_usage(app: &AppHandle, session_id: Option<&str>, agent: bool) -> 
 async fn run_subagent(ctx: &RunCtx<'_>, prompt: &str) -> Result<String, String> {
     let st = ctx.app.state::<AppState>();
     let home = dirs::home_dir().map(|h| h.to_string_lossy().to_string()).unwrap_or_default();
-    let system = build_subagent_prompt(&ctx.workspace.to_string_lossy(), &home);
+    // Only the connected tools that look things up without asking anyone.
+    let lookups = ctx.connected.lookups();
+    let system = build_subagent_prompt(&ctx.workspace.to_string_lossy(), &home, &lookups.prompt());
     let mut convo = vec![ChatMessageInput { role: "user".into(), content: prompt.to_string(), image: None }];
-    let tools = crate::engine::agent_tools::native_tool_schema();
+    let tools = crate::engine::agent_tools::native_tool_schema(&lookups);
     loop {
         clear_old_tool_results(&mut convo, system.chars().count());
         let (reply, usage) = crate::llm::provider::stream_completion_tools(
@@ -1102,7 +1128,7 @@ async fn run_subagent(ctx: &RunCtx<'_>, prompt: &str) -> Result<String, String> 
         )
         .await?;
         let _ = record_usage(&st.db.lock().unwrap(), &usage, false);
-        let (prose, calls) = parse_tool_blocks(&reply);
+        let (prose, calls) = parse_calls(&reply, &lookups);
         if let Some(summary) = calls.iter().find_map(|c| match c {
             Ok(ToolCall::Finish { summary, .. }) => Some(summary.clone()),
             _ => None,
@@ -1123,8 +1149,26 @@ async fn run_subagent(ctx: &RunCtx<'_>, prompt: &str) -> Result<String, String> 
                         Err(e) => format!("[工具结果] {} {summary} · 失败\n{e}", call.tool),
                     }
                 }
+                Ok(ToolCall::Connected(call)) => {
+                    let (name, summary) = (call.exposed.clone(), call.summary());
+                    // Still a lookup that runs without asking, as when the subagent got it.
+                    let allowed = crate::engine::connectors::current(ctx.app, &call).and_then(|c| {
+                        if c.read_only && !c.asks {
+                            Ok(c)
+                        } else {
+                            Err(format!("外部工具 {name} 现在要先问过用户，子代理不能用。"))
+                        }
+                    });
+                    match allowed {
+                        Ok(call) => match crate::engine::connectors::run(ctx.app, &call).await {
+                            Ok(out) => format!("[工具结果] {name} {summary} · 成功\n{}", spill(&out)),
+                            Err(e) => format!("[工具结果] {name} {summary} · 失败\n{}", spill(&e)),
+                        },
+                        Err(e) => format!("[工具结果] {name} {summary} · 失败\n{e}"),
+                    }
+                }
                 Ok(call @ (ToolCall::Read { .. } | ToolCall::List { .. } | ToolCall::Glob { .. } | ToolCall::Search { .. })) => {
-                    let (name, summary) = (call.name(), call.summary());
+                    let (name, summary) = (call.name().to_string(), call.summary());
                     let ws = ctx.workspace.to_path_buf();
                     match tokio::task::spawn_blocking(move || execute(&call, &ws)).await {
                         Ok(Ok(out)) => format!("[工具结果] {name} {summary} · 成功\n{out}"),
@@ -1308,6 +1352,16 @@ async fn run_tool(ctx: &RunCtx<'_>, call: ToolCall) -> ToolCard {
                 }
             }
         }
+        // Under the user's rules as they are now, not as when the run started.
+        ToolCall::Connected(c) => match crate::engine::connectors::current(app, &c) {
+            Ok(c) => ToolCall::Connected(c),
+            Err(e) => {
+                card.status = "error".into();
+                card.output = Some(e);
+                show(&card);
+                return card;
+            }
+        },
         other => other,
     };
 
@@ -1320,9 +1374,12 @@ async fn run_tool(ctx: &RunCtx<'_>, call: ToolCall) -> ToolCard {
         }
         _ => None,
     };
-    let decision = match decide(mode, call.class(), in_ws) {
-        Decision::Allow if risk.is_some() => Decision::Ask,
-        d => d,
+    let decision = match &call {
+        ToolCall::Connected(c) => decide_connected(mode, c),
+        _ => match decide(mode, call.class(), in_ws) {
+            Decision::Allow if risk.is_some() => Decision::Ask,
+            d => d,
+        },
     };
     match decision {
         Decision::Deny => {
@@ -1332,20 +1389,24 @@ async fn run_tool(ctx: &RunCtx<'_>, call: ToolCall) -> ToolCard {
             return card;
         }
         Decision::Allow => {
-            card.note = match (mode, call.class()) {
-                (_, crate::engine::agent_tools::ToolClass::Read) => None,
-                (AgentMode::Auto, _) => Some("工作区内自动通过".into()),
+            card.note = match (&call, mode, call.class()) {
+                (_, _, ToolClass::Read) => None,
+                (ToolCall::Connected(c), AgentMode::Turbo, _) if c.asks => Some("Turbo 自动通过".into()),
+                (ToolCall::Connected(_), _, _) => Some("已设为直接执行".into()),
+                (_, AgentMode::Auto, _) => Some("工作区内自动通过".into()),
                 _ => Some("Turbo 自动通过".into()),
             };
         }
         Decision::Ask => {
             card.status = "pending".into();
-            card.note = risk.clone().or_else(|| (mode == AgentMode::Auto).then(|| "工作区外".to_string()));
-            let (tx, rx) = oneshot::channel();
-            app.state::<AppState>().runtime.lock().unwrap().agent_approvals.insert(card.id.clone(), tx);
+            card.note = match &call {
+                ToolCall::Connected(_) => None,
+                _ => risk.clone().or_else(|| (mode == AgentMode::Auto).then(|| "工作区外".to_string())),
+            };
+            let question = Question::ask(app, &card.id, session_id);
             show(&card);
             set_status(app, AgentStatus::WaitingApproval, Some(format!("待审批 · {}", card.tool)));
-            let approved = rx.await.unwrap_or(false);
+            let approved = question.answer().await.unwrap_or(false);
             set_status(app, AgentStatus::Running, None);
             if !approved {
                 card.status = "denied".into();
@@ -1371,6 +1432,7 @@ async fn run_tool(ctx: &RunCtx<'_>, call: ToolCall) -> ToolCard {
             }
             Err(e) => Err(e),
         },
+        ToolCall::Connected(c) => crate::engine::connectors::run(app, c).await.map(|out| spill(&out)).map_err(|e| spill(&e)),
         _ => {
             let ws = workspace.to_path_buf();
             tokio::task::spawn_blocking(move || execute(&call, &ws))
@@ -1392,15 +1454,69 @@ async fn run_tool(ctx: &RunCtx<'_>, call: ToolCall) -> ToolCard {
     card
 }
 
-/// Resolves a pending approval; `false` when it already expired (run stopped or answered).
-pub fn respond(app: &AppHandle, card_id: &str, approve: bool) -> bool {
-    let tx = app.state::<AppState>().runtime.lock().unwrap().agent_approvals.remove(card_id);
-    tx.is_some_and(|tx| tx.send(approve).is_ok())
+/// A question to the user about a pending card of the agent or of a chat reply, answered through
+/// `respond`. It is withdrawn when dropped, also when the reply that asked is stopped meanwhile.
+pub(crate) struct Question<'a> {
+    app: &'a AppHandle,
+    card_id: String,
+    answer: oneshot::Receiver<bool>,
 }
 
-/// Called when the user stops the run: pending approvals die with it.
+impl<'a> Question<'a> {
+    /// Asks about the card `card_id` in the conversation `session_id`. With the panel closed the
+    /// orb says so, and a click on it opens that conversation.
+    pub(crate) fn ask(app: &'a AppHandle, card_id: &str, session_id: &str) -> Self {
+        let (tx, answer) = oneshot::channel();
+        let hinted = {
+            let st = app.state::<AppState>();
+            let mut rt = st.runtime.lock().unwrap();
+            rt.agent_approvals.insert(card_id.to_string(), Approval { session_id: session_id.to_string(), answer: tx });
+            if !rt.panel_open {
+                rt.hook_phrase = Some(WAITING_HINT.to_string());
+            }
+            !rt.panel_open
+        };
+        if hinted {
+            emit_state(app);
+        }
+        Question { app, card_id: card_id.to_string(), answer }
+    }
+
+    /// `None` when the question was dropped: a new agent run started, or the run was stopped.
+    pub(crate) async fn answer(mut self) -> Option<bool> {
+        (&mut self.answer).await.ok()
+    }
+}
+
+impl Drop for Question<'_> {
+    fn drop(&mut self) {
+        let cleared = {
+            let st = self.app.state::<AppState>();
+            let mut rt = st.runtime.lock().unwrap();
+            rt.agent_approvals.remove(&self.card_id);
+            // The orb stops asking once nothing waits on the user any more.
+            let settled = rt.agent_approvals.is_empty() && rt.agent_status != AgentStatus::WaitingApproval;
+            let asking = rt.hook_phrase.as_deref().is_some_and(|p| p.starts_with("待审批"));
+            if settled && asking {
+                rt.hook_phrase = None;
+            }
+            settled && asking
+        };
+        if cleared {
+            emit_state(self.app);
+        }
+    }
+}
+
+/// Resolves a pending approval; `false` when it already expired (run stopped or answered).
+pub fn respond(app: &AppHandle, card_id: &str, approve: bool) -> bool {
+    let waiting = app.state::<AppState>().runtime.lock().unwrap().agent_approvals.remove(card_id);
+    waiting.is_some_and(|w| w.answer.send(approve).is_ok())
+}
+
+/// Called when the user stops the run. Its pending approvals end with it: each question is
+/// withdrawn as the stopped run lets go of it.
 pub fn reset_after_stop(app: &AppHandle) {
-    app.state::<AppState>().runtime.lock().unwrap().agent_approvals.clear();
     set_status(app, AgentStatus::Off, None);
 }
 

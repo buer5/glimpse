@@ -118,8 +118,8 @@ pub struct RuntimeState {
     pub agent_status: AgentStatus,
     /// Agents mode is switched on in the panel; the orb keeps its agent look the whole time.
     pub agent_enabled: bool,
-    /// Tool calls waiting on the user, keyed by tool card id.
-    pub agent_approvals: HashMap<String, tokio::sync::oneshot::Sender<bool>>,
+    /// Tool calls of the agent and of chat replies waiting on the user, keyed by tool card id.
+    pub agent_approvals: HashMap<String, Approval>,
     /// Per session, the files each agent run changed, newest last, for `/rewind`.
     pub agent_checkpoints: HashMap<String, Vec<crate::engine::agent::RunCheckpoint>>,
     /// Per session (chat ones keyed `chat:<id>`): the system prompt in use and a fingerprint of
@@ -252,15 +252,28 @@ pub fn set_unread_session(rt: &mut RuntimeState, session_id: String, title: &str
     rt.unread_session = Some((session_id, title.chars().take(28).collect()));
 }
 
+/// A tool call waiting on the user's answer.
+pub struct Approval {
+    /// The conversation its card is in.
+    pub session_id: String,
+    pub answer: tokio::sync::oneshot::Sender<bool>,
+}
+
+/// What the orb says while a tool call waits on the user and the panel is closed.
+pub const WAITING_HINT: &str = "待审批 · 点我查看";
+
 /// Opens what the orb is calling attention to and makes it the conversation: an approval the
-/// agent waits on first, otherwise the parked background result, otherwise the current chat
-/// (`open_panel_window` announces the active session to the frontend).
+/// agent waits on first, then one a chat reply waits on, otherwise the parked background
+/// result, otherwise the current chat (`open_panel_window` announces the active session to the
+/// frontend).
 pub fn open_unread_session(app: &AppHandle) {
     {
         let state = app.state::<AppState>();
         let mut rt = state.runtime.lock().unwrap();
         let target = if rt.agent_status == AgentStatus::WaitingApproval {
             rt.agent_session_id.clone()
+        } else if let Some(waiting) = rt.agent_approvals.values().next() {
+            Some(waiting.session_id.clone())
         } else {
             rt.unread_session.as_ref().map(|(id, _)| id.clone())
         };
@@ -370,8 +383,8 @@ pub fn close_panel_window(app: &AppHandle) {
         let mut rt = state.runtime.lock().unwrap();
         rt.panel_open = false;
         // An approval left open in the panel must stay visible once only the orb remains.
-        if rt.agent_status == AgentStatus::WaitingApproval {
-            rt.hook_phrase = Some("待审批 · 点我查看".to_string());
+        if rt.agent_status == AgentStatus::WaitingApproval || !rt.agent_approvals.is_empty() {
+            rt.hook_phrase = Some(WAITING_HINT.to_string());
         }
         !rt.stealth_hidden && rt.auto_stealth_reason.is_none() && !rt.game_suppressed
     };

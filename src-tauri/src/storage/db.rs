@@ -125,6 +125,7 @@ pub fn init_schema(conn: &Connection) -> Result<(), String> {
     }
     crate::engine::reminders::init_schema(conn)?;
     crate::engine::calendar::init_schema(conn)?;
+    crate::engine::connectors::init_schema(conn)?;
     crate::storage::life::init_schema(conn)?;
     Ok(())
 }

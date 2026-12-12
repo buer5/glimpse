@@ -519,7 +519,7 @@ pub fn send_chat_message(
         .filter(|s| !s.is_empty())
         .is_none();
 
-    let (session_id, history_msgs, memories) = {
+    let (session_id, history_msgs, memories, connected) = {
         let conn = state.db.lock().unwrap();
         let sid = if let Some(existing) = input.session_id.filter(|s| !s.trim().is_empty()) {
             if !input.skip_append_user {
@@ -548,7 +548,7 @@ pub fn send_chat_message(
             is_new_session = true;
         }
         let mems = list_memories(&conn, None).unwrap_or_default();
-        (sid, msgs, mems)
+        (sid, msgs, mems, crate::engine::connectors::Toolset::load(&conn)?)
     };
 
     let request_id = Uuid::new_v4().to_string();
@@ -616,15 +616,16 @@ pub fn send_chat_message(
     // rewrite the prompt prefix and void the provider's cache on every message.
     let sys_prompt = {
         use std::hash::{Hash, Hasher};
+        let tools = connected.prompt();
         let mut h = std::collections::hash_map::DefaultHasher::new();
-        build_chat_prompt(&[], "").hash(&mut h);
+        build_chat_prompt(&[], "", &tools).hash(&mut h);
         let fingerprint = h.finish();
         let key = format!("chat:{session_id}");
         let mut rt = state.runtime.lock().unwrap();
         match rt.agent_heads.get(&key) {
             Some((f, head)) if *f == fingerprint => head.clone(),
             _ => {
-                let head = build_chat_prompt(&memories, &asked_text);
+                let head = build_chat_prompt(&memories, &asked_text, &tools);
                 rt.agent_heads.insert(key, (fingerprint, head.clone()));
                 head
             }
@@ -676,6 +677,7 @@ pub fn send_chat_message(
             web: allow_web,
             announce: !is_voice_background,
             keep_last,
+            connected,
         };
         let reply = match crate::engine::chat_turn::run(turn, llm_messages, emit_delta).await {
             Ok(reply) => reply,
@@ -1199,16 +1201,27 @@ pub async fn resolve_tool_card(
         let json = serde_json::to_string(card).map_err(|e| e.to_string())?;
         crate::storage::history::update_message_content(&st.db.lock().unwrap(), msg_id, &session_id, &json)
     };
-    // Claimed under the lock, so a double click cannot run the same change twice.
-    let (msg_id, mut card, confirmed) = {
-        let conn = st.db.lock().unwrap();
-        let (msg_id, mut card) = get_session_messages(&conn, &session_id)?
+    let find = |conn: &rusqlite::Connection| -> Result<(String, agent::ToolCard), String> {
+        get_session_messages(conn, &session_id)?
             .into_iter()
             .filter(|m| m.role == "tool")
             .find_map(|m| {
                 serde_json::from_str::<agent::ToolCard>(&m.content).ok().filter(|c| c.id == card_id).map(|c| (m.id, c))
             })
-            .ok_or("找不到这张卡片")?;
+            .ok_or_else(|| "找不到这张卡片".to_string())
+    };
+    // A reply still waiting on this card takes the answer and goes on with the call itself.
+    let approve = action == "confirm";
+    if matches!(action.as_str(), "confirm" | "cancel") && agent::respond(&app, &card_id, approve) {
+        let (_, mut card) = find(&st.db.lock().unwrap())?;
+        card.confirm = None;
+        card.status = if approve { "running" } else { "denied" }.into();
+        return Ok(card);
+    }
+    // Claimed under the lock, so a double click cannot run the same change twice.
+    let (msg_id, mut card, confirmed) = {
+        let conn = st.db.lock().unwrap();
+        let (msg_id, mut card) = find(&conn)?;
         let confirmed = match action.as_str() {
             "confirm" | "cancel" if card.status != "pending" => return Err("这张卡片已经处理过了".into()),
             "confirm" => {
@@ -1228,7 +1241,16 @@ pub async fn resolve_tool_card(
             let result = match assistant::parse(&json) {
                 Some(Ok(call)) => assistant::run(&app, Some(&session_id), &call).await,
                 Some(Err(e)) => Err(e),
-                None => Err("卡片里的操作无法识别".into()),
+                None => {
+                    let connected = crate::engine::connectors::Toolset::load(&st.db.lock().unwrap()).map(|t| t.parse(&json));
+                    match connected {
+                        Ok(Some(call)) => crate::engine::connectors::run(&app, &call)
+                            .await
+                            .map(|output| assistant::Outcome { output, undo: None }),
+                        Ok(None) => Err("这个外部工具已经不在了：它所在的服务被移除或停用了。".into()),
+                        Err(e) => Err(e),
+                    }
+                }
             };
             match result {
                 Ok(out) => {
@@ -1474,6 +1496,59 @@ pub fn remove_calendar_feed(app: AppHandle, state: State<'_, AppState>, id: Stri
 pub async fn refresh_calendar_feeds(app: AppHandle, state: State<'_, AppState>) -> Result<CalendarSettings, String> {
     calendar::refresh_feeds(&app).await?;
     calendar_settings(state)
+}
+
+#[tauri::command]
+pub fn mcp_servers(app: AppHandle) -> Result<Vec<crate::engine::connectors::ServerView>, String> {
+    crate::engine::connectors::view(&app)
+}
+
+/// Connects the servers in a pasted JSON config or command line. Returns the names of the remote
+/// servers it had to leave out.
+#[tauri::command]
+pub async fn add_mcp_servers(app: AppHandle, text: String) -> Result<Vec<String>, String> {
+    crate::engine::connectors::add(&app, &text).await
+}
+
+#[tauri::command]
+pub async fn set_mcp_server_enabled(
+    app: AppHandle,
+    name: String,
+    enabled: bool,
+) -> Result<Vec<crate::engine::connectors::ServerView>, String> {
+    crate::engine::connectors::set_enabled(&app, &name, enabled).await?;
+    crate::engine::connectors::view(&app)
+}
+
+#[tauri::command]
+pub async fn remove_mcp_server(app: AppHandle, name: String) -> Result<Vec<crate::engine::connectors::ServerView>, String> {
+    crate::engine::connectors::remove(&app, &name).await?;
+    crate::engine::connectors::view(&app)
+}
+
+/// Starts a server afresh and reads its tools again.
+#[tauri::command]
+pub async fn restart_mcp_server(app: AppHandle, name: String) -> Result<Vec<crate::engine::connectors::ServerView>, String> {
+    crate::engine::connectors::refresh(&app, &name).await?;
+    crate::engine::connectors::view(&app)
+}
+
+#[tauri::command]
+pub fn set_mcp_tool_rule(
+    app: AppHandle,
+    server: String,
+    tool: String,
+    rule: crate::engine::connectors::Rule,
+) -> Result<Vec<crate::engine::connectors::ServerView>, String> {
+    crate::engine::connectors::set_rule(&app, &server, &tool, rule)?;
+    crate::engine::connectors::view(&app)
+}
+
+/// "以后直接执行" on an approval: the connected tool `tool` (the name the model calls it by)
+/// runs without asking from now on.
+#[tauri::command]
+pub fn always_allow_tool(app: AppHandle, tool: String) -> Result<(), String> {
+    crate::engine::connectors::always_allow(&app, &tool)
 }
 
 /// Occurrences that touch the `days` days from `from` (YYYY-MM-DD), subscribed calendars included.

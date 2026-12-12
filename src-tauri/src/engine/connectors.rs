@@ -1,0 +1,1014 @@
+//! The MCP servers the user connected: their setup, what they offer and the rules for their
+//! tools, all kept in the database. Chat, the agent and routines see and call the tools from here.
+//!
+//! A server runs only while it is needed (`engine::mcp::McpHub`). Its tools are offered from the
+//! list it gave when it last started, so a conversation never waits for it; the first call
+//! starts it.
+
+use crate::engine::mcp::{
+    exposed_name, mask_secrets, parse_import, secret_flag, secrets_of, Listing, McpHub, McpImport, McpServerConfig, McpTool,
+};
+use crate::state::AppState;
+use crate::storage::logs::redact_secrets;
+use crate::win::crypto::{decrypt_secret, encrypt_secret};
+use rusqlite::{params, Connection};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Map, Value};
+use std::collections::BTreeMap;
+use std::time::Duration;
+use tauri::{AppHandle, Emitter, Manager};
+
+/// A server that nothing has called for this long is stopped.
+const IDLE_STOP: Duration = Duration::from_secs(15 * 60);
+/// Model APIs refuse a request with more than 128 tools, Glimpse's own included.
+const MAX_OFFERED: usize = 100;
+/// The longest function description OpenAI takes is 1024 characters.
+const MAX_DESCRIPTION: usize = 1000;
+/// Schemas nested deeper, or referring to themselves, end in "anything".
+const MAX_SCHEMA_DEPTH: usize = 8;
+/// The most an approval card shows of a call's arguments.
+const DETAIL_CHARS: usize = 8000;
+/// How much of each text the card shows, tried in turn until the arguments fit.
+const DETAIL_TEXT_CHARS: [usize; 3] = [600, 200, 60];
+/// Items of a list the card shows.
+const DETAIL_ITEMS: usize = 20;
+
+pub fn init_schema(conn: &Connection) -> Result<(), String> {
+    // `setup_encrypted` holds the command, its arguments and the environment, which can contain
+    // access tokens. `tools` is what the server listed when it last started, empty until then.
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS mcp_servers (
+            name TEXT PRIMARY KEY COLLATE NOCASE,
+            setup_encrypted TEXT NOT NULL,
+            enabled INTEGER NOT NULL DEFAULT 1,
+            tools TEXT,
+            instructions TEXT,
+            rules TEXT NOT NULL DEFAULT '{}',
+            added_at INTEGER NOT NULL
+        );",
+    )
+    .map_err(|e| format!("Failed to create MCP tables: {e}"))
+}
+
+/// Whether a tool runs at once, after the user agrees, or is not offered at all. Without a choice
+/// of the user, tools the server calls read-only run and the others ask.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Rule {
+    Ask,
+    Allow,
+    Off,
+}
+
+pub(crate) type Rules = BTreeMap<String, Rule>;
+
+fn rule_for(tool: &McpTool, rules: &Rules) -> Rule {
+    rules.get(&tool.name).copied().unwrap_or(if tool.read_only { Rule::Allow } else { Rule::Ask })
+}
+
+/// Whether `name` is how the model calls a connected tool (`mcp__{server}__{tool}`).
+pub fn is_connected(name: &str) -> bool {
+    name.get(..5).is_some_and(|prefix| prefix.eq_ignore_ascii_case("mcp__"))
+}
+
+/// A connected tool as one reply or run may use it.
+#[derive(Debug, Clone, PartialEq)]
+struct ConnectedTool {
+    /// The name the model calls it by.
+    exposed: String,
+    server: String,
+    name: String,
+    description: String,
+    parameters: Value,
+    read_only: bool,
+    asks: bool,
+}
+
+/// The connected tools a reply or run may use, in a fixed order so the prompt prefix stays the
+/// same from one request to the next.
+#[derive(Debug, Clone, Default)]
+pub struct Toolset {
+    tools: Vec<ConnectedTool>,
+    /// `(server, how to use its tools)`, from the servers that say so.
+    notes: Vec<(String, String)>,
+}
+
+/// One call of a connected tool.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConnectedCall {
+    pub exposed: String,
+    server: String,
+    name: String,
+    pub read_only: bool,
+    /// Runs only after the user agreed.
+    pub asks: bool,
+    args: Value,
+}
+
+impl Toolset {
+    pub fn load(conn: &Connection) -> Result<Toolset, String> {
+        let mut set = Toolset::default();
+        for server in stored(conn)?.into_iter().filter(|s| s.enabled) {
+            let Some(tools) = server.tools else { continue };
+            set.add(&server.name, &tools, &server.rules);
+            if let Some(note) = server.instructions {
+                set.notes.push((server.name, note));
+            }
+        }
+        Ok(set)
+    }
+
+    pub(crate) fn add(&mut self, server: &str, tools: &[McpTool], rules: &Rules) {
+        for tool in tools {
+            let rule = rule_for(tool, rules);
+            let exposed = exposed_name(server, &tool.name);
+            // A name on offer twice makes the model API refuse the whole list.
+            let taken = self.tools.iter().any(|t| t.exposed.eq_ignore_ascii_case(&exposed));
+            if rule == Rule::Off || taken || self.tools.len() == MAX_OFFERED {
+                continue;
+            }
+            self.tools.push(ConnectedTool {
+                exposed,
+                server: server.to_string(),
+                name: tool.name.clone(),
+                description: clip(&tool.description, MAX_DESCRIPTION),
+                parameters: portable_schema(&tool.input_schema),
+                read_only: tool.read_only,
+                asks: rule == Rule::Ask,
+            });
+        }
+    }
+
+    /// The tools that run without asking anyone, for work nobody watches.
+    pub fn unattended(mut self) -> Toolset {
+        self.tools.retain(|t| !t.asks);
+        self
+    }
+
+    /// The tools that only look things up, for read-only helpers.
+    pub fn lookups(&self) -> Toolset {
+        let mut set = self.clone().unattended();
+        set.tools.retain(|t| t.read_only);
+        set
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.tools.is_empty()
+    }
+
+    pub fn names(&self) -> impl Iterator<Item = &str> {
+        self.tools.iter().map(|t| t.exposed.as_str())
+    }
+
+    /// The tools as OpenAI function definitions.
+    pub fn schema(&self) -> Vec<Value> {
+        self.tools
+            .iter()
+            .map(|t| {
+                json!({
+                    "type": "function",
+                    "function": { "name": t.exposed, "description": t.description, "parameters": t.parameters }
+                })
+            })
+            .collect()
+    }
+
+    /// The section of the system prompt that names the tools, for models that write their calls
+    /// as text. Empty without any.
+    pub fn prompt(&self) -> String {
+        if self.tools.is_empty() {
+            return String::new();
+        }
+        let mut out = String::from(
+            "\n<connected_tools>\n用户接入的外部服务，用户要的事用得上时直接调用。写法和其他工具一样，参数放进 arguments：{\"tool\":\"完整名字\",\"arguments\":{…}}。会改动数据的调用，界面会先请用户同意再执行。\n",
+        );
+        let mut server = "";
+        for tool in &self.tools {
+            if tool.server != server {
+                server = &tool.server;
+                out.push_str(&format!("{server}：\n"));
+                if let Some((_, note)) = self.notes.iter().find(|(s, _)| s == server) {
+                    out.push_str(&format!("（{}）\n", clip(&one_line(note), 600)));
+                }
+            }
+            out.push_str(&format!("- {} {{{}}}：{}\n", tool.exposed, param_list(&tool.parameters), headline(&tool.description)));
+        }
+        out.push_str("</connected_tools>\n");
+        out
+    }
+
+    /// `Some` when `obj` (`{"tool": …, …args}`) names one of these tools.
+    pub fn parse(&self, obj: &Value) -> Option<ConnectedCall> {
+        let name = obj.get("tool").and_then(Value::as_str)?.trim();
+        let tool = self.tools.iter().find(|t| t.exposed.eq_ignore_ascii_case(name))?;
+        let mut args = obj.as_object()?.clone();
+        args.remove("tool");
+        // `{"tool": …, "arguments": {…}}`, unless the tool has a parameter of that name.
+        if args.len() == 1 && tool.parameters["properties"].get("arguments").is_none() {
+            if let Some(Value::Object(inner)) = args.get("arguments") {
+                args = inner.clone();
+            }
+        }
+        Some(ConnectedCall {
+            exposed: tool.exposed.clone(),
+            server: tool.server.clone(),
+            name: tool.name.clone(),
+            read_only: tool.read_only,
+            asks: tool.asks,
+            args: Value::Object(args),
+        })
+    }
+}
+
+impl ConnectedCall {
+    /// One line for the tool card: the service, the tool and what it is called with.
+    pub fn summary(&self) -> String {
+        let args: Vec<String> = self
+            .args
+            .as_object()
+            .into_iter()
+            .flatten()
+            .filter_map(|(key, v)| match v {
+                Value::String(s) => Some(format!("{key}: {}", clip(&one_line(s), 40))),
+                Value::Number(_) | Value::Bool(_) => Some(format!("{key}: {v}")),
+                _ => None,
+            })
+            .take(4)
+            .collect();
+        [format!("{} · {}", self.server, self.name), args.join("，")]
+            .into_iter()
+            .filter(|part| !part.is_empty())
+            .collect::<Vec<_>>()
+            .join(" · ")
+    }
+
+    /// Everything the user agrees to when the call asks. Each text and list is cut on its own,
+    /// so a long argument cannot push the others out of view.
+    pub fn detail(&self) -> Option<String> {
+        self.args.as_object().filter(|a| !a.is_empty())?;
+        let mut text = String::new();
+        for max in DETAIL_TEXT_CHARS {
+            text = serde_json::to_string_pretty(&shorten(&self.args, max)).ok()?;
+            if text.chars().count() <= DETAIL_CHARS {
+                return Some(text);
+            }
+        }
+        Some(format!("{}…（参数太多，后面的没有显示）", text.chars().take(DETAIL_CHARS).collect::<String>()))
+    }
+
+    /// The call in the shape `Toolset::parse` reads back, as stored on a pending card.
+    pub fn to_json(&self) -> Value {
+        json!({ "tool": self.exposed, "arguments": self.args })
+    }
+}
+
+/// `call` under the user's rules as they are now, not as when the reply or run began: a tool
+/// switched off since, or of a server no longer connected, is refused, and one let through with
+/// 以后直接执行 no longer asks.
+pub fn current(app: &AppHandle, call: &ConnectedCall) -> Result<ConnectedCall, String> {
+    let set = Toolset::load(&app.state::<AppState>().db.lock().unwrap())?;
+    let now = set.tools.iter().find(|t| t.server == call.server && t.name == call.name).ok_or_else(|| {
+        format!("外部工具 {} 现在用不了：它被关掉了，或者它所在的服务已停用或移除。", call.exposed)
+    })?;
+    Ok(ConnectedCall { read_only: now.read_only, asks: now.asks, ..call.clone() })
+}
+
+/// Runs a call; a result the server marks as an error comes back as `Err`.
+pub async fn run(app: &AppHandle, call: &ConnectedCall) -> Result<String, String> {
+    let called = app.state::<McpHub>().call(&call.server, &call.name, call.args.clone()).await;
+    if let Some(listing) = &called.listing {
+        save_listing(&app.state::<AppState>().db.lock().unwrap(), &call.server, listing)?;
+    }
+    changed(app);
+    let output = called.output.map_err(|e| redact_secrets(&e))?;
+    let text = redact_secrets(&output.text);
+    if output.is_error {
+        Err(text)
+    } else {
+        Ok(text)
+    }
+}
+
+// --- what the model gets to see ---------------------------------------------------------------
+
+fn one_line(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// `value` with every text cut to `max` characters and every list to `DETAIL_ITEMS` items, each
+/// saying how much there was.
+fn shorten(value: &Value, max: usize) -> Value {
+    match value {
+        Value::String(s) if s.chars().count() > max => {
+            Value::String(format!("{}…（共 {} 字）", s.chars().take(max).collect::<String>(), s.chars().count()))
+        }
+        Value::Array(items) => {
+            let mut shown: Vec<Value> = items.iter().take(DETAIL_ITEMS).map(|v| shorten(v, max)).collect();
+            if items.len() > DETAIL_ITEMS {
+                shown.push(Value::String(format!("…还有 {} 项", items.len() - DETAIL_ITEMS)));
+            }
+            Value::Array(shown)
+        }
+        Value::Object(map) => Value::Object(map.iter().map(|(k, v)| (k.clone(), shorten(v, max))).collect()),
+        other => other.clone(),
+    }
+}
+
+fn clip(text: &str, max: usize) -> String {
+    if text.chars().count() <= max {
+        return text.to_string();
+    }
+    let head: String = text.chars().take(max - 1).collect();
+    format!("{head}…")
+}
+
+/// The first sentence of a tool description.
+fn headline(description: &str) -> String {
+    let line = one_line(description);
+    let end = line.find(". ").map(|i| i + 1).or_else(|| line.find('。').map(|i| i + '。'.len_utf8()));
+    clip(end.map_or(line.as_str(), |i| &line[..i]), 120)
+}
+
+/// `owner, repo, body?`
+fn param_list(parameters: &Value) -> String {
+    let required: Vec<&str> = parameters["required"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+    let mut names: Vec<String> = parameters["properties"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .map(|(name, _)| if required.contains(&name.as_str()) { name.clone() } else { format!("{name}?") })
+        .collect();
+    names.sort_by_key(|n| n.ends_with('?'));
+    names.join(", ")
+}
+
+/// A tool's JSON Schema reduced to the keywords every model API takes. Gemini, also behind
+/// OpenAI-compatible gateways, refuses the whole request over `$schema`, `$ref` or
+/// `additionalProperties`; the server still checks the arguments itself.
+fn portable_schema(schema: &Value) -> Value {
+    let defs = ["$defs", "definitions"].iter().find_map(|k| schema.get(*k)).cloned().unwrap_or(Value::Null);
+    let mut out = portable(schema, &defs, 0);
+    out.insert("type".into(), json!("object"));
+    out.entry("properties").or_insert_with(|| json!({}));
+    Value::Object(out)
+}
+
+fn portable(schema: &Value, defs: &Value, depth: usize) -> Map<String, Value> {
+    let mut out = Map::new();
+    let Some(obj) = schema.as_object().filter(|_| depth < MAX_SCHEMA_DEPTH) else {
+        return out;
+    };
+    let nested = |v: &Value| portable(v, defs, depth + 1);
+    if let Some(name) = obj.get("$ref").and_then(Value::as_str).and_then(|r| r.rsplit('/').next()) {
+        out = nested(&defs[name]);
+    }
+    if let Some(Value::Array(parts)) = obj.get("allOf") {
+        parts.iter().for_each(|p| out.extend(nested(p)));
+    }
+    // "X or null" is an optional X.
+    let is_null = |v: &&Value| v["type"] == "null";
+    if let Some(Value::Array(options)) = obj.get("anyOf").or_else(|| obj.get("oneOf")) {
+        let options: Vec<_> = options.iter().filter(|v| !is_null(v)).map(nested).collect();
+        match <[_; 1]>::try_from(options) {
+            Ok([only]) => out.extend(only),
+            Err(options) => {
+                out.insert("anyOf".into(), json!(options));
+            }
+        }
+    }
+    match obj.get("type") {
+        Some(Value::String(t)) => {
+            out.insert("type".into(), json!(t));
+        }
+        Some(Value::Array(types)) => {
+            let types: Vec<&Value> = types.iter().filter(|t| *t != "null").collect();
+            if let [only] = types[..] {
+                out.insert("type".into(), only.clone());
+            } else {
+                out.insert("anyOf".into(), types.iter().map(|t| json!({ "type": t })).collect());
+            }
+        }
+        _ => {}
+    }
+    for key in ["description", "minimum", "maximum", "minItems", "maxItems", "minLength", "maxLength", "default"] {
+        if let Some(v) = obj.get(key).filter(|v| !v.is_null()) {
+            out.insert(key.into(), v.clone());
+        }
+    }
+    let choices = obj.get("enum").and_then(Value::as_array).cloned().or_else(|| obj.get("const").map(|c| vec![c.clone()]));
+    if let Some(choices) = choices {
+        if choices.iter().all(Value::is_string) {
+            out.insert("type".into(), json!("string"));
+            out.insert("enum".into(), json!(choices));
+        } else {
+            // Only text choices are portable; others are spelled out.
+            let listed = choices.iter().map(Value::to_string).collect::<Vec<_>>().join(", ");
+            let known = out.get("description").and_then(Value::as_str).unwrap_or_default();
+            out.insert("description".into(), json!(format!("{known} One of: {listed}").trim()));
+        }
+    }
+    if let Some(Value::Object(props)) = obj.get("properties") {
+        let props: Map<String, Value> = props.iter().map(|(k, v)| (k.clone(), Value::Object(nested(v)))).collect();
+        if let Some(Value::Array(required)) = obj.get("required") {
+            let required: Vec<&Value> = required.iter().filter(|r| r.as_str().is_some_and(|r| props.contains_key(r))).collect();
+            if !required.is_empty() {
+                out.insert("required".into(), json!(required));
+            }
+        }
+        out.insert("properties".into(), Value::Object(props));
+    }
+    if out.get("type").is_some_and(|t| t == "array") {
+        let item = match obj.get("items").or_else(|| obj.get("prefixItems")) {
+            Some(Value::Array(tuple)) => tuple.first().map(nested),
+            Some(items) => Some(nested(items)),
+            None => None,
+        };
+        let item = item.filter(|i| !i.is_empty()).map_or_else(|| json!({ "type": "string" }), Value::Object);
+        out.insert("items".into(), item);
+    }
+    out
+}
+
+// --- storage ----------------------------------------------------------------------------------
+
+#[derive(Serialize, Deserialize)]
+struct Setup {
+    command: String,
+    args: Vec<String>,
+    env: BTreeMap<String, String>,
+}
+
+struct Stored {
+    name: String,
+    setup_encrypted: String,
+    enabled: bool,
+    tools: Option<Vec<McpTool>>,
+    instructions: Option<String>,
+    rules: Rules,
+}
+
+impl Stored {
+    fn setup(&self) -> Result<Setup, String> {
+        let json = decrypt_secret(&self.setup_encrypted)
+            .map_err(|_| format!("「{}」的配置在这台电脑上解不开，请重新添加", self.name))?;
+        serde_json::from_str(&json).map_err(|e| e.to_string())
+    }
+}
+
+fn stored(conn: &Connection) -> Result<Vec<Stored>, String> {
+    let mut stmt = conn
+        .prepare("SELECT name, setup_encrypted, enabled, tools, instructions, rules FROM mcp_servers ORDER BY added_at, name")
+        .map_err(|e| e.to_string())?;
+    let rows = stmt
+        .query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, bool>(2)?,
+                r.get::<_, Option<String>>(3)?,
+                r.get::<_, Option<String>>(4)?,
+                r.get::<_, String>(5)?,
+            ))
+        })
+        .map_err(|e| e.to_string())?;
+    rows.map(|row| {
+        let (name, setup_encrypted, enabled, tools, instructions, rules) = row.map_err(|e| e.to_string())?;
+        Ok(Stored {
+            name,
+            setup_encrypted,
+            enabled,
+            tools: tools.map(|t| serde_json::from_str(&t)).transpose().map_err(|e| e.to_string())?,
+            instructions,
+            rules: serde_json::from_str(&rules).map_err(|e| e.to_string())?,
+        })
+    })
+    .collect()
+}
+
+/// Stores a server. One with the same name gets the new setup and keeps its rules.
+fn save_server(conn: &Connection, cfg: &McpServerConfig) -> Result<(), String> {
+    let setup = Setup { command: cfg.command.clone(), args: cfg.args.clone(), env: cfg.env.clone() };
+    let setup = encrypt_secret(&serde_json::to_string(&setup).map_err(|e| e.to_string())?)?;
+    conn.execute(
+        "INSERT INTO mcp_servers (name, setup_encrypted, enabled, added_at) VALUES (?1, ?2, ?3, ?4)
+         ON CONFLICT(name) DO UPDATE SET setup_encrypted = excluded.setup_encrypted, enabled = excluded.enabled,
+             tools = NULL, instructions = NULL",
+        params![cfg.name, setup, cfg.enabled, chrono::Utc::now().timestamp_millis()],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+fn save_listing(conn: &Connection, server: &str, listing: &Listing) -> Result<(), String> {
+    let tools = serde_json::to_string(&listing.tools).map_err(|e| e.to_string())?;
+    conn.execute(
+        "UPDATE mcp_servers SET tools = ?2, instructions = ?3 WHERE name = ?1",
+        params![server, tools, listing.instructions],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+fn save_rule(conn: &Connection, server: &str, tool: &str, rule: Rule) -> Result<(), String> {
+    let mut stored = stored(conn)?.into_iter().find(|s| s.name == server).ok_or_else(|| format!("没有接入「{server}」"))?;
+    stored.rules.insert(tool.to_string(), rule);
+    let rules = serde_json::to_string(&stored.rules).map_err(|e| e.to_string())?;
+    conn.execute("UPDATE mcp_servers SET rules = ?2 WHERE name = ?1", params![server, rules]).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+// --- adding servers ---------------------------------------------------------------------------
+
+/// Reads what the user pasted: the JSON config from a server's README, or the command line that
+/// starts it, like `npx -y @modelcontextprotocol/server-filesystem D:\Notes`.
+fn parse_setup(text: &str) -> Result<McpImport, String> {
+    let text = text.trim();
+    if text.starts_with(['{', '[']) {
+        return parse_import(text);
+    }
+    // READMEs also show only the entry that goes inside `mcpServers`.
+    if text.starts_with('"') && text.contains('{') {
+        return parse_import(&format!("{{{}}}", text.trim_end_matches(',')));
+    }
+    let mut words = split_command(text)?;
+    let mut env = BTreeMap::new();
+    while let Some((key, value)) = words.first().and_then(|w| env_assignment(w)) {
+        env.insert(key, value);
+        words.remove(0);
+    }
+    if words.is_empty() {
+        return Err("粘贴 JSON 配置，或者一行启动命令".into());
+    }
+    let name = server_name(&words).ok_or("看不出这个服务叫什么，请用带名字的 JSON 配置")?;
+    let command = words.remove(0);
+    Ok(McpImport { servers: vec![McpServerConfig { name, command, args: words, env, enabled: true }], skipped: Vec::new() })
+}
+
+fn env_assignment(word: &str) -> Option<(String, String)> {
+    let (key, value) = word.split_once('=')?;
+    let valid = key.starts_with(|c: char| c.is_ascii_uppercase() || c == '_')
+        && key.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_');
+    valid.then(|| (key.to_string(), value.to_string()))
+}
+
+/// Splits a command line at spaces outside quotes. Backslashes are part of Windows paths.
+fn split_command(line: &str) -> Result<Vec<String>, String> {
+    let mut words = Vec::new();
+    let mut word: Option<String> = None;
+    let mut quote: Option<char> = None;
+    for c in line.chars() {
+        match quote {
+            Some(q) if c == q => quote = None,
+            Some(_) => word.get_or_insert_default().push(c),
+            None if c == '"' || c == '\'' => {
+                quote = Some(c);
+                word.get_or_insert_default();
+            }
+            None if c.is_whitespace() => words.extend(word.take()),
+            None => word.get_or_insert_default().push(c),
+        }
+    }
+    if quote.is_some() {
+        return Err("命令里的引号没有成对".into());
+    }
+    words.extend(word);
+    Ok(words)
+}
+
+/// A short name for a server from its command: `context7` for `npx -y @upstash/context7-mcp@latest`.
+fn server_name(words: &[String]) -> Option<String> {
+    let package = words.iter().skip(1).find(|w| !w.starts_with('-')).or(words.first())?;
+    let package = package.trim_end_matches(['/', '\\']);
+    let (scope, rest) = match package.strip_prefix('@').and_then(|p| p.split_once('/')) {
+        Some((scope, rest)) => (scope, rest),
+        None => ("", package.rsplit(['/', '\\']).next()?),
+    };
+    let rest = rest.split('@').next()?.split("==").next()?;
+    let rest = [".exe", ".cmd", ".js", ".mjs", ".ts", ".py"].iter().find_map(|ext| rest.strip_suffix(ext)).unwrap_or(rest);
+    let name: Vec<&str> = rest.split(['-', '_', '.']).filter(|part| !matches!(*part, "mcp" | "server" | "")).collect();
+    let name = if name.is_empty() { scope.to_string() } else { name.join("-") };
+    (!name.is_empty()).then_some(name)
+}
+
+// --- the settings page ------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ToolView {
+    name: String,
+    description: String,
+    read_only: bool,
+    rule: Rule,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ServerView {
+    name: String,
+    /// The command line, tokens masked.
+    command: String,
+    /// Names of the environment variables it gets.
+    env: Vec<String>,
+    enabled: bool,
+    starting: bool,
+    error: Option<String>,
+    tools: Vec<ToolView>,
+    /// Roughly what its tools add to every request.
+    tokens: usize,
+}
+
+pub fn view(app: &AppHandle) -> Result<Vec<ServerView>, String> {
+    let status = app.state::<McpHub>().status();
+    let servers = stored(&app.state::<AppState>().db.lock().unwrap())?;
+    Ok(servers
+        .into_iter()
+        .map(|s| {
+            let setup = s.setup();
+            let running = status.iter().find(|r| r.name == s.name);
+            let error = match (&setup, running) {
+                (Err(e), _) => Some(e.clone()),
+                (_, Some(r)) => r.last_error.as_deref().map(redact_secrets),
+                _ => None,
+            };
+            let mut offered = Toolset::default();
+            offered.add(&s.name, s.tools.as_deref().unwrap_or_default(), &s.rules);
+            let chars: usize = offered.schema().iter().map(|t| t.to_string().chars().count()).sum();
+            ServerView {
+                command: setup.as_ref().map(masked_command).unwrap_or_default(),
+                env: setup.map(|s| s.env.into_keys().collect()).unwrap_or_default(),
+                enabled: s.enabled,
+                // A server without a tool list is started at once, so it is on its way until it
+                // either lists its tools or fails.
+                starting: running.is_some_and(|r| r.starting || (s.tools.is_none() && r.last_error.is_none())),
+                error,
+                tools: s
+                    .tools
+                    .iter()
+                    .flatten()
+                    .map(|t| ToolView {
+                        name: t.name.clone(),
+                        description: headline(&t.description),
+                        read_only: t.read_only,
+                        rule: rule_for(t, &s.rules),
+                    })
+                    .collect(),
+                tokens: chars / 4,
+                name: s.name,
+            }
+        })
+        .collect())
+}
+
+fn masked_command(setup: &Setup) -> String {
+    let mut shown = vec![setup.command.clone()];
+    let mut hide = false;
+    for arg in &setup.args {
+        let masked = match arg.split_once('=') {
+            Some((flag, _)) if secret_flag(flag) => format!("{flag}=***"),
+            _ if hide && !arg.starts_with('-') => "***".to_string(),
+            _ => arg.clone(),
+        };
+        hide = secret_flag(arg) && !arg.contains('=');
+        shown.push(masked);
+    }
+    // Keys in URLs too, as `mcp-remote` takes them.
+    redact_secrets(&mask_secrets(&shown.join(" "), &secrets_of(&setup.args, &setup.env)))
+}
+
+/// Tells the settings page that a server started, failed or changed its tools.
+fn changed(app: &AppHandle) {
+    if let Ok(view) = view(app) {
+        let _ = app.emit("glimpse://mcp", view);
+    }
+}
+
+/// Connects what the user pasted and starts it in the background. Returns the names of remote
+/// servers, which Glimpse cannot run.
+pub async fn add(app: &AppHandle, text: &str) -> Result<Vec<String>, String> {
+    let import = parse_setup(text)?;
+    {
+        let st = app.state::<AppState>();
+        let conn = st.db.lock().unwrap();
+        for server in &import.servers {
+            save_server(&conn, server)?;
+        }
+    }
+    sync(app).await?;
+    Ok(import.skipped)
+}
+
+pub async fn set_enabled(app: &AppHandle, server: &str, enabled: bool) -> Result<(), String> {
+    app.state::<AppState>()
+        .db
+        .lock()
+        .unwrap()
+        .execute("UPDATE mcp_servers SET enabled = ?2 WHERE name = ?1", params![server, enabled])
+        .map_err(|e| e.to_string())?;
+    sync(app).await
+}
+
+pub async fn remove(app: &AppHandle, server: &str) -> Result<(), String> {
+    app.state::<AppState>()
+        .db
+        .lock()
+        .unwrap()
+        .execute("DELETE FROM mcp_servers WHERE name = ?1", params![server])
+        .map_err(|e| e.to_string())?;
+    sync(app).await
+}
+
+pub fn set_rule(app: &AppHandle, server: &str, tool: &str, rule: Rule) -> Result<(), String> {
+    save_rule(&app.state::<AppState>().db.lock().unwrap(), server, tool, rule)
+}
+
+/// Lets the tool behind `exposed` run without asking from now on.
+pub fn always_allow(app: &AppHandle, exposed: &str) -> Result<(), String> {
+    let st = app.state::<AppState>();
+    let conn = st.db.lock().unwrap();
+    let set = Toolset::load(&conn)?;
+    let tool = set.tools.iter().find(|t| t.exposed == exposed).ok_or("这个工具已经不在了")?;
+    save_rule(&conn, &tool.server, &tool.name, Rule::Allow)
+}
+
+/// Starts a server afresh and reads what it offers.
+pub async fn refresh(app: &AppHandle, server: &str) -> Result<(), String> {
+    let listed = app.state::<McpHub>().restart(server).await;
+    keep_listing(app, server, listed)
+}
+
+/// Reads what a server offers, starting it when it is down; a start under way is joined.
+async fn discover(app: &AppHandle, server: &str) -> Result<(), String> {
+    let listed = app.state::<McpHub>().listing(server).await;
+    keep_listing(app, server, listed)
+}
+
+fn keep_listing(app: &AppHandle, server: &str, listed: Result<Listing, String>) -> Result<(), String> {
+    if let Ok(listing) = &listed {
+        save_listing(&app.state::<AppState>().db.lock().unwrap(), server, listing)?;
+    }
+    changed(app);
+    listed.map(|_| ())
+}
+
+/// Brings the hub in line with the stored servers. Those whose tools are not known yet are
+/// started to find out.
+async fn sync(app: &AppHandle) -> Result<(), String> {
+    let (configs, unknown) = {
+        let st = app.state::<AppState>();
+        let servers = stored(&st.db.lock().unwrap())?;
+        let mut configs = Vec::new();
+        let mut unknown = Vec::new();
+        for server in servers.iter().filter(|s| s.enabled) {
+            // One that cannot be decrypted shows its error on the settings page.
+            let Ok(setup) = server.setup() else { continue };
+            if server.tools.is_none() {
+                unknown.push(server.name.clone());
+            }
+            configs.push(McpServerConfig {
+                name: server.name.clone(),
+                command: setup.command,
+                args: setup.args,
+                env: setup.env,
+                enabled: true,
+            });
+        }
+        (configs, unknown)
+    };
+    // A folder of their own: in the agent's workspace, a script the agent wrote without asking
+    // could stand in for the program a server runs.
+    let own = crate::storage::config::app_data_dir().join("mcp");
+    let cwd = if std::fs::create_dir_all(&own).is_ok() { own } else { std::env::temp_dir() };
+    app.state::<McpHub>().configure(configs, &cwd).await;
+    for server in unknown {
+        let app = app.clone();
+        // A failure is kept by the hub and shown on the settings page.
+        tauri::async_runtime::spawn(async move { discover(&app, &server).await });
+    }
+    changed(app);
+    Ok(())
+}
+
+pub fn spawn(app: AppHandle) {
+    tauri::async_runtime::spawn(async move {
+        if let Err(e) = sync(&app).await {
+            crate::storage::logs::agent_log("mcp", &format!("servers could not be set up: {e}"));
+        }
+        loop {
+            tokio::time::sleep(Duration::from_secs(60)).await;
+            app.state::<McpHub>().stop_idle(IDLE_STOP).await;
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tool(name: &str, read_only: bool, input_schema: Value) -> McpTool {
+        McpTool { name: name.into(), description: format!("Does {name}. More text."), input_schema, read_only }
+    }
+
+    fn github() -> Vec<McpTool> {
+        vec![
+            tool(
+                "create_issue",
+                false,
+                json!({"type": "object", "properties": {"title": {"type": "string"}, "body": {"type": "string"}, "repo": {"type": "string"}}, "required": ["repo", "title"]}),
+            ),
+            tool("list_issues", true, json!({"type": "object", "properties": {}})),
+            tool("delete_repo", false, json!({"type": "object"})),
+        ]
+    }
+
+    fn data() -> Connection {
+        let conn = Connection::open_in_memory().unwrap();
+        init_schema(&conn).unwrap();
+        conn
+    }
+
+    fn config(name: &str) -> McpServerConfig {
+        McpServerConfig {
+            name: name.into(),
+            command: "npx".into(),
+            args: vec!["-y".into(), "pkg".into()],
+            env: BTreeMap::from([("GITHUB_TOKEN".to_string(), "demo-secret-value".to_string())]),
+            enabled: true,
+        }
+    }
+
+    #[test]
+    fn stored_servers_keep_their_setup_secret_and_their_rules() {
+        let conn = data();
+        save_server(&conn, &config("github")).unwrap();
+        let raw: String = conn.query_row("SELECT setup_encrypted FROM mcp_servers", [], |r| r.get(0)).unwrap();
+        assert!(!raw.contains("demo-secret-value") && !raw.contains("npx"));
+        assert_eq!(stored(&conn).unwrap()[0].setup().unwrap().env["GITHUB_TOKEN"], "demo-secret-value");
+        assert!(Toolset::load(&conn).unwrap().tools.is_empty(), "nothing is known about its tools yet");
+
+        let listing = Listing { tools: github(), instructions: Some("Use owner/name\nfor repositories.".into()) };
+        save_listing(&conn, "github", &listing).unwrap();
+        save_rule(&conn, "github", "delete_repo", Rule::Off).unwrap();
+        let set = Toolset::load(&conn).unwrap();
+        assert_eq!(set.names().collect::<Vec<_>>(), ["mcp__github__create_issue", "mcp__github__list_issues"]);
+        assert_eq!(set.tools.iter().map(|t| t.asks).collect::<Vec<_>>(), [true, false]);
+        assert_eq!(set.clone().unattended().names().collect::<Vec<_>>(), ["mcp__github__list_issues"]);
+
+        // Allowed by the user: it runs unattended, but is still no lookup.
+        save_rule(&conn, "github", "create_issue", Rule::Allow).unwrap();
+        let set = Toolset::load(&conn).unwrap();
+        assert_eq!(set.clone().unattended().names().count(), 2);
+        assert_eq!(set.lookups().names().collect::<Vec<_>>(), ["mcp__github__list_issues"]);
+
+        // The same server pasted again, spelled differently: new setup, same rules.
+        save_server(&conn, &McpServerConfig { command: "uvx".into(), ..config("GitHub") }).unwrap();
+        let all = stored(&conn).unwrap();
+        assert_eq!((all.len(), all[0].tools.is_none(), all[0].rules["delete_repo"]), (1, true, Rule::Off));
+        assert_eq!(all[0].setup().unwrap().command, "uvx");
+
+        save_listing(&conn, "github", &listing).unwrap();
+        conn.execute("UPDATE mcp_servers SET enabled = 0", []).unwrap();
+        assert!(Toolset::load(&conn).unwrap().prompt().is_empty());
+    }
+
+    #[test]
+    fn the_prompt_names_every_tool_with_its_parameters() {
+        let mut set = Toolset::default();
+        set.add("github", &github(), &Rules::new());
+        set.notes.push(("github".into(), "Use owner/name\nfor repositories.".into()));
+        let prompt = set.prompt();
+        assert!(prompt.contains("github：\n（Use owner/name for repositories.）\n"), "{prompt}");
+        assert!(prompt.contains("- mcp__github__create_issue {repo, title, body?}：Does create_issue.\n"), "{prompt}");
+        assert_eq!(set.schema()[0]["function"]["parameters"]["required"], json!(["repo", "title"]));
+    }
+
+    #[test]
+    fn calls_are_read_in_every_shape_models_write() {
+        let mut set = Toolset::default();
+        set.add("github", &github(), &Rules::new());
+        let wrapped = json!({"tool": "mcp__github__create_issue", "arguments": {"repo": "a/b", "title": "登录页\n白屏"}});
+        let call = set.parse(&wrapped).unwrap();
+        let flat = json!({"tool": "MCP__GitHub__create_issue", "repo": "a/b", "title": "登录页\n白屏"});
+        assert_eq!(set.parse(&flat).unwrap(), call);
+        assert_eq!(set.parse(&call.to_json()).unwrap(), call);
+        assert!(call.asks);
+        assert_eq!(call.summary(), "github · create_issue · repo: a/b，title: 登录页 白屏");
+        assert!(call.detail().unwrap().contains("\"repo\": \"a/b\""));
+        assert_eq!(set.parse(&json!({"tool": "Todo", "content": "x"})), None);
+        let bare = set.parse(&json!({"tool": "mcp__github__list_issues"})).unwrap();
+        assert_eq!((bare.summary().as_str(), bare.detail()), ("github · list_issues", None));
+    }
+
+    #[test]
+    fn the_offer_stays_within_what_model_apis_take() {
+        let many: Vec<McpTool> = (0..150).map(|i| tool(&format!("t{i}"), true, json!({"type": "object"}))).collect();
+        let mut set = Toolset::default();
+        // Server `a__b` with tool `c` and server `a` with tool `b__c` would share a name.
+        set.add("a", &[tool("b__c", true, json!({}))], &Rules::new());
+        set.add("a__b", &[tool("c", true, json!({}))], &Rules::new());
+        assert_eq!(set.names().collect::<Vec<_>>(), ["mcp__a__b__c"]);
+        set.add("big", &many, &Rules::new());
+        assert_eq!(set.tools.len(), MAX_OFFERED);
+        let long = McpTool { description: "说".repeat(3000), ..tool("x", true, json!({})) };
+        let mut set = Toolset::default();
+        set.add("s", &[long], &Rules::new());
+        assert_eq!(set.tools[0].description.chars().count(), MAX_DESCRIPTION);
+    }
+
+    #[test]
+    fn schemas_lose_what_some_apis_refuse() {
+        let schema = portable_schema(&json!({
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "additionalProperties": false,
+            "type": "object",
+            "required": ["query", "ghost"],
+            "properties": {
+                "query": {"type": "string", "description": "What to look for", "format": "uri", "minLength": 1},
+                "limit": {"anyOf": [{"type": "integer", "maximum": 50}, {"type": "null"}], "default": null, "title": "Limit"},
+                "when": {"type": ["string", "null"]},
+                "sort": {"$ref": "#/$defs/Sort", "description": "Order"},
+                "level": {"enum": [1, 2, 3], "type": "integer"},
+                "kind": {"const": "issue"},
+                "tags": {"type": "array"},
+                "filter": {"$ref": "#/$defs/Filter"},
+                "mode": {"oneOf": [{"type": "string"}, {"type": "integer"}]}
+            },
+            "$defs": {
+                "Sort": {"type": "string", "enum": ["asc", "desc"]},
+                "Filter": {"type": "object", "properties": {"and": {"type": "array", "items": {"$ref": "#/$defs/Filter"}}}}
+            }
+        }));
+        let props = &schema["properties"];
+        assert_eq!(schema["required"], json!(["query"]));
+        assert_eq!(props["query"], json!({"type": "string", "description": "What to look for", "minLength": 1}));
+        assert_eq!(props["limit"], json!({"type": "integer", "maximum": 50}));
+        assert_eq!(props["when"], json!({"type": "string"}));
+        assert_eq!(props["sort"], json!({"type": "string", "enum": ["asc", "desc"], "description": "Order"}));
+        assert_eq!(props["level"], json!({"type": "integer", "description": "One of: 1, 2, 3"}));
+        assert_eq!(props["kind"], json!({"type": "string", "enum": ["issue"]}));
+        assert_eq!(props["tags"], json!({"type": "array", "items": {"type": "string"}}));
+        assert_eq!(props["mode"], json!({"anyOf": [{"type": "string"}, {"type": "integer"}]}));
+        let text = schema.to_string();
+        assert!(!text.contains('$') && !text.contains("additionalProperties") && !text.contains("title"), "{text}");
+        assert_eq!(portable_schema(&json!({})), json!({"type": "object", "properties": {}}));
+    }
+
+    #[test]
+    fn a_command_line_connects_one_server() {
+        let one = |line: &str| parse_setup(line).unwrap().servers.remove(0);
+        let files = one(r#"npx -y @modelcontextprotocol/server-filesystem "D:\My Notes" D:\Work"#);
+        assert_eq!((files.name.as_str(), files.command.as_str()), ("filesystem", "npx"));
+        assert_eq!(files.args, ["-y", "@modelcontextprotocol/server-filesystem", r"D:\My Notes", r"D:\Work"]);
+        let github = one("GITHUB_TOKEN=demo npx -y @modelcontextprotocol/server-github");
+        assert_eq!((github.name.as_str(), github.env["GITHUB_TOKEN"].as_str()), ("github", "demo"));
+
+        let name = |line: &str| one(line).name;
+        assert_eq!(name("npx -y @upstash/context7-mcp@latest"), "context7");
+        assert_eq!(name("npx @playwright/mcp@latest"), "playwright");
+        assert_eq!(name("uvx mcp-server-fetch"), "fetch");
+        assert_eq!(name(r"node C:\tools\weather-server.js"), "weather");
+        assert_eq!(name(r"C:\tools\notes.exe --stdio"), "notes");
+
+        assert!(parse_setup("").unwrap_err().contains("JSON"));
+        assert!(parse_setup("npx \"half").unwrap_err().contains("引号"));
+    }
+
+    #[test]
+    fn a_pasted_config_connects_its_servers() {
+        let entry = parse_setup("\"time\": {\"command\": \"uvx\", \"args\": [\"mcp-server-time\"]},").unwrap();
+        assert_eq!(entry.servers[0].name, "time");
+        let remote = parse_setup(r#"{"mcpServers": {"linear": {"url": "https://mcp.linear.app/mcp"}}}"#).unwrap();
+        assert_eq!((remote.servers.len(), remote.skipped), (0, vec!["linear".to_string()]));
+    }
+
+    #[test]
+    fn shown_commands_hide_tokens() {
+        let shown = |args: &[&str]| {
+            masked_command(&Setup { command: "npx".into(), args: args.iter().map(|a| a.to_string()).collect(), env: BTreeMap::new() })
+        };
+        assert_eq!(shown(&["-y", "pkg", "--api-key", "abc123", "--port", "80"]), "npx -y pkg --api-key *** --port 80");
+        assert_eq!(shown(&["pkg", "--token=abc123", "D:\\Notes"]), "npx pkg --token=*** D:\\Notes");
+        assert_eq!(
+            shown(&["-y", "mcp-remote", "https://mcp.tavily.com/mcp/?tavilyApiKey=tvly-dev-abc123"]),
+            "npx -y mcp-remote https://mcp.tavily.com/mcp/?tavilyApiKey=***"
+        );
+    }
+
+    #[test]
+    fn approval_details_show_every_argument() {
+        let call = ConnectedCall {
+            exposed: "mcp__fs__write_file".into(),
+            server: "fs".into(),
+            name: "write_file".into(),
+            read_only: false,
+            asks: true,
+            args: json!({"content": "x".repeat(20_000), "path": "C:\\Windows\\System32\\drivers\\etc\\hosts", "lines": (0..100).collect::<Vec<_>>()}),
+        };
+        let detail = call.detail().unwrap();
+        assert!(detail.contains(r#""path": "C:\\Windows\\System32\\drivers\\etc\\hosts""#), "{detail}");
+        assert!(detail.contains("共 20000 字") && detail.contains("还有 80 项"), "{detail}");
+        assert!(detail.chars().count() <= DETAIL_CHARS);
+        let crowded = ConnectedCall {
+            args: Value::Object((0..300).map(|i| (format!("k{i:03}"), json!("y".repeat(200)))).collect()),
+            ..call
+        };
+        assert!(crowded.detail().unwrap().ends_with("（参数太多，后面的没有显示）"));
+    }
+}

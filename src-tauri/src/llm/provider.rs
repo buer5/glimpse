@@ -157,12 +157,11 @@ fn native_calls_as_blocks(calls: &std::collections::BTreeMap<u64, (String, Strin
         .values()
         .filter(|(name, _)| !name.is_empty())
         .map(|(name, args)| {
-            let mut obj = serde_json::from_str::<Value>(if args.trim().is_empty() { "{}" } else { args })
+            let args = serde_json::from_str::<Value>(if args.trim().is_empty() { "{}" } else { args })
                 .ok()
                 .and_then(|v| v.as_object().cloned())
                 .unwrap_or_default();
-            obj.insert("tool".into(), Value::String(name.clone()));
-            format!("\n```tool\n{}\n```", Value::Object(obj))
+            format!("\n```tool\n{}\n```", crate::engine::agent_tools::call_object(name, args))
         })
         .collect()
 }
@@ -722,6 +721,12 @@ mod tests {
         let mut calls = std::collections::BTreeMap::new();
         calls.insert(1, ("Agenda".to_string(), "{\"days\": 2}".to_string()));
         assert_eq!(native_calls_as_blocks(&calls), "\n```tool\n{\"days\":2,\"tool\":\"Agenda\"}\n```");
+        let mut calls = std::collections::BTreeMap::new();
+        calls.insert(0, ("mcp__shop__order".to_string(), "{\"tool\": \"drill\"}".to_string()));
+        assert_eq!(
+            native_calls_as_blocks(&calls),
+            "\n```tool\n{\"arguments\":{\"tool\":\"drill\"},\"tool\":\"mcp__shop__order\"}\n```"
+        );
     }
 
     #[test]

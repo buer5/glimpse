@@ -104,6 +104,8 @@ interface PanelContextValue {
   agentRequest: AgentRequest | null;
   answerAgentRequest: (approve: boolean) => void;
   respondTool: (card: ToolCard, approve: boolean) => void;
+  /** Agrees to a connected tool's call and lets that tool run without asking from now on. */
+  alwaysAllowTool: (card: ToolCard) => void;
   /** Takes back what a chat tool card added. */
   undoToolCard: (card: ToolCard) => void;
   /** Shows a local line in the chat (slash command output). */
@@ -810,6 +812,16 @@ export function PanelProvider({ children }: { children: ReactNode }) {
     api.respondAgentTool(card.id, approve).catch((e) => setStreamError(String(e)));
   }, [resolveCard]);
 
+  const alwaysAllowTool = useCallback(
+    (card: ToolCard) => {
+      api
+        .alwaysAllowTool(card.tool)
+        .then(() => respondTool(card, true))
+        .catch((e) => setStreamError(String(e)));
+    },
+    [respondTool]
+  );
+
   const undoToolCard = useCallback((card: ToolCard) => resolveCard(card, "undo"), [resolveCard]);
 
   const sendMessage = useCallback(
@@ -1324,6 +1336,7 @@ export function PanelProvider({ children }: { children: ReactNode }) {
         agentRequest,
         answerAgentRequest,
         respondTool,
+        alwaysAllowTool,
         undoToolCard,
         addNotice,
         addSummary,

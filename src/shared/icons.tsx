@@ -56,6 +56,7 @@ import {
   PanelRight,
   Pencil,
   Pin,
+  Plug,
   Plus,
   Quote,
   Repeat,
@@ -146,6 +147,7 @@ export const VoiceWaveIcon = icon(AudioLines);
 export const CaptionsIcon = icon(Captions);
 export const AnchorLeftIcon = icon(PanelLeft);
 export const AnchorRightIcon = icon(PanelRight);
+export const PlugIcon = icon(Plug);
 
 /** The glyph for a WMO weather code, as Open-Meteo reports it. */
 export function WeatherIcon({ code, day = true, ...props }: LucideProps & { code: number; day?: boolean }) {

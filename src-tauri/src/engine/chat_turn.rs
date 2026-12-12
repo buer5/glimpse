@@ -3,22 +3,26 @@
 //! without calling one. Each round and its cards are saved to the session as they happen, so the
 //! history the next message reloads is the conversation the model actually had.
 
-use crate::engine::agent::{tool_result_text, ToolCard};
+use crate::engine::agent::{tool_result_text, Question, ToolCard};
 use crate::engine::assistant::{self, Call, Effect, Surface};
+use crate::engine::connectors::{self, ConnectedCall, Toolset};
 use crate::llm::prompts::{CHAT_COMPACT_PROMPT, PRIVACY_SENTINEL};
 use crate::llm::provider::{stream_completion_tools, ChatMessageInput, StreamUsage};
 use crate::llm::vision_fallback::screen_completion;
 use crate::state::AppState;
 use crate::storage::config::AppConfig;
-use crate::storage::history::{append_message, move_message_to_end};
+use crate::storage::history::{append_message, move_message_to_end, update_message_content};
+use rusqlite::OptionalExtension;
 use serde_json::Value;
 use tauri::{AppHandle, Emitter, Manager};
 use uuid::Uuid;
 
 /// Rounds of tool calls before the model has to answer with what it has.
-const MAX_TOOL_ROUNDS: usize = 5;
+const MAX_TOOL_ROUNDS: usize = 8;
 /// Page text a chat round gets from WebFetch; chat has no Read to page through the rest.
 const CHAT_PAGE_CHARS: usize = 6000;
+/// The same for what a connected tool returns.
+const CHAT_RESULT_CHARS: usize = 8000;
 const ANSWER_NOW: &str = "[系统提示] 工具已经调用了好几轮，这次请依据上面的结果直接回答，不要再调用工具。";
 
 pub struct Turn<'a> {
@@ -38,6 +42,8 @@ pub struct Turn<'a> {
     /// Stored rows that stay after a summary when a long conversation is folded: the new user
     /// message, and the spoken brief of a voice turn.
     pub keep_last: Vec<String>,
+    /// The tools of the services the user connected.
+    pub connected: Toolset,
 }
 
 pub struct TurnReply {
@@ -58,12 +64,12 @@ pub async fn run(
 ) -> Result<TurnReply, String> {
     let st = turn.app.state::<AppState>();
     let mut messages = compact_if_long(&turn, messages).await?;
-    let schema = Value::Array(
-        assistant::schema(Surface::Chat)
-            .into_iter()
-            .filter(|t| turn.web || !matches!(t["function"]["name"].as_str(), Some("WebSearch" | "WebFetch")))
-            .collect(),
-    );
+    let mut schema: Vec<Value> = assistant::schema(Surface::Chat)
+        .into_iter()
+        .filter(|t| turn.web || !matches!(t["function"]["name"].as_str(), Some("WebSearch" | "WebFetch")))
+        .collect();
+    schema.extend(turn.connected.schema());
+    let schema = Value::Array(schema);
     let mut usage = StreamUsage::default();
     let mut agent_task = None;
     let mut saved_rounds = false;
@@ -111,7 +117,7 @@ pub async fn run(
             on_delta(&tail);
         }
 
-        let (prose, calls) = assistant_calls(&reply);
+        let (prose, calls) = chat_calls(&reply, &turn.connected);
         if calls.is_empty() || !offer {
             return Ok(TurnReply { text: prose, usage, agent_task, saved_rounds, privacy_blocked: false });
         }
@@ -159,20 +165,45 @@ async fn compact_if_long(turn: &Turn<'_>, mut messages: Vec<ChatMessageInput>) -
     Ok(vec![latest])
 }
 
-/// A reply's prose and the assistant-tool calls it makes.
-pub fn assistant_calls(reply: &str) -> (String, Vec<Result<Call, String>>) {
-    let (prose, objects) = crate::engine::agent_tools::split_tool_calls(reply, &assistant::TOOL_NAMES);
+/// One call in a chat reply.
+pub enum ChatCall {
+    Assistant(Call),
+    Connected(ConnectedCall),
+}
+
+impl ChatCall {
+    /// Lookups that run without asking, side by side with the other lookups of the round.
+    fn runs_alongside(&self) -> bool {
+        match self {
+            ChatCall::Assistant(call) => call.tool != "Agent" && assistant::effect(call) == Effect::Read,
+            ChatCall::Connected(call) => call.read_only && !call.asks,
+        }
+    }
+}
+
+/// A reply's prose and the calls it makes.
+pub fn chat_calls(reply: &str, connected: &Toolset) -> (String, Vec<Result<ChatCall, String>>) {
+    let known: Vec<&str> = assistant::TOOL_NAMES.iter().copied().chain(connected.names()).collect();
+    let (prose, objects) = crate::engine::agent_tools::split_tool_calls(reply, &known);
     let calls = objects
         .into_iter()
         .map(|o| {
             o.and_then(|v| {
-                assistant::parse(&v).unwrap_or_else(|| {
-                    Err(format!(
-                        "这里没有 {} 这个工具，可用：{}",
-                        v["tool"].as_str().unwrap_or("?"),
-                        assistant::TOOL_NAMES.join(" / ")
-                    ))
-                })
+                if let Some(call) = connected.parse(&v) {
+                    return Ok(ChatCall::Connected(call));
+                }
+                let name = v["tool"].as_str().unwrap_or("?");
+                match assistant::parse(&v) {
+                    Some(call) => call.map(ChatCall::Assistant),
+                    None if connectors::is_connected(name) => Err(format!(
+                        "外部工具 {name} 现在用不了：它所在的服务没有接入或已停用，或者这个工具被关掉了。"
+                    )),
+                    None => Err(format!(
+                        "这里没有 {name} 这个工具，可用：{}{}",
+                        assistant::TOOL_NAMES.join(" / "),
+                        if connected.is_empty() { "" } else { "，以及 <connected_tools> 里的外部工具" }
+                    )),
+                }
             })
         })
         .collect();
@@ -181,11 +212,11 @@ pub fn assistant_calls(reply: &str) -> (String, Vec<Result<Call, String>>) {
 
 /// Runs a round's calls: lookups together, then additions and changes in order. Returns the
 /// cards in call order and the Agents-mode task if one was requested.
-async fn run_calls(turn: &Turn<'_>, calls: Vec<Result<Call, String>>) -> Result<(Vec<ToolCard>, Option<String>), String> {
+async fn run_calls(turn: &Turn<'_>, calls: Vec<Result<ChatCall, String>>) -> Result<(Vec<ToolCard>, Option<String>), String> {
     let (reads, others): (Vec<_>, Vec<_>) = calls
         .into_iter()
         .enumerate()
-        .partition(|(_, c)| matches!(c, Ok(call) if call.tool != "Agent" && assistant::effect(call) == Effect::Read));
+        .partition(|(_, c)| matches!(c, Ok(call) if call.runs_alongside()));
     let mut done: Vec<(usize, ToolCard)> = Vec::new();
     for (i, result) in futures_util::future::join_all(reads.into_iter().map(|(i, c)| async move { (i, run_call(turn, c).await) })).await {
         done.push((i, result?.0));
@@ -200,7 +231,7 @@ async fn run_calls(turn: &Turn<'_>, calls: Vec<Result<Call, String>>) -> Result<
     Ok((done.into_iter().map(|(_, c)| c).collect(), task))
 }
 
-async fn run_call(turn: &Turn<'_>, call: Result<Call, String>) -> Result<(ToolCard, Option<String>), String> {
+async fn run_call(turn: &Turn<'_>, call: Result<ChatCall, String>) -> Result<(ToolCard, Option<String>), String> {
     let mut card = ToolCard {
         id: Uuid::new_v4().to_string(),
         tool: "?".into(),
@@ -213,7 +244,8 @@ async fn run_call(turn: &Turn<'_>, call: Result<Call, String>) -> Result<(ToolCa
         confirm: None,
     };
     let call = match call {
-        Ok(c) => c,
+        Ok(ChatCall::Assistant(c)) => c,
+        Ok(ChatCall::Connected(c)) => return Ok((run_connected(turn, card, c).await?, None)),
         Err(e) => {
             card.output = Some(e);
             return Ok((save(turn, card)?, None));
@@ -261,6 +293,126 @@ async fn run_call(turn: &Turn<'_>, call: Result<Call, String>) -> Result<(ToolCa
         }
     }
     Ok((save(turn, card)?, None))
+}
+
+/// Runs a connected tool under the user's rules as they are now. One that asks first waits here
+/// for the user, so its result still reaches this reply; with no panel to ask in, the card is
+/// left for the user to confirm there. The card is stored before anything happens, so the
+/// conversation keeps it when the user looks elsewhere meanwhile or the reply is stopped.
+async fn run_connected(turn: &Turn<'_>, mut card: ToolCard, call: ConnectedCall) -> Result<ToolCard, String> {
+    card.tool = call.exposed.clone();
+    card.summary = call.summary();
+    card.detail = call.detail();
+    let call = match connectors::current(turn.app, &call) {
+        Ok(call) => call,
+        Err(e) => {
+            card.output = Some(e);
+            return save(turn, card);
+        }
+    };
+    card.status = if call.asks { "pending" } else { "running" }.into();
+    card.confirm = call.asks.then(|| call.to_json());
+    if call.asks && !turn.announce {
+        return save(turn, card);
+    }
+    let mut kept = Kept::new(turn, &card)?;
+    if call.asks {
+        let question = Question::ask(turn.app, &card.id, turn.session_id);
+        // The panel answers the question. Confirmed on the stored card instead, after switching
+        // conversations, the answer reaches it through `resolve_tool_card`.
+        announce(turn, &ToolCard { confirm: None, ..card.clone() });
+        let answer = question.answer().await;
+        card.confirm = None;
+        if answer == Some(true) {
+            card.status = "running".into();
+            card.note = Some("你批准了".into());
+        } else {
+            card.status = "denied".into();
+            card.note = Some(if answer.is_some() { "你拒绝了" } else { "没有等到你的答复" }.into());
+        }
+        if !kept.claim(&card)? {
+            card.status = "done".into();
+            card.output = Some("用户在卡片上确认后，这个操作已经单独执行，结果显示在卡片上。".into());
+            return Ok(card);
+        }
+        if card.status == "denied" {
+            return kept.finish(card);
+        }
+    }
+    announce(turn, &card);
+    let (status, output) = match connectors::run(turn.app, &call).await {
+        Ok(out) => ("done", out),
+        Err(e) => ("error", e),
+    };
+    card.status = status.into();
+    card.output = Some(clip_result(&output));
+    kept.finish(card)
+}
+
+/// A connected tool's card, stored when it is first shown and updated as the call goes on.
+/// Dropped while the call runs, as when the reply is stopped, it notes that the call may have
+/// gone through, so neither the user nor the next reply takes it for one that never ran.
+struct Kept<'t, 'a> {
+    turn: &'t Turn<'a>,
+    msg_id: String,
+    running: Option<ToolCard>,
+}
+
+impl<'t, 'a> Kept<'t, 'a> {
+    fn new(turn: &'t Turn<'a>, card: &ToolCard) -> Result<Self, String> {
+        let json = serde_json::to_string(card).map_err(|e| e.to_string())?;
+        let stored = append_message(&turn.app.state::<AppState>().db.lock().unwrap(), turn.session_id, "tool", &json)?;
+        Ok(Self { turn, msg_id: stored.id, running: (card.status == "running").then(|| card.clone()) })
+    }
+
+    /// Stores the answer to a card that waited for the user. `false` when the card was confirmed
+    /// in the conversation at the same moment and runs from there.
+    fn claim(&mut self, card: &ToolCard) -> Result<bool, String> {
+        let st = self.turn.app.state::<AppState>();
+        let conn = st.db.lock().unwrap();
+        let stored: Option<String> = conn
+            .query_row("SELECT content FROM messages WHERE id = ?1", [&self.msg_id], |r| r.get(0))
+            .optional()
+            .map_err(|e| e.to_string())?;
+        let waiting = stored.and_then(|s| serde_json::from_str::<ToolCard>(&s).ok()).is_some_and(|c| c.status == "pending");
+        if waiting {
+            let json = serde_json::to_string(card).map_err(|e| e.to_string())?;
+            update_message_content(&conn, &self.msg_id, self.turn.session_id, &json)?;
+            self.running = (card.status == "running").then(|| card.clone());
+        }
+        Ok(waiting)
+    }
+
+    fn store(&self, card: &ToolCard) -> Result<(), String> {
+        let json = serde_json::to_string(card).map_err(|e| e.to_string())?;
+        update_message_content(&self.turn.app.state::<AppState>().db.lock().unwrap(), &self.msg_id, self.turn.session_id, &json)
+    }
+
+    fn finish(mut self, card: ToolCard) -> Result<ToolCard, String> {
+        self.running = None;
+        self.store(&card)?;
+        announce(self.turn, &card);
+        Ok(card)
+    }
+}
+
+impl Drop for Kept<'_, '_> {
+    fn drop(&mut self) {
+        if let Some(mut card) = self.running.take() {
+            card.status = "error".into();
+            card.output = Some("回复在这一步停下了：这个操作可能已经执行，结果没有拿到。".into());
+            let _ = self.store(&card);
+        }
+    }
+}
+
+fn clip_result(text: &str) -> String {
+    let total = text.chars().count();
+    if total <= CHAT_RESULT_CHARS {
+        return text.to_string();
+    }
+    let head: String = text.chars().take(CHAT_RESULT_CHARS).collect();
+    format!("{head}\n…（结果太长，只保留前 {CHAT_RESULT_CHARS} 字，共 {total} 字）")
 }
 
 fn save(turn: &Turn<'_>, card: ToolCard) -> Result<ToolCard, String> {
@@ -360,16 +512,54 @@ mod tests {
         assert_eq!(stream(&["没写完 ```tool\n{\"tool\""]), "没写完 ");
     }
 
+    fn assistant_call(call: &Result<ChatCall, String>) -> &Call {
+        match call {
+            Ok(ChatCall::Assistant(call)) => call,
+            _ => panic!("not an assistant call"),
+        }
+    }
+
     #[test]
     fn reads_assistant_calls_from_blocks_and_native_shapes() {
-        let (prose, calls) = assistant_calls("我记一下。\n```tool\n{\"tool\":\"Todo\",\"content\":\"买牛奶\"}\n```");
+        let none = Toolset::default();
+        let (prose, calls) = chat_calls("我记一下。\n```tool\n{\"tool\":\"Todo\",\"content\":\"买牛奶\"}\n```", &none);
         assert_eq!(prose, "我记一下。");
-        let call = calls[0].as_ref().unwrap();
+        let call = assistant_call(&calls[0]);
         assert_eq!((call.tool, call.args["action"].as_str()), ("Todo", Some("add")));
-        let (_, calls) = assistant_calls("{\"name\":\"Info\",\"arguments\":\"{\\\"kind\\\":\\\"weather\\\"}\"}");
-        assert_eq!(calls[0].as_ref().unwrap().tool, "Info");
-        let (_, calls) = assistant_calls("```tool\n{\"tool\":\"Read\",\"path\":\"a\"}\n```");
-        assert!(calls[0].as_ref().unwrap_err().contains("没有 Read"));
-        assert!(assistant_calls("普通回答，{\"a\":1}").1.is_empty());
+        let (_, calls) = chat_calls("{\"name\":\"Info\",\"arguments\":\"{\\\"kind\\\":\\\"weather\\\"}\"}", &none);
+        assert_eq!(assistant_call(&calls[0]).tool, "Info");
+        // The arguments wrapped the way connected tools write them.
+        let (_, calls) = chat_calls("```tool\n{\"tool\":\"Todo\",\"arguments\":{\"content\":\"交房租\"}}\n```", &none);
+        assert_eq!(assistant_call(&calls[0]).args["content"], "交房租");
+        let (_, calls) = chat_calls("```tool\n{\"tool\":\"Read\",\"path\":\"a\"}\n```", &none);
+        assert!(calls[0].as_ref().err().unwrap().contains("没有 Read"));
+        let (_, calls) = chat_calls("```tool\n{\"tool\":\"mcp__github__create_issue\"}\n```", &none);
+        assert!(calls[0].as_ref().err().unwrap().contains("现在用不了"));
+        assert!(chat_calls("普通回答，{\"a\":1}", &none).1.is_empty());
+    }
+
+    #[test]
+    fn connected_tools_are_called_like_the_others() {
+        use crate::engine::mcp::McpTool;
+        let mut connected = Toolset::default();
+        let tool = |name: &str, read_only: bool| McpTool {
+            name: name.into(),
+            description: String::new(),
+            input_schema: serde_json::json!({"type": "object", "properties": {"tool": {"type": "string"}}}),
+            read_only,
+        };
+        connected.add("shop", &[tool("order", false), tool("stock", true)], &Default::default());
+        let order = "```tool\n{\"tool\":\"mcp__shop__order\",\"arguments\":{\"tool\":\"drill\"}}\n```";
+        let (_, calls) = chat_calls(order, &connected);
+        match &calls[0] {
+            Ok(call @ ChatCall::Connected(order)) => {
+                assert!(order.asks && !call.runs_alongside());
+                assert_eq!(order.summary(), "shop · order · tool: drill");
+            }
+            _ => panic!("{:?}", calls[0].as_ref().err()),
+        }
+        // A native call some gateways write as plain JSON.
+        let (_, calls) = chat_calls("{\"name\":\"mcp__shop__stock\",\"arguments\":{}}", &connected);
+        assert!(matches!(&calls[0], Ok(call @ ChatCall::Connected(_)) if call.runs_alongside()));
     }
 }

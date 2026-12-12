@@ -25,30 +25,32 @@ export function Row({ title, desc, children }: { title: string; desc?: ReactNode
   );
 }
 
-export function FluentToggle({
-  checked,
-  onChange,
-  label,
-  desc,
-}: {
+interface SwitchProps {
   checked: boolean;
   onChange: (next: boolean) => void;
   label: string;
-  desc?: string;
-}) {
+}
+
+export function Switch({ checked, onChange, label }: SwitchProps) {
   return (
-    <Row title={label} desc={desc}>
-      <button
-        type="button"
-        role="switch"
-        aria-label={label}
-        aria-checked={checked}
-        data-checked={checked ? "true" : "false"}
-        onClick={() => onChange(!checked)}
-        className="win-switch"
-      >
-        <span className="win-switch-thumb" />
-      </button>
+    <button
+      type="button"
+      role="switch"
+      aria-label={label}
+      aria-checked={checked}
+      data-checked={checked ? "true" : "false"}
+      onClick={() => onChange(!checked)}
+      className="win-switch"
+    >
+      <span className="win-switch-thumb" />
+    </button>
+  );
+}
+
+export function FluentToggle({ desc, ...control }: SwitchProps & { desc?: string }) {
+  return (
+    <Row title={control.label} desc={desc}>
+      <Switch {...control} />
     </Row>
   );
 }

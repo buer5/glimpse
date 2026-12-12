@@ -423,6 +423,32 @@ export interface CalendarSettings {
   alert_minutes: number;
 }
 
+/** Whether a connected tool waits for the user's yes, runs at once or is not offered to the model. */
+export type McpToolRule = "ask" | "allow" | "off";
+
+export interface McpToolView {
+  name: string;
+  description: string;
+  read_only: boolean;
+  rule: McpToolRule;
+}
+
+/** An MCP server the user connected. */
+export interface McpServerView {
+  name: string;
+  /** The command line that starts it, tokens masked. */
+  command: string;
+  /** Names of the environment variables it gets. */
+  env: string[];
+  enabled: boolean;
+  starting: boolean;
+  /** Why it did not start or went down, often several lines with the end of its stderr. */
+  error: string | null;
+  tools: McpToolView[];
+  /** Roughly what its tools add to every request. */
+  tokens: number;
+}
+
 export interface LifeNote {
   id: string;
   content: string;

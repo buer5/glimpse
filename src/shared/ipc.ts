@@ -31,6 +31,7 @@ import {
   updatePreviewReminder,
   upsertPreviewMemory,
 } from "./lifePreview";
+import { previewMcp } from "./mcpPreview";
 import { previewCalendar } from "./schedulePreview";
 import type {
   AgentEvent,
@@ -53,6 +54,8 @@ import type {
   LifeNote,
   LifeOverview,
   LogicalRect,
+  McpServerView,
+  McpToolRule,
   MemoryItem,
   MessageItem,
   ModelTier,
@@ -236,6 +239,34 @@ export const api = {
     isTauriRuntime()
       ? invoke<CalendarSettings>("refresh_calendar_feeds")
       : Promise.resolve(previewCalendar.settings()),
+  mcpServers: () =>
+    isTauriRuntime() ? invoke<McpServerView[]>("mcp_servers") : Promise.resolve(previewMcp.servers()),
+  /** Connects the servers in a JSON config or a command line. Returns the names of those that have
+   * only a URL, which Glimpse cannot run. */
+  addMcpServers: (text: string) =>
+    isTauriRuntime() ? invoke<string[]>("add_mcp_servers", { text }) : previewMcp.add(text),
+  setMcpServerEnabled: (name: string, enabled: boolean) =>
+    isTauriRuntime()
+      ? invoke<McpServerView[]>("set_mcp_server_enabled", { name, enabled })
+      : Promise.resolve(previewMcp.setEnabled(name, enabled)),
+  removeMcpServer: (name: string) =>
+    isTauriRuntime()
+      ? invoke<McpServerView[]>("remove_mcp_server", { name })
+      : Promise.resolve(previewMcp.remove(name)),
+  /** Starts a server afresh and reads its tools again; rejects when it does not come up. */
+  restartMcpServer: (name: string) =>
+    isTauriRuntime() ? invoke<McpServerView[]>("restart_mcp_server", { name }) : previewMcp.restart(name),
+  setMcpToolRule: (server: string, tool: string, rule: McpToolRule) =>
+    isTauriRuntime()
+      ? invoke<McpServerView[]>("set_mcp_tool_rule", { server, tool, rule })
+      : Promise.resolve(previewMcp.setRule(server, tool, rule)),
+  /** Lets the connected tool of a card (`mcp__github__create_issue`) run without asking from now on. */
+  alwaysAllowTool: (tool: string) =>
+    isTauriRuntime() ? invoke<void>("always_allow_tool", { tool }) : previewMcp.alwaysAllow(tool),
+  onMcp: (cb: (servers: McpServerView[]) => void): Promise<UnlistenFn> =>
+    isTauriRuntime()
+      ? safeListen<McpServerView[]>("glimpse://mcp", cb)
+      : Promise.resolve(previewMcp.subscribe(cb)),
   stageDroppedPaths: (paths: string[]) => invoke<StateSnapshot>("stage_dropped_paths", { paths }),
   clipboardFilePaths: () => invoke<string[]>("clipboard_file_paths"),
   savePastedImage: (base64: string, mime: string) => invoke<string>("save_pasted_image", { base64, mime }),

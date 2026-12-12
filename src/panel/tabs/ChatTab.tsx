@@ -44,6 +44,7 @@ import {
   ToolActivity,
   VoiceBriefFold,
   displayText,
+  isConnectedTool,
   splitVoiceBrief,
   todoItems,
   toolIcon,
@@ -219,6 +220,7 @@ export function ChatTab() {
     agentRequest,
     answerAgentRequest,
     respondTool,
+    alwaysAllowTool,
     undoToolCard,
     activeSessionId,
     startNewChat,
@@ -568,7 +570,10 @@ export function ChatTab() {
   const latestTodo = [...messages].reverse().find((m) => m.card && todoItems(m.card))?.card ?? null;
   const showTodoDock =
     streaming && latestTodo !== null && (todoItems(latestTodo) ?? []).some((t) => t.status !== "done");
-  const agentWaiting = snap?.agent_status === "WaitingApproval";
+  // A chat reply also holds still at a connected tool's card until the user answers.
+  const agentWaiting =
+    snap?.agent_status === "WaitingApproval" ||
+    messages.some((m) => m.card?.status === "pending" && m.card.confirm == null);
   // Tool calls of the run in progress: everything after the last user message.
   const lastUserIdx = messages.map((m) => m.role).lastIndexOf("user");
   const runCards = messages.slice(lastUserIdx + 1).flatMap((m) => (m.card ? [m.card] : []));
@@ -1286,11 +1291,16 @@ export function ChatTab() {
               key={pendingCard.id}
               embedded
               icon={toolIcon(pendingCard.tool)}
-              title={APPROVAL_TITLE[pendingCard.tool] ?? `Agent 想执行 ${pendingCard.tool}`}
+              title={
+                isConnectedTool(pendingCard.tool)
+                  ? `${agentEnabled ? "Agent" : "Glimpse"} 想调用外部工具`
+                  : (APPROVAL_TITLE[pendingCard.tool] ?? `Agent 想执行 ${pendingCard.tool}`)
+              }
               summary={pendingCard.summary}
               detail={pendingCard.detail}
               reason={pendingCard.note}
               onRespond={(ok) => respondTool(pendingCard, ok)}
+              onAlways={isConnectedTool(pendingCard.tool) ? () => alwaysAllowTool(pendingCard) : undefined}
             />
           ) : agentRequest ? (
             <ApprovalBar

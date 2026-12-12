@@ -420,7 +420,7 @@ async fn attempt(app: &AppHandle, routine: &Routine, asked: bool) -> Result<Outc
         if spent && cfg.auto_downgrade_on_limit && !asked {
             return Ok(Outcome::Failed { why: "今天的额度用完了".into(), session: None });
         }
-        let connected = Toolset::load(&conn)?;
+        let connected = Toolset::load(&conn)?.scoped(&format!("routine:{}", routine.id));
         let memories = list_memories(&conn, None)?;
         let system = build_chat_prompt(&memories, &routine.prompt, &connected.prompt()) + ROUTINE_RULE;
         let request = request_text(routine, last_result(&conn, &routine.id)?);

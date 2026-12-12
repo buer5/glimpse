@@ -548,7 +548,8 @@ pub fn send_chat_message(
             is_new_session = true;
         }
         let mems = list_memories(&conn, None).unwrap_or_default();
-        (sid, msgs, mems, crate::engine::connectors::Toolset::load(&conn)?)
+        let connected = crate::engine::connectors::Toolset::load(&conn)?.scoped(&sid);
+        (sid, msgs, mems, connected)
     };
 
     let request_id = Uuid::new_v4().to_string();

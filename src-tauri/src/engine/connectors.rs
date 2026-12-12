@@ -14,7 +14,8 @@ use crate::win::crypto::{decrypt_secret, encrypt_secret};
 use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager};
 
@@ -32,6 +33,20 @@ const DETAIL_CHARS: usize = 8000;
 const DETAIL_TEXT_CHARS: [usize; 3] = [600, 200, 60];
 /// Items of a list the card shows.
 const DETAIL_ITEMS: usize = 20;
+/// Past this many connected tools, requests carry only the ones in use plus `ToolSearch`; the
+/// rest are named in the prompt and their definitions fetched when needed.
+const DEFER_OVER: usize = 15;
+/// Definitions one search hands back at most.
+const SEARCH_HITS: usize = 5;
+/// The name the model calls the search by.
+pub const SEARCH_TOOL: &str = "ToolSearch";
+
+/// The tools each conversation has looked up, so later requests in it keep offering them.
+static LOADED: LazyLock<Mutex<HashMap<String, Arc<Mutex<BTreeSet<String>>>>>> = LazyLock::new(Default::default);
+
+fn loaded_in(scope: &str) -> Arc<Mutex<BTreeSet<String>>> {
+    Arc::clone(LOADED.lock().unwrap().entry(scope.to_string()).or_default())
+}
 
 pub fn init_schema(conn: &Connection) -> Result<(), String> {
     // `setup_encrypted` holds the command, its arguments and the environment, which can contain
@@ -91,6 +106,10 @@ pub struct Toolset {
     tools: Vec<ConnectedTool>,
     /// `(server, how to use its tools)`, from the servers that say so.
     notes: Vec<(String, String)>,
+    /// The conversation it serves, which remembers the tools looked up in it.
+    scope: String,
+    /// Exposed names of the tools looked up with `ToolSearch`.
+    loaded: Arc<Mutex<BTreeSet<String>>>,
 }
 
 /// One call of a connected tool.
@@ -103,6 +122,8 @@ pub struct ConnectedCall {
     /// Runs only after the user agreed.
     pub asks: bool,
     args: Value,
+    /// The conversation a `ToolSearch` loads tools into; empty for other calls.
+    scope: String,
 }
 
 impl Toolset {
@@ -139,6 +160,18 @@ impl Toolset {
         }
     }
 
+    /// The set as used in conversation `scope`, with the tools looked up there earlier.
+    pub fn scoped(mut self, scope: &str) -> Toolset {
+        self.loaded = loaded_in(scope);
+        self.scope = scope.to_string();
+        self
+    }
+
+    /// Too many tools to send them all with every request.
+    fn deferred(&self) -> bool {
+        self.tools.len() > DEFER_OVER
+    }
+
     /// The tools that run without asking anyone, for work nobody watches.
     pub fn unattended(mut self) -> Toolset {
         self.tools.retain(|t| !t.asks);
@@ -157,20 +190,74 @@ impl Toolset {
     }
 
     pub fn names(&self) -> impl Iterator<Item = &str> {
-        self.tools.iter().map(|t| t.exposed.as_str())
+        self.tools.iter().map(|t| t.exposed.as_str()).chain(self.deferred().then_some(SEARCH_TOOL))
     }
 
-    /// The tools as OpenAI function definitions.
+    /// The tools as OpenAI function definitions: all of them, or, past `DEFER_OVER`, the ones
+    /// looked up so far and `ToolSearch`.
     pub fn schema(&self) -> Vec<Value> {
-        self.tools
+        let definition = |name: &str, description: &str, parameters: &Value| {
+            json!({ "type": "function", "function": { "name": name, "description": description, "parameters": parameters } })
+        };
+        if !self.deferred() {
+            return self.tools.iter().map(|t| definition(&t.exposed, &t.description, &t.parameters)).collect();
+        }
+        let loaded = self.loaded.lock().unwrap();
+        let mut out: Vec<Value> = self
+            .tools
             .iter()
-            .map(|t| {
-                json!({
-                    "type": "function",
-                    "function": { "name": t.exposed, "description": t.description, "parameters": t.parameters }
+            .filter(|t| loaded.contains(&t.exposed))
+            .map(|t| definition(&t.exposed, &t.description, &t.parameters))
+            .collect();
+        out.push(definition(
+            SEARCH_TOOL,
+            "查 <connected_tools> 里外部工具的完整用法；查到的工具之后就能直接调用",
+            &json!({
+                "type": "object",
+                "properties": { "query": { "type": "string", "description": "工具的完整名字（多个用逗号隔开），或要做的事的关键词" } },
+                "required": ["query"]
+            }),
+        ));
+        out
+    }
+
+    /// Up to `SEARCH_HITS` tools for `query`, by exact name first, then by the words they share
+    /// with it; they stay on offer in this conversation from now on. Returns their definitions
+    /// as text for the model.
+    pub fn search(&self, query: &str) -> String {
+        let query = query.trim().to_lowercase();
+        let named: Vec<&ConnectedTool> = query
+            .split([',', '，', ' '])
+            .filter_map(|n| self.tools.iter().find(|t| t.exposed.eq_ignore_ascii_case(n.trim())))
+            .collect();
+        let hits: Vec<&ConnectedTool> = if named.is_empty() {
+            let words: Vec<&str> = query.split(|c: char| !c.is_alphanumeric()).filter(|w| w.chars().count() > 1).collect();
+            let mut scored: Vec<(usize, &ConnectedTool)> = self
+                .tools
+                .iter()
+                .map(|t| {
+                    let name = t.exposed.to_lowercase();
+                    let text = t.description.to_lowercase();
+                    let score: usize = words.iter().map(|w| 3 * usize::from(name.contains(w)) + usize::from(text.contains(w))).sum();
+                    (score, t)
                 })
-            })
-            .collect()
+                .filter(|(score, _)| *score > 0)
+                .collect();
+            scored.sort_by_key(|(score, _)| std::cmp::Reverse(*score));
+            scored.into_iter().map(|(_, t)| t).collect()
+        } else {
+            named
+        };
+        if hits.is_empty() {
+            return format!("没有找到和「{query}」相关的外部工具；换个关键词，或者照 <connected_tools> 里的完整名字查。");
+        }
+        let mut loaded = self.loaded.lock().unwrap();
+        let mut out = String::from("下面这些工具现在可以直接调用：\n");
+        for t in hits.into_iter().take(SEARCH_HITS) {
+            loaded.insert(t.exposed.clone());
+            out.push_str(&format!("\n{}：{}\n参数：{}\n", t.exposed, t.description, t.parameters));
+        }
+        out
     }
 
     /// The section of the system prompt that names the tools, for models that write their calls
@@ -182,6 +269,9 @@ impl Toolset {
         let mut out = String::from(
             "\n<connected_tools>\n用户接入的外部服务，用户要的事用得上时直接调用。写法和其他工具一样，参数放进 arguments：{\"tool\":\"完整名字\",\"arguments\":{…}}。会改动数据的调用，界面会先请用户同意再执行。\n",
         );
+        if self.deferred() {
+            out.push_str("工具较多，这里只列名字：要用哪个，先调用 ToolSearch {query: 完整名字或关键词} 拿到参数说明，再调用它。\n");
+        }
         let mut server = "";
         for tool in &self.tools {
             if tool.server != server {
@@ -191,7 +281,11 @@ impl Toolset {
                     out.push_str(&format!("（{}）\n", clip(&one_line(note), 600)));
                 }
             }
-            out.push_str(&format!("- {} {{{}}}：{}\n", tool.exposed, param_list(&tool.parameters), headline(&tool.description)));
+            if self.deferred() {
+                out.push_str(&format!("- {}：{}\n", tool.exposed, headline(&tool.description)));
+            } else {
+                out.push_str(&format!("- {} {{{}}}：{}\n", tool.exposed, param_list(&tool.parameters), headline(&tool.description)));
+            }
         }
         out.push_str("</connected_tools>\n");
         out
@@ -200,6 +294,18 @@ impl Toolset {
     /// `Some` when `obj` (`{"tool": …, …args}`) names one of these tools.
     pub fn parse(&self, obj: &Value) -> Option<ConnectedCall> {
         let name = obj.get("tool").and_then(Value::as_str)?.trim();
+        if self.deferred() && name.eq_ignore_ascii_case(SEARCH_TOOL) {
+            let query = obj.get("query").or_else(|| obj["arguments"].get("query")).cloned().unwrap_or(Value::Null);
+            return Some(ConnectedCall {
+                exposed: SEARCH_TOOL.into(),
+                server: String::new(),
+                name: SEARCH_TOOL.into(),
+                read_only: true,
+                asks: false,
+                args: json!({ "query": query }),
+                scope: self.scope.clone(),
+            });
+        }
         let tool = self.tools.iter().find(|t| t.exposed.eq_ignore_ascii_case(name))?;
         let mut args = obj.as_object()?.clone();
         args.remove("tool");
@@ -216,13 +322,22 @@ impl Toolset {
             read_only: tool.read_only,
             asks: tool.asks,
             args: Value::Object(args),
+            scope: String::new(),
         })
     }
 }
 
 impl ConnectedCall {
+    /// A lookup of tool definitions, answered here without any server.
+    fn is_search(&self) -> bool {
+        self.server.is_empty()
+    }
+
     /// One line for the tool card: the service, the tool and what it is called with.
     pub fn summary(&self) -> String {
+        if self.is_search() {
+            return format!("查外部工具 · {}", self.args["query"].as_str().unwrap_or(""));
+        }
         let args: Vec<String> = self
             .args
             .as_object()
@@ -266,6 +381,9 @@ impl ConnectedCall {
 /// switched off since, or of a server no longer connected, is refused, and one let through with
 /// 以后直接执行 no longer asks.
 pub fn current(app: &AppHandle, call: &ConnectedCall) -> Result<ConnectedCall, String> {
+    if call.is_search() {
+        return Ok(call.clone());
+    }
     let set = Toolset::load(&app.state::<AppState>().db.lock().unwrap())?;
     let now = set.tools.iter().find(|t| t.server == call.server && t.name == call.name).ok_or_else(|| {
         format!("外部工具 {} 现在用不了：它被关掉了，或者它所在的服务已停用或移除。", call.exposed)
@@ -275,6 +393,10 @@ pub fn current(app: &AppHandle, call: &ConnectedCall) -> Result<ConnectedCall, S
 
 /// Runs a call; a result the server marks as an error comes back as `Err`.
 pub async fn run(app: &AppHandle, call: &ConnectedCall) -> Result<String, String> {
+    if call.is_search() {
+        let set = Toolset::load(&app.state::<AppState>().db.lock().unwrap())?.scoped(&call.scope);
+        return Ok(set.search(call.args["query"].as_str().unwrap_or_default()));
+    }
     let called = app.state::<McpHub>().call(&call.server, &call.name, call.args.clone()).await;
     if let Some(listing) = &called.listing {
         save_listing(&app.state::<AppState>().db.lock().unwrap(), &call.server, listing)?;
@@ -824,6 +946,37 @@ mod tests {
         McpTool { name: name.into(), description: format!("Does {name}. More text."), input_schema, read_only }
     }
 
+    #[test]
+    fn many_tools_are_offered_by_name_and_loaded_when_looked_up() {
+        let tools: Vec<McpTool> = (0..20)
+            .map(|i| tool(&format!("tool_{i}"), true, json!({"type": "object", "properties": {"q": {"type": "string"}}})))
+            .chain([tool("send_mail", false, json!({"type": "object", "properties": {"to": {"type": "string"}}}))])
+            .collect();
+        let mut set = Toolset::default().scoped("test-deferred");
+        set.add("box", &tools, &Rules::new());
+        let names = |set: &Toolset| -> Vec<String> {
+            set.schema().iter().map(|t| t["function"]["name"].as_str().unwrap().to_string()).collect()
+        };
+        assert_eq!(names(&set), [SEARCH_TOOL]);
+        let prompt = set.prompt();
+        assert!(prompt.contains("- mcp__box__send_mail：Does send_mail.") && !prompt.contains("{to}"), "{prompt}");
+
+        let call = set.parse(&json!({"tool": "ToolSearch", "query": "mail"})).unwrap();
+        assert!(call.read_only && !call.asks && call.is_search());
+        let found = set.search("mail");
+        assert!(found.contains("mcp__box__send_mail") && found.contains("\"to\""), "{found}");
+        assert_eq!(names(&set), ["mcp__box__send_mail", SEARCH_TOOL]);
+        // Another request in the same conversation still offers it; another conversation does not.
+        let mut again = Toolset::default().scoped("test-deferred");
+        again.add("box", &tools, &Rules::new());
+        assert_eq!(names(&again).len(), 2);
+        let mut other = Toolset::default().scoped("test-other");
+        other.add("box", &tools, &Rules::new());
+        assert_eq!(names(&other), [SEARCH_TOOL]);
+        assert!(set.search("mcp__box__tool_3, mcp__box__tool_4").contains("mcp__box__tool_4"));
+        assert!(set.search("天气").contains("没有找到"));
+    }
+
     fn github() -> Vec<McpTool> {
         vec![
             tool(
@@ -1018,6 +1171,7 @@ mod tests {
             read_only: false,
             asks: true,
             args: json!({"content": "x".repeat(20_000), "path": "C:\\Windows\\System32\\drivers\\etc\\hosts", "lines": (0..100).collect::<Vec<_>>()}),
+            scope: String::new(),
         };
         let detail = call.detail().unwrap();
         assert!(detail.contains(r#""path": "C:\\Windows\\System32\\drivers\\etc\\hosts""#), "{detail}");

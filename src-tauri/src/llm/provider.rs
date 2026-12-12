@@ -151,6 +151,13 @@ fn gemini_tools(tools: &Value) -> Value {
     json!([{ "functionDeclarations": decls.collect::<Vec<_>>() }])
 }
 
+/// Roughly how many tokens `text` takes: a CJK character is about one, while English and
+/// code run three to four characters a token.
+pub fn estimate_tokens(text: &str) -> usize {
+    let (ascii, other) = text.chars().fold((0usize, 0usize), |(a, o), c| if c.is_ascii() { (a + 1, o) } else { (a, o + 1) });
+    other + (ascii * 3).div_ceil(10)
+}
+
 /// Whether a request failed because the conversation is longer than the model takes, as the
 /// providers word it.
 pub fn context_overflow(error: &str) -> bool {
@@ -753,6 +760,13 @@ mod tests {
         calls.insert(0, ("Write".to_string(), "{\"path\": \"a.md\", \"content\": \"# 标".to_string()));
         let (_, parsed) = crate::engine::agent_tools::split_tool_calls(&native_calls_as_blocks(&calls), &["Write"]);
         assert!(parsed[0].as_ref().unwrap_err().contains("截断"), "{parsed:?}");
+    }
+
+    #[test]
+    fn estimates_chinese_and_english_tokens_apart() {
+        assert_eq!(estimate_tokens("你好，世界"), 5);
+        assert_eq!(estimate_tokens("fn main() {}"), 4);
+        assert_eq!(estimate_tokens(""), 0);
     }
 
     #[test]

@@ -188,18 +188,18 @@ export const SLASH_COMMANDS: SlashCommand[] = [
     desc: "看看这段对话占了多少上下文",
     run: async (ctx) => {
       const u = await api.contextUsage(ctx.activeSessionId, ctx.agentEnabled);
-      const total = u.system_chars + u.conversation_chars + u.tool_chars;
+      const total = u.system_tokens + u.conversation_tokens + u.tool_tokens;
       const pct = (n: number) => (total ? Math.round((n / total) * 100) : 0);
       const tips: string[] = [];
-      if (u.tool_chars > u.conversation_chars && u.tool_chars > 8000) tips.push("工具输出占了大头：`/compact` 压缩一下，或者让 Agent 把大范围查找交给子代理。");
-      if (total > u.compact_at_chars * 0.7) tips.push("快到自动压缩的长度了，可以先 `/compact`，或者 `/clear` 开新对话。");
+      if (u.tool_tokens > u.conversation_tokens && u.tool_tokens > 5000) tips.push("工具输出占了大头：`/compact` 压缩一下，或者让 Agent 把大范围查找交给子代理。");
+      if (total > u.compact_at_tokens * 0.7) tips.push("快到自动压缩的长度了，可以先 `/compact`，或者 `/clear` 开新对话。");
       ctx.addNotice(
         [
-          `**下一次请求约 ${tokens(total)} token**（按 1 字约 1 token 估算）`,
-          `- 系统提示词：${tokens(u.system_chars)}（${pct(u.system_chars)}%）`,
-          `- 对话内容：${tokens(u.conversation_chars)}（${pct(u.conversation_chars)}%）`,
-          `- 工具输出：${tokens(u.tool_chars)}（${pct(u.tool_chars)}%）`,
-          `- 共 ${u.messages} 条消息；Agent 在约 ${tokens(u.compact_at_chars)} token 时自动压缩`,
+          `**下一次请求约 ${tokens(total)} token**（汉字约 1 token，英文和代码约 3 到 4 个字符 1 token）`,
+          `- 系统提示词：${tokens(u.system_tokens)}（${pct(u.system_tokens)}%）`,
+          `- 对话内容：${tokens(u.conversation_tokens)}（${pct(u.conversation_tokens)}%）`,
+          `- 工具输出：${tokens(u.tool_tokens)}（${pct(u.tool_tokens)}%）`,
+          `- 共 ${u.messages} 条消息；约 ${tokens(u.compact_at_tokens)} token 时自动压缩`,
           ...tips.map((t) => `- ${t}`),
         ].join("\n")
       );

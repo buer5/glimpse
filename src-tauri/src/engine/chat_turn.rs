@@ -66,17 +66,17 @@ pub async fn run(
 ) -> Result<TurnReply, String> {
     let st = turn.app.state::<AppState>();
     let mut messages = compact_if_long(&turn, messages).await?;
-    let mut schema: Vec<Value> = assistant::schema(turn.surface)
+    let own: Vec<Value> = assistant::schema(turn.surface)
         .into_iter()
         .filter(|t| turn.web || !matches!(t["function"]["name"].as_str(), Some("WebSearch" | "WebFetch")))
         .collect();
-    schema.extend(turn.connected.schema());
-    let schema = Value::Array(schema);
     let mut usage = StreamUsage::default();
     let mut agent_task = None;
     let mut saved_rounds = false;
     for round in 0.. {
         let offer = round < MAX_TOOL_ROUNDS;
+        // Rebuilt each round: tools looked up with ToolSearch join the offer.
+        let schema = Value::Array(own.iter().cloned().chain(turn.connected.schema()).collect());
         let tools = offer.then_some(&schema);
         let mut filter = FenceFilter::default();
         let mut emit = |d: &str| {
@@ -144,8 +144,9 @@ pub async fn run(
 /// Folds a long conversation into a summary before answering, as the agent does, so the
 /// request stays within the model's context; the new message is kept as written.
 async fn compact_if_long(turn: &Turn<'_>, mut messages: Vec<ChatMessageInput>) -> Result<Vec<ChatMessageInput>, String> {
-    let size = turn.system.chars().count() + messages.iter().map(|m| m.content.chars().count()).sum::<usize>();
-    if size <= crate::engine::agent::COMPACT_AT_CHARS || messages.len() < 3 {
+    use crate::llm::provider::estimate_tokens;
+    let size = estimate_tokens(turn.system) + messages.iter().map(|m| estimate_tokens(&m.content)).sum::<usize>();
+    if size <= crate::engine::agent::COMPACT_AT_TOKENS || messages.len() < 3 {
         return Ok(messages);
     }
     let mut latest = messages.pop().expect("at least three messages");

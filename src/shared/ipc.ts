@@ -288,16 +288,16 @@ export const api = {
   sideQuestion: (sessionId: string | null, question: string) => invoke<string>("side_question", { sessionId, question }),
   contextUsage: (sessionId: string | null, agent: boolean) =>
     isTauriRuntime()
-      ? invoke<{ system_chars: number; conversation_chars: number; tool_chars: number; messages: number; compact_at_chars: number }>(
+      ? invoke<{ system_tokens: number; conversation_tokens: number; tool_tokens: number; messages: number; compact_at_tokens: number }>(
           "context_usage",
           { sessionId, agent }
         )
       : Promise.resolve({
-          system_chars: agent ? 4100 : 2800,
-          conversation_chars: 1420,
-          tool_chars: 0,
+          system_tokens: agent ? 3600 : 2500,
+          conversation_tokens: 1180,
+          tool_tokens: 0,
           messages: 4,
-          compact_at_chars: 60000,
+          compact_at_tokens: 48000,
         }),
   respondAgentTool: (id: string, approve: boolean) => invoke<void>("respond_agent_tool", { id, approve }),
   /** Confirms or cancels a chat change, or takes back an addition; returns the updated card. */

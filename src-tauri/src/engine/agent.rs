@@ -11,7 +11,7 @@ use crate::engine::connectors::Toolset;
 use crate::llm::prompts::{
     agent_session_update, build_agent_prompt, build_subagent_prompt, AgentContext, SkillInfo, COMPACT_PROMPT,
 };
-use crate::llm::provider::{stream_completion, ChatMessageInput};
+use crate::llm::provider::{estimate_tokens, stream_completion, ChatMessageInput};
 use crate::llm::quota::record_usage;
 use crate::state::{emit_state, AppState, Approval, WAITING_HINT};
 use crate::storage::history::{
@@ -30,9 +30,9 @@ const MAX_STEPS: usize = 150;
 /// The same for a subagent, which only looks things up.
 const SUBAGENT_MAX_STEPS: usize = 30;
 const SUBAGENT_WRAP_UP: &str = "[系统提示] 查找的步数用完了，这次直接依据上面的结果写汇报，不要再调用工具。";
-/// Past this many characters of prompt the conversation is summarised before the next call,
-/// well under the context window of the models people configure here.
-pub(crate) const COMPACT_AT_CHARS: usize = 60_000;
+/// Past this many estimated tokens of prompt the conversation is summarised before the next
+/// call, well under the context window of the models people configure here.
+pub(crate) const COMPACT_AT_TOKENS: usize = 48_000;
 /// How often in a row one run may push a model that said what it would do but called no tool;
 /// past that, what it said is taken as its answer.
 const MAX_NUDGES: usize = 3;
@@ -426,7 +426,8 @@ fn launch_agent(
             append_message(&conn, &sid, "tool", &serde_json::to_string(card).map_err(|e| e.to_string())?)?;
         }
         let history = get_session_messages(&conn, &sid)?;
-        (sid, history, list_memories(&conn, None).unwrap_or_default(), Toolset::load(&conn)?)
+        let connected = Toolset::load(&conn)?.scoped(&sid);
+        (sid, history, list_memories(&conn, None).unwrap_or_default(), connected)
     };
 
     {
@@ -733,8 +734,6 @@ async fn run_loop(
     let system = session_head(ctx, memories);
     let mut convo = to_llm_messages(&history);
     let mut guard = LoopGuard::default();
-    let tools = crate::engine::agent_tools::native_tool_schema(ctx.connected);
-
     let mut nudges = 0;
     // Set when the model API refused the conversation as too long.
     let mut overflowed = false;
@@ -750,8 +749,8 @@ async fn run_loop(
         if clear_old_tool_results(&mut convo, system.chars().count()) {
             guard.forget_reads();
         }
-        let size = system.chars().count() + convo.iter().map(|m| m.content.chars().count()).sum::<usize>();
-        let compacting = (size > COMPACT_AT_CHARS || std::mem::take(&mut overflowed)) && convo.len() > 1;
+        let size = estimate_tokens(&system) + convo.iter().map(|m| estimate_tokens(&m.content)).sum::<usize>();
+        let compacting = (size > COMPACT_AT_TOKENS || std::mem::take(&mut overflowed)) && convo.len() > 1;
         if compacting {
             let summary = compact(app, ctx.cfg, ctx.model, ctx.api_key, &convo, COMPACT_PROMPT).await?;
             append_message(&st.db.lock().unwrap(), session_id, "summary", &summary)?;
@@ -760,6 +759,8 @@ async fn run_loop(
             guard.forget_reads();
         }
         let step_id = format!("{}-{step}", ctx.run_id);
+        // Rebuilt each step: tools looked up with ToolSearch join the offer.
+        let tools = crate::engine::agent_tools::native_tool_schema(ctx.connected);
         let asked_at = std::time::Instant::now();
         // Milliseconds to the first streamed text, plus one (0 = none yet).
         let first_token = std::sync::atomic::AtomicU64::new(0);
@@ -819,7 +820,7 @@ async fn run_loop(
         crate::storage::logs::agent_log(
             session_id,
             &format!(
-                "step {step}: reply {} chars, {} calls, finish {}, first token {:.1}s, total {:.1}s, convo {} chars",
+                "step {step}: reply {} chars, {} calls, finish {}, first token {:.1}s, total {:.1}s, convo ~{} tokens",
                 reply.chars().count(),
                 calls.len(),
                 usage.finish_reason.as_deref().unwrap_or("-"),
@@ -1069,6 +1070,8 @@ pub(crate) async fn compact(
         .collect::<Vec<_>>()
         .join("\n\n");
     let input = [ChatMessageInput { role: "user".into(), content: transcript, image: None }];
+    // Summing up is upkeep: the light model does it, the chosen one when no light model is set.
+    let model = Some(cfg.light_model.trim()).filter(|m| !m.is_empty()).unwrap_or(model);
     let (summary, usage) =
         stream_completion(&st.http_client, cfg.provider, &cfg.base_url, api_key, model, prompt, &input, |_| {})
             .await
@@ -1079,13 +1082,14 @@ pub(crate) async fn compact(
 
 /// What the next request of a conversation would carry, for `/context`.
 #[derive(Debug, Clone, Serialize)]
+/// In estimated tokens.
 pub struct ContextUsage {
-    pub system_chars: usize,
-    pub conversation_chars: usize,
-    pub tool_chars: usize,
+    pub system_tokens: usize,
+    pub conversation_tokens: usize,
+    pub tool_tokens: usize,
     pub messages: usize,
-    /// Prompt size at which an agent run compacts on its own.
-    pub compact_at_chars: usize,
+    /// Prompt size at which a conversation is folded into a summary on its own.
+    pub compact_at_tokens: usize,
 }
 
 pub fn context_usage(app: &AppHandle, session_id: Option<&str>, agent: bool) -> Result<ContextUsage, String> {
@@ -1118,18 +1122,18 @@ pub fn context_usage(app: &AppHandle, session_id: Option<&str>, agent: bool) -> 
         crate::llm::prompts::build_chat_prompt(&memories, "", &connected)
     };
     let convo = to_llm_messages(&history);
-    let tool_chars: usize = convo
+    let tool_tokens: usize = convo
         .iter()
         .filter(|m| m.role == "user" && m.content.starts_with("[工具结果]"))
-        .map(|m| m.content.chars().count())
+        .map(|m| estimate_tokens(&m.content))
         .sum();
-    let total: usize = convo.iter().map(|m| m.content.chars().count()).sum();
+    let total: usize = convo.iter().map(|m| estimate_tokens(&m.content)).sum();
     Ok(ContextUsage {
-        system_chars: system.chars().count(),
-        conversation_chars: total - tool_chars,
-        tool_chars,
+        system_tokens: estimate_tokens(&system),
+        conversation_tokens: total - tool_tokens,
+        tool_tokens,
         messages: history.len(),
-        compact_at_chars: COMPACT_AT_CHARS,
+        compact_at_tokens: COMPACT_AT_TOKENS,
     })
 }
 
@@ -1143,9 +1147,9 @@ async fn run_subagent(ctx: &RunCtx<'_>, prompt: &str) -> Result<String, String> 
     let lookups = ctx.connected.lookups();
     let system = build_subagent_prompt(&ctx.workspace.to_string_lossy(), &home, &lookups.prompt());
     let mut convo = vec![ChatMessageInput { role: "user".into(), content: prompt.to_string(), image: None }];
-    let tools = crate::engine::agent_tools::native_tool_schema(&lookups);
     for step in 0..=SUBAGENT_MAX_STEPS {
         let last = step == SUBAGENT_MAX_STEPS;
+        let tools = crate::engine::agent_tools::native_tool_schema(&lookups);
         clear_old_tool_results(&mut convo, system.chars().count());
         let (reply, usage) = crate::llm::provider::stream_completion_tools(
             &st.http_client,

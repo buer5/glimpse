@@ -2279,6 +2279,11 @@ pub fn pricing_list(state: State<'_, AppState>) -> Result<Vec<crate::storage::le
 }
 
 #[tauri::command]
+pub fn pricing_builtin() -> Vec<crate::storage::ledger::Pricing> {
+    crate::storage::ledger::builtin_pricing()
+}
+
+#[tauri::command]
 pub fn pricing_upsert(state: State<'_, AppState>, pricing: crate::storage::ledger::Pricing) -> Result<(), String> {
     crate::storage::ledger::upsert_pricing(&state.db.lock().unwrap(), &pricing)
 }

@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { DEFAULT_USD_CNY, setUsdToCny, usdToCny } from "../../shared/currency";
 import { CustomSelect } from "../../shared/CustomSelect";
-import { PlusIcon, TrashIcon } from "../../shared/icons";
+import { EditIcon, PlusIcon, TrashIcon } from "../../shared/icons";
 import { api } from "../../shared/ipc";
 import type { ModelPricing, ModelProfileView } from "../../shared/types";
 import { Group } from "./settingsUi";
@@ -103,13 +103,22 @@ const micros = (text: string) => Math.max(0, Math.round(Number(text) * 1e6) || 0
 /** Per-model prices in dollars per million tokens, for `/cost`; reasoning is billed as output. */
 export function PricingGroup() {
   const [prices, setPrices] = useState<ModelPricing[]>([]);
+  const [builtin, setBuiltin] = useState<ModelPricing[]>([]);
   const [draft, setDraft] = useState<Record<string, string>>({ model: "" });
   const [rate, setRate] = useState(() => String(usdToCny()));
   const [msg, setMsg] = useState("");
   const reload = () => api.listPricing().then(setPrices).catch((e) => setMsg(String(e)));
   useEffect(() => {
     reload();
+    api.builtinPricing().then(setBuiltin).catch(() => {});
   }, []);
+  const own = new Set(prices.map((p) => p.model.toLowerCase()));
+  const shownBuiltin = builtin.filter((p) => !own.has(p.model));
+  const editFrom = (p: ModelPricing) =>
+    setDraft({
+      model: p.model,
+      ...Object.fromEntries(PRICE_FIELDS.map((f) => [f.key, dollars(p[f.key])])),
+    });
   const add = () => {
     const pricing: ModelPricing = {
       model: (draft.model ?? "").trim(),
@@ -153,6 +162,23 @@ export function PricingGroup() {
             ))}
             <button type="button" title="删除" onClick={() => api.deletePricing(p.model).then(reload)} className="ui-icon-btn !w-6 !h-6">
               <TrashIcon className="w-3 h-3" />
+            </button>
+          </div>
+        ))}
+        {shownBuiltin.map((p) => (
+          <div
+            key={p.model}
+            title="内置价格（厂商官网标价）"
+            className="grid grid-cols-[1fr_repeat(4,3.6rem)_1.5rem] gap-1.5 items-center text-[var(--text-muted)]"
+          >
+            <span className="truncate font-mono-num">{p.model}</span>
+            {PRICE_FIELDS.map((f) => (
+              <span key={f.key} className="text-right font-mono-num tabular-nums">
+                {dollars(p[f.key])}
+              </span>
+            ))}
+            <button type="button" title="改成自己的价格" onClick={() => editFrom(p)} className="ui-icon-btn !w-6 !h-6">
+              <EditIcon className="w-3 h-3" />
             </button>
           </div>
         ))}

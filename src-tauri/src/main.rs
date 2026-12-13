@@ -545,6 +545,7 @@ fn main() {
             commands::ledger_recent_tokens,
             commands::ledger_export,
             commands::pricing_list,
+            commands::pricing_builtin,
             commands::pricing_upsert,
             commands::pricing_delete,
             commands::list_model_profiles,

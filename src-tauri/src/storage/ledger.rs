@@ -3,7 +3,7 @@
 //! buckets are folded into one row per month. Nothing leaves the machine.
 //!
 //! Five kinds: new input, cache writes, cache reads, reasoning and the rest of the output. Costs
-//! are whole micro-dollars, from prices the user sets per model.
+//! are whole micro-dollars, from prices the user sets per model, else the built-in list.
 
 use crate::llm::provider::StreamUsage;
 use chrono::{Local, NaiveDate, TimeZone};
@@ -143,6 +143,39 @@ impl Pricing {
     }
 }
 
+/// List prices from the vendors' own pages (December 2026), as (model, input, cache write,
+/// cache read, output) in dollars per million tokens. DeepSeek bills half of these off-peak.
+const BUILTIN_PRICES: &[(&str, f64, f64, f64, f64)] = &[
+    ("deepseek-flash", 0.30, 0.0, 0.006, 1.20),
+    ("deepseek-v4-flash*", 0.30, 0.0, 0.006, 1.20),
+    ("deepseek-v4-pro", 1.32, 0.0, 0.044, 3.96),
+    ("swe-2-flash*", 0.10, 0.125, 0.01, 0.50),
+    ("swe-2.1*", 2.00, 0.0, 0.20, 10.00),
+    ("claude-fable-5-2*", 8.00, 10.00, 0.20, 40.00),
+];
+
+pub fn builtin_pricing() -> Vec<Pricing> {
+    let micros = |dollars: f64| (dollars * 1e6).round() as u64;
+    BUILTIN_PRICES
+        .iter()
+        .map(|&(model, input, write, read, output)| Pricing {
+            model: model.into(),
+            input_micros: micros(input),
+            cache_write_micros: micros(write),
+            cache_read_micros: micros(read),
+            output_micros: micros(output),
+        })
+        .collect()
+}
+
+/// The user's prices, then each built-in one the user has not set for the same name.
+fn effective_pricing(conn: &Connection) -> Result<Vec<Pricing>, String> {
+    let mut prices = list_pricing(conn)?;
+    let own: std::collections::HashSet<String> = prices.iter().map(|p| p.model.to_lowercase()).collect();
+    prices.extend(builtin_pricing().into_iter().filter(|p| !own.contains(&p.model)));
+    Ok(prices)
+}
+
 pub fn list_pricing(conn: &Connection) -> Result<Vec<Pricing>, String> {
     let mut stmt = conn
         .prepare("SELECT model, input_micros, cache_write_micros, cache_read_micros, output_micros FROM model_pricing ORDER BY model")
@@ -219,7 +252,7 @@ pub fn record(conn: &Connection, ts: i64, origin: Origin<'_>, usage: &StreamUsag
     }
     let model = if usage.model.is_empty() { "unknown" } else { usage.model.as_str() };
     let provider = usage.provider.as_str();
-    let cost = price_for(&list_pricing(conn)?, model).map(|p| p.cost_micros(&kinds));
+    let cost = price_for(&effective_pricing(conn)?, model).map(|p| p.cost_micros(&kinds));
     let err = |e: rusqlite::Error| format!("Failed to record usage: {e}");
     conn.execute(
         "INSERT INTO usage_turns(ts, session_id, source, provider, model, input, cache_write, cache_read, reasoning, output, cost_micros)
@@ -388,7 +421,7 @@ pub fn statistics(conn: &Connection, q: &LedgerQuery) -> Result<Statistics, Stri
             ))
         })
         .map_err(err)?;
-    let prices = list_pricing(conn)?;
+    let prices = effective_pricing(conn)?;
     let mut total = Tally::default();
     let mut points: Vec<Point> = Vec::new();
     let mut by_model: std::collections::BTreeMap<String, Tally> = Default::default();
@@ -567,6 +600,12 @@ mod tests {
         assert_eq!(price_for(&prices, "gpt-4o").unwrap().input_micros, 3);
         assert!(price_for(&prices, "gpt-4o-mini").is_none());
         assert!(upsert_pricing(&conn, &price(" * ", 1)).is_err());
+
+        let effective = effective_pricing(&conn).unwrap();
+        assert_eq!(price_for(&effective, "deepseek-flash").unwrap().output_micros, 1_200_000);
+        assert_eq!(price_for(&effective, "SWE-2-Flash-0101").unwrap().input_micros, 100_000);
+        upsert_pricing(&conn, &price("deepseek-flash", 7)).unwrap();
+        assert_eq!(price_for(&effective_pricing(&conn).unwrap(), "deepseek-flash").unwrap().input_micros, 7);
     }
 
     #[test]

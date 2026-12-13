@@ -654,6 +654,13 @@ export const api = {
     return targetPath;
   },
   listPricing: () => (isTauriRuntime() ? invoke<ModelPricing[]>("pricing_list") : Promise.resolve([...previewPricing])),
+  builtinPricing: () =>
+    isTauriRuntime()
+      ? invoke<ModelPricing[]>("pricing_builtin")
+      : Promise.resolve<ModelPricing[]>([
+          { model: "deepseek-flash", input_micros: 300_000, cache_write_micros: 0, cache_read_micros: 6_000, output_micros: 1_200_000 },
+          { model: "swe-2-flash*", input_micros: 100_000, cache_write_micros: 125_000, cache_read_micros: 10_000, output_micros: 500_000 },
+        ]),
   upsertPricing: async (pricing: ModelPricing) => {
     if (isTauriRuntime()) return invoke<void>("pricing_upsert", { pricing });
     previewPricing = [...previewPricing.filter((p) => p.model !== pricing.model), pricing].sort((a, b) => a.model.localeCompare(b.model));

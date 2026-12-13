@@ -1393,8 +1393,10 @@ pub fn open_session_in_panel(app: AppHandle, session_id: String) {
 }
 
 /// Shows the big window (Glimpse Studio), building it if needed, on `session_id` when given.
+/// Async so it runs off the main thread: building a window inside a synchronous command's IPC
+/// callback deadlocks the event loop on Windows.
 #[tauri::command]
-pub fn open_workspace(app: AppHandle, session_id: Option<String>) -> Result<(), String> {
+pub async fn open_workspace(app: AppHandle, session_id: Option<String>) -> Result<(), String> {
     crate::win::window_coordinator::open_workspace_on(&app, session_id)
 }
 

@@ -2,7 +2,6 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { entryText, HostProvider, type Host } from "../shared/host";
 import { api } from "../shared/ipc";
 import { SettingsIcon } from "../shared/icons";
-import { TeamGroup } from "../panel/tabs/TeamSettings";
 import { ChatModule } from "./ChatModule";
 import { DuetView } from "./DuetView";
 import { ProjectsView } from "./ProjectsView";
@@ -34,7 +33,6 @@ const MODULES = [
   { id: "chat", label: "对话" },
   { id: "projects", label: "项目" },
   { id: "duet", label: "Better24*7" },
-  { id: "team", label: "同事" },
   { id: "token", label: "Token" },
 ] as const;
 type ModuleId = (typeof MODULES)[number]["id"];
@@ -121,15 +119,10 @@ export function WorkspaceApp() {
             设置
           </button>
         </aside>
-        <main className={`flex-1 min-w-0 glass-scroll ${active === "chat" ? "overflow-hidden" : "overflow-y-auto"}`}>
+        <main className={`flex-1 min-w-0 glass-scroll ${active === "chat" || active === "duet" ? "overflow-hidden" : "overflow-y-auto"}`}>
           {active === "chat" && <ChatModule request={chatRequest} />}
           {active === "projects" && <ProjectsView />}
           {active === "duet" && <DuetView />}
-          {active === "team" && (
-            <div className="max-w-[640px] mx-auto px-8 py-6">
-              <TeamGroup />
-            </div>
-          )}
           {active === "token" && <TokenView />}
         </main>
       </div>

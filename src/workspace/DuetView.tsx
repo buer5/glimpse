@@ -1,18 +1,22 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { formatWhen } from "../shared/format";
 import { useHost } from "../shared/host";
+import { EditIcon, PlusIcon, TrashIcon } from "../shared/icons";
 import { api } from "../shared/ipc";
-import type { ActivityPulse, PendingCard, ScanDecision } from "../shared/types";
+import type { ActivityPulse, Artifact, Bot, PendingCard, Routine, ScanDecision } from "../shared/types";
 import { ArtifactsView } from "../panel/tabs/ArtifactsView";
 import { RoutinesView } from "../panel/tabs/RoutinesView";
+import { BOT_MODE_LABEL, BotForm, NEW_BOT } from "../panel/tabs/TeamSettings";
 
-const TABS = [
+const DESKS = [
   { id: "routines", label: "例行任务" },
   { id: "made", label: "成品" },
   { id: "inbox", label: "待你确认" },
   { id: "pulse", label: "今日脉搏" },
 ] as const;
-type TabId = (typeof TABS)[number]["id"];
+type DeskId = (typeof DESKS)[number]["id"];
+/** A desk, a colleague by id, or a colleague being added. */
+type Selection = { desk: DeskId } | { bot: string } | { newBot: true };
 
 const DECISION_LABEL: Record<ScanDecision["decision"], string> = {
   tip: "提醒",
@@ -112,40 +116,215 @@ function Pulse() {
   );
 }
 
-/** Better24*7: routines, what they made, what waits for the user and today's pulse. */
-export function DuetView() {
-  const [tab, setTab] = useState<TabId>("routines");
+function botLine(b: Bot): string {
+  return `${b.tier === "light" ? "轻量模型" : "深度模型"} · 权限上限 ${BOT_MODE_LABEL[b.mode]}`;
+}
+
+/** One colleague: who they are, what they answer for, and how to call on them. */
+function BotDetail({ bot, onChanged }: { bot: Bot; onChanged: (deleted: boolean) => void }) {
+  const [editing, setEditing] = useState(false);
+  const [err, setErr] = useState("");
+  useEffect(() => setEditing(false), [bot.id]);
+  if (editing) {
+    return (
+      <div className="max-w-[560px]">
+        <BotForm
+          bot={bot}
+          onDone={(saved) => {
+            setEditing(false);
+            if (saved) onChanged(false);
+          }}
+        />
+      </div>
+    );
+  }
   return (
-    <div className="max-w-[1080px] mx-auto px-8 py-6 space-y-5">
-      <header className="flex items-center gap-4">
-        <h1 className="text-[18px] font-semibold tracking-tight">Better24*7</h1>
-        <div className="flex rounded-md border border-[var(--border-hairline)] p-0.5">
-          {TABS.map((t) => (
+    <article className="max-w-[640px] space-y-5">
+      <header className="flex items-start justify-between gap-4">
+        <div className="min-w-0">
+          <h2 className="text-[20px] font-semibold tracking-tight">
+            <span className="font-mono-num">@{bot.handle}</span>
+            <span className="ml-2 text-[var(--text-secondary)] font-normal">{bot.name}</span>
+          </h2>
+          <p className="mt-1 text-[12.5px] text-[var(--text-muted)]">
+            {botLine(bot)}
+            {bot.builtin ? " · 内置" : ""}
+          </p>
+        </div>
+        <div className="flex items-center gap-1 shrink-0">
+          <button type="button" title="编辑" onClick={() => setEditing(true)} className="ui-icon-btn !w-8 !h-8">
+            <EditIcon className="w-4 h-4" />
+          </button>
+          {!bot.builtin && (
             <button
-              key={t.id}
               type="button"
-              onClick={() => setTab(t.id)}
-              className={`h-7 px-3 rounded text-[12.5px] cursor-pointer ${
-                tab === t.id ? "bg-[var(--bg-subtle)] text-[var(--text-primary)] font-medium" : "text-[var(--text-secondary)]"
-              }`}
+              title="删除"
+              data-tone="danger"
+              onClick={() =>
+                api
+                  .deleteBot(bot.id)
+                  .then(() => onChanged(true))
+                  .catch((e) => setErr(String(e)))
+              }
+              className="ui-icon-btn !w-8 !h-8"
             >
-              {t.label}
+              <TrashIcon className="w-4 h-4" />
             </button>
-          ))}
+          )}
         </div>
       </header>
-      {tab === "routines" && (
-        <div className="max-w-[640px]">
-          <RoutinesView />
-        </div>
-      )}
-      {tab === "made" && (
-        <div className="max-w-[720px]">
-          <ArtifactsView />
-        </div>
-      )}
-      {tab === "inbox" && <Inbox />}
-      {tab === "pulse" && <Pulse />}
+      <section className="space-y-1.5">
+        <h3 className="text-[12px] text-[var(--text-muted)]">职责</h3>
+        <p className="text-[13.5px] leading-[1.8] whitespace-pre-wrap">{bot.rules}</p>
+      </section>
+      <section className="space-y-1.5 border-t border-[var(--border-hairline)] pt-4">
+        <h3 className="text-[12px] text-[var(--text-muted)]">怎么用</h3>
+        <p className="text-[12.5px] leading-relaxed text-[var(--text-secondary)]">
+          在 Agents 模式里以 <span className="font-mono-num">@{bot.handle}</span> 开头点名。回复最后一行写「@另一位 要做的事」会接着交给那位，最多接力 6 次；权限取同事上限和当前模式里更严的那个。
+        </p>
+      </section>
+      {err && <p className="text-[12px] text-[var(--danger)]">{err}</p>}
+    </article>
+  );
+}
+
+function RosterButton({ active, onClick, title, meta }: { active: boolean; onClick: () => void; title: ReactNode; meta: string }) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className={`w-full px-2.5 py-1.5 rounded-md text-left cursor-pointer ${active ? "bg-[var(--bg-subtle)]" : "hover:bg-[var(--bg-subtle)]"}`}
+    >
+      <div className={`truncate text-[13px] ${active ? "font-medium" : ""}`}>{title}</div>
+      <div className="text-[11.5px] text-[var(--text-muted)] truncate">{meta}</div>
+    </button>
+  );
+}
+
+const startOfToday = () => {
+  const d = new Date();
+  d.setHours(0, 0, 0, 0);
+  return Math.floor(d.getTime() / 1000);
+};
+
+/** Better24*7: the colleagues and the work that runs around the clock, in one roster. */
+export function DuetView() {
+  const [sel, setSel] = useState<Selection>({ desk: "routines" });
+  const [bots, setBots] = useState<Bot[]>([]);
+  const [routines, setRoutines] = useState<Routine[]>([]);
+  const [made, setMade] = useState<Artifact[]>([]);
+  const [pending, setPending] = useState<PendingCard[]>([]);
+  const load = useCallback(() => {
+    api.listBots().then(setBots).catch(() => {});
+    api.listRoutines().then(setRoutines).catch(() => {});
+    api.listArtifacts().then(setMade).catch(() => {});
+    api.listPendingCards().then(setPending).catch(() => {});
+  }, []);
+  useEffect(load, [load]);
+
+  const running = routines.filter((r) => r.running).length;
+  const madeToday = made.filter((a) => a.created_at >= startOfToday()).length;
+  const deskMeta: Record<DeskId, string> = {
+    routines: running ? `${running} 项进行中 · 共 ${routines.length} 项` : `${routines.length} 项`,
+    made: `今天 ${madeToday} 件 · 共 ${made.length} 件`,
+    inbox: pending.length ? `${pending.length} 件` : "没有",
+    pulse: "前台应用与扫屏判断",
+  };
+  const bot = "bot" in sel ? bots.find((b) => b.id === sel.bot) : undefined;
+  const desk = "desk" in sel ? sel.desk : null;
+  const pick = (next: Selection) => {
+    setSel(next);
+    load();
+  };
+
+  return (
+    <div className="h-full flex flex-col">
+      <header className="h-14 shrink-0 px-6 flex items-center justify-between gap-4 border-b border-[var(--border-hairline)]">
+        <h1 className="text-[16px] font-semibold tracking-tight">Better24*7</h1>
+        <p className="text-[12.5px] text-[var(--text-secondary)]">
+          <span className="font-mono-num tabular-nums">{running}</span> 项进行中 ·{" "}
+          <span className="font-mono-num tabular-nums">{pending.length}</span> 件待你确认 · 今天完成{" "}
+          <span className="font-mono-num tabular-nums">{madeToday}</span> 件
+        </p>
+      </header>
+      <div className="flex-1 min-h-0 flex">
+        <nav className="w-[248px] shrink-0 border-r border-[var(--border-hairline)] overflow-y-auto glass-scroll px-2 py-3 space-y-4">
+          <section className="space-y-0.5">
+            <h2 className="px-2.5 pb-1 text-[11px] text-[var(--text-muted)]">工作台</h2>
+            {DESKS.map((d) => (
+              <RosterButton key={d.id} active={desk === d.id} onClick={() => pick({ desk: d.id })} title={d.label} meta={deskMeta[d.id]} />
+            ))}
+          </section>
+          <section className="space-y-0.5">
+            <h2 className="pl-2.5 pb-1 flex items-center justify-between text-[11px] text-[var(--text-muted)]">
+              同事
+              <button type="button" title="添加同事" onClick={() => setSel({ newBot: true })} className="ui-icon-btn !w-6 !h-6">
+                <PlusIcon className="w-3.5 h-3.5" />
+              </button>
+            </h2>
+            {bots.map((b) => (
+              <RosterButton
+                key={b.id}
+                active={bot?.id === b.id}
+                onClick={() => setSel({ bot: b.id })}
+                title={
+                  <>
+                    <span className="font-mono-num">@{b.handle}</span>
+                    <span className="ml-1.5 text-[var(--text-secondary)]">{b.name}</span>
+                  </>
+                }
+                meta={botLine(b)}
+              />
+            ))}
+          </section>
+        </nav>
+        <main className="flex-1 min-w-0 overflow-y-auto glass-scroll px-8 py-6">
+          {"newBot" in sel && (
+            <div className="max-w-[560px] space-y-3">
+              <h2 className="text-[16px] font-semibold tracking-tight">添加同事</h2>
+              <BotForm
+                bot={NEW_BOT}
+                onDone={(saved) => {
+                  if (!saved) {
+                    setSel({ desk: "routines" });
+                    return;
+                  }
+                  api.listBots().then((list) => {
+                    const added = list.find((b) => !bots.some((o) => o.id === b.id));
+                    setBots(list);
+                    setSel(added ? { bot: added.id } : { desk: "routines" });
+                  });
+                }}
+              />
+            </div>
+          )}
+          {bot && (
+            <BotDetail
+              bot={bot}
+              onChanged={(deleted) => {
+                if (deleted) setSel({ desk: "routines" });
+                load();
+              }}
+            />
+          )}
+          {desk === "routines" && (
+            <div className="max-w-[640px]">
+              <RoutinesView />
+            </div>
+          )}
+          {desk === "made" && (
+            <div className="max-w-[720px]">
+              <ArtifactsView />
+            </div>
+          )}
+          {desk === "inbox" && (
+            <div className="max-w-[720px]">
+              <Inbox />
+            </div>
+          )}
+          {desk === "pulse" && <Pulse />}
+        </main>
+      </div>
     </div>
   );
 }

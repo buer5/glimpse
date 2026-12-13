@@ -19,9 +19,9 @@ const TIER_OPTIONS = [
   { value: "light", label: "轻量模型" },
 ];
 
-const NEW_BOT: Bot = { id: "", handle: "", name: "", rules: "", tier: "light", mode: "ReadOnly", builtin: false };
+export const NEW_BOT: Bot = { id: "", handle: "", name: "", rules: "", tier: "light", mode: "ReadOnly", builtin: false };
 
-function BotForm({ bot, onDone }: { bot: Bot; onDone: (saved: boolean) => void }) {
+export function BotForm({ bot, onDone }: { bot: Bot; onDone: (saved: boolean) => void }) {
   const [draft, setDraft] = useState(bot);
   const [err, setErr] = useState("");
   const set = (patch: Partial<Bot>) => setDraft((d) => ({ ...d, ...patch }));

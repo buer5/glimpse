@@ -1,6 +1,6 @@
 //! Reminders: set from chat (`REMIND:` line), the agent's Remind tool or `/remind`, delivered
 //! by the corner orb when they fall due.
-use crate::state::{emit_state, show_hook_phrase, AppState};
+use crate::state::{emit_state, show_hook_for, AppState};
 use chrono::{DateTime, Datelike, Duration, Local, NaiveDate, NaiveDateTime, NaiveTime, TimeZone, Weekday};
 use rusqlite::{params, Connection};
 use serde::Serialize;
@@ -396,7 +396,7 @@ pub fn announce(app: &AppHandle, phrase: &str, session_id: Option<&str>) {
         let rt = st.runtime.lock().unwrap();
         rt.config.sound_enabled && !rt.stealth_hidden && rt.auto_stealth_reason.is_none() && !rt.game_suppressed
     };
-    show_hook_phrase(app, phrase.to_string(), 30);
+    show_hook_for(app, phrase.to_string(), 30, session_id.map(str::to_string));
     if chime {
         crate::win::sound::play_soft_chime();
     }

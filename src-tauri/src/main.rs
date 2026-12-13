@@ -70,6 +70,9 @@ const WORKSPACE_HOTKEY: &str = "Alt+Shift+Space";
 const TRAY_DOUBLE_CLICK: Duration = Duration::from_millis(250);
 static TRAY_CLICKS: AtomicU64 = AtomicU64::new(0);
 static TRAY_LAST_DOUBLE: Mutex<Option<Instant>> = Mutex::new(None);
+/// When the small window last hid itself on losing focus. A click on the tray takes the focus
+/// first, so a click meant to close the window finds it already hidden.
+static PANEL_BLUR_CLOSED: Mutex<Option<Instant>> = Mutex::new(None);
 
 fn open_workspace_logged(app: &tauri::AppHandle) {
     if let Err(e) = win::window_coordinator::open_workspace(app) {
@@ -79,9 +82,10 @@ fn open_workspace_logged(app: &tauri::AppHandle) {
 
 fn toggle_panel(app: &tauri::AppHandle) {
     let is_open = { app.state::<AppState>().runtime.lock().unwrap().panel_open };
+    let just_hidden = PANEL_BLUR_CLOSED.lock().unwrap().is_some_and(|t| t.elapsed() < TRAY_DOUBLE_CLICK * 3);
     if is_open {
         close_panel_window(app);
-    } else {
+    } else if !just_hidden {
         open_panel_window(app, None);
     }
 }
@@ -370,6 +374,7 @@ fn main() {
                                     .panel_pinned
                             };
                             if !focused && !pinned {
+                                *PANEL_BLUR_CLOSED.lock().unwrap() = Some(Instant::now());
                                 close_panel_window(&app_delayed);
                             }
                         });

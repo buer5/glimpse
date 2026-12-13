@@ -12,7 +12,7 @@ use crate::llm::provider::{stream_completion_tools, ChatMessageInput, ImageInput
 use crate::llm::vision_fallback::screen_completion;
 use crate::llm::quota::{is_quota_exceeded, record_usage};
 use crate::state::{
-    derive_visual_state, emit_state, propose_action, set_unread_session, show_hook_phrase, AppState, VisualState,
+    derive_visual_state, emit_state, propose_action, set_unread_session, show_hook_for, AppState, VisualState,
 };
 use crate::storage::config::{save_config_to_disk, AppConfig, AppMode};
 use crate::storage::feedback::{app_cooldown_penalty_secs, list_recent_feedback};
@@ -235,9 +235,9 @@ fn handle_scan_issue(
             }
             {
                 let mut rt = st.runtime.lock().unwrap();
-                set_unread_session(&mut rt, session_id, &format!("Agent · {name}"));
+                set_unread_session(&mut rt, session_id.clone(), &format!("Agent · {name}"));
             }
-            show_hook_phrase(app, format!("交给 Agent：{name}"), 8);
+            show_hook_for(app, format!("交给 Agent：{name}"), 8, Some(session_id));
             IssueOutcome::HandedToAgent
         }
         Err(_) => IssueOutcome::Known,
@@ -266,14 +266,14 @@ pub fn deliver_proactive_result(
 
     {
         let mut rt = st.runtime.lock().unwrap();
-        if let Some(sid) = session_id {
-            set_unread_session(&mut rt, sid, &title);
+        if let Some(sid) = &session_id {
+            set_unread_session(&mut rt, sid.clone(), &title);
         }
         rt.visual_state = VisualState::UnreadResult;
     }
     match &hook_opt {
         Some(hook) => {
-            show_hook_phrase(app, hook.clone(), ProactiveTracker::smart_hook_duration_secs(scene))
+            show_hook_for(app, hook.clone(), ProactiveTracker::smart_hook_duration_secs(scene), session_id)
         }
         None => emit_state(app),
     }
@@ -385,12 +385,12 @@ fn deliver_chat(app: &AppHandle, line: String, body: &str, scene: &str, source_a
     };
     {
         let mut rt = st.runtime.lock().unwrap();
-        if let Some(sid) = session_id {
-            set_unread_session(&mut rt, sid, &title);
+        if let Some(sid) = &session_id {
+            set_unread_session(&mut rt, sid.clone(), &title);
         }
         rt.visual_state = VisualState::Chatting;
     }
-    show_hook_phrase(app, line, CHAT_LINE_SECS);
+    show_hook_for(app, line, CHAT_LINE_SECS, session_id);
 }
 
 const CHAT_LINE_SECS: u64 = 10;

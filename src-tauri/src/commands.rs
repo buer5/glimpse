@@ -445,7 +445,7 @@ pub fn trigger_manual_scan(app: AppHandle, state: State<'_, AppState>) -> StateS
                     }
                     emit_state(&app_clone);
                 } else if let Some(phrase) = hook_opt {
-                    show_hook_phrase(&app_clone, phrase, 7);
+                    crate::state::show_hook_for(&app_clone, phrase, 7, session_id);
                 } else {
                     // No summary phrase means nothing worth popping up; the unread dot is enough.
                     emit_state(&app_clone);

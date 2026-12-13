@@ -106,6 +106,8 @@ pub struct RuntimeState {
     /// routine): `(id, title)`. It waits here so a follow-up about the current topic never lands
     /// in it; the orb or the chat banner opens it.
     pub unread_session: Option<(String, String)>,
+    /// The conversation the phrase at the orb is about; a click on the orb opens it.
+    pub hook_session: Option<String>,
     /// The chat reply or screen scan being streamed; a new one replaces it.
     pub active_stream_task: Option<JoinHandle<()>>,
     /// Chat replies asked for in the big window, one per conversation, beside the small window's.
@@ -200,6 +202,7 @@ impl AppState {
                 focus_seq: 0,
                 active_session_id: None,
                 unread_session: None,
+                hook_session: None,
                 active_stream_task: None,
                 side_streams: HashMap::new(),
                 agent_runs: HashMap::new(),
@@ -299,11 +302,12 @@ pub fn open_unread_session(app: &AppHandle) {
     {
         let state = app.state::<AppState>();
         let mut rt = state.runtime.lock().unwrap();
-        let target = if let Some(waiting) = rt.agent_approvals.values().next() {
-            Some(waiting.session_id.clone())
-        } else {
-            rt.unread_session.as_ref().map(|(id, _)| id.clone())
-        };
+        // The phrase showing now names what the click is for; then a waiting approval, then the
+        // parked result.
+        let shown = rt.hook_phrase.as_ref().and(rt.hook_session.clone());
+        let target = shown
+            .or_else(|| rt.agent_approvals.values().next().map(|w| w.session_id.clone()))
+            .or_else(|| rt.unread_session.as_ref().map(|(id, _)| id.clone()));
         if let Some(sid) = target {
             if rt.unread_session.as_ref().is_some_and(|(id, _)| *id == sid) {
                 rt.unread_session = None;
@@ -338,6 +342,11 @@ pub fn derive_visual_state(mode: AppMode, temp_privacy_until: Option<i64>) -> Vi
 }
 
 pub fn show_hook_phrase(app: &AppHandle, phrase: String, duration_secs: u64) {
+    show_hook_for(app, phrase, duration_secs, None);
+}
+
+/// Shows `phrase` at the orb; a click on the orb while it shows opens `session`.
+pub fn show_hook_for(app: &AppHandle, phrase: String, duration_secs: u64, session: Option<String>) {
     let seq = {
         let state = app.state::<AppState>();
         let mut rt = state.runtime.lock().unwrap();
@@ -346,6 +355,7 @@ pub fn show_hook_phrase(app: &AppHandle, phrase: String, duration_secs: u64) {
         }
         rt.hook_seq += 1;
         rt.hook_phrase = Some(phrase);
+        rt.hook_session = session;
         rt.hook_seq
     };
     emit_state(app);
@@ -358,6 +368,7 @@ pub fn show_hook_phrase(app: &AppHandle, phrase: String, duration_secs: u64) {
             let mut rt = state.runtime.lock().unwrap();
             if rt.hook_seq == seq {
                 rt.hook_phrase = None;
+                rt.hook_session = None;
                 if rt.visual_state == VisualState::Chatting {
                     rt.visual_state = derive_visual_state(rt.config.mode, rt.temp_privacy_until);
                 }
@@ -378,6 +389,7 @@ pub fn open_panel_window(app: &AppHandle, active_tab: Option<&str>) {
         let mut rt = state.runtime.lock().unwrap();
         rt.panel_open = true;
         rt.hook_phrase = None;
+        rt.hook_session = None;
         rt.unread_async_count = 0;
         if matches!(rt.visual_state, VisualState::UnreadResult | VisualState::Chatting) {
             rt.visual_state = derive_visual_state(rt.config.mode, rt.temp_privacy_until);

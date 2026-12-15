@@ -1284,3 +1284,43 @@ html.dark .today-drawer {
     transform: scale(1);
   }
 }
+
+/* Bots: one avatar per colleague; its motion says what it is doing. */
+.bot-part {
+  transform-box: fill-box;
+  transform-origin: center;
+}
+@keyframes bot-blink {
+  0%, 92%, 100% { transform: scaleY(1); }
+  95% { transform: scaleY(0.1); }
+}
+@keyframes bot-look {
+  0%, 100% { transform: translateX(-1.3px); }
+  50% { transform: translateX(1.3px); }
+}
+@keyframes bot-bob {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-1.8px); }
+}
+@keyframes bot-sway {
+  0%, 100% { transform: rotate(-5deg); }
+  50% { transform: rotate(5deg); }
+}
+@keyframes bot-shake {
+  0%, 86%, 100% { transform: translateX(0); }
+  89%, 95% { transform: translateX(-1.4px); }
+  92%, 98% { transform: translateX(1.4px); }
+}
+@keyframes bot-settle {
+  0% { transform: scale(1.1); }
+  100% { transform: scale(1); }
+}
+.bot-idle .bot-eyes { animation: bot-blink 5.2s infinite; }
+.bot-thinking .bot-pupils { animation: bot-look 1.6s ease-in-out infinite; }
+.bot-working .bot-body { animation: bot-bob 0.7s ease-in-out infinite; }
+.bot-waiting .bot-body { animation: bot-sway 2.4s ease-in-out infinite; }
+.bot-blocked .bot-body { animation: bot-shake 3s infinite; }
+.bot-done .bot-body { animation: bot-settle 0.5s ease-out 1; }
+@media (prefers-reduced-motion: reduce) {
+  .bot-avatar * { animation: none !important; }
+}

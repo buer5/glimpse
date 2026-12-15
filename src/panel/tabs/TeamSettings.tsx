@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { BOT_COLORS, BOT_SHAPES, BotAvatar, botLook } from "../../shared/BotAvatar";
 import { CustomSelect } from "../../shared/CustomSelect";
 import { EditIcon, PlusIcon, TrashIcon } from "../../shared/icons";
 import { api } from "../../shared/ipc";
@@ -19,7 +20,42 @@ const TIER_OPTIONS = [
   { value: "light", label: "轻量模型" },
 ];
 
-export const NEW_BOT: Bot = { id: "", handle: "", name: "", rules: "", tier: "light", mode: "ReadOnly", builtin: false };
+export const NEW_BOT: Bot = { id: "", handle: "", name: "", rules: "", tier: "light", mode: "ReadOnly", builtin: false, look: "" };
+
+/** The avatar: a shape and a color; until picked, both come from the handle. */
+function LookPicker({ bot, onPick }: { bot: Bot; onPick: (look: string) => void }) {
+  const { shape, color } = botLook(bot);
+  const colorIdx = Math.max(0, BOT_COLORS.indexOf(color));
+  return (
+    <div className="flex items-center gap-3 py-0.5">
+      <div className="flex items-center gap-0.5">
+        {BOT_SHAPES.map((s) => (
+          <button
+            key={s}
+            type="button"
+            title="换个形状"
+            onClick={() => onPick(`${s}:${colorIdx}`)}
+            className={`p-0.5 rounded-md cursor-pointer ${s === shape ? "bg-[var(--bg-subtle)]" : "hover:bg-[var(--bg-subtle)]"}`}
+          >
+            <BotAvatar bot={{ handle: bot.handle || "new", look: `${s}:${colorIdx}` }} size={24} />
+          </button>
+        ))}
+      </div>
+      <div className="flex items-center gap-1">
+        {BOT_COLORS.map((c, i) => (
+          <button
+            key={c}
+            type="button"
+            aria-label={`颜色 ${i + 1}`}
+            onClick={() => onPick(`${shape}:${i}`)}
+            className={`w-4 h-4 rounded-full cursor-pointer ${i === colorIdx ? "ring-2 ring-offset-1 ring-[var(--text-secondary)] ring-offset-[var(--bg-surface)]" : ""}`}
+            style={{ background: c }}
+          />
+        ))}
+      </div>
+    </div>
+  );
+}
 
 export function BotForm({ bot, onDone }: { bot: Bot; onDone: (saved: boolean) => void }) {
   const [draft, setDraft] = useState(bot);
@@ -63,6 +99,7 @@ export function BotForm({ bot, onDone }: { bot: Bot; onDone: (saved: boolean) =>
           className="flex-1"
         />
       </div>
+      <LookPicker bot={draft} onPick={(look) => set({ look })} />
       <textarea
         aria-label="职责"
         value={draft.rules}

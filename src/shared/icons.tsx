@@ -8,6 +8,7 @@ import {
   BookOpen,
   Bot,
   CalendarDays,
+  ChartColumn,
   Captions,
   NotebookPen,
   Cloud,
@@ -137,6 +138,7 @@ export const FileImageIcon = icon(FileImage);
 export const FileSheetIcon = icon(FileSpreadsheet);
 export const FileVideoIcon = icon(FileVideo);
 export const AgentIcon = icon(Bot);
+export const ChartIcon = icon(ChartColumn);
 export const GlobeIcon = icon(Globe);
 export const BrainIcon = icon(Brain);
 export const TodayIcon = icon(CalendarDays);

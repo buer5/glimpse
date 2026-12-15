@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { formatWhen } from "../shared/format";
 import { useHost } from "../shared/host";
-import { PlusIcon } from "../shared/icons";
+import { FolderIcon, PlusIcon } from "../shared/icons";
 import { api } from "../shared/ipc";
 import type { Project, SessionItem } from "../shared/types";
 import { NEW_PROJECT, ProjectForm } from "../panel/tabs/ProjectSettings";
@@ -16,8 +16,8 @@ function ProjectSessions({ project }: { project: Project }) {
       .catch(() => {});
   }, [project.name, project.sessions]);
   return (
-    <section className="space-y-1.5 px-3">
-      <h2 className="text-[13px] font-medium">对话</h2>
+    <section className="space-y-2">
+      <h2 className="text-[12px] text-[var(--text-muted)]">对话</h2>
       {list.length === 0 ? (
         <p className="text-[12px] text-[var(--text-muted)]">在对话里输入 /project {project.name} 把对话归进这个项目。</p>
       ) : (
@@ -58,25 +58,30 @@ export function ProjectsView() {
 
   return (
     <div className="h-full flex">
-      <div className="w-[240px] shrink-0 border-r border-[var(--border-hairline)] flex flex-col">
-        <div className="flex items-center justify-between px-4 pt-5 pb-3">
+      <div className="w-[280px] shrink-0 border-r border-[var(--border-hairline)] flex flex-col">
+        <header className="h-14 shrink-0 px-4 flex items-center justify-between border-b border-[var(--border-hairline)]">
           <h1 className="text-[15px] font-semibold tracking-tight">项目</h1>
-          <button type="button" title="新建项目" onClick={() => setSelected("")} className="ui-icon-btn !w-7 !h-7">
+          <button type="button" title="新建项目" onClick={() => setSelected("")} className="ui-icon-btn !w-8 !h-8">
             <PlusIcon className="w-4 h-4" />
           </button>
-        </div>
-        <div className="flex-1 overflow-y-auto glass-scroll px-2 pb-3 space-y-0.5">
+        </header>
+        <div className="flex-1 overflow-y-auto glass-scroll px-2 py-2 space-y-0.5">
           {list.map((p) => (
             <button
               key={p.id}
               type="button"
               onClick={() => setSelected(p.id)}
-              className={`w-full px-2.5 py-2 rounded-md text-left cursor-pointer ${selected === p.id ? "bg-[var(--bg-subtle)]" : "hover:bg-[var(--bg-subtle)]"}`}
+              className={`w-full flex items-center gap-3 px-2.5 py-2 rounded-lg text-left cursor-pointer ${selected === p.id ? "bg-[var(--bg-subtle)]" : "hover:bg-[var(--bg-subtle)]"}`}
             >
-              <div className={`text-[13px] truncate ${p.archived ? "text-[var(--text-muted)]" : ""}`}>{p.name}</div>
+              <span className="w-9 h-9 shrink-0 rounded-lg border border-[var(--border-hairline)] flex items-center justify-center text-[var(--text-secondary)]">
+                <FolderIcon className="w-4 h-4" />
+              </span>
+              <span className="min-w-0 flex-1">
+              <div className={`text-[13px] truncate ${selected === p.id ? "font-medium" : ""} ${p.archived ? "text-[var(--text-muted)]" : ""}`}>{p.name}</div>
               <div className="text-[11.5px] text-[var(--text-muted)] font-mono-num">
                 {[`${p.sessions} 段对话`, p.archived && "已归档"].filter(Boolean).join(" · ")}
               </div>
+              </span>
             </button>
           ))}
           {list.length === 0 && <p className="px-2.5 py-2 text-[12px] text-[var(--text-muted)]">还没有项目</p>}
@@ -84,7 +89,15 @@ export function ProjectsView() {
       </div>
       <div className="flex-1 min-w-0 overflow-y-auto glass-scroll">
         {project && (
-          <div className="max-w-[720px] px-8 py-6 space-y-6">
+          <div className="max-w-[760px] px-10 py-8 space-y-8">
+            <header>
+              <h2 className="text-[20px] font-semibold tracking-tight">{project.id ? project.name : "新建项目"}</h2>
+              <p className="mt-1 text-[12.5px] text-[var(--text-muted)] truncate">
+                {project.id
+                  ? [`${project.sessions} 段对话`, project.workspace ?? "没有绑定文件夹", project.archived && "已归档"].filter(Boolean).join(" · ")
+                  : "给项目起个名字，选一个文件夹，写下这个项目里要守的规矩"}
+              </p>
+            </header>
             <ProjectForm
               key={project.id || "new"}
               project={project}

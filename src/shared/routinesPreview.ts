@@ -94,6 +94,7 @@ function make(id: string, name: string, prompt: string, start: Date, repeat: Rou
     last_failed: false,
     last_session_id: null,
     folder: null,
+    bot_id: null,
     ...last,
   };
 }
@@ -161,6 +162,7 @@ export const previewRoutines = {
       start: minute(start),
       repeat,
       folder,
+      bot_id: fields.bot_id === undefined ? (old?.bot_id ?? null) : fields.bot_id || null,
       when: whenOf(start, repeat, folder),
       next_at: next,
     });

@@ -39,6 +39,18 @@ const STEPS: &[(&str, Step)] = &[
     }),
     ("routines.folder", |c| add_columns(c, "routines", &[("folder", "TEXT"), ("folder_seen", "INTEGER")])),
     ("sessions.project_id", |c| add_columns(c, "sessions", &[("project_id", "TEXT")])),
+    ("bots: look, own threads and routines", |c| {
+        add_columns(c, "bots", &[("look", "TEXT NOT NULL DEFAULT ''")])?;
+        add_columns(c, "sessions", &[("bot_id", "TEXT")])?;
+        add_columns(c, "routines", &[("bot_id", "TEXT")])?;
+        for handle in ["Lead", "Scout", "Builder", "Critic"] {
+            c.execute(
+                "UPDATE bots SET look = ?2 WHERE builtin = 1 AND handle = ?1 AND look = ''",
+                [handle, crate::storage::bots::builtin_look(handle)],
+            )?;
+        }
+        Ok(())
+    }),
 ];
 
 pub const LATEST: u32 = STEPS.len() as u32;

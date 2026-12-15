@@ -1138,7 +1138,7 @@ const ROUTINE_FIELDS: [&str; 5] = ["name", "prompt", "at", "repeat", "folder"];
 
 fn routine_fields(call: &Call) -> RoutineFields {
     let text = |k: &str| call.str(k).map(str::to_string);
-    RoutineFields { name: text("name"), prompt: text("prompt"), at: text("at"), repeat: text("repeat"), folder: text("folder") }
+    RoutineFields { name: text("name"), prompt: text("prompt"), at: text("at"), repeat: text("repeat"), folder: text("folder"), bot_id: None }
 }
 
 /// `早报 · 工作日 08:30 · 下次 明天 08:30 · 上次：两个会（id: …）`, then what it does.

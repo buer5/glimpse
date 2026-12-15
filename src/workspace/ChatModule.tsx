@@ -31,6 +31,9 @@ function ConversationList({
   current,
   onPick,
   searchRef,
+  onNew,
+  split,
+  onToggleSplit,
 }: {
   sessions: SessionItem[];
   query: string;
@@ -38,6 +41,9 @@ function ConversationList({
   current: (string | null)[];
   onPick: (sid: string) => void;
   searchRef: React.RefObject<HTMLInputElement | null>;
+  onNew: () => void;
+  split: boolean;
+  onToggleSplit: () => void;
 }) {
   const groups = useMemo(() => {
     const out: { label: string; items: SessionItem[] }[] = [];
@@ -51,7 +57,22 @@ function ConversationList({
   }, [sessions]);
   return (
     <div className="w-[280px] shrink-0 border-r border-[var(--border-hairline)] flex flex-col">
-      <div className="px-3 pt-4 pb-2">
+      <header className="h-14 shrink-0 px-4 flex items-center gap-1 border-b border-[var(--border-hairline)]">
+        <h1 className="flex-1 text-[15px] font-semibold tracking-tight">对话</h1>
+        <button
+          type="button"
+          title={split ? "收起并排" : "并排打开两段对话"}
+          data-active={split}
+          onClick={onToggleSplit}
+          className={`ui-icon-btn !w-8 !h-8 ${split ? "bg-[var(--accent-soft)]" : ""}`}
+        >
+          <ColumnsIcon className="w-4 h-4" />
+        </button>
+        <button type="button" title="新对话" onClick={onNew} className="ui-icon-btn !w-8 !h-8">
+          <PlusIcon className="w-4 h-4" />
+        </button>
+      </header>
+      <div className="px-3 pt-3 pb-2">
         <label className="flex items-center gap-2 h-8 px-2.5 rounded-md bg-[var(--bg-subtle)]">
           <SearchIcon className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
           <input
@@ -124,6 +145,8 @@ function Message({ m }: { m: MessageItem }) {
   return null;
 }
 
+const STARTERS = ["把今天的待办排个先后", "解释一下我刚复制的报错", "帮我写一封请假邮件", "总结最近没做完的事"];
+
 function ChatPane({
   sessionId,
   title,
@@ -150,6 +173,7 @@ function ChatPane({
   const [error, setError] = useState("");
   const [sending, setSending] = useState(false);
   const bottomRef = useRef<HTMLDivElement>(null);
+  const inputRef = useRef<HTMLTextAreaElement>(null);
   const streaming = Boolean(reply && !reply.done);
 
   const load = useCallback(() => {
@@ -225,9 +249,9 @@ function ChatPane({
   return (
     <section onMouseDown={onFocus} className="flex-1 min-w-0 flex flex-col">
       <header
-        className={`h-11 shrink-0 flex items-center gap-2 px-4 border-b border-[var(--border-hairline)] ${focused ? "bg-[var(--bg-subtle)]" : ""}`}
+        className={`h-14 shrink-0 flex items-center gap-2 px-5 border-b border-[var(--border-hairline)] ${focused ? "bg-[var(--bg-subtle)]" : ""}`}
       >
-        <span className="flex-1 min-w-0 truncate text-[13px] font-medium">{title}</span>
+        <span className="flex-1 min-w-0 truncate text-[14px] font-semibold tracking-tight">{title}</span>
         {sessionId && (
           <button
             type="button"
@@ -244,6 +268,27 @@ function ChatPane({
         )}
       </header>
       <div className="flex-1 overflow-y-auto glass-scroll">
+        {!sessionId && messages.length === 0 && !reply ? (
+          <div className="h-full flex flex-col items-center justify-center px-8">
+            <h2 className="text-[22px] font-semibold tracking-tight">想聊点什么？</h2>
+            <p className="mt-1.5 text-[13px] text-[var(--text-muted)]">直接问，或者从下面挑一个开始</p>
+            <div className="mt-6 w-full max-w-[520px] grid grid-cols-2 gap-2">
+              {STARTERS.map((s) => (
+                <button
+                  key={s}
+                  type="button"
+                  onClick={() => {
+                    setDraft(s);
+                    inputRef.current?.focus();
+                  }}
+                  className="min-h-[56px] px-3.5 py-2.5 rounded-lg border border-[var(--border-hairline)] text-left text-[13px] leading-snug text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)] cursor-pointer"
+                >
+                  {s}
+                </button>
+              ))}
+            </div>
+          </div>
+        ) : (
         <div className="max-w-[760px] mx-auto px-6 py-5 space-y-4">
           {messages.map((m) => (
             <Message key={m.id} m={m} />
@@ -253,14 +298,15 @@ function ChatPane({
               {reply.text ? <MarkdownView content={displayText(reply.text)} /> : <span className="text-[var(--text-muted)]">正在想…</span>}
             </div>
           )}
-          {!sessionId && messages.length === 0 && <p className="pt-16 text-center text-[13px] text-[var(--text-muted)]">新对话</p>}
           {error && <p className="text-[12px] text-[var(--danger)]">{error}</p>}
           <div ref={bottomRef} />
         </div>
+        )}
       </div>
       <div className="shrink-0 px-6 pb-5">
         <div className="max-w-[760px] mx-auto flex items-end gap-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3 py-2">
           <textarea
+            ref={inputRef}
             aria-label="消息"
             value={draft}
             onChange={(e) => setDraft(e.target.value)}
@@ -364,25 +410,14 @@ export function ChatModule({ request }: { request: { sid: string; n: number } | 
         current={panes}
         onPick={(sid) => openIn(focus, sid)}
         searchRef={searchRef}
+        onNew={() => openIn(focus, null)}
+        split={panes.length > 1}
+        onToggleSplit={() => {
+          setPanes((cur) => (cur.length > 1 ? [cur[focus] ?? null] : [...cur, null]));
+          setFocus(panes.length > 1 ? 0 : 1);
+        }}
       />
       <div className="flex-1 min-w-0 flex flex-col">
-        <div className="h-11 shrink-0 flex items-center justify-end gap-1 px-3 border-b border-[var(--border-hairline)]">
-          <button type="button" title="新对话" onClick={() => openIn(focus, null)} className="ui-icon-btn !w-8 !h-8">
-            <PlusIcon className="w-4 h-4" />
-          </button>
-          <button
-            type="button"
-            title={panes.length > 1 ? "收起并排" : "并排打开两段对话"}
-            data-active={panes.length > 1}
-            onClick={() => {
-              setPanes((cur) => (cur.length > 1 ? [cur[focus] ?? null] : [...cur, null]));
-              setFocus(panes.length > 1 ? 0 : 1);
-            }}
-            className={`ui-icon-btn !w-8 !h-8 ${panes.length > 1 ? "bg-[var(--accent-soft)]" : ""}`}
-          >
-            <ColumnsIcon className="w-4 h-4" />
-          </button>
-        </div>
         <div className="flex-1 min-h-0 flex divide-x divide-[var(--border-hairline)]">
           {panes.map((sid, i) => (
             <ChatPane

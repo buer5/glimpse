@@ -10,6 +10,7 @@ use uuid::Uuid;
 const HANDLE_CHARS: usize = 16;
 const NAME_CHARS: usize = 12;
 const RULES_CHARS: usize = 2000;
+const LOOK_CHARS: usize = 24;
 
 pub fn init_schema(conn: &Connection) -> Result<(), String> {
     conn.execute_batch(
@@ -21,7 +22,8 @@ pub fn init_schema(conn: &Connection) -> Result<(), String> {
             tier TEXT NOT NULL,
             mode TEXT NOT NULL,
             builtin INTEGER NOT NULL DEFAULT 0,
-            created_at INTEGER NOT NULL
+            created_at INTEGER NOT NULL,
+            look TEXT NOT NULL DEFAULT ''
         );",
     )
     .map_err(|e| format!("Failed to create bots table: {e}"))?;
@@ -29,13 +31,24 @@ pub fn init_schema(conn: &Connection) -> Result<(), String> {
     if count == 0 {
         for (i, (handle, name, tier, mode, rules)) in BUILTIN.iter().enumerate() {
             conn.execute(
-                "INSERT INTO bots(id, handle, name, rules, tier, mode, builtin, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 1, ?7)",
-                params![Uuid::new_v4().to_string(), handle, name, rules, tier, mode_text(*mode), i as i64],
+                "INSERT INTO bots(id, handle, name, rules, tier, mode, builtin, created_at, look) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 1, ?7, ?8)",
+                params![Uuid::new_v4().to_string(), handle, name, rules, tier, mode_text(*mode), i as i64, builtin_look(handle)],
             )
             .map_err(|e| format!("Failed to add colleague {handle}: {e}"))?;
         }
     }
     Ok(())
+}
+
+/// The built-in colleagues each start with a look of their own.
+pub fn builtin_look(handle: &str) -> &'static str {
+    match handle {
+        "Lead" => "squircle:0",
+        "Scout" => "drop:1",
+        "Builder" => "hex:2",
+        "Critic" => "pebble:4",
+        _ => "",
+    }
 }
 
 const BUILTIN: [(&str, &str, &str, AgentMode, &str); 4] = [
@@ -84,6 +97,9 @@ pub struct Bot {
     pub mode: AgentMode,
     #[serde(default)]
     pub builtin: bool,
+    /// The avatar, `shape:color`; empty draws one from the handle.
+    #[serde(default)]
+    pub look: String,
 }
 
 fn mode_text(mode: AgentMode) -> &'static str {
@@ -116,10 +132,11 @@ fn read(r: &rusqlite::Row<'_>) -> rusqlite::Result<Bot> {
         tier: r.get(4)?,
         mode: read_mode(&mode),
         builtin: r.get(6)?,
+        look: r.get(7)?,
     })
 }
 
-const COLUMNS: &str = "id, handle, name, rules, tier, mode, builtin";
+const COLUMNS: &str = "id, handle, name, rules, tier, mode, builtin, look";
 
 pub fn list(conn: &Connection) -> Result<Vec<Bot>, String> {
     let mut stmt = conn.prepare(&format!("SELECT {COLUMNS} FROM bots ORDER BY created_at, handle")).map_err(|e| e.to_string())?;
@@ -131,6 +148,13 @@ pub fn find(conn: &Connection, handle: &str) -> Result<Option<Bot>, String> {
     conn.query_row(&format!("SELECT {COLUMNS} FROM bots WHERE handle = ?1"), [handle], read)
         .optional()
         .map_err(|e| format!("读取同事失败：{e}"))
+}
+
+pub fn get(conn: &Connection, id: &str) -> Result<Bot, String> {
+    conn.query_row(&format!("SELECT {COLUMNS} FROM bots WHERE id = ?1"), [id], read)
+        .optional()
+        .map_err(|e| format!("读取同事失败：{e}"))?
+        .ok_or_else(|| "这位同事已经不在了".to_string())
 }
 
 fn clean_handle(handle: &str) -> Result<String, String> {
@@ -150,21 +174,101 @@ pub fn save(conn: &Connection, bot: &Bot, now: i64) -> Result<Bot, String> {
         return Err("要写清这位同事负责什么".into());
     }
     let tier = if bot.tier == "light" { "light" } else { "deep" };
+    let look: String = bot.look.trim().chars().take(LOOK_CHARS).collect();
     if find(conn, &handle)?.is_some_and(|other| other.id != bot.id) {
         return Err(format!("已经有一位 @{handle} 了"));
     }
     let id = if bot.id.is_empty() { Uuid::new_v4().to_string() } else { bot.id.clone() };
     conn.execute(
-        "INSERT INTO bots(id, handle, name, rules, tier, mode, builtin, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0, ?7)
-         ON CONFLICT(id) DO UPDATE SET handle = ?2, name = ?3, rules = ?4, tier = ?5, mode = ?6",
-        params![id, handle, name, rules, tier, mode_text(bot.mode), now],
+        "INSERT INTO bots(id, handle, name, rules, tier, mode, builtin, created_at, look) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0, ?7, ?8)
+         ON CONFLICT(id) DO UPDATE SET handle = ?2, name = ?3, rules = ?4, tier = ?5, mode = ?6, look = ?8",
+        params![id, handle, name, rules, tier, mode_text(bot.mode), now, look],
     )
     .map_err(|e| format!("保存同事失败：{e}"))?;
     find(conn, &handle)?.ok_or_else(|| "保存同事失败".to_string())
 }
 
+/// Removes a colleague; its conversations and routines stay, no longer tied to anyone.
 pub fn delete(conn: &Connection, id: &str) -> Result<(), String> {
-    conn.execute("DELETE FROM bots WHERE id = ?1", [id]).map(|_| ()).map_err(|e| format!("删除同事失败：{e}"))
+    conn.execute_batch("BEGIN").map_err(|e| e.to_string())?;
+    let result = (|| {
+        conn.execute("UPDATE sessions SET bot_id = NULL WHERE bot_id = ?1", [id])?;
+        conn.execute("UPDATE routines SET bot_id = NULL WHERE bot_id = ?1", [id])?;
+        conn.execute("DELETE FROM bots WHERE id = ?1", [id])
+    })();
+    match result {
+        Ok(_) => conn.execute_batch("COMMIT").map_err(|e| e.to_string()),
+        Err(e) => {
+            let _ = conn.execute_batch("ROLLBACK");
+            Err(format!("删除同事失败：{e}"))
+        }
+    }
+}
+
+/// A colleague's own conversation: the latest one opened from its page, and its last word.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Thread {
+    pub bot_id: String,
+    pub session_id: String,
+    pub updated_at: i64,
+    /// `user` or `assistant`.
+    pub last_role: Option<String>,
+    pub last_text: Option<String>,
+}
+
+const LAST_TEXT_CHARS: usize = 80;
+
+pub fn threads(conn: &Connection) -> Result<Vec<Thread>, String> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT s.bot_id, s.id, s.updated_at,
+                (SELECT m.role FROM messages m WHERE m.session_id = s.id AND m.role IN ('user', 'assistant') ORDER BY m.created_at DESC, m.rowid DESC LIMIT 1),
+                (SELECT m.content FROM messages m WHERE m.session_id = s.id AND m.role IN ('user', 'assistant') ORDER BY m.created_at DESC, m.rowid DESC LIMIT 1)
+             FROM sessions s
+             WHERE s.bot_id IS NOT NULL
+               AND s.updated_at = (SELECT MAX(o.updated_at) FROM sessions o WHERE o.bot_id = s.bot_id)
+             GROUP BY s.bot_id",
+        )
+        .map_err(|e| e.to_string())?;
+    let rows = stmt
+        .query_map([], |r| {
+            let text: Option<String> = r.get(4)?;
+            Ok(Thread {
+                bot_id: r.get(0)?,
+                session_id: r.get(1)?,
+                updated_at: r.get(2)?,
+                last_role: r.get(3)?,
+                last_text: text.map(|t| t.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(LAST_TEXT_CHARS).collect()),
+            })
+        })
+        .map_err(|e| e.to_string())?;
+    rows.collect::<Result<_, _>>().map_err(|e| format!("读取同事的对话失败：{e}"))
+}
+
+pub fn thread_of(conn: &Connection, bot_id: &str) -> Result<Option<String>, String> {
+    conn.query_row(
+        "SELECT id FROM sessions WHERE bot_id = ?1 ORDER BY updated_at DESC LIMIT 1",
+        [bot_id],
+        |r| r.get(0),
+    )
+    .optional()
+    .map_err(|e| e.to_string())
+}
+
+pub fn set_thread(conn: &Connection, session_id: &str, bot_id: &str) -> Result<(), String> {
+    conn.execute("UPDATE sessions SET bot_id = ?2 WHERE id = ?1", params![session_id, bot_id])
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
+
+/// What the user types to a colleague on its page, sent as a call to it.
+pub fn addressed_to(bot: &Bot, text: &str) -> String {
+    let text = text.trim();
+    if text.starts_with(['@', '＠']) {
+        text.to_string()
+    } else {
+        format!("@{} {text}", bot.handle)
+    }
 }
 
 /// The colleague a message starts by calling, and the rest of the message.
@@ -215,7 +319,7 @@ mod tests {
 
     fn db() -> Connection {
         let conn = Connection::open_in_memory().unwrap();
-        init_schema(&conn).unwrap();
+        crate::storage::db::init_schema(&conn).unwrap();
         conn
     }
 
@@ -235,8 +339,10 @@ mod tests {
             tier: "light".into(),
             mode: AgentMode::ReadOnly,
             builtin: false,
+            look: "hex:3".into(),
         };
         let saved = save(&conn, &writer, 10).unwrap();
+        assert_eq!(saved.look, "hex:3");
         assert_eq!((saved.handle.as_str(), saved.builtin), ("Writer", false));
         assert!(save(&conn, &Bot { handle: "scout".into(), ..writer.clone() }, 11).unwrap_err().contains("已经有"));
         assert!(save(&conn, &Bot { handle: "a b".into(), ..writer.clone() }, 11).is_err());
@@ -244,6 +350,25 @@ mod tests {
         assert_eq!((renamed.id.as_str(), renamed.name.as_str()), (saved.id.as_str(), "写手"));
         delete(&conn, &saved.id).unwrap();
         assert_eq!(list(&conn).unwrap().len(), 4);
+    }
+
+    #[test]
+    fn each_colleague_keeps_its_latest_conversation() {
+        let conn = db();
+        let lead = find(&conn, "Lead").unwrap().unwrap();
+        let older = crate::storage::history::create_session_with_message(&conn, "a", "开发", "Glimpse Agent", "user", "user", "@Lead 早", 100).unwrap();
+        let newer = crate::storage::history::create_session_with_message(&conn, "b", "开发", "Glimpse Agent", "user", "user", "@Lead 晚上好", 200).unwrap();
+        set_thread(&conn, &older, &lead.id).unwrap();
+        set_thread(&conn, &newer, &lead.id).unwrap();
+        assert_eq!(thread_of(&conn, &lead.id).unwrap().as_deref(), Some(newer.as_str()));
+        let all = threads(&conn).unwrap();
+        assert_eq!(all.len(), 1);
+        assert_eq!((all[0].session_id.as_str(), all[0].last_text.as_deref()), (newer.as_str(), Some("@Lead 晚上好")));
+        assert_eq!(addressed_to(&lead, " 看下日志 "), "@Lead 看下日志");
+        assert_eq!(addressed_to(&lead, "@Scout 查一下"), "@Scout 查一下");
+
+        delete(&conn, &lead.id).unwrap();
+        assert!(threads(&conn).unwrap().is_empty());
     }
 
     #[test]

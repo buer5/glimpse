@@ -556,6 +556,8 @@ fn main() {
             commands::ledger_export,
             commands::pricing_list,
             commands::pricing_builtin,
+            commands::list_bot_threads,
+            commands::send_to_bot,
             commands::pricing_upsert,
             commands::pricing_delete,
             commands::list_model_profiles,

@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { entryText, HostProvider, type Host } from "../shared/host";
 import { api } from "../shared/ipc";
-import { SettingsIcon } from "../shared/icons";
+import { AgentIcon, ChartIcon, ChatIcon, FolderIcon, SettingsIcon } from "../shared/icons";
 import { ChatModule } from "./ChatModule";
-import { DuetView } from "./DuetView";
+import { BotsView } from "./BotsView";
 import { ProjectsView } from "./ProjectsView";
 import { TokenView } from "./TokenView";
 
@@ -30,10 +30,10 @@ function useTheme() {
 }
 
 const MODULES = [
-  { id: "chat", label: "对话" },
-  { id: "projects", label: "项目" },
-  { id: "duet", label: "Better24*7" },
-  { id: "token", label: "Token" },
+  { id: "chat", label: "对话", Icon: ChatIcon },
+  { id: "projects", label: "项目", Icon: FolderIcon },
+  { id: "bots", label: "Bots", Icon: AgentIcon },
+  { id: "token", label: "Token", Icon: ChartIcon },
 ] as const;
 type ModuleId = (typeof MODULES)[number]["id"];
 
@@ -92,37 +92,44 @@ export function WorkspaceApp() {
   return (
     <HostProvider value={host}>
       <div className="h-full flex text-[var(--text-primary)]">
-        <aside className="w-[200px] shrink-0 border-r border-[var(--border-hairline)] flex flex-col gap-1 px-3 py-4">
-          <div className="px-2 pb-3 text-[14px] font-semibold tracking-tight">Glimpse Studio</div>
-          <nav className="flex flex-col gap-0.5">
-            {MODULES.map((m) => (
+        <aside className="w-[68px] shrink-0 border-r border-[var(--border-hairline)] flex flex-col items-center gap-1 py-3">
+          <div
+            title="Glimpse Studio"
+            className="mb-3 w-9 h-9 rounded-xl bg-[var(--bg-subtle)] border border-[var(--border-hairline)] text-[var(--text-primary)] flex items-center justify-center text-[15px] font-semibold select-none"
+          >
+            G
+          </div>
+          <nav className="flex flex-col items-center gap-1">
+            {MODULES.map(({ id, label, Icon }) => (
               <button
-                key={m.id}
+                key={id}
                 type="button"
-                onClick={() => setActive(m.id)}
-                className={`h-8 px-2 rounded-md text-left text-[13px] cursor-pointer ${
-                  active === m.id
-                    ? "bg-[var(--bg-subtle)] text-[var(--text-primary)] font-medium"
-                    : "text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)]"
+                onClick={() => setActive(id)}
+                className={`w-[56px] py-1.5 rounded-lg flex flex-col items-center gap-1 cursor-pointer ${
+                  active === id
+                    ? "bg-[var(--bg-subtle)] text-[var(--text-primary)]"
+                    : "text-[var(--text-muted)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]"
                 }`}
               >
-                {m.label}
+                <Icon className="w-[18px] h-[18px]" />
+                <span className={`text-[10.5px] ${active === id ? "font-medium" : ""}`}>{label}</span>
               </button>
             ))}
           </nav>
           <button
             type="button"
+            title="设置"
             onClick={() => void api.openPanelSettings()}
-            className="mt-auto h-8 px-2 rounded-md flex items-center gap-2 text-[13px] text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] cursor-pointer"
+            className="mt-auto w-[56px] py-1.5 rounded-lg flex flex-col items-center gap-1 text-[var(--text-muted)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)] cursor-pointer"
           >
-            <SettingsIcon className="w-4 h-4" />
-            设置
+            <SettingsIcon className="w-[18px] h-[18px]" />
+            <span className="text-[10.5px]">设置</span>
           </button>
         </aside>
-        <main className={`flex-1 min-w-0 glass-scroll ${active === "chat" || active === "duet" ? "overflow-hidden" : "overflow-y-auto"}`}>
+        <main className={`flex-1 min-w-0 glass-scroll ${active === "chat" || active === "bots" ? "overflow-hidden" : "overflow-y-auto"}`}>
           {active === "chat" && <ChatModule request={chatRequest} />}
           {active === "projects" && <ProjectsView />}
-          {active === "duet" && <DuetView />}
+          {active === "bots" && <BotsView />}
           {active === "token" && <TokenView />}
         </main>
       </div>

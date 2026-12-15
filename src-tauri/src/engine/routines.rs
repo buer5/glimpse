@@ -65,7 +65,8 @@ pub fn init_schema(conn: &Connection) -> Result<(), String> {
             last_result_at INTEGER,
             created_at INTEGER NOT NULL,
             folder TEXT,
-            folder_seen INTEGER
+            folder_seen INTEGER,
+            bot_id TEXT
         );",
     )
     .map_err(|e| format!("Failed to create routines table: {e}"))
@@ -94,6 +95,8 @@ pub struct Routine {
     pub last_session_id: Option<String>,
     /// The folder a `watch` routine keeps an eye on.
     pub folder: Option<String>,
+    /// The colleague that runs it, in its own role.
+    pub bot_id: Option<String>,
 }
 
 /// What an edit sets; `None` leaves a field as it is.
@@ -107,6 +110,9 @@ pub struct RoutineFields {
     pub repeat: Option<String>,
     /// The folder a `watch` routine keeps an eye on.
     pub folder: Option<String>,
+    /// The colleague that runs it; empty hands it back to Glimpse.
+    #[serde(default)]
+    pub bot_id: Option<String>,
 }
 
 fn given(text: &Option<String>) -> Option<&str> {
@@ -194,7 +200,7 @@ fn describe(start: NaiveDateTime, repeat: Option<&str>) -> String {
 }
 
 const COLUMNS: &str =
-    "id, name, prompt, start, repeat, next_at, last_run_at, last_note, last_failed, last_session_id, folder";
+    "id, name, prompt, start, repeat, next_at, last_run_at, last_note, last_failed, last_session_id, folder, bot_id";
 
 /// The schedule in words; a `watch` routine names its folder.
 fn when_of(start: NaiveDateTime, repeat: Option<&str>, folder: Option<&str>) -> String {
@@ -235,6 +241,7 @@ fn read(r: &Row<'_>) -> rusqlite::Result<Routine> {
         last_failed: r.get(8)?,
         last_session_id: r.get(9)?,
         folder,
+        bot_id: r.get(11)?,
     })
 }
 
@@ -283,8 +290,8 @@ pub fn add(conn: &Connection, fields: &RoutineFields, now: DateTime<Local>) -> R
     let next_at = upcoming(start, repeat.as_deref(), now)?;
     let id = Uuid::new_v4().to_string();
     conn.execute(
-        "INSERT INTO routines(id, name, prompt, start, repeat, next_at, created_at, folder) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-        params![id, short_name(given(&fields.name).unwrap_or(prompt)), prompt, start.format(MINUTE).to_string(), repeat, next_at, now.timestamp(), folder],
+        "INSERT INTO routines(id, name, prompt, start, repeat, next_at, created_at, folder, bot_id) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+        params![id, short_name(given(&fields.name).unwrap_or(prompt)), prompt, start.format(MINUTE).to_string(), repeat, next_at, now.timestamp(), folder, given(&fields.bot_id)],
     )
     .map_err(|e| format!("保存例行任务失败：{e}"))?;
     get(conn, &id)
@@ -312,6 +319,9 @@ pub fn changed(routine: &Routine, fields: &RoutineFields, now: DateTime<Local>) 
     if let Some(folder) = given(&fields.folder) {
         next.folder = Some(watched_folder(folder)?);
     }
+    if let Some(bot) = &fields.bot_id {
+        next.bot_id = given(&Some(bot.clone())).map(str::to_string);
+    }
     if next.repeat.as_deref() == Some("watch") && next.folder.is_none() {
         return Err("要选一个盯着的文件夹".into());
     }
@@ -328,9 +338,9 @@ pub fn update(conn: &Connection, id: &str, fields: &RoutineFields, now: DateTime
     // Another folder starts from what is in it now.
     conn.execute(
         "UPDATE routines SET name = ?2, prompt = ?3, start = ?4, repeat = ?5, next_at = ?6,
-            folder_seen = CASE WHEN folder IS ?7 THEN folder_seen END, folder = ?7
+            folder_seen = CASE WHEN folder IS ?7 THEN folder_seen END, folder = ?7, bot_id = ?8
          WHERE id = ?1",
-        params![id, next.name, next.prompt, next.start, next.repeat, next.next_at, next.folder],
+        params![id, next.name, next.prompt, next.start, next.repeat, next.next_at, next.folder, next.bot_id],
     )
     .map_err(|e| format!("保存例行任务失败：{e}"))?;
     get(conn, id)
@@ -594,7 +604,13 @@ async fn attempt(app: &AppHandle, routine: &Routine, asked: bool, files: &[PathB
         }
         let connected = Toolset::load(&conn)?.scoped(&format!("routine:{}", routine.id));
         let memories = list_memories(&conn, None)?;
-        let system = build_chat_prompt(&memories, &routine.prompt, &connected.prompt()) + ROUTINE_RULE;
+        let mut system = build_chat_prompt(&memories, &routine.prompt, &connected.prompt()) + ROUTINE_RULE;
+        // A routine a colleague owns runs in that colleague's role.
+        if let Some(bot_id) = &routine.bot_id {
+            if let Ok(bot) = crate::storage::bots::get(&conn, bot_id) {
+                system = format!("{system}\n{}", crate::storage::bots::role_text(&bot, &crate::storage::bots::list(&conn)?));
+            }
+        }
         let request = request_text(routine, last_result(&conn, &routine.id)?, &files_text(files));
         let now = Local::now().timestamp();
         let session =

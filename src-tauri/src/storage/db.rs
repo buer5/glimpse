@@ -61,7 +61,8 @@ pub fn init_schema(conn: &Connection) -> Result<(), String> {
             created_at INTEGER NOT NULL,
             updated_at INTEGER NOT NULL,
             agent INTEGER NOT NULL DEFAULT 0,
-            project_id TEXT
+            project_id TEXT,
+            bot_id TEXT
         );
 
         CREATE TABLE IF NOT EXISTS messages (

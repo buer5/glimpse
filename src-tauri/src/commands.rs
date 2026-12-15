@@ -1452,6 +1452,33 @@ pub fn list_bots(state: State<'_, AppState>) -> Result<Vec<crate::storage::bots:
     crate::storage::bots::list(&state.db.lock().unwrap())
 }
 
+/// Each colleague's own conversation, for the Bots roster.
+#[tauri::command]
+pub fn list_bot_threads(state: State<'_, AppState>) -> Result<Vec<crate::storage::bots::Thread>, String> {
+    crate::storage::bots::threads(&state.db.lock().unwrap())
+}
+
+/// Gives a colleague work from its page: it runs in the colleague's own conversation, in its
+/// role and at most its mode. Returns that conversation.
+#[tauri::command]
+pub fn send_to_bot(app: AppHandle, state: State<'_, AppState>, bot_id: String, text: String) -> Result<String, String> {
+    if text.trim().is_empty() {
+        return Err("要写清让它做什么".into());
+    }
+    let (bot, thread) = {
+        let conn = state.db.lock().unwrap();
+        let bot = crate::storage::bots::get(&conn, &bot_id)?;
+        let thread = crate::storage::bots::thread_of(&conn, &bot_id)?;
+        (bot, thread)
+    };
+    let text = crate::storage::bots::addressed_to(&bot, &text);
+    let session = agent::start_agent(app, thread.clone(), text, bot.mode, None)?;
+    if thread.is_none() {
+        crate::storage::bots::set_thread(&state.db.lock().unwrap(), &session, &bot.id)?;
+    }
+    Ok(session)
+}
+
 #[tauri::command]
 pub fn save_bot(state: State<'_, AppState>, bot: crate::storage::bots::Bot) -> Result<crate::storage::bots::Bot, String> {
     crate::storage::bots::save(&state.db.lock().unwrap(), &bot, chrono::Utc::now().timestamp())

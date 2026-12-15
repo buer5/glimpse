@@ -163,7 +163,7 @@ export const isConnectedTool = (tool: string) => tool.startsWith("mcp__");
 
 const toolVerb = (tool: string) => (isConnectedTool(tool) ? "外部工具" : (VERB[tool] ?? tool));
 
-const toolDoing = (tool: string) => `正在${isConnectedTool(tool) ? "调用" : ""}${toolVerb(tool)}`;
+export const toolDoing = (tool: string) => `正在${isConnectedTool(tool) ? "调用" : ""}${toolVerb(tool)}`;
 
 export function toolIcon(tool: string, cls = "w-3.5 h-3.5 shrink-0") {
   if (tool === "Command") return <TerminalIcon className={cls} />;

@@ -643,6 +643,8 @@ export interface Routine {
   last_session_id: string | null;
   /** The folder a `watch` routine keeps an eye on. */
   folder: string | null;
+  /** The colleague that runs it, in its own role. */
+  bot_id: string | null;
 }
 
 /** A finished piece a routine left in Make. */
@@ -665,6 +667,8 @@ export interface RoutineFields {
   /** A `RoutineRepeat`, or `none` to run once. */
   repeat?: string | null;
   folder?: string | null;
+  /** The colleague that runs it; empty hands it back to Glimpse. */
+  bot_id?: string | null;
 }
 
 /** A city picked in Settings. */
@@ -825,6 +829,17 @@ export interface Bot {
   /** The most it may do; a stricter mode the user chose wins. */
   mode: AgentMode;
   builtin: boolean;
+  /** The avatar, `shape:color`; empty draws one from the handle. */
+  look: string;
+}
+
+/** A colleague's own conversation and its last word. */
+export interface BotThread {
+  bot_id: string;
+  session_id: string;
+  updated_at: number;
+  last_role: "user" | "assistant" | null;
+  last_text: string | null;
 }
 
 /** Conversations grouped with their own folder, instructions and memory. */

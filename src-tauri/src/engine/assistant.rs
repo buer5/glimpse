@@ -47,11 +47,11 @@ pub struct Call {
 }
 
 impl Call {
-    fn action(&self) -> &str {
+    pub(crate) fn action(&self) -> &str {
         self.args["action"].as_str().unwrap_or("")
     }
 
-    fn str(&self, key: &str) -> Option<&str> {
+    pub(crate) fn str(&self, key: &str) -> Option<&str> {
         str_arg(&self.args, key)
     }
 
@@ -80,15 +80,17 @@ impl Outcome {
     }
 }
 
-pub const TOOL_NAMES: [&str; 12] =
-    ["Agenda", "Calendar", "Todo", "Remind", "Routine", "Memory", "Knowledge", "Life", "Info", "WebSearch", "WebFetch", "Agent"];
+pub const TOOL_NAMES: [&str; 15] =
+    ["Agenda", "Calendar", "Todo", "Remind", "Routine", "Memory", "Knowledge", "Life", "Info", "WebSearch", "WebFetch", "Project", "Team", "Ask", "Agent"];
 
 /// Whether `surface` offers `tool`: Agents mode is asked for from a chat, and a routine does not
 /// set up routines of its own.
 pub fn offers(surface: Surface, tool: &str) -> bool {
     match tool {
         "Agent" => surface == Surface::Chat,
-        "Routine" => surface != Surface::Routine,
+        "Team" => surface == Surface::Agent,
+        // A routine runs with nobody there to answer.
+        "Routine" | "Ask" => surface != Surface::Routine,
         _ => true,
     }
 }
@@ -103,6 +105,8 @@ fn actions(tool: &str) -> &'static [(&'static str, Effect)] {
         "Remind" => &[("list", Read), ("add", Create), ("cancel", Change)],
         "Routine" => &[("list", Read), ("add", Create), ("update", Change), ("pause", Change), ("resume", Change), ("delete", Change)],
         "Memory" => &[("search", Read), ("save", Create), ("forget", Change)],
+        "Project" => &[("list", Read), ("add", Create)],
+        "Team" => &[("board", Read), ("message", Read)],
         "Knowledge" => &[("search", Read), ("read", Read)],
         "Life" => &[
             ("overview", Read),
@@ -140,6 +144,7 @@ fn action_alias(tool: &str, action: &str) -> String {
         ("Memory", "delete" | "remove") => "forget",
         ("Knowledge", "find" | "query" | "list") => "search",
         ("Knowledge", "open" | "get" | "fetch") => "read",
+        ("Project", "show" | "all" | "query" | "get" | "find" | "search") => "list",
         ("Life", "list" | "show") => "overview",
         ("Life", "habit") => "add_habit",
         ("Life", "countdown") => "add_countdown",
@@ -223,6 +228,13 @@ fn validate(tool: &'static str, obj: &Value) -> Result<Call, String> {
             }
         }
         "Agent" => need("task", "交给 Agent 的完整任务")?,
+        "Ask" => {
+            need("question", "要问用户的问题")?;
+            let options = ask_options(&args);
+            if options.len() == 1 || options.len() > 6 {
+                return Err("Ask 的 options 写 2 到 6 个选项，或者不给选项让用户自己写".into());
+            }
+        }
         _ => {
             let action = args["action"].as_str().unwrap_or("").to_string();
             let target = || {
@@ -269,6 +281,16 @@ fn validate(tool: &'static str, obj: &Value) -> Result<Call, String> {
                     }
                 }
                 ("Memory", "save") => need("content", "要记住的事实")?,
+                ("Team", "message") => {
+                    need("to", "队友称呼，或 all")?;
+                    need("content", "留言内容")?;
+                }
+                ("Project", "add") => {
+                    need("name", "项目名称")?;
+                    if str_arg(&args, "folder").is_some_and(|f| !std::path::Path::new(f).is_absolute()) {
+                        return Err("Project 的 folder 要写完整路径，比如 D:\\Projects\\博客".into());
+                    }
+                }
                 ("Knowledge", "search") => need("query", "空格分开的关键词")?,
                 ("Knowledge", "read") => need("path", "search 结果里的文件路径")?,
                 ("Life", "add_habit") => need("title", "习惯名称")?,
@@ -287,6 +309,18 @@ fn validate(tool: &'static str, obj: &Value) -> Result<Call, String> {
         }
     }
     Ok(Call { tool, args })
+}
+
+fn ask_options(args: &Value) -> Vec<String> {
+    args["options"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::trim).filter(|o| !o.is_empty()).map(str::to_string).collect()
+}
+
+/// What an `Ask` card shows besides its question: the options, one per line, and whether
+/// several may be picked.
+pub fn ask_card(call: &Call) -> (Option<String>, Option<String>) {
+    let options = ask_options(&call.args);
+    let detail = (!options.is_empty()).then(|| options.join("\n"));
+    (detail, call.args["multi"].as_bool().unwrap_or(false).then(|| "可多选".to_string()))
 }
 
 pub fn effect(call: &Call) -> Effect {
@@ -357,6 +391,13 @@ pub fn summary(call: &Call) -> String {
         ("Routine", "delete") => format!("删除 · {}", target()),
         ("Memory", "search") => call.str("query").map_or("最近的记忆".into(), |q| format!("查找 · {q}")),
         ("Memory", "save") => text("content"),
+        ("Project", "list") => "查看项目".into(),
+        ("Team", "board") => "看任务板".into(),
+        ("Team", _) => format!("留言给 {} · {}", text("to"), one_line(&text("content"), 30)),
+        ("Project", "add") => match call.str("folder") {
+            Some(folder) => format!("新项目 · {} · {folder}", text("name")),
+            None => format!("新项目 · {}", text("name")),
+        },
         ("Memory", "forget") => format!("忘掉 · {}", target()),
         ("Knowledge", "search") => text("query"),
         ("Knowledge", "read") => {
@@ -380,6 +421,7 @@ pub fn summary(call: &Call) -> String {
         ("WebSearch", _) => text("query"),
         ("WebFetch", _) => text("url"),
         ("Agent", _) => text("task"),
+        ("Ask", _) => text("question"),
         _ => String::new(),
     }
 }
@@ -402,6 +444,8 @@ pub async fn run(app: &AppHandle, session_id: Option<&str>, call: &Call) -> Resu
             Ok(Outcome::text(page))
         }
         "Agent" => Err("Agent 只能在对话里申请".into()),
+        "Ask" => Err("Ask 只能在对话或 Agent 里向用户提问".into()),
+        "Team" => crate::engine::team::tool(app, session_id, call).map(Outcome::text),
         "Knowledge" => {
             let call = call.clone();
             tokio::task::spawn_blocking(move || read_knowledge(&knowledge::open()?, &call))
@@ -660,6 +704,22 @@ fn run_data(conn: &Connection, session_id: Option<&str>, call: &Call) -> Result<
             }
             Ok(Outcome::text(out.join("\n")))
         }
+        ("Project", "list") => {
+            let all = crate::storage::projects::list(conn)?;
+            if all.is_empty() {
+                return Ok(Outcome::text("还没有项目。"));
+            }
+            Ok(Outcome::text(
+                all.iter()
+                    .map(|p| {
+                        let folder = p.workspace.as_deref().unwrap_or("没有绑定文件夹");
+                        format!("- {}（{} 段对话 · {folder}{}）", p.name, p.sessions, if p.archived { " · 已归档" } else { "" })
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+            ))
+        }
+        ("Project", "add") => create_project(conn, session_id, call),
         ("Memory", "save") => {
             // What is learned in a project stays in it.
             if let Some(project) = session_id.map(|sid| crate::storage::projects::of_session(conn, sid)).transpose()?.flatten() {
@@ -930,6 +990,7 @@ pub fn undo(app: &AppHandle, undo: &Value) -> Result<String, String> {
             Some("habit") => life::delete_habit(&conn, id).map(|_| "已撤销，这个习惯删掉了")?,
             Some("countdown") => life::delete_countdown(&conn, id).map(|_| "已撤销，这个日子删掉了")?,
             Some("routine") => routines::delete(&conn, id).map(|_| "已撤销，这个例行任务删掉了")?,
+            Some("project") => crate::storage::projects::delete(&conn, id).map(|_| "已撤销，这个项目删掉了，文件夹留着")?,
             Some("checkin") => {
                 if life::list_habits(&conn)?.iter().any(|h| h.id == id && h.done_today) {
                     life::toggle_habit(&conn, id)?;
@@ -941,6 +1002,54 @@ pub fn undo(app: &AppHandle, undo: &Value) -> Result<String, String> {
     };
     let _ = crate::events::life_updated(&app);
     Ok(msg.to_string())
+}
+
+/// A project with its folder (made when missing), rules and first memories; the conversation that
+/// set it up moves into it.
+fn create_project(conn: &Connection, session_id: Option<&str>, call: &Call) -> Result<Outcome, String> {
+    use crate::storage::projects;
+    let name = call.str("name").unwrap_or("");
+    if projects::find_by_name(conn, name)?.is_some() {
+        return Err(format!("已经有一个叫「{name}」的项目了，换个名字或者直接用它"));
+    }
+    let folder = call.str("folder");
+    let mut made_folder = false;
+    if let Some(dir) = folder.map(std::path::Path::new) {
+        if !dir.is_dir() {
+            std::fs::create_dir_all(dir).map_err(|e| format!("建文件夹 {} 失败：{e}", dir.display()))?;
+            made_folder = true;
+        }
+    }
+    let now = chrono::Utc::now().timestamp();
+    let project = projects::save(
+        conn,
+        &projects::ProjectFields {
+            id: None,
+            name: name.to_string(),
+            workspace: folder.map(str::to_string),
+            instructions: call.str("instructions").unwrap_or("").to_string(),
+            inherit_memory: call.args["inherit_memory"].as_bool().unwrap_or(true),
+        },
+        now,
+    )?;
+    let mut remembered = 0;
+    for fact in call.args["memories"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+        if !fact.trim().is_empty() && projects::remember(conn, &project.id, fact, now)?.is_some() {
+            remembered += 1;
+        }
+    }
+    let moved = session_id.is_some_and(|sid| projects::assign(conn, sid, Some(&project.id)).is_ok());
+    let mut out = vec![format!("已建好项目「{}」", project.name)];
+    if let Some(dir) = folder {
+        out.push(format!("文件夹：{dir}{}", if made_folder { "（新建）" } else { "" }));
+    }
+    if remembered > 0 {
+        out.push(format!("记下 {remembered} 条项目记忆"));
+    }
+    if moved {
+        out.push("这段对话已归进这个项目".into());
+    }
+    Ok(Outcome::undoable(out.join("；"), "project", &project.id))
 }
 
 fn pick_todo(conn: &Connection, call: &Call) -> Result<LifeNote, String> {
@@ -1552,6 +1661,39 @@ pub fn schema(surface: Surface) -> Vec<Value> {
         f("WebSearch", "联网搜索最新资料、文档或新闻，返回标题、链接和摘要", json!({ "query": s("搜索关键词") }), &["query"]),
         f("WebFetch", "读取一个网页的正文", json!({ "url": s("http(s) 地址") }), &["url"]),
         f(
+            "Project",
+            "用户的项目（每个项目有自己的文件夹、规矩和项目记忆，对话可以归进项目）：list 列出项目 · add 新建项目。新建前先用 Ask 问清楚要做什么、放在哪，再一次建好",
+            json!({
+                "action": e("操作", &["list", "add"]),
+                "name": s("项目名称，简短"),
+                "folder": s("项目文件夹的完整路径；不存在会新建。用户没给位置就先问"),
+                "instructions": s("这个项目里要守的规矩和背景：目标、技术栈、风格、约定等，写成给助手看的说明"),
+                "memories": { "type": "array", "items": { "type": "string" }, "description": "问答中得到的、以后有用的事实，每条一句" },
+                "inherit_memory": { "type": "boolean", "description": "项目里是否也用用户的个人记忆本，默认 true" }
+            }),
+            &["action"],
+        ),
+        f(
+            "Team",
+            "团队任务专用：board 看任务板（各任务的进度和结果）和给你的留言 · message 给队友留言（to 写队友称呼或 all）。不在团队任务里就别用",
+            json!({
+                "action": e("操作", &["board", "message"]),
+                "to": s("队友称呼，如 Builder；all 表示所有队友"),
+                "content": s("留言内容：要对方做什么，或你这边的变化（改了哪个接口、哪个文件）")
+            }),
+            &["action"],
+        ),
+        f(
+            "Ask",
+            "向用户提一个问题，等用户选好或写好答案再继续。只在缺少关键信息、而且猜错代价大时用（比如要建什么、用哪个方案）；能自己查到或合理假设的就别问。一次只问一个问题",
+            json!({
+                "question": s("问题本身，一句话说清要用户决定什么"),
+                "options": { "type": "array", "items": { "type": "string" }, "description": "2 到 6 个选项，每项写清选它意味着什么；把你推荐的放第一个。用户也可以不选、自己写" },
+                "multi": { "type": "boolean", "description": "可以多选时为 true" }
+            }),
+            &["question"],
+        ),
+        f(
             "Agent",
             "申请进入 Agents 模式，在用户电脑上动手：读写文件、运行命令、排查本机软件。用户点同意后才开始",
             json!({
@@ -1799,11 +1941,44 @@ mod tests {
         let names = |surface: Surface| -> Vec<String> {
             schema(surface).iter().map(|t| t["function"]["name"].as_str().unwrap().to_string()).collect()
         };
-        assert_eq!(names(Surface::Chat), TOOL_NAMES.map(str::to_string));
+        assert_eq!(names(Surface::Chat), TOOL_NAMES.iter().filter(|t| **t != "Team").map(|t| t.to_string()).collect::<Vec<_>>());
+        assert!(names(Surface::Agent).contains(&"Team".to_string()));
         assert!(!names(Surface::Agent).contains(&"Agent".to_string()));
         assert!(names(Surface::Agent).contains(&"Routine".to_string()));
         let routine = names(Surface::Routine);
         assert!(!routine.contains(&"Agent".to_string()) && !routine.contains(&"Routine".to_string()));
         assert!(routine.contains(&"WebSearch".to_string()));
+        assert!(names(Surface::Agent).contains(&"Ask".to_string()) && !routine.contains(&"Ask".to_string()));
+    }
+
+    #[test]
+    fn a_project_is_set_up_with_its_folder_and_memories() {
+        let conn = data();
+        let dir = std::env::temp_dir().join(format!("glimpse-project-{}", uuid::Uuid::new_v4()));
+        let call = parse(&json!({
+            "tool": "Project", "action": "add", "name": "博客", "folder": dir.to_str().unwrap(),
+            "instructions": "用 Astro 写", "memories": ["每周更新一篇", "每周更新一篇", " "]
+        }))
+        .unwrap()
+        .unwrap();
+        assert_eq!(effect(&call), Effect::Create);
+        let out = run_data(&conn, None, &call).unwrap();
+        assert!(dir.is_dir() && out.output.contains("新建") && out.output.contains("1 条"));
+        let project = crate::storage::projects::find_by_name(&conn, "博客").unwrap().unwrap();
+        assert_eq!((project.instructions.as_str(), project.inherit_memory), ("用 Astro 写", true));
+        assert!(run_data(&conn, None, &call).unwrap_err().contains("已经有"));
+        assert!(parse(&json!({ "tool": "Project", "action": "add", "name": "x", "folder": "相对/路径" })).unwrap().is_err());
+        std::fs::remove_dir(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_question_carries_its_options() {
+        let call = parse(&json!({ "tool": "Ask", "question": "做成什么？", "options": ["网页", " 桌面应用 ", ""], "multi": true })).unwrap().unwrap();
+        assert_eq!((effect(&call), summary(&call)), (Effect::Read, "做成什么？".to_string()));
+        assert_eq!(ask_card(&call), (Some("网页\n桌面应用".to_string()), Some("可多选".to_string())));
+        let open = parse(&json!({ "tool": "Ask", "question": "项目叫什么？" })).unwrap().unwrap();
+        assert_eq!(ask_card(&open), (None, None));
+        assert!(parse(&json!({ "tool": "Ask", "question": "选哪个？", "options": ["唯一"] })).unwrap().is_err());
+        assert!(parse(&json!({ "tool": "Ask", "options": ["a", "b"] })).unwrap().is_err());
     }
 }

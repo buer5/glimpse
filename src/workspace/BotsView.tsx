@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { AskBar } from "../shared/AskBar";
 import { BOT_STATE_LABEL, BotAvatar, type BotState } from "../shared/BotAvatar";
 import { CustomSelect } from "../shared/CustomSelect";
 import { MarkdownView } from "../shared/MarkdownView";
@@ -15,12 +16,14 @@ import type {
   PendingCard,
   Routine,
   ScanDecision,
+  Team,
   ToolCard,
 } from "../shared/types";
 import { ArtifactsView } from "../panel/tabs/ArtifactsView";
 import { RoutinesView } from "../panel/tabs/RoutinesView";
 import { BOT_MODE_LABEL, BotForm, NEW_BOT } from "../panel/tabs/TeamSettings";
 import { ApprovalBar, displayText, ToolActivity, toolDoing, toolIcon } from "../panel/tabs/agentUi";
+import { NewTeam, TEAM_STATUS_LABEL, TeamBoardView } from "./TeamView";
 
 const DESKS = [
   { id: "inbox", label: "待你确认" },
@@ -29,7 +32,8 @@ const DESKS = [
   { id: "pulse", label: "今日脉搏" },
 ] as const;
 type DeskId = (typeof DESKS)[number]["id"];
-type Selection = { bot: string } | { desk: DeskId } | { newBot: true };
+/** `team: ""` starts a new one. */
+type Selection = { bot: string } | { desk: DeskId } | { newBot: true } | { team: string };
 
 const DECISION_LABEL: Record<ScanDecision["decision"], string> = {
   tip: "提醒",
@@ -420,7 +424,8 @@ function BotRoom({
 
       <div className="shrink-0 px-6 pb-5">
         <div className="max-w-[760px] mx-auto">
-          {pending && (
+          {pending?.tool === "Ask" && <AskBar key={pending.id} card={pending} who={`@${bot.handle}`} />}
+          {pending && pending.tool !== "Ask" && (
             <ApprovalBar
               icon={toolIcon(pending.tool)}
               title={`@${bot.handle} 等你同意`}
@@ -660,14 +665,23 @@ function RosterRow({ active, onClick, avatar, title, meta, metaTone, time }: {
 }
 
 /** Bots: each colleague keeps its own conversation, works on its own, and can be watched or taken over. */
-export function BotsView({ request }: { request: { id: string; n: number } | null }) {
-  const [sel, setSel] = useState<Selection | null>(() => (request ? { bot: request.id } : null));
+/** Opens a colleague, or a team with `team` (`id: ""` starts a new one). */
+export type BotRequest = { id: string; team?: boolean; n: number };
+
+const selectionOf = (request: BotRequest): Selection => (request.team ? { team: request.id } : { bot: request.id });
+
+export function BotsView({ request }: { request: BotRequest | null }) {
+  const [sel, setSel] = useState<Selection | null>(() => (request ? selectionOf(request) : null));
+  useEffect(() => {
+    if (request) setSel(selectionOf(request));
+  }, [request]);
   const [editing, setEditing] = useState(false);
   const [bots, setBots] = useState<Bot[]>([]);
   const [threads, setThreads] = useState<BotThread[]>([]);
   const [routines, setRoutines] = useState<Routine[]>([]);
   const [made, setMade] = useState<Artifact[]>([]);
   const [pending, setPending] = useState<PendingCard[]>([]);
+  const [teams, setTeams] = useState<Team[]>([]);
   const [running, setRunning] = useState<Set<string>>(new Set());
   const [live, setLive] = useState<Record<string, Live>>({});
   const [seen, setSeen] = useState<Record<string, number>>(readSeen);
@@ -679,8 +693,15 @@ export function BotsView({ request }: { request: { id: string; n: number } | nul
     api.listRoutines().then(setRoutines).catch(() => {});
     api.listArtifacts().then(setMade).catch(() => {});
     api.listPendingCards().then(setPending).catch(() => {});
+    api.listTeams().then(setTeams).catch(() => {});
   }, []);
   useEffect(load, [load]);
+  useEffect(() => {
+    const un = api.onTeamUpdated(() => api.listTeams().then(setTeams).catch(() => {}));
+    return () => {
+      un.then((fn) => fn());
+    };
+  }, []);
 
   useEffect(() => {
     api.getState().then((s) => setRunning(new Set(s.agent_running_sessions))).catch(() => {});
@@ -737,6 +758,7 @@ export function BotsView({ request }: { request: { id: string; n: number } | nul
 
   const bot = sel && "bot" in sel ? bots.find((b) => b.id === sel.bot) : undefined;
   const desk = sel && "desk" in sel ? sel.desk : null;
+  const team = sel && "team" in sel ? sel.team : null;
   const markSeen = useCallback((id: string) => {
     setSeen((prev) => {
       const next = { ...prev, [id]: Math.floor(Date.now() / 1000) };
@@ -811,6 +833,26 @@ export function BotsView({ request }: { request: { id: string; n: number } | nul
               />
             );
           })}
+          <div className="pt-4 pb-1 pl-2.5 pr-1 flex items-center text-[11px] text-[var(--text-muted)]">
+            <span className="flex-1">团队任务</span>
+            <button type="button" title="新团队任务" onClick={() => pick({ team: "" })} className="ui-icon-btn !w-6 !h-6">
+              <PlusIcon className="w-3.5 h-3.5" />
+            </button>
+          </div>
+          {teams.slice(0, 6).map((t) => (
+            <RosterRow
+              key={t.id}
+              active={team === t.id}
+              onClick={() => pick({ team: t.id })}
+              title={t.goal}
+              meta={TEAM_STATUS_LABEL[t.status]}
+              metaTone={t.status === "failed" ? "danger" : t.status === "done" ? undefined : "accent"}
+              time={t.updated_at}
+            />
+          ))}
+          {teams.length === 0 && (
+            <RosterRow active={team === ""} onClick={() => pick({ team: "" })} title="让几个 Bot 一起干" meta="总管拆任务，大家并行做" />
+          )}
           <div className="pt-4 pb-1 px-2.5 text-[11px] text-[var(--text-muted)]">工作台</div>
           {DESKS.map((d) => (
             <RosterRow key={d.id} active={desk === d.id} onClick={() => pick({ desk: d.id })} title={d.label} meta={deskMeta[d.id]} />
@@ -901,6 +943,17 @@ export function BotsView({ request }: { request: { id: string; n: number } | nul
           )}
         </>
       )}
+
+      {team === "" && (
+        <NewTeam
+          bots={bots}
+          onStarted={(id) => {
+            api.listTeams().then(setTeams).catch(() => {});
+            setSel({ team: id });
+          }}
+        />
+      )}
+      {team && <TeamBoardView key={team} teamId={team} bots={bots} />}
 
       {desk && (
         <main className="flex-1 min-w-0 overflow-y-auto glass-scroll px-10 py-8">

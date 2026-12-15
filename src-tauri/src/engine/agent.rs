@@ -13,7 +13,7 @@ use crate::llm::prompts::{
 };
 use crate::llm::provider::{estimate_tokens, stream_completion, ChatMessageInput};
 use crate::llm::quota::record_usage;
-use crate::state::{emit_state, AppState, Approval, WAITING_HINT};
+use crate::state::{emit_state, AppState, Answer, Approval, WAITING_HINT};
 use crate::storage::history::{
     append_message, create_session_with_message, get_session_messages, MessageItem, ORIGIN_USER,
 };
@@ -380,6 +380,13 @@ const REVIEWER: &str = "Critic";
 struct Relay {
     hops: u8,
     sendbacks: u8,
+    /// A team task: the task board passes work on, not `@Name` at the end of a reply.
+    team: bool,
+}
+
+/// Runs a team task (or the lead's report) as the colleague the text calls, in a new conversation.
+pub(crate) fn start_team_run(app: AppHandle, text: String, mode: AgentMode) -> Result<String, String> {
+    launch_agent(app, None, text, mode, None, true, Relay { team: true, ..Relay::default() })
 }
 
 fn launch_agent(
@@ -522,7 +529,7 @@ fn launch_agent(
         crate::engine::async_tasks::spawn_auto_memory_extract(app_clone.clone(), sid.clone());
         let finished = error.is_none();
         emit(&app_clone, AgentEvent::Done { session_id: sid.clone(), error });
-        if let (true, Some(from)) = (finished, from) {
+        if let (true, false, Some(from)) = (finished, relay.team, from) {
             relay_on(&app_clone, &sid, &from, mode, goal_clone, relay);
         }
     });
@@ -551,7 +558,7 @@ fn relay_on(app: &AppHandle, session_id: &str, from: &str, mode: AgentMode, goal
         Ok(_) => return,
         Err(e) => return crate::storage::logs::agent_log(session_id, &format!("hand-off: {e}")),
     };
-    let relay = Relay { hops: relay.hops + 1, sendbacks: relay.sendbacks + u8::from(from.eq_ignore_ascii_case(REVIEWER)) };
+    let relay = Relay { hops: relay.hops + 1, sendbacks: relay.sendbacks + u8::from(from.eq_ignore_ascii_case(REVIEWER)), team: false };
     if relay.hops > MAX_HOPS || relay.sendbacks > MAX_SENDBACKS {
         let why = if relay.sendbacks > MAX_SENDBACKS { format!("@{REVIEWER} 已经打回 {MAX_SENDBACKS} 次") } else { format!("已经接力 {MAX_HOPS} 次") };
         let note = format!("{why}，先停在这里：请看看上面各位的意见，再决定下一步。");
@@ -1560,6 +1567,21 @@ async fn run_tool(ctx: &RunCtx<'_>, call: ToolCall) -> ToolCard {
     };
     let show = |card: &ToolCard| emit(app, AgentEvent::Tool { session_id: session_id.to_string(), card: card.clone() });
 
+    if let ToolCall::Assistant(c) = &call {
+        if c.tool == "Ask" {
+            (card.detail, card.note) = crate::engine::assistant::ask_card(c);
+            card.status = "pending".into();
+            let question = Question::ask_reply(app, &card.id, session_id);
+            show(&card);
+            refresh_status(app, Some("待审批 · 有个问题要问你".into()));
+            let answer = question.answer().await;
+            refresh_status(app, None);
+            ask_outcome(&mut card, answer);
+            show(&card);
+            return card;
+        }
+    }
+
     // A change to the user's data is pinned to its target first, so the approval card says
     // exactly what will change and the approved call hits that item.
     let call = match call {
@@ -1679,41 +1701,57 @@ async fn run_tool(ctx: &RunCtx<'_>, call: ToolCall) -> ToolCard {
     card
 }
 
-/// A question to the user about a pending card of the agent or of a chat reply, answered through
-/// `respond`. It is withdrawn when dropped, also when the reply that asked is stopped meanwhile.
-pub(crate) struct Question<'a> {
+/// A question to the user about a pending card of the agent or of a chat reply: agree or refuse
+/// (`respond`), or a reply to an `Ask` (`reply`). It is withdrawn when dropped, also when the
+/// reply that asked is stopped meanwhile.
+pub(crate) struct Question<'a, T = bool> {
     app: &'a AppHandle,
     card_id: String,
-    answer: oneshot::Receiver<bool>,
+    answer: oneshot::Receiver<T>,
 }
 
-impl<'a> Question<'a> {
+impl<'a> Question<'a, bool> {
     /// Asks about the card `card_id` in the conversation `session_id`. With the panel closed the
     /// orb says so, and a click on it opens that conversation.
     pub(crate) fn ask(app: &'a AppHandle, card_id: &str, session_id: &str) -> Self {
         let (tx, answer) = oneshot::channel();
-        let hinted = {
-            let st = app.state::<AppState>();
-            let mut rt = st.runtime.lock().unwrap();
-            rt.agent_approvals.insert(card_id.to_string(), Approval { session_id: session_id.to_string(), answer: tx });
-            if !rt.panel_open {
-                rt.hook_phrase = Some(WAITING_HINT.to_string());
-            }
-            !rt.panel_open
-        };
-        if hinted {
-            emit_state(app);
-        }
+        wait_on_user(app, card_id, session_id, Answer::Approve(tx));
         Question { app, card_id: card_id.to_string(), answer }
     }
+}
 
+impl<'a> Question<'a, String> {
+    /// Puts the `Ask` on card `card_id` to the user and waits for what they pick or write.
+    pub(crate) fn ask_reply(app: &'a AppHandle, card_id: &str, session_id: &str) -> Self {
+        let (tx, answer) = oneshot::channel();
+        wait_on_user(app, card_id, session_id, Answer::Reply(tx));
+        Question { app, card_id: card_id.to_string(), answer }
+    }
+}
+
+impl<T> Question<'_, T> {
     /// `None` when the question was dropped: a new agent run started, or the run was stopped.
-    pub(crate) async fn answer(mut self) -> Option<bool> {
+    pub(crate) async fn answer(mut self) -> Option<T> {
         (&mut self.answer).await.ok()
     }
 }
 
-impl Drop for Question<'_> {
+fn wait_on_user(app: &AppHandle, card_id: &str, session_id: &str, answer: Answer) {
+    let hinted = {
+        let st = app.state::<AppState>();
+        let mut rt = st.runtime.lock().unwrap();
+        rt.agent_approvals.insert(card_id.to_string(), Approval { session_id: session_id.to_string(), answer });
+        if !rt.panel_open {
+            rt.hook_phrase = Some(WAITING_HINT.to_string());
+        }
+        !rt.panel_open
+    };
+    if hinted {
+        emit_state(app);
+    }
+}
+
+impl<T> Drop for Question<'_, T> {
     fn drop(&mut self) {
         let cleared = {
             let st = self.app.state::<AppState>();
@@ -1735,8 +1773,43 @@ impl Drop for Question<'_> {
 
 /// Resolves a pending approval; `false` when it already expired (run stopped or answered).
 pub fn respond(app: &AppHandle, card_id: &str, approve: bool) -> bool {
-    let waiting = app.state::<AppState>().runtime.lock().unwrap().agent_approvals.remove(card_id);
-    waiting.is_some_and(|w| w.answer.send(approve).is_ok())
+    let st = app.state::<AppState>();
+    let mut rt = st.runtime.lock().unwrap();
+    if !matches!(rt.agent_approvals.get(card_id), Some(Approval { answer: Answer::Approve(_), .. })) {
+        return false;
+    }
+    match rt.agent_approvals.remove(card_id) {
+        Some(Approval { answer: Answer::Approve(tx), .. }) => tx.send(approve).is_ok(),
+        _ => false,
+    }
+}
+
+/// Answers a pending `Ask`; `false` when it already expired (run stopped or answered).
+pub fn reply(app: &AppHandle, card_id: &str, text: &str) -> bool {
+    let st = app.state::<AppState>();
+    let mut rt = st.runtime.lock().unwrap();
+    if !matches!(rt.agent_approvals.get(card_id), Some(Approval { answer: Answer::Reply(_), .. })) {
+        return false;
+    }
+    match rt.agent_approvals.remove(card_id) {
+        Some(Approval { answer: Answer::Reply(tx), .. }) => tx.send(text.to_string()).is_ok(),
+        _ => false,
+    }
+}
+
+/// What the model is told once the user answered its `Ask`, or why there is no answer.
+pub(crate) fn ask_outcome(card: &mut ToolCard, answer: Option<String>) {
+    match answer {
+        Some(text) => {
+            card.status = "done".into();
+            card.output = Some(format!("用户的回答：{text}"));
+        }
+        None => {
+            card.status = "denied".into();
+            card.note = Some("没有等到回答".into());
+            card.output = Some("用户没有回答这个问题。".into());
+        }
+    }
 }
 
 /// Stops the agent working in `session_id`. Its pending approvals end with it: each question is

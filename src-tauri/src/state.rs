@@ -288,7 +288,15 @@ impl AgentRun {
 pub struct Approval {
     /// The conversation its card is in.
     pub session_id: String,
-    pub answer: tokio::sync::oneshot::Sender<bool>,
+    pub answer: Answer,
+}
+
+/// How the user answers a card that waits on them.
+pub enum Answer {
+    /// Agree or refuse a tool call.
+    Approve(tokio::sync::oneshot::Sender<bool>),
+    /// Reply to a question (`Ask`).
+    Reply(tokio::sync::oneshot::Sender<String>),
 }
 
 /// What the orb says while a tool call waits on the user and the panel is closed.

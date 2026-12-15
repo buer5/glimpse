@@ -3,7 +3,7 @@ import { api } from "../../shared/ipc";
 import { BookIcon, CheckIcon, CloseIcon, CopyIcon, EditIcon, PlusIcon, QuoteIcon, SearchIcon, TrashIcon } from "../../shared/icons";
 import type { MemoryItem } from "../../shared/types";
 import { useCopyFeedback } from "../../shared/useCopyFeedback";
-import { usePanelStore } from "../store";
+import { useHost } from "../../shared/host";
 
 const CATEGORIES = ["全部", "习惯", "进行中项目", "偏好", "待处理问题", "降噪"];
 const SOURCES = [
@@ -13,7 +13,7 @@ const SOURCES = [
 ] as const;
 
 export function MemoryTab() {
-  const { setTab, draft, setDraft } = usePanelStore();
+  const { chatAbout } = useHost();
   const [items, setItems] = useState<MemoryItem[]>([]);
   const [catFilter, setCatFilter] = useState("全部");
   const [sourceFilter, setSourceFilter] = useState<"all" | "auto" | "manual">("all");
@@ -215,8 +215,7 @@ export function MemoryTab() {
                     type="button"
                     title="引用到对话"
                     onClick={() => {
-                      setDraft(`${draft ? `${draft}\n` : ""}参考我的背景（${item.content}）：`);
-                      setTab("chat");
+                      chatAbout(`参考我的背景（${item.content}）：`, false);
                     }}
                     className="ui-icon-btn !w-6 !h-6"
                   >

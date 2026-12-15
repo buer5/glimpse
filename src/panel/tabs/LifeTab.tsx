@@ -4,7 +4,7 @@ import { api } from "../../shared/ipc";
 import { ChatIcon, CheckIcon, ClockIcon, CloseIcon, EditIcon, RefreshIcon, TodayIcon } from "../../shared/icons";
 import { daysUntil, formatDaysLeft, shortMonthDay } from "../../shared/lifeParser";
 import type { AutoCareItem, EntryTargetKind, LifeNote, LifeOverview } from "../../shared/types";
-import { usePanelStore } from "../store";
+import { useHost } from "../../shared/host";
 
 const SERIF = '"Source Serif 4", "Source Han Serif SC", "Noto Serif SC", "SimSun", serif';
 
@@ -239,7 +239,7 @@ function AutoCareRow({
 }
 
 export function LifeTab() {
-  const { runAgentTask, setTab, addNotice, submitAssistantEntry, sendMessage } = usePanelStore();
+  const { runAgentTask, submitAssistantEntry, chatAbout } = useHost();
   const [overview, setOverview] = useState<LifeOverview | null>(null);
   const [input, setInput] = useState("");
   const [targetKind, setTargetKind] = useState<EntryTargetKind>("auto");
@@ -338,9 +338,7 @@ export function LifeTab() {
 
   const handleApplyWorkspace = (item: AutoCareItem) => {
     if (!item.apply_task) return;
-    setTab("chat");
-    runAgentTask(item.apply_task);
-    addNotice(`正在应用工作区副本：${item.workspace_path ?? item.title}`);
+    runAgentTask(item.apply_task, `正在应用工作区副本：${item.workspace_path ?? item.title}`);
   };
 
   const handleRefreshSummary = async () => {
@@ -744,10 +742,7 @@ export function LifeTab() {
                       <button
                         type="button"
                         title="问 Glimpse 拆解步骤"
-                        onClick={() => {
-                          setTab("chat");
-                          void sendMessage(`帮我把这条待办拆成 2-3 个可直接执行的步骤：「${n.content}」`, false);
-                        }}
+                        onClick={() => chatAbout(`帮我把这条待办拆成 2-3 个可直接执行的步骤：「${n.content}」`, true)}
                         className="ui-icon-btn !w-5 !h-5"
                       >
                         <ChatIcon className="w-3 h-3" />

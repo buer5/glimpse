@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { composeImages } from "../shared/composeImages";
-import { entryText, HostProvider } from "../shared/host";
+import { entryText, HostProvider, type Host } from "../shared/host";
 import { api } from "../shared/ipc";
 import { appendPreviewSessionMessage, isTauriRuntime } from "../shared/lifePreview";
 import {
@@ -1311,7 +1311,26 @@ export function PanelProvider({ children }: { children: ReactNode }) {
       .catch(() => {});
   }, []);
 
-  const host = useMemo(() => ({ openSession, submitAssistantEntry }), [openSession, submitAssistantEntry]);
+  const host = useMemo<Host>(
+    () => ({
+      openSession,
+      submitAssistantEntry,
+      chatAbout: (text, send) => {
+        setTab("chat");
+        if (send) void sendMessage(text, false);
+        else setDraft(draft ? `${draft}\n${text}` : text);
+      },
+      runAgentTask: (task, notice) => {
+        setTab("chat");
+        runAgentTask(task);
+        addNotice(notice);
+      },
+      openConnections: () => openSettings("connections"),
+      scheduleView,
+      setScheduleView,
+    }),
+    [openSession, submitAssistantEntry, sendMessage, draft, runAgentTask, addNotice, openSettings, scheduleView]
+  );
 
   return (
     <PanelContext.Provider

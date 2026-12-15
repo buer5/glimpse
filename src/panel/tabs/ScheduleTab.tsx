@@ -30,7 +30,7 @@ import {
   weekStart,
 } from "../../shared/schedule";
 import type { CalendarEvent, EventRepeat, LifeOverview, OwnEvent, ScheduleView } from "../../shared/types";
-import { usePanelStore } from "../store";
+import { useHost } from "../../shared/host";
 import { RemindersView, useReminders } from "./RemindersView";
 import { ArtifactsView } from "./ArtifactsView";
 import { RoutinesView } from "./RoutinesView";
@@ -51,7 +51,7 @@ const REPEAT_OPTIONS = [
 const LISTED_DAYS = 7;
 
 export function ScheduleTab() {
-  const { scheduleView, setScheduleView } = usePanelStore();
+  const { scheduleView, setScheduleView } = useHost();
   return (
     <div className="h-full flex flex-col">
       <div className="shrink-0 px-4 pt-1 pb-2">
@@ -351,7 +351,7 @@ function EventForm({ event, day, onClose }: { event: OwnEvent | null; day: strin
 }
 
 function EventsView() {
-  const { submitAssistantEntry, openSettings } = usePanelStore();
+  const { submitAssistantEntry, openConnections } = useHost();
   const [selected, setSelected] = useState(() => todayKey());
   const [life, setLife] = useState<LifeOverview | null>(null);
   const [editing, setEditing] = useState<{ event: OwnEvent; day: string } | null>(null);
@@ -519,7 +519,7 @@ function EventsView() {
               这几天没有安排。说一句「周三下午两点和张总开会」就能加，
               <br />
               也可以
-              <button type="button" onClick={() => openSettings("connections")} className="text-[var(--accent)] hover:underline cursor-pointer">
+              <button type="button" onClick={openConnections} className="text-[var(--accent)] hover:underline cursor-pointer">
                 订阅 Google、Outlook、iCloud 或飞书日历
               </button>
               。

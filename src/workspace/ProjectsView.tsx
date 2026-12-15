@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { AskGlimpse } from "./AskGlimpse";
 import { formatWhen } from "../shared/format";
 import { useHost } from "../shared/host";
 import { FolderIcon, PlusIcon } from "../shared/icons";
@@ -41,9 +42,12 @@ function ProjectSessions({ project }: { project: Project }) {
 }
 
 /** Projects: the list on the left, the chosen one's settings, memory and conversations on the right. */
-export function ProjectsView() {
+export function ProjectsView({ request }: { request: { id: string; n: number } | null }) {
   const [list, setList] = useState<Project[]>([]);
-  const [selected, setSelected] = useState<string | null>(null);
+  const [selected, setSelected] = useState<string | null>(request?.id ?? null);
+  useEffect(() => {
+    if (request) setSelected(request.id);
+  }, [request]);
   const load = () => {
     api
       .listProjects()
@@ -95,9 +99,10 @@ export function ProjectsView() {
               <p className="mt-1 text-[12.5px] text-[var(--text-muted)] truncate">
                 {project.id
                   ? [`${project.sessions} 段对话`, project.workspace ?? "没有绑定文件夹", project.archived && "已归档"].filter(Boolean).join(" · ")
-                  : "给项目起个名字，选一个文件夹，写下这个项目里要守的规矩"}
+                  : "说说想做什么，Glimpse 会问清楚再建好；也可以自己填"}
               </p>
             </header>
+            {!project.id && <AskGlimpse />}
             <ProjectForm
               key={project.id || "new"}
               project={project}

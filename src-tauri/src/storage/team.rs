@@ -1,0 +1,406 @@
+//! Agent Team: a goal the lead splits into task cards on a shared board, worked through by the
+//! colleagues in parallel, with a mailbox between them.
+
+use rusqlite::{params, Connection, OptionalExtension};
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+pub fn init_schema(conn: &Connection) -> Result<(), String> {
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS teams (
+            id TEXT PRIMARY KEY,
+            goal TEXT NOT NULL,
+            lead_id TEXT NOT NULL,
+            members TEXT NOT NULL,
+            status TEXT NOT NULL,
+            note TEXT NOT NULL DEFAULT '',
+            summary TEXT NOT NULL DEFAULT '',
+            summary_session TEXT,
+            created_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS team_tasks (
+            id TEXT PRIMARY KEY,
+            team_id TEXT NOT NULL,
+            seq INTEGER NOT NULL,
+            subject TEXT NOT NULL,
+            description TEXT NOT NULL,
+            blocked_by TEXT NOT NULL DEFAULT '[]',
+            assignee TEXT,
+            status TEXT NOT NULL,
+            owner TEXT,
+            session_id TEXT,
+            result TEXT NOT NULL DEFAULT '',
+            updated_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_team_tasks_team ON team_tasks(team_id, seq);
+        CREATE TABLE IF NOT EXISTS team_messages (
+            id TEXT PRIMARY KEY,
+            team_id TEXT NOT NULL,
+            sender TEXT NOT NULL,
+            recipient TEXT,
+            content TEXT NOT NULL,
+            delivered INTEGER NOT NULL DEFAULT 0,
+            created_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_team_messages_team ON team_messages(team_id, created_at);",
+    )
+    .map_err(|e| format!("Failed to create team tables: {e}"))?;
+    // Runs do not survive a restart: what was under way when the app closed stopped there.
+    conn.execute(
+        "UPDATE team_tasks SET status = 'failed', result = '应用关闭时中断' WHERE status = 'in_progress'",
+        [],
+    )
+    .map_err(|e| e.to_string())?;
+    conn.execute(
+        "UPDATE teams SET status = 'stopped', note = '应用关闭时中断' WHERE status IN ('planning', 'running', 'summarizing')",
+        [],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Team {
+    pub id: String,
+    pub goal: String,
+    pub lead_id: String,
+    /// The colleagues taking tasks, by id.
+    pub members: Vec<String>,
+    /// `planning` · `running` · `summarizing` · `done` · `stopped` · `failed`.
+    pub status: String,
+    /// Why it stopped or failed.
+    pub note: String,
+    /// The lead's report once every task is through.
+    pub summary: String,
+    pub summary_session: Option<String>,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Task {
+    pub id: String,
+    pub team_id: String,
+    /// 1-based position on the board; `blocked_by` refers to these.
+    pub seq: i64,
+    pub subject: String,
+    pub description: String,
+    pub blocked_by: Vec<i64>,
+    /// The colleague the lead meant it for; anyone free takes it when empty.
+    pub assignee: Option<String>,
+    /// `pending` · `in_progress` · `completed` · `failed`.
+    pub status: String,
+    /// The colleague working or done with it.
+    pub owner: Option<String>,
+    pub session_id: Option<String>,
+    pub result: String,
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Message {
+    pub id: String,
+    pub team_id: String,
+    /// A colleague's id.
+    pub sender: String,
+    /// A colleague's id; `None` is everyone.
+    pub recipient: Option<String>,
+    pub content: String,
+    pub created_at: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Board {
+    pub team: Team,
+    pub tasks: Vec<Task>,
+    pub messages: Vec<Message>,
+}
+
+/// A task as the lead planned it.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Planned {
+    pub subject: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub blocked_by: Vec<i64>,
+    #[serde(default)]
+    pub assignee: Option<String>,
+}
+
+const TEAM_COLUMNS: &str = "id, goal, lead_id, members, status, note, summary, summary_session, created_at, updated_at";
+const TASK_COLUMNS: &str = "id, team_id, seq, subject, description, blocked_by, assignee, status, owner, session_id, result, updated_at";
+
+fn read_team(r: &rusqlite::Row) -> rusqlite::Result<Team> {
+    let members: String = r.get(3)?;
+    Ok(Team {
+        id: r.get(0)?,
+        goal: r.get(1)?,
+        lead_id: r.get(2)?,
+        members: serde_json::from_str(&members).unwrap_or_default(),
+        status: r.get(4)?,
+        note: r.get(5)?,
+        summary: r.get(6)?,
+        summary_session: r.get(7)?,
+        created_at: r.get(8)?,
+        updated_at: r.get(9)?,
+    })
+}
+
+fn read_task(r: &rusqlite::Row) -> rusqlite::Result<Task> {
+    let blocked: String = r.get(5)?;
+    Ok(Task {
+        id: r.get(0)?,
+        team_id: r.get(1)?,
+        seq: r.get(2)?,
+        subject: r.get(3)?,
+        description: r.get(4)?,
+        blocked_by: serde_json::from_str(&blocked).unwrap_or_default(),
+        assignee: r.get(6)?,
+        status: r.get(7)?,
+        owner: r.get(8)?,
+        session_id: r.get(9)?,
+        result: r.get(10)?,
+        updated_at: r.get(11)?,
+    })
+}
+
+pub fn create(conn: &Connection, goal: &str, lead_id: &str, members: &[String], now: i64) -> Result<Team, String> {
+    let id = Uuid::new_v4().to_string();
+    let members_json = serde_json::to_string(members).map_err(|e| e.to_string())?;
+    conn.execute(
+        "INSERT INTO teams(id, goal, lead_id, members, status, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, 'planning', ?5, ?5)",
+        params![id, goal.trim(), lead_id, members_json, now],
+    )
+    .map_err(|e| format!("建立团队失败：{e}"))?;
+    get(conn, &id)
+}
+
+pub fn get(conn: &Connection, id: &str) -> Result<Team, String> {
+    conn.query_row(&format!("SELECT {TEAM_COLUMNS} FROM teams WHERE id = ?1"), [id], read_team)
+        .optional()
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| "找不到这个团队任务".to_string())
+}
+
+/// The latest teams, newest first.
+pub fn list(conn: &Connection, limit: u32) -> Result<Vec<Team>, String> {
+    let mut stmt = conn
+        .prepare(&format!("SELECT {TEAM_COLUMNS} FROM teams ORDER BY created_at DESC LIMIT ?1"))
+        .map_err(|e| e.to_string())?;
+    let rows = stmt.query_map([limit], read_team).map_err(|e| e.to_string())?;
+    rows.collect::<Result<_, _>>().map_err(|e| format!("读取团队失败：{e}"))
+}
+
+pub fn board(conn: &Connection, id: &str) -> Result<Board, String> {
+    let team = get(conn, id)?;
+    let tasks = tasks(conn, id)?;
+    let mut stmt = conn
+        .prepare("SELECT id, team_id, sender, recipient, content, created_at FROM team_messages WHERE team_id = ?1 ORDER BY created_at, rowid")
+        .map_err(|e| e.to_string())?;
+    let messages = stmt
+        .query_map([id], |r| {
+            Ok(Message { id: r.get(0)?, team_id: r.get(1)?, sender: r.get(2)?, recipient: r.get(3)?, content: r.get(4)?, created_at: r.get(5)? })
+        })
+        .map_err(|e| e.to_string())?
+        .collect::<Result<_, _>>()
+        .map_err(|e| e.to_string())?;
+    Ok(Board { team, tasks, messages })
+}
+
+pub fn tasks(conn: &Connection, team_id: &str) -> Result<Vec<Task>, String> {
+    let mut stmt = conn
+        .prepare(&format!("SELECT {TASK_COLUMNS} FROM team_tasks WHERE team_id = ?1 ORDER BY seq"))
+        .map_err(|e| e.to_string())?;
+    let rows = stmt.query_map([team_id], read_task).map_err(|e| e.to_string())?;
+    rows.collect::<Result<_, _>>().map_err(|e| format!("读取任务板失败：{e}"))
+}
+
+pub fn set_status(conn: &Connection, id: &str, status: &str, note: &str, now: i64) -> Result<(), String> {
+    conn.execute("UPDATE teams SET status = ?2, note = ?3, updated_at = ?4 WHERE id = ?1", params![id, status, note, now])
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
+
+pub fn set_summary(conn: &Connection, id: &str, summary: &str, session_id: Option<&str>, now: i64) -> Result<(), String> {
+    conn.execute(
+        "UPDATE teams SET summary = ?2, summary_session = COALESCE(?3, summary_session), updated_at = ?4 WHERE id = ?1",
+        params![id, summary, session_id, now],
+    )
+    .map(|_| ())
+    .map_err(|e| e.to_string())
+}
+
+/// Puts the lead's plan on the board. A task may only wait on tasks before it, which keeps the
+/// board free of cycles.
+pub fn add_tasks(conn: &Connection, team_id: &str, plan: &[Planned], now: i64) -> Result<(), String> {
+    let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+    for (i, t) in plan.iter().enumerate() {
+        let seq = i as i64 + 1;
+        let mut blocked: Vec<i64> = t.blocked_by.iter().copied().filter(|b| (1..seq).contains(b)).collect();
+        blocked.sort_unstable();
+        blocked.dedup();
+        tx.execute(
+            "INSERT INTO team_tasks(id, team_id, seq, subject, description, blocked_by, assignee, status, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'pending', ?8)",
+            params![
+                Uuid::new_v4().to_string(),
+                team_id,
+                seq,
+                t.subject.trim(),
+                t.description.trim(),
+                serde_json::to_string(&blocked).map_err(|e| e.to_string())?,
+                t.assignee.as_deref().filter(|a| !a.is_empty()),
+                now
+            ],
+        )
+        .map_err(|e| format!("写入任务板失败：{e}"))?;
+    }
+    tx.commit().map_err(|e| e.to_string())
+}
+
+/// The task `bot_id` takes next: the lowest one still pending whose blockers are all done, meant
+/// for this colleague or for anyone. Marked in progress under its name.
+pub fn claim_next(conn: &Connection, team_id: &str, bot_id: &str, now: i64) -> Result<Option<Task>, String> {
+    let all = tasks(conn, team_id)?;
+    let done = |seq: i64| all.iter().any(|t| t.seq == seq && t.status == "completed");
+    let Some(next) = all
+        .iter()
+        .find(|t| t.status == "pending" && t.assignee.as_deref().is_none_or(|a| a == bot_id) && t.blocked_by.iter().all(|b| done(*b)))
+    else {
+        return Ok(None);
+    };
+    conn.execute(
+        "UPDATE team_tasks SET status = 'in_progress', owner = ?2, updated_at = ?3 WHERE id = ?1 AND status = 'pending'",
+        params![next.id, bot_id, now],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(Some(Task { status: "in_progress".into(), owner: Some(bot_id.to_string()), updated_at: now, ..next.clone() }))
+}
+
+pub fn set_task_session(conn: &Connection, task_id: &str, session_id: &str) -> Result<(), String> {
+    conn.execute("UPDATE team_tasks SET session_id = ?2 WHERE id = ?1", params![task_id, session_id])
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
+
+pub fn finish_task(conn: &Connection, task_id: &str, status: &str, result: &str, now: i64) -> Result<(), String> {
+    conn.execute(
+        "UPDATE team_tasks SET status = ?2, result = ?3, updated_at = ?4 WHERE id = ?1",
+        params![task_id, status, result, now],
+    )
+    .map(|_| ())
+    .map_err(|e| e.to_string())
+}
+
+/// Pending tasks that can never start because a task they wait on failed.
+pub fn fail_stranded(conn: &Connection, team_id: &str, now: i64) -> Result<usize, String> {
+    let all = tasks(conn, team_id)?;
+    let mut count = 0;
+    for t in all.iter().filter(|t| t.status == "pending") {
+        if t.blocked_by.iter().any(|b| all.iter().any(|o| o.seq == *b && o.status == "failed")) {
+            finish_task(conn, &t.id, "failed", "前置任务没有完成", now)?;
+            count += 1;
+        }
+    }
+    Ok(count)
+}
+
+/// The team task a session works on.
+pub fn task_of_session(conn: &Connection, session_id: &str) -> Result<Option<Task>, String> {
+    conn.query_row(&format!("SELECT {TASK_COLUMNS} FROM team_tasks WHERE session_id = ?1"), [session_id], read_task)
+        .optional()
+        .map_err(|e| e.to_string())
+}
+
+pub fn post(conn: &Connection, team_id: &str, sender: &str, recipient: Option<&str>, content: &str, delivered: bool, now: i64) -> Result<(), String> {
+    conn.execute(
+        "INSERT INTO team_messages(id, team_id, sender, recipient, content, delivered, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        params![Uuid::new_v4().to_string(), team_id, sender, recipient, content.trim(), delivered, now],
+    )
+    .map(|_| ())
+    .map_err(|e| format!("留言失败：{e}"))
+}
+
+/// Messages for `bot_id` that it has not seen yet, marked as seen.
+pub fn take_inbox(conn: &Connection, team_id: &str, bot_id: &str) -> Result<Vec<Message>, String> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT id, team_id, sender, recipient, content, created_at FROM team_messages
+             WHERE team_id = ?1 AND delivered = 0 AND sender != ?2 AND (recipient = ?2 OR recipient IS NULL)
+             ORDER BY created_at, rowid",
+        )
+        .map_err(|e| e.to_string())?;
+    let list: Vec<Message> = stmt
+        .query_map(params![team_id, bot_id], |r| {
+            Ok(Message { id: r.get(0)?, team_id: r.get(1)?, sender: r.get(2)?, recipient: r.get(3)?, content: r.get(4)?, created_at: r.get(5)? })
+        })
+        .map_err(|e| e.to_string())?
+        .collect::<Result<_, _>>()
+        .map_err(|e| e.to_string())?;
+    // A broadcast stays for the others; only direct messages are used up.
+    for m in list.iter().filter(|m| m.recipient.is_some()) {
+        conn.execute("UPDATE team_messages SET delivered = 1 WHERE id = ?1", [&m.id]).map_err(|e| e.to_string())?;
+    }
+    Ok(list)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn db() -> Connection {
+        let conn = Connection::open_in_memory().unwrap();
+        crate::storage::db::init_schema(&conn).unwrap();
+        conn
+    }
+
+    fn plan(subject: &str, blocked_by: &[i64], assignee: Option<&str>) -> Planned {
+        Planned { subject: subject.into(), description: String::new(), blocked_by: blocked_by.to_vec(), assignee: assignee.map(str::to_string) }
+    }
+
+    #[test]
+    fn tasks_are_claimed_in_order_once_unblocked() {
+        let conn = db();
+        let team = create(&conn, "做个网站", "lead", &["a".into(), "b".into()], 1).unwrap();
+        add_tasks(&conn, &team.id, &[plan("调研", &[], None), plan("实现", &[1, 2, 9], None), plan("审查", &[2], Some("b"))], 1).unwrap();
+        // A task cannot wait on itself or on one after it.
+        assert_eq!(tasks(&conn, &team.id).unwrap()[1].blocked_by, vec![1]);
+
+        let first = claim_next(&conn, &team.id, "a", 2).unwrap().unwrap();
+        assert_eq!(first.subject, "调研");
+        assert!(claim_next(&conn, &team.id, "b", 2).unwrap().is_none());
+        finish_task(&conn, &first.id, "completed", "查好了", 3).unwrap();
+        let second = claim_next(&conn, &team.id, "b", 4).unwrap().unwrap();
+        assert_eq!(second.subject, "实现");
+        // "审查" is meant for b and waits on "实现".
+        assert_eq!(claim_next(&conn, &team.id, "a", 4).unwrap(), None);
+        finish_task(&conn, &second.id, "failed", "", 5).unwrap();
+        assert_eq!(fail_stranded(&conn, &team.id, 6).unwrap(), 1);
+        assert!(tasks(&conn, &team.id).unwrap().iter().all(|t| t.status != "pending"));
+    }
+
+    #[test]
+    fn direct_messages_are_read_once_and_broadcasts_reach_everyone() {
+        let conn = db();
+        let team = create(&conn, "目标", "lead", &["a".into(), "b".into()], 1).unwrap();
+        post(&conn, &team.id, "a", Some("b"), "接口改了", false, 1).unwrap();
+        post(&conn, &team.id, "a", None, "我先做前端", false, 2).unwrap();
+        assert_eq!(take_inbox(&conn, &team.id, "b").unwrap().len(), 2);
+        assert_eq!(take_inbox(&conn, &team.id, "b").unwrap().len(), 1);
+        assert!(take_inbox(&conn, &team.id, "a").unwrap().is_empty());
+        assert_eq!(board(&conn, &team.id).unwrap().messages.len(), 2);
+    }
+
+    #[test]
+    fn runs_cut_off_by_a_restart_are_marked_stopped() {
+        let conn = db();
+        let team = create(&conn, "目标", "lead", &["a".into()], 1).unwrap();
+        add_tasks(&conn, &team.id, &[plan("一", &[], None)], 1).unwrap();
+        claim_next(&conn, &team.id, "a", 2).unwrap();
+        init_schema(&conn).unwrap();
+        assert_eq!(get(&conn, &team.id).unwrap().status, "stopped");
+        assert_eq!(tasks(&conn, &team.id).unwrap()[0].status, "failed");
+    }
+}

@@ -24,6 +24,7 @@ import {
   ThumbDownIcon,
 } from "../../shared/icons";
 import { AssistantAvatar } from "../../shared/AgentCloud";
+import { AskBar } from "../../shared/AskBar";
 import { MarkdownView } from "../../shared/MarkdownView";
 import { useCopyFeedback } from "../../shared/useCopyFeedback";
 import { daysUntil, formatDaysLeft, todayKey } from "../../shared/lifeParser";
@@ -1307,7 +1308,9 @@ export function ChatTab() {
         {/* The composer itself turns into the approval prompt while the agent waits on you. */}
         <div className="composer" data-approval={Boolean(pendingCard || agentRequest)}>
           <AutoHeight>
-          {pendingCard ? (
+          {pendingCard?.tool === "Ask" ? (
+            <AskBar key={pendingCard.id} card={pendingCard} who={agentEnabled ? "Agent" : "Glimpse"} embedded />
+          ) : pendingCard ? (
             <ApprovalBar
               key={pendingCard.id}
               embedded

@@ -47,6 +47,7 @@ import {
   History,
   List,
   ListChecks,
+  House,
   Menu,
   MessageCircle,
   Mic,
@@ -142,6 +143,7 @@ export const ChartIcon = icon(ChartColumn);
 export const GlobeIcon = icon(Globe);
 export const BrainIcon = icon(Brain);
 export const TodayIcon = icon(CalendarDays);
+export const HomeIcon = icon(House);
 export const RefreshIcon = icon(RefreshCw);
 export const MapPinIcon = icon(MapPin);
 export const NoteIcon = icon(NotebookPen);

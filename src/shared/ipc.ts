@@ -41,6 +41,9 @@ import type {
   Backup,
   Bot,
   BotThread,
+  Team,
+  TeamBoard,
+  TeamTask,
   Project,
   ProjectFields,
   ProjectMemory,
@@ -230,6 +233,51 @@ let previewBots: Bot[] = [
   { id: "b4", handle: "Critic", name: "审查员", tier: "deep", mode: "ReadOnly", builtin: true, look: "galet:violet", rules: "你是反方审查员，只读不写。逐条找出错误和漏掉的边界情况。" },
 ];
 
+const previewNow = Math.floor(Date.now() / 1000);
+const previewTask = (seq: number, subject: string, status: TeamTask["status"], owner: string | null, extra: Partial<TeamTask> = {}): TeamTask => ({
+  id: `t${seq}`,
+  team_id: "team-1",
+  seq,
+  subject,
+  description: "",
+  blocked_by: [],
+  assignee: null,
+  status,
+  owner,
+  session_id: owner ? `s-team-${seq}` : null,
+  result: "",
+  updated_at: previewNow - seq * 120,
+  ...extra,
+});
+const previewBoard: TeamBoard = {
+  team: {
+    id: "team-1",
+    goal: "给读书笔记小站加上全文搜索，并补齐测试",
+    lead_id: "b1",
+    members: ["b2", "b3", "b4"],
+    status: "running",
+    note: "",
+    summary: "",
+    summary_session: null,
+    created_at: previewNow - 1800,
+    updated_at: previewNow - 60,
+  },
+  tasks: [
+    previewTask(1, "调研现有的笔记存储和索引方式", "completed", "b2", {
+      description: "读 src/notes 和数据库结构，列出全文搜索可以挂在哪里。",
+      result: "笔记存在 SQLite 的 notes 表，正文在 body 列；推荐用 FTS5 建一张影子表，写入时同步。",
+    }),
+    previewTask(2, "实现 FTS5 索引与搜索接口", "in_progress", "b3", { blocked_by: [1], description: "建 notes_fts，写入/删除时同步，新增 search(query) 接口。" }),
+    previewTask(3, "搜索框与结果高亮", "in_progress", "b2", { description: "顶栏加搜索框，结果里高亮命中词。" }),
+    previewTask(4, "审查索引同步与边界情况", "pending", null, { blocked_by: [2], assignee: "b4", description: "删除、改名、空查询、特殊字符。" }),
+    previewTask(5, "补齐搜索相关测试", "pending", null, { blocked_by: [2] }),
+  ],
+  messages: [
+    { id: "m1", team_id: "team-1", sender: "b3", recipient: "b2", content: "search 接口返回 { id, title, snippet }，snippet 里命中词用 <mark> 包好了。", created_at: previewNow - 300 },
+    { id: "m2", team_id: "team-1", sender: "b2", recipient: null, content: "搜索框放在顶栏右侧，快捷键 Ctrl+F。", created_at: previewNow - 200 },
+  ],
+};
+
 export const api = {
   getState: () =>
     isTauriRuntime() ? invoke<StateSnapshot>("get_state") : Promise.resolve(getPreviewState()),
@@ -388,6 +436,8 @@ export const api = {
           compact_at_tokens: 48000,
         }),
   respondAgentTool: (id: string, approve: boolean) => invoke<void>("respond_agent_tool", { id, approve }),
+  /** Answers a question (`Ask`) the assistant or the agent is waiting on. */
+  replyAgentQuestion: (id: string, text: string) => invoke<void>("reply_agent_question", { id, text }),
   /** Confirms or cancels a chat change, or takes back an addition; returns the updated card. */
   resolveToolCard: (sessionId: string, cardId: string, action: "confirm" | "cancel" | "undo") =>
     invoke<ToolCard>("resolve_tool_card", { sessionId, cardId, action }),
@@ -540,6 +590,13 @@ export const api = {
             last_text: "三件事已经拆好：先让 @Scout 查资料，再交给 @Builder 改代码。",
           },
         ]),
+  /** Starts an Agent Team on `goal`; returns the team's id. */
+  startTeam: (goal: string, memberIds: string[]) =>
+    isTauriRuntime() ? invoke<string>("start_team", { goal, memberIds }) : Promise.resolve(previewBoard.team.id),
+  stopTeam: (id: string) => (isTauriRuntime() ? invoke<void>("stop_team", { id }) : Promise.resolve()),
+  listTeams: () => (isTauriRuntime() ? invoke<Team[]>("list_teams") : Promise.resolve([previewBoard.team])),
+  teamBoard: (id: string) => (isTauriRuntime() ? invoke<TeamBoard>("team_board", { id }) : Promise.resolve(previewBoard)),
+  onTeamUpdated: (cb: (teamId: string) => void): Promise<UnlistenFn> => safeListen<string>("glimpse://team", cb),
   /** Gives a colleague work in its own conversation; returns that conversation. */
   sendToBot: (botId: string, text: string) =>
     isTauriRuntime() ? invoke<string>("send_to_bot", { botId, text }) : Promise.resolve("s-bot-" + botId),

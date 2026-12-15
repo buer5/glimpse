@@ -6,6 +6,7 @@ import {
   AutoModeIcon,
   BookIcon,
   BrainIcon,
+  ChatIcon,
   CheckIcon,
   ChevronDownIcon,
   ChevronRightIcon,
@@ -151,8 +152,10 @@ const VERB: Record<string, string> = {
   Todo: "处理待办",
   Remind: "处理提醒",
   Memory: "翻记忆本",
+  Project: "处理项目",
   Knowledge: "查知识库",
   Agent: "申请 Agents 模式",
+  Ask: "问你",
   Write: "写入",
   Edit: "修改",
   Command: "运行",
@@ -172,6 +175,8 @@ export function toolIcon(tool: string, cls = "w-3.5 h-3.5 shrink-0") {
   if (tool === "WebSearch" || tool === "WebFetch" || tool === "Info") return <GlobeIcon className={cls} />;
   if (tool === "Life") return <NoteIcon className={cls} />;
   if (tool === "Task" || tool === "Agent") return <AgentIcon className={cls} />;
+  if (tool === "Ask") return <ChatIcon className={cls} />;
+  if (tool === "Project") return <FolderIcon className={cls} />;
   if (tool === "Todo" || tool === "Checklist") return <ListIcon className={cls} />;
   if (tool === "Agenda" || tool === "Calendar") return <TodayIcon className={cls} />;
   if (tool === "Remind") return <ClockIcon className={cls} />;
@@ -202,6 +207,7 @@ function activitySummary(cards: ToolCard[]): string {
   const memories = n((c) => c.tool === "Memory" && c.status === "done");
   const lookups = n((c) => c.tool === "Knowledge");
   const connected = n((c) => isConnectedTool(c.tool) && c.status === "done");
+  const asks = n((c) => c.tool === "Ask" && c.status === "done");
   if (reads) parts.push(`读取了 ${reads} 个文件`);
   if (looks) parts.push(`查找了 ${looks} 次`);
   if (searches) parts.push(`检索了 ${searches} 次网页`);
@@ -218,6 +224,7 @@ function activitySummary(cards: ToolCard[]): string {
   if (memories) parts.push(`翻了 ${memories} 次记忆本`);
   if (lookups) parts.push(`查了 ${lookups} 次知识库`);
   if (connected) parts.push(`调用了 ${connected} 次外部工具`);
+  if (asks) parts.push(`问了你 ${asks} 个问题`);
   if (n((c) => todoItems(c) !== null) && parts.length === 0) parts.push("更新了任务清单");
   return parts.join("，");
 }
@@ -227,7 +234,7 @@ function lineStatus(card: ToolCard): { text: string; tone: "muted" | "danger" | 
     case "running":
       return { text: "执行中", tone: "muted" };
     case "pending":
-      return { text: card.confirm != null ? "待确认" : "待审批", tone: "accent" };
+      return { text: card.tool === "Ask" ? "等你回答" : card.confirm != null ? "待确认" : "待审批", tone: "accent" };
     case "error":
       return { text: "错误", tone: "danger" };
     case "denied":
@@ -530,7 +537,7 @@ function FoldedActivity({ cards }: { cards: ToolCard[] }) {
       >
         {waiting ? (
           <span className="min-w-0 truncate text-[var(--accent)]">
-            待你同意：{toolVerb(waiting.tool)}
+            {waiting.tool === "Ask" ? "等你回答：" : `待你同意：${toolVerb(waiting.tool)}`}
             <span className="font-mono-num text-[11px]"> {waiting.summary}</span>
           </span>
         ) : running ? (

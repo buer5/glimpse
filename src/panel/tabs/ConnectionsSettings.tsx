@@ -28,7 +28,7 @@ function sourceStatus(source: KnowledgeSource, view: KnowledgeView): string {
 }
 
 /** Folders and files Glimpse can look things up in. */
-function KnowledgeGroup() {
+export function KnowledgeGroup() {
   const [view, setView] = useState<KnowledgeView>({ sources: [], progress: null });
   const [error, setError] = useState("");
 

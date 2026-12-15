@@ -596,7 +596,7 @@ export interface UpdateCheckInfo {
   installer_url: string | null;
 }
 
-export type EntryTargetKind = "auto" | "event" | "note" | "habit" | "countdown" | "reminder" | "routine";
+export type EntryTargetKind = "auto" | "event" | "note" | "habit" | "countdown" | "reminder" | "routine" | "project";
 
 /** Something typed on another page for Glimpse to file. */
 export interface AssistantEntryRequest {
@@ -831,6 +831,51 @@ export interface Bot {
   builtin: boolean;
   /** The avatar, `shape:color`; empty draws one from the handle. */
   look: string;
+}
+
+/** Agent Team: a goal the lead split into task cards for the colleagues. */
+export interface Team {
+  id: string;
+  goal: string;
+  lead_id: string;
+  members: string[];
+  status: "planning" | "running" | "summarizing" | "done" | "stopped" | "failed";
+  note: string;
+  summary: string;
+  summary_session: string | null;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface TeamTask {
+  id: string;
+  team_id: string;
+  seq: number;
+  subject: string;
+  description: string;
+  blocked_by: number[];
+  assignee: string | null;
+  status: "pending" | "in_progress" | "completed" | "failed";
+  owner: string | null;
+  session_id: string | null;
+  result: string;
+  updated_at: number;
+}
+
+export interface TeamMessage {
+  id: string;
+  team_id: string;
+  sender: string;
+  /** `null` is everyone. */
+  recipient: string | null;
+  content: string;
+  created_at: number;
+}
+
+export interface TeamBoard {
+  team: Team;
+  tasks: TeamTask[];
+  messages: TeamMessage[];
 }
 
 /** A colleague's own conversation and its last word. */

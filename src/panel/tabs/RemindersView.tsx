@@ -3,7 +3,7 @@ import { api } from "../../shared/ipc";
 import { CheckIcon, ClockIcon, CloseIcon, EditIcon, RepeatIcon } from "../../shared/icons";
 import { REPEAT_CYCLE, REPEAT_LABEL } from "../../shared/lifeParser";
 import type { ReminderItem } from "../../shared/types";
-import { usePanelStore } from "../store";
+import { useHost } from "../../shared/host";
 
 /** `今天 18:30`, `明天 09:00` or `12-01 09:00`. */
 export function reminderTime(ts: number): string {
@@ -42,7 +42,7 @@ export function useReminders() {
 
 /** The reminders still to come, and a line to add one. */
 export function RemindersView() {
-  const { submitAssistantEntry } = usePanelStore();
+  const { submitAssistantEntry } = useHost();
   const { list, refresh } = useReminders();
   const [when, setWhen] = useState("");
   const [text, setText] = useState("");

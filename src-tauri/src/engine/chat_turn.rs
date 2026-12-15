@@ -178,7 +178,7 @@ impl ChatCall {
     /// Lookups that run without asking, side by side with the other lookups of the round.
     fn runs_alongside(&self) -> bool {
         match self {
-            ChatCall::Assistant(call) => call.tool != "Agent" && assistant::effect(call) == Effect::Read,
+            ChatCall::Assistant(call) => !matches!(call.tool, "Agent" | "Ask") && assistant::effect(call) == Effect::Read,
             ChatCall::Connected(call) => call.read_only && !call.asks,
         }
     }
@@ -263,6 +263,24 @@ async fn run_call(turn: &Turn<'_>, call: Result<ChatCall, String>) -> Result<(To
     if !turn.web && matches!(call.tool, "WebSearch" | "WebFetch") {
         card.output = Some("这次对话没有开启联网，不能搜索或读取网页。".into());
         return Ok((save(turn, card)?, None));
+    }
+    if call.tool == "Ask" {
+        (card.detail, card.note) = assistant::ask_card(&call);
+        if !turn.announce {
+            card.status = "denied".into();
+            card.output = Some("这次回复没有界面可以提问：按最合理的理解继续，并在回答里说明你的假设。".into());
+            return Ok((save(turn, card)?, None));
+        }
+        card.status = "pending".into();
+        let mut kept = Kept::new(turn, &card)?;
+        let mut unanswered = card.clone();
+        crate::engine::agent::ask_outcome(&mut unanswered, None);
+        kept.unanswered = Some(unanswered);
+        let question = Question::ask_reply(turn.app, &card.id, turn.session_id);
+        announce(turn, &card);
+        let answer = question.answer().await;
+        crate::engine::agent::ask_outcome(&mut card, answer);
+        return Ok((kept.finish(card)?, None));
     }
     if call.tool == "Agent" {
         card.status = "done".into();
@@ -363,13 +381,15 @@ struct Kept<'t, 'a> {
     turn: &'t Turn<'a>,
     msg_id: String,
     running: Option<ToolCard>,
+    /// How an `Ask` is stored when the reply stops before the user answers.
+    unanswered: Option<ToolCard>,
 }
 
 impl<'t, 'a> Kept<'t, 'a> {
     fn new(turn: &'t Turn<'a>, card: &ToolCard) -> Result<Self, String> {
         let json = serde_json::to_string(card).map_err(|e| e.to_string())?;
         let stored = append_message(&turn.app.state::<AppState>().db.lock().unwrap(), turn.session_id, "tool", &json)?;
-        Ok(Self { turn, msg_id: stored.id, running: (card.status == "running").then(|| card.clone()) })
+        Ok(Self { turn, msg_id: stored.id, running: (card.status == "running").then(|| card.clone()), unanswered: None })
     }
 
     /// Stores the answer to a card that waited for the user. `false` when the card was confirmed
@@ -397,6 +417,7 @@ impl<'t, 'a> Kept<'t, 'a> {
 
     fn finish(mut self, card: ToolCard) -> Result<ToolCard, String> {
         self.running = None;
+        self.unanswered = None;
         self.store(&card)?;
         announce(self.turn, &card);
         Ok(card)
@@ -405,6 +426,9 @@ impl<'t, 'a> Kept<'t, 'a> {
 
 impl Drop for Kept<'_, '_> {
     fn drop(&mut self) {
+        if let Some(card) = self.unanswered.take() {
+            let _ = self.store(&card);
+        }
         if let Some(mut card) = self.running.take() {
             card.status = "error".into();
             card.output = Some("回复在这一步停下了：这个操作可能已经执行，结果没有拿到。".into());

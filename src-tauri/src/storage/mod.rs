@@ -15,3 +15,4 @@ pub mod migrations;
 pub mod profiles;
 pub mod projects;
 pub mod search;
+pub mod team;

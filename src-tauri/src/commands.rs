@@ -1279,6 +1279,19 @@ pub fn respond_agent_tool(app: AppHandle, id: String, approve: bool) -> Result<(
     }
 }
 
+#[tauri::command]
+pub fn reply_agent_question(app: AppHandle, id: String, text: String) -> Result<(), String> {
+    let text = text.trim();
+    if text.is_empty() {
+        return Err("先选一项或写下你的回答".into());
+    }
+    if agent::reply(&app, &id, text) {
+        Ok(())
+    } else {
+        Err("这个问题已经过期（回复已停止或已回答）".to_string())
+    }
+}
+
 /// A change waiting on a card this long is no longer carried out.
 const CARD_EXPIRES_SECS: i64 = 24 * 60 * 60;
 
@@ -1477,6 +1490,26 @@ pub fn send_to_bot(app: AppHandle, state: State<'_, AppState>, bot_id: String, t
         crate::storage::bots::set_thread(&state.db.lock().unwrap(), &session, &bot.id)?;
     }
     Ok(session)
+}
+
+#[tauri::command]
+pub fn start_team(app: AppHandle, goal: String, member_ids: Vec<String>) -> Result<String, String> {
+    crate::engine::team::start(&app, &goal, &member_ids)
+}
+
+#[tauri::command]
+pub fn stop_team(app: AppHandle, id: String) -> Result<(), String> {
+    crate::engine::team::stop(&app, &id)
+}
+
+#[tauri::command]
+pub fn list_teams(state: State<'_, AppState>) -> Result<Vec<crate::storage::team::Team>, String> {
+    crate::storage::team::list(&state.db.lock().unwrap(), 30)
+}
+
+#[tauri::command]
+pub fn team_board(state: State<'_, AppState>, id: String) -> Result<crate::storage::team::Board, String> {
+    crate::storage::team::board(&state.db.lock().unwrap(), &id)
 }
 
 #[tauri::command]

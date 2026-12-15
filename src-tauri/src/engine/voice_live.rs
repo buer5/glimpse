@@ -1600,7 +1600,8 @@ fn try_voice_approval(app: &AppHandle, text: &str) -> bool {
     let waiting: Vec<String> = {
         let st = app.state::<AppState>();
         let rt = st.runtime.lock().unwrap();
-        rt.agent_approvals.keys().cloned().collect()
+        // A question (`Ask`) is answered in the panel, not with a spoken yes or no.
+        rt.agent_approvals.iter().filter(|(_, a)| matches!(a.answer, crate::state::Answer::Approve(_))).map(|(id, _)| id.clone()).collect()
     };
     match waiting.as_slice() {
         [] => false,

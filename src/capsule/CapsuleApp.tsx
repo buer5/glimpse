@@ -332,11 +332,11 @@ export function CapsuleApp() {
       api.openUnreadSession().catch(() => {});
       return;
     }
-    // Single click toggles the panel; double click triggers a manual scan.
+    // Single click toggles the panel; double click opens the big window.
     if (clickTimerRef.current) {
       window.clearTimeout(clickTimerRef.current);
       clickTimerRef.current = null;
-      api.triggerManualScan().catch(() => {});
+      api.openWorkspace().catch(() => {});
       return;
     }
     clickTimerRef.current = window.setTimeout(() => {
@@ -457,6 +457,13 @@ export function CapsuleApp() {
   ];
 
   const menuItems = [
+    {
+      key: "scan",
+      icon: <ScanIcon className="w-3.5 h-3.5" />,
+      label: "扫一眼",
+      hint: "Alt+Shift+G" as string | null,
+      onClick: () => api.triggerManualScan(),
+    },
     {
       key: "privacy",
       icon: snap.temp_privacy_until ? <EyeIcon className="w-3.5 h-3.5" /> : <EyeOffIcon className="w-3.5 h-3.5" />,

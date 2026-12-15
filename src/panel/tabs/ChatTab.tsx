@@ -1125,7 +1125,7 @@ export function ChatTab() {
             </div>
 
             <p className="text-[10.5px] text-[var(--text-muted)] truncate">
-              双击角落小球扫屏 · 把文件拖到小球上投喂 · 截图用完即删
+              Alt+Shift+G 扫屏 · 把文件拖到小球上投喂 · 截图用完即删
             </p>
           </div>
         ) : (

@@ -61,10 +61,13 @@ pub fn register_all_shortcuts(app: &tauri::AppHandle) {
     try_reg("duplex", &duplex_hk);
     try_reg("transcript", &transcript_hk);
     try_reg("workspace", WORKSPACE_HOTKEY);
+    try_reg("scan", SCAN_HOTKEY);
 }
 
 /// Opens or brings forward the big window.
 const WORKSPACE_HOTKEY: &str = "Alt+Shift+Space";
+/// Takes a look at the screen now (扫一眼).
+const SCAN_HOTKEY: &str = "Alt+Shift+G";
 /// A tray click waits this long for a second one: one click toggles the small window, two open
 /// the big one.
 const TRAY_DOUBLE_CLICK: Duration = Duration::from_millis(250);
@@ -74,10 +77,15 @@ static TRAY_LAST_DOUBLE: Mutex<Option<Instant>> = Mutex::new(None);
 /// first, so a click meant to close the window finds it already hidden.
 static PANEL_BLUR_CLOSED: Mutex<Option<Instant>> = Mutex::new(None);
 
+/// Opens the big window from a tray, menu or hotkey handler. Those run on the main thread, and
+/// building a window there waits on the very event loop it blocks, so the work moves off it.
 fn open_workspace_logged(app: &tauri::AppHandle) {
-    if let Err(e) = win::window_coordinator::open_workspace(app) {
-        eprintln!("{e}");
-    }
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        if let Err(e) = win::window_coordinator::open_workspace(&app) {
+            eprintln!("{e}");
+        }
+    });
 }
 
 fn toggle_panel(app: &tauri::AppHandle) {
@@ -322,6 +330,8 @@ fn main() {
                         let _ = app.emit("glimpse://open-transcript", ());
                     } else if pressed == normalize_shortcut(WORKSPACE_HOTKEY) {
                         open_workspace_logged(app);
+                    } else if pressed == normalize_shortcut(SCAN_HOTKEY) {
+                        commands::trigger_manual_scan(app.clone(), app.state::<AppState>());
                     }
                 })
                 .build(),

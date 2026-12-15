@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { usdToCny } from "../shared/currency";
+import { CustomSelect } from "../shared/CustomSelect";
 import { formatM, SOURCE_LABEL } from "../shared/format";
 import { api } from "../shared/ipc";
 import type { LedgerStatistics, LedgerTally } from "../shared/types";
@@ -169,19 +170,13 @@ export function TokenView() {
     <div className="max-w-[1080px] mx-auto px-8 py-6 space-y-6">
       <header className="flex items-center gap-3">
         <h1 className="text-[18px] font-semibold tracking-tight flex-1">Token</h1>
-        <select
-          aria-label="用途"
+        <CustomSelect
+          ariaLabel="用途"
           value={source}
-          onChange={(e) => setSource(e.target.value)}
-          className="ui-input !w-auto !h-8 text-[12.5px]"
-        >
-          <option value="">全部用途</option>
-          {Object.entries(SOURCE_LABEL).map(([id, label]) => (
-            <option key={id} value={id}>
-              {label}
-            </option>
-          ))}
-        </select>
+          onChange={setSource}
+          options={[{ value: "", label: "全部用途" }, ...Object.entries(SOURCE_LABEL).map(([value, label]) => ({ value, label }))]}
+          className="!w-[120px]"
+        />
         <div className="flex rounded-md border border-[var(--border-hairline)] p-0.5">
           {RANGES.map((r) => (
             <button

@@ -101,3 +101,5 @@ cd src-tauri; cargo test       # 后端测试
 ## 许可
 
 [MIT](LICENSE)
+
+Bot 头像的动画引擎来自 Jérémy Perret 的 [bloub](https://github.com/jeremy-prt/bloub)（MIT，见 `src/shared/bloub/LICENSE`）。

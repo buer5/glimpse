@@ -43,10 +43,10 @@ pub fn init_schema(conn: &Connection) -> Result<(), String> {
 /// The built-in colleagues each start with a look of their own.
 pub fn builtin_look(handle: &str) -> &'static str {
     match handle {
-        "Lead" => "squircle:0",
-        "Scout" => "drop:1",
-        "Builder" => "hex:2",
-        "Critic" => "pebble:4",
+        "Lead" => "cercle:encre",
+        "Scout" => "goutte:bleu",
+        "Builder" => "hexagone:orange",
+        "Critic" => "galet:violet",
         _ => "",
     }
 }

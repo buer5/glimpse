@@ -224,10 +224,10 @@ let previewProjectMemories: ProjectMemory[] = [
 ];
 
 let previewBots: Bot[] = [
-  { id: "b1", handle: "Lead", name: "总管", tier: "deep", mode: "Default", builtin: true, look: "squircle:0", rules: "你是团队总管。先把用户的目标拆成几步，简单的自己做；需要查资料交给 @Scout，需要改代码交给 @Builder，改完交给 @Critic 审查。" },
-  { id: "b2", handle: "Scout", name: "调研员", tier: "light", mode: "ReadOnly", builtin: true, look: "drop:1", rules: "你是调研员，只读不写。把事实查清楚，结论都带上出处。" },
-  { id: "b3", handle: "Builder", name: "工程师", tier: "deep", mode: "Auto", builtin: true, look: "hex:2", rules: "你是工程师。按要求修改代码并运行测试验证。需要审查时交给 @Critic。" },
-  { id: "b4", handle: "Critic", name: "审查员", tier: "deep", mode: "ReadOnly", builtin: true, look: "pebble:4", rules: "你是反方审查员，只读不写。逐条找出错误和漏掉的边界情况。" },
+  { id: "b1", handle: "Lead", name: "总管", tier: "deep", mode: "Default", builtin: true, look: "cercle:encre", rules: "你是团队总管。先把用户的目标拆成几步，简单的自己做；需要查资料交给 @Scout，需要改代码交给 @Builder，改完交给 @Critic 审查。" },
+  { id: "b2", handle: "Scout", name: "调研员", tier: "light", mode: "ReadOnly", builtin: true, look: "goutte:bleu", rules: "你是调研员，只读不写。把事实查清楚，结论都带上出处。" },
+  { id: "b3", handle: "Builder", name: "工程师", tier: "deep", mode: "Auto", builtin: true, look: "hexagone:orange", rules: "你是工程师。按要求修改代码并运行测试验证。需要审查时交给 @Critic。" },
+  { id: "b4", handle: "Critic", name: "审查员", tier: "deep", mode: "ReadOnly", builtin: true, look: "galet:violet", rules: "你是反方审查员，只读不写。逐条找出错误和漏掉的边界情况。" },
 ];
 
 export const api = {

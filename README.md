@@ -101,3 +101,5 @@ See [CHANGELOG.md](CHANGELOG.md) for what changed in each version.
 ## License
 
 [MIT](LICENSE)
+
+The Bot avatars run the animation engine of [bloub](https://github.com/jeremy-prt/bloub) by Jérémy Perret (MIT, see `src/shared/bloub/LICENSE`).

@@ -660,8 +660,8 @@ function RosterRow({ active, onClick, avatar, title, meta, metaTone, time }: {
 }
 
 /** Bots: each colleague keeps its own conversation, works on its own, and can be watched or taken over. */
-export function BotsView() {
-  const [sel, setSel] = useState<Selection | null>(null);
+export function BotsView({ request }: { request: { id: string; n: number } | null }) {
+  const [sel, setSel] = useState<Selection | null>(() => (request ? { bot: request.id } : null));
   const [editing, setEditing] = useState(false);
   const [bots, setBots] = useState<Bot[]>([]);
   const [threads, setThreads] = useState<BotThread[]>([]);

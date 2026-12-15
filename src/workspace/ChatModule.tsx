@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { MorphOrb } from "../shared/AgentCloud";
+import { BotAvatar } from "../shared/BotAvatar";
 import { MarkdownView } from "../shared/MarkdownView";
 import { formatWhen } from "../shared/format";
 import { CloseIcon, ColumnsIcon, PlusIcon, SearchIcon } from "../shared/icons";
 import { api } from "../shared/ipc";
-import type { MessageItem, SessionItem, ToolCard } from "../shared/types";
+import type { Bot, MessageItem, SessionItem, ToolCard } from "../shared/types";
 import { displayText } from "../panel/tabs/agentUi";
 
 /** A reply as it streams in, per conversation. */
@@ -147,6 +149,15 @@ function Message({ m }: { m: MessageItem }) {
 
 const STARTERS = ["把今天的待办排个先后", "解释一下我刚复制的报错", "帮我写一封请假邮件", "总结最近没做完的事"];
 
+function greeting(): string {
+  const h = new Date().getHours();
+  if (h < 5) return "夜深了";
+  if (h < 11) return "早上好";
+  if (h < 13) return "中午好";
+  if (h < 18) return "下午好";
+  return "晚上好";
+}
+
 function ChatPane({
   sessionId,
   title,
@@ -157,6 +168,9 @@ function ChatPane({
   onSession,
   onClose,
   onSettled,
+  recent,
+  onPick,
+  onOpenBot,
 }: {
   sessionId: string | null;
   title: string;
@@ -167,6 +181,10 @@ function ChatPane({
   onSession: (sid: string) => void;
   onClose: () => void;
   onSettled: (sid: string) => void;
+  /** The latest conversations, offered on a new one's first screen. */
+  recent: SessionItem[];
+  onPick: (sid: string) => void;
+  onOpenBot: (botId: string) => void;
 }) {
   const [messages, setMessages] = useState<MessageItem[]>([]);
   const [draft, setDraft] = useState("");
@@ -175,6 +193,11 @@ function ChatPane({
   const bottomRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const streaming = Boolean(reply && !reply.done);
+  const fresh = !sessionId && messages.length === 0 && !reply;
+  const [bots, setBots] = useState<Bot[]>([]);
+  useEffect(() => {
+    if (fresh) api.listBots().then(setBots).catch(() => {});
+  }, [fresh]);
 
   const load = useCallback(() => {
     if (!sessionId) {
@@ -268,11 +291,14 @@ function ChatPane({
         )}
       </header>
       <div className="flex-1 overflow-y-auto glass-scroll">
-        {!sessionId && messages.length === 0 && !reply ? (
-          <div className="h-full flex flex-col items-center justify-center px-8">
-            <h2 className="text-[22px] font-semibold tracking-tight">想聊点什么？</h2>
-            <p className="mt-1.5 text-[13px] text-[var(--text-muted)]">直接问，或者从下面挑一个开始</p>
-            <div className="mt-6 w-full max-w-[520px] grid grid-cols-2 gap-2">
+        {fresh ? (
+          <div className="min-h-full flex flex-col items-center justify-center px-8 py-10">
+            <div className="w-11 h-11">
+              <MorphOrb agent={null} />
+            </div>
+            <h2 className="mt-4 text-[24px] font-semibold tracking-tight">{greeting()}，想做点什么？</h2>
+            <div className="mt-6 w-full max-w-[680px]">{composer(true)}</div>
+            <div className="mt-3 w-full max-w-[680px] flex flex-wrap justify-center gap-2">
               {STARTERS.map((s) => (
                 <button
                   key={s}
@@ -281,12 +307,47 @@ function ChatPane({
                     setDraft(s);
                     inputRef.current?.focus();
                   }}
-                  className="min-h-[56px] px-3.5 py-2.5 rounded-lg border border-[var(--border-hairline)] text-left text-[13px] leading-snug text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)] cursor-pointer"
+                  className="h-8 px-3 rounded-full border border-[var(--border-hairline)] text-[12.5px] text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)] cursor-pointer"
                 >
                   {s}
                 </button>
               ))}
             </div>
+            {(recent.length > 0 || bots.length > 0) && (
+              <div className="mt-12 w-full max-w-[680px] grid grid-cols-2 gap-8">
+                <section className="min-w-0">
+                  <h3 className="px-2 pb-1.5 text-[12px] text-[var(--text-muted)]">接着聊</h3>
+                  {recent.map((s) => (
+                    <button
+                      key={s.id}
+                      type="button"
+                      onClick={() => onPick(s.id)}
+                      className="w-full flex items-baseline gap-3 px-2 py-2 rounded-md text-left hover:bg-[var(--bg-subtle)] cursor-pointer"
+                    >
+                      <span className="flex-1 min-w-0 truncate text-[13px]">{s.title}</span>
+                      <span className="shrink-0 text-[11.5px] text-[var(--text-muted)] font-mono-num">{formatWhen(s.updated_at)}</span>
+                    </button>
+                  ))}
+                </section>
+                <section className="min-w-0">
+                  <h3 className="px-2 pb-1.5 text-[12px] text-[var(--text-muted)]">交给 Bot</h3>
+                  {bots.slice(0, 4).map((b) => (
+                    <button
+                      key={b.id}
+                      type="button"
+                      onClick={() => onOpenBot(b.id)}
+                      className="w-full flex items-center gap-2.5 px-2 py-1.5 rounded-md text-left hover:bg-[var(--bg-subtle)] cursor-pointer"
+                    >
+                      <BotAvatar bot={b} size={26} />
+                      <span className="min-w-0 truncate text-[13px]">
+                        <span className="font-mono-num font-medium">@{b.handle}</span>
+                        <span className="ml-1.5 text-[var(--text-secondary)]">{b.name}</span>
+                      </span>
+                    </button>
+                  ))}
+                </section>
+              </div>
+            )}
           </div>
         ) : (
         <div className="max-w-[760px] mx-auto px-6 py-5 space-y-4">
@@ -303,8 +364,17 @@ function ChatPane({
         </div>
         )}
       </div>
-      <div className="shrink-0 px-6 pb-5">
-        <div className="max-w-[760px] mx-auto flex items-end gap-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3 py-2">
+      {!fresh && <div className="shrink-0 px-6 pb-5">{composer(false)}</div>}
+    </section>
+  );
+
+  function composer(big: boolean) {
+    return (
+        <div
+          className={`max-w-[760px] mx-auto flex items-end gap-2 border border-[var(--border-hairline)] bg-[var(--bg-surface)] ${
+            big ? "rounded-xl px-4 py-3" : "rounded-lg px-3 py-2"
+          }`}
+        >
           <textarea
             ref={inputRef}
             aria-label="消息"
@@ -316,8 +386,9 @@ function ChatPane({
                 void send();
               }
             }}
-            rows={2}
-            placeholder="发消息，Enter 发送，Shift+Enter 换行"
+            rows={big ? 3 : 2}
+            autoFocus={big}
+            placeholder={big ? "问点什么，或者交代一件事" : "发消息，Enter 发送，Shift+Enter 换行"}
             className="flex-1 min-w-0 resize-none bg-transparent outline-none text-[13.5px] leading-relaxed placeholder:text-[var(--text-muted)]"
           />
           {streaming ? (
@@ -330,13 +401,18 @@ function ChatPane({
             </button>
           )}
         </div>
-      </div>
-    </section>
-  );
+    );
+  }
 }
 
 /** Conversations: the list, and one or two of them open side by side. */
-export function ChatModule({ request }: { request: { sid: string; n: number } | null }) {
+export function ChatModule({
+  request,
+  onOpenBot,
+}: {
+  request: { sid: string; n: number } | null;
+  onOpenBot: (botId: string) => void;
+}) {
   const [sessions, setSessions] = useState<SessionItem[]>([]);
   const [query, setQuery] = useState("");
   const [panes, setPanes] = useState<(string | null)[]>([null]);
@@ -399,6 +475,7 @@ export function ChatModule({ request }: { request: { sid: string; n: number } | 
     });
   }, []);
 
+  const recent = useMemo(() => [...sessions].sort((a, b) => b.updated_at - a.updated_at).slice(0, 4), [sessions]);
   const titleOf = (sid: string | null) => (sid ? (sessions.find((s) => s.id === sid)?.title ?? "对话") : "新对话");
 
   return (
@@ -437,6 +514,9 @@ export function ChatModule({ request }: { request: { sid: string; n: number } | 
                 setFocus(0);
               }}
               onSettled={settle}
+              recent={recent}
+              onPick={(sid) => openIn(i, sid)}
+              onOpenBot={onOpenBot}
             />
           ))}
         </div>

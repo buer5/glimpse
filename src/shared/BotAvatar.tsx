@@ -1,3 +1,9 @@
+import { useEffect, useId, useRef, useState, useSyncExternalStore } from "react";
+import { NOTIF_BLUE } from "./bloub/decor";
+import { BotEngine, type BotFrame } from "./bloub/engine";
+import { DEMI_VIEWBOX as VB, RAYON as R } from "./bloub/repere";
+import { COLORS, COLOR_BY_ID, SHAPES, SHAPE_BY_ID, mixHex, type ColorId, type ShapeId } from "./bloub/skins";
+import { POSES, type StateId } from "./bloub/states";
 import type { Bot } from "./types";
 
 /** What a colleague is doing, shown by how its avatar moves. */
@@ -12,9 +18,29 @@ export const BOT_STATE_LABEL: Record<BotState, string> = {
   done: "做完了",
 };
 
-export const BOT_SHAPES = ["circle", "squircle", "hex", "drop", "pebble"] as const;
-export type BotShape = (typeof BOT_SHAPES)[number];
-export const BOT_COLORS = ["#2563EB", "#0E9F9A", "#D97706", "#DB2777", "#7C3AED", "#16A34A", "#EA580C", "#475569"];
+/** Each status plays one of the measured animations of the bloub engine. */
+const MOTION: Record<BotState, StateId> = {
+  idle: "idle",
+  thinking: "thinking",
+  working: "orbit",
+  waiting: "notify",
+  blocked: "alert",
+  done: "wink",
+};
+
+export const BOT_SHAPES: ShapeId[] = SHAPES.map((s) => s.id);
+export const BOT_COLORS: ColorId[] = COLORS.map((c) => c.id);
+
+export const BOT_SHAPE_LABEL: Record<ShapeId, string> = {
+  cercle: "圆球",
+  galet: "卵石",
+  squircle: "圆角方",
+  capsule: "胶囊",
+  triangle: "三角",
+  hexagone: "六边形",
+  nuage: "云朵",
+  goutte: "水滴",
+};
 
 function hash(text: string): number {
   let h = 0;
@@ -23,87 +49,175 @@ function hash(text: string): number {
 }
 
 /** The colleague's shape and color: the one it picked, else one drawn from its handle. */
-export function botLook(bot: Pick<Bot, "handle" | "look">): { shape: BotShape; color: string } {
+export function botLook(bot: Pick<Bot, "handle" | "look">): { shape: ShapeId; color: ColorId } {
   const [shape, color] = bot.look.split(":");
   const h = hash(bot.handle);
   return {
-    shape: (BOT_SHAPES as readonly string[]).includes(shape) ? (shape as BotShape) : BOT_SHAPES[h % BOT_SHAPES.length],
-    color: BOT_COLORS[Number(color)] ?? BOT_COLORS[(h >>> 3) % BOT_COLORS.length],
+    shape: SHAPE_BY_ID.has(shape) ? (shape as ShapeId) : BOT_SHAPES[h % BOT_SHAPES.length],
+    color: COLOR_BY_ID.has(color) ? (color as ColorId) : BOT_COLORS[(h >>> 3) % BOT_COLORS.length],
   };
 }
 
-function Body({ shape, color }: { shape: BotShape; color: string }) {
-  switch (shape) {
-    case "circle":
-      return <circle cx="20" cy="21" r="16" fill={color} />;
-    case "squircle":
-      return <rect x="4.5" y="5.5" width="31" height="31" rx="11" fill={color} />;
-    case "hex":
-      return <path d="M20 3.5 35 12v17.5L20 38 5 29.5V12Z" fill={color} stroke={color} strokeWidth="3" strokeLinejoin="round" />;
-    case "drop":
-      return <path d="M20 3.5c7 7.5 16 14 16 22.5a16 12.5 0 0 1-32 0c0-8.5 9-15 16-22.5Z" fill={color} />;
-    case "pebble":
-      return <ellipse cx="20" cy="22" rx="17.5" ry="14" fill={color} />;
-  }
+/** The ink black would vanish on the dark canvas, so there it turns to cream. */
+export function botInk(color: ColorId, dark: boolean): string {
+  if (dark && color === "encre") return COLOR_BY_ID.get("creme")!.hex;
+  return COLOR_BY_ID.get(color)!.hex;
 }
 
-function Eyes({ state }: { state: BotState }) {
-  if (state === "done") {
-    return (
-      <g fill="none" stroke="white" strokeWidth="2.3" strokeLinecap="round">
-        <path d="M11.6 22.5q2.9-3.6 5.8 0" />
-        <path d="M22.6 22.5q2.9-3.6 5.8 0" />
-      </g>
-    );
+const subscribeTheme = (fire: () => void) => {
+  const obs = new MutationObserver(fire);
+  obs.observe(document.documentElement, { attributes: true, attributeFilter: ["class"] });
+  return () => obs.disconnect();
+};
+const isDark = () => document.documentElement.classList.contains("dark");
+
+/* One clock for every avatar on the page, so a roster costs one animation frame loop. */
+const ticks = new Set<(t: number) => void>();
+let raf = 0;
+let last = 0;
+let clock = 0;
+function loop(ms: number) {
+  raf = requestAnimationFrame(loop);
+  // A hidden window suspends frames; resume without jumping ahead.
+  clock += last ? Math.min((ms - last) / 1000, 0.064) : 0;
+  last = ms;
+  for (const tick of ticks) tick(clock);
+}
+function onTick(tick: (t: number) => void) {
+  ticks.add(tick);
+  if (!raf) {
+    last = 0;
+    raf = requestAnimationFrame(loop);
   }
-  if (state === "blocked") {
-    return (
-      <g stroke="white" strokeWidth="2.3" strokeLinecap="round">
-        <path d="M12 20.5l5 1.6" />
-        <path d="M28 20.5l-5 1.6" />
-      </g>
-    );
-  }
-  // Looking up while it waits on the user, down at the work while busy.
-  const dy = state === "waiting" ? -1.6 : state === "working" ? 1.2 : 0;
-  return (
-    <g className="bot-part bot-eyes">
-      <ellipse cx="14.5" cy="21" rx="3.4" ry="4.3" fill="white" />
-      <ellipse cx="25.5" cy="21" rx="3.4" ry="4.3" fill="white" />
-      <g className="bot-part bot-pupils" fill="#111827">
-        <circle cx="14.9" cy={21.4 + dy} r="1.85" />
-        <circle cx="25.9" cy={21.4 + dy} r="1.85" />
-      </g>
-    </g>
-  );
+  return () => {
+    ticks.delete(tick);
+    if (ticks.size === 0) {
+      cancelAnimationFrame(raf);
+      raf = 0;
+    }
+  };
 }
 
-/** A colleague's face: a simple shape with eyes; its motion follows `state`. */
+const still = matchMedia("(prefers-reduced-motion: reduce)");
+
+/** Framed on the ball itself; rings and particles spill past the edge on purpose. */
+const FRAME = 116;
+
+/** A colleague's face: one shape with eyes cut through it, morphing with what it does. */
 export function BotAvatar({
   bot,
   state = "idle",
   size = 32,
   title,
+  frozen = false,
 }: {
   bot: Pick<Bot, "handle" | "look">;
   state?: BotState;
   size?: number;
   title?: string;
+  /** Draw one fixed pose: for pickers that show many avatars at once. */
+  frozen?: boolean;
 }) {
   const { shape, color } = botLook(bot);
+  const dark = useSyncExternalStore(subscribeTheme, isDark);
+  const ink = botInk(color, dark);
+  const paper = dark ? "#0d0d0f" : "#f8f8f7";
+  const motion = MOTION[state];
+  const radii = SHAPE_BY_ID.get(shape)!.radii;
+
+  const engine = useRef<BotEngine | null>(null);
+  engine.current ??= new BotEngine(R, motion, radii, null);
+  const [frame, setFrame] = useState<BotFrame>(() => engine.current!.sample(POSES[motion]));
+  const uid = useId().replace(/:/g, "");
+
+  useEffect(() => {
+    const e = engine.current!;
+    if (frozen || still.matches) {
+      // Settled at once: no morph from the previous look, the state's most legible pose.
+      e.setShape(radii, -10);
+      e.reset(motion, 0);
+      setFrame(e.sample(POSES[motion]));
+      return;
+    }
+    e.setState(motion, clock);
+    e.setShape(radii, clock);
+  }, [motion, radii, frozen]);
+
+  useEffect(() => {
+    if (frozen || still.matches) return;
+    // Small avatars sit in lists; a lower frame rate keeps a full roster cheap.
+    const step = size <= 40 ? 1 / 24 : 0;
+    let next = 0;
+    return onTick((t) => {
+      if (t < next) return;
+      next = t + step;
+      setFrame(engine.current!.sample(t));
+    });
+  }, [frozen, size]);
+
+  const dot = (d: BotFrame["dots"][number], key: string) => {
+    const fill = d.color ?? (d.depth === undefined ? ink : mixHex(paper, ink, d.depth));
+    return d.d ? (
+      <path key={key} d={d.d} fill={fill} opacity={d.opacity} transform={`translate(${d.x} ${d.y}) rotate(${d.rot ?? 0}) scale(${R})`} />
+    ) : (
+      <circle key={key} cx={d.x} cy={d.y} r={d.r} fill={fill} opacity={d.opacity} />
+    );
+  };
+
   return (
     <svg
-      viewBox="0 0 40 40"
       width={size}
       height={size}
+      viewBox={`${-FRAME} ${-FRAME} ${FRAME * 2} ${FRAME * 2}`}
       role="img"
       aria-label={title ?? `@${bot.handle} · ${BOT_STATE_LABEL[state]}`}
-      className={`bot-avatar bot-${state} shrink-0`}
+      className="shrink-0 overflow-visible"
     >
       {title && <title>{title}</title>}
-      <g className="bot-part bot-body">
-        <Body shape={shape} color={color} />
-        <Eyes state={state} />
+      <defs>
+        {/* The eyes are holes in the body, so they clip themselves at its edge. */}
+        <mask id={`${uid}-m`} maskUnits="userSpaceOnUse" x={-VB} y={-VB} width={VB * 2} height={VB * 2}>
+          <path d={frame.bodyPath} fill="#fff" />
+          {frame.eyes.map((eye, i) => (
+            <path key={i} d={eye.d} transform={eye.matrix} opacity={eye.alpha} fill="#000" />
+          ))}
+          {frame.notch && <circle cx={frame.notch.x} cy={frame.notch.y} r={frame.notch.r} fill="#000" />}
+        </mask>
+        {frame.arcs.map((arc) => (
+          <linearGradient
+            key={arc.id}
+            id={`${uid}-${arc.id}`}
+            gradientUnits="userSpaceOnUse"
+            x1={arc.grad.x1}
+            y1={arc.grad.y1}
+            x2={arc.grad.x2}
+            y2={arc.grad.y2}
+          >
+            {arc.grad.stops.map((c, i) => (
+              <stop key={i} offset={i / (arc.grad.stops.length - 1)} stopColor={c} />
+            ))}
+          </linearGradient>
+        ))}
+      </defs>
+      <g fill="none" strokeLinecap="round">
+        {frame.arcs.map((arc) => (
+          <path key={arc.id} d={arc.back} stroke={`url(#${uid}-${arc.id})`} strokeWidth={arc.width} opacity={arc.opacity} />
+        ))}
+      </g>
+      {frame.dotsBehind && <g>{frame.dots.map((d, i) => dot(d, `b${i}`))}</g>}
+      <g opacity={frame.bodyAlpha}>
+        {/* An opaque backing, so rings passing behind the body do not show through the eyes. */}
+        <path d={frame.bodyPath} fill={paper} />
+        <g mask={`url(#${uid}-m)`}>
+          <rect x={-VB} y={-VB} width={VB * 2} height={VB * 2} fill={ink} />
+        </g>
+      </g>
+      {!frame.dotsBehind && <g>{frame.dots.map((d, i) => dot(d, `f${i}`))}</g>}
+      {frame.notif && <circle cx={frame.notif.x} cy={frame.notif.y} r={frame.notif.r} fill={NOTIF_BLUE} />}
+      <g fill="none" strokeLinecap="round">
+        {frame.arcs.map((arc) => (
+          <path key={arc.id} d={arc.front} stroke={`url(#${uid}-${arc.id})`} strokeWidth={arc.width} opacity={arc.opacity} />
+        ))}
       </g>
     </svg>
   );

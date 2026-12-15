@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { entryText, HostProvider, type Host } from "../shared/host";
 import { api } from "../shared/ipc";
+import { MorphOrb } from "../shared/AgentCloud";
 import { AgentIcon, ChartIcon, ChatIcon, FolderIcon, SettingsIcon } from "../shared/icons";
 import { ChatModule } from "./ChatModule";
 import { BotsView } from "./BotsView";
@@ -45,6 +46,11 @@ export function WorkspaceApp() {
   const openSession = useCallback((sid: string) => {
     setActive("chat");
     setChatRequest({ sid, n: Date.now() });
+  }, []);
+  const [botRequest, setBotRequest] = useState<{ id: string; n: number } | null>(null);
+  const openBot = useCallback((id: string) => {
+    setActive("bots");
+    setBotRequest({ id, n: Date.now() });
   }, []);
   const host = useMemo<Host>(
     () => ({
@@ -93,11 +99,8 @@ export function WorkspaceApp() {
     <HostProvider value={host}>
       <div className="h-full flex text-[var(--text-primary)]">
         <aside className="w-[68px] shrink-0 border-r border-[var(--border-hairline)] flex flex-col items-center gap-1 py-3">
-          <div
-            title="Glimpse Studio"
-            className="mb-3 w-9 h-9 rounded-xl bg-[var(--bg-subtle)] border border-[var(--border-hairline)] text-[var(--text-primary)] flex items-center justify-center text-[15px] font-semibold select-none"
-          >
-            G
+          <div title="Glimpse Studio" className="mb-4 mt-1 w-8 h-8 select-none">
+            <MorphOrb agent={null} />
           </div>
           <nav className="flex flex-col items-center gap-1">
             {MODULES.map(({ id, label, Icon }) => (
@@ -127,9 +130,9 @@ export function WorkspaceApp() {
           </button>
         </aside>
         <main className={`flex-1 min-w-0 glass-scroll ${active === "chat" || active === "bots" ? "overflow-hidden" : "overflow-y-auto"}`}>
-          {active === "chat" && <ChatModule request={chatRequest} />}
+          {active === "chat" && <ChatModule request={chatRequest} onOpenBot={openBot} />}
           {active === "projects" && <ProjectsView />}
-          {active === "bots" && <BotsView />}
+          {active === "bots" && <BotsView request={botRequest} />}
           {active === "token" && <TokenView />}
         </main>
       </div>

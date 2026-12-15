@@ -51,6 +51,29 @@ const STEPS: &[(&str, Step)] = &[
         }
         Ok(())
     }),
+    ("bots: looks from the avatar catalogue", |c| {
+        // 3.1.0 stored "shape:colour index"; the catalogue names both.
+        const SHAPES: [(&str, &str); 5] =
+            [("circle", "cercle"), ("squircle", "squircle"), ("hex", "hexagone"), ("drop", "goutte"), ("pebble", "galet")];
+        const COLOURS: [&str; 8] = ["bleu", "turquoise", "ambre", "rose", "violet", "vert", "orange", "gris"];
+        for (handle, first) in [("Lead", "squircle:0"), ("Scout", "drop:1"), ("Builder", "hex:2"), ("Critic", "pebble:4")] {
+            c.execute(
+                "UPDATE bots SET look = ?3 WHERE builtin = 1 AND handle = ?1 AND look = ?2",
+                [handle, first, crate::storage::bots::builtin_look(handle)],
+            )?;
+        }
+        let looks: Vec<(String, String)> = c
+            .prepare("SELECT id, look FROM bots WHERE look <> ''")?
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        for (id, look) in looks {
+            let Some((shape, colour)) = look.split_once(':') else { continue };
+            let Some((_, shape)) = SHAPES.iter().find(|(old, _)| *old == shape) else { continue };
+            let Some(colour) = colour.parse::<usize>().ok().and_then(|i| COLOURS.get(i)) else { continue };
+            c.execute("UPDATE bots SET look = ?2 WHERE id = ?1", [id, format!("{shape}:{colour}")])?;
+        }
+        Ok(())
+    }),
 ];
 
 pub const LATEST: u32 = STEPS.len() as u32;
@@ -128,6 +151,26 @@ mod tests {
         // Opening it again changes nothing.
         crate::storage::db::init_schema(&conn).unwrap();
         assert_eq!(version(&conn), LATEST);
+    }
+
+    #[test]
+    fn looks_from_3_1_0_move_to_the_catalogue() {
+        let conn = Connection::open_in_memory().unwrap();
+        crate::storage::db::init_schema(&conn).unwrap();
+        conn.execute_batch(
+            "DELETE FROM bots;
+             INSERT INTO bots(id, handle, name, rules, tier, mode, builtin, created_at, look) VALUES
+                 ('a', 'Lead', '', '', 'deep', 'Default', 1, 0, 'squircle:0'),
+                 ('b', 'Writer', '', '', 'light', 'Default', 0, 1, 'drop:6'),
+                 ('c', 'Fresh', '', '', 'light', 'Default', 0, 2, 'capsule:rose'),
+                 ('d', 'Plain', '', '', 'light', 'Default', 0, 3, '');",
+        )
+        .unwrap();
+        conn.pragma_update(None, "user_version", LATEST - 1).unwrap();
+        run(&conn).unwrap();
+        let looks: Vec<String> =
+            conn.prepare("SELECT look FROM bots ORDER BY id").unwrap().query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect();
+        assert_eq!(looks, ["cercle:encre", "goutte:orange", "capsule:rose", ""]);
     }
 
     #[test]

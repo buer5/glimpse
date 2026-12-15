@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
-import { BOT_COLORS, BOT_SHAPES, BotAvatar, botLook } from "../../shared/BotAvatar";
+import { BOT_COLORS, BOT_SHAPES, BOT_SHAPE_LABEL, BotAvatar, botLook } from "../../shared/BotAvatar";
+import { COLOR_BY_ID } from "../../shared/bloub/skins";
 import { CustomSelect } from "../../shared/CustomSelect";
 import { EditIcon, PlusIcon, TrashIcon } from "../../shared/icons";
 import { api } from "../../shared/ipc";
@@ -25,19 +26,18 @@ export const NEW_BOT: Bot = { id: "", handle: "", name: "", rules: "", tier: "li
 /** The avatar: a shape and a color; until picked, both come from the handle. */
 function LookPicker({ bot, onPick }: { bot: Bot; onPick: (look: string) => void }) {
   const { shape, color } = botLook(bot);
-  const colorIdx = Math.max(0, BOT_COLORS.indexOf(color));
   return (
-    <div className="flex items-center gap-3 py-0.5">
+    <div className="flex items-center gap-3 py-0.5 flex-wrap">
       <div className="flex items-center gap-0.5">
         {BOT_SHAPES.map((s) => (
           <button
             key={s}
             type="button"
-            title="换个形状"
-            onClick={() => onPick(`${s}:${colorIdx}`)}
+            title={BOT_SHAPE_LABEL[s]}
+            onClick={() => onPick(`${s}:${color}`)}
             className={`p-0.5 rounded-md cursor-pointer ${s === shape ? "bg-[var(--bg-subtle)]" : "hover:bg-[var(--bg-subtle)]"}`}
           >
-            <BotAvatar bot={{ handle: bot.handle || "new", look: `${s}:${colorIdx}` }} size={24} />
+            <BotAvatar bot={{ handle: bot.handle || "new", look: `${s}:${color}` }} size={24} frozen />
           </button>
         ))}
       </div>
@@ -47,9 +47,9 @@ function LookPicker({ bot, onPick }: { bot: Bot; onPick: (look: string) => void 
             key={c}
             type="button"
             aria-label={`颜色 ${i + 1}`}
-            onClick={() => onPick(`${shape}:${i}`)}
-            className={`w-4 h-4 rounded-full cursor-pointer ${i === colorIdx ? "ring-2 ring-offset-1 ring-[var(--text-secondary)] ring-offset-[var(--bg-surface)]" : ""}`}
-            style={{ background: c }}
+            onClick={() => onPick(`${shape}:${c}`)}
+            className={`w-4 h-4 rounded-full cursor-pointer border border-[var(--border-hairline)] ${c === color ? "ring-2 ring-offset-1 ring-[var(--text-secondary)] ring-offset-[var(--bg-surface)]" : ""}`}
+            style={{ background: COLOR_BY_ID.get(c)!.hex }}
           />
         ))}
       </div>

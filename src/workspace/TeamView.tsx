@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useState } from "react";
 import { BotAvatar, type BotState } from "../shared/BotAvatar";
+import { CustomSelect } from "../shared/CustomSelect";
 import { MarkdownView } from "../shared/MarkdownView";
 import { formatWhen } from "../shared/format";
 import { useHost } from "../shared/host";
+import { BookIcon, DownloadIcon, FolderIcon, RefreshIcon } from "../shared/icons";
 import { api } from "../shared/ipc";
-import type { Bot, Team, TeamBoard, TeamTask } from "../shared/types";
+import type { Bot, Project, Team, TeamBoard, TeamTask } from "../shared/types";
 
 export const TEAM_STATUS_LABEL: Record<Team["status"], string> = {
   planning: "总管在拆任务",
@@ -28,23 +30,48 @@ const TASK_STATE: Record<TeamTask["status"], BotState> = {
   failed: "blocked",
 };
 
-/** Starts a team: the goal, and the colleagues who take the tasks. */
-export function NewTeam({ bots, onStarted }: { bots: Bot[]; onStarted: (id: string) => void }) {
+/** Starts a team: the goal, optional bound Project, and the colleagues who take the tasks. */
+export function NewTeam({
+  bots,
+  initialProjectId = null,
+  onStarted,
+}: {
+  bots: Bot[];
+  initialProjectId?: string | null;
+  onStarted: (id: string) => void;
+}) {
   const lead = bots.find((b) => b.handle.toLowerCase() === "lead") ?? bots[0];
   const [goal, setGoal] = useState("");
   const [members, setMembers] = useState<string[]>(() => bots.filter((b) => b.id !== lead?.id).map((b) => b.id));
+  const [projects, setProjects] = useState<Project[]>([]);
+  const [projectId, setProjectId] = useState<string>(initialProjectId ?? "");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    setProjectId(initialProjectId ?? "");
+  }, [initialProjectId]);
+
+  useEffect(() => {
+    api
+      .listProjects()
+      .then((ps) => setProjects(ps.filter((p) => !p.archived)))
+      .catch(() => {});
+  }, []);
+
+  const selectedProject = projects.find((p) => p.id === projectId);
+
   const start = () => {
     if (!goal.trim() || members.length === 0 || busy) return;
     setBusy(true);
     setError("");
     api
-      .startTeam(goal.trim(), members)
+      .startTeam(goal.trim(), members, projectId || null)
       .then(onStarted)
       .catch((e) => setError(String(e)))
       .finally(() => setBusy(false));
   };
+
   return (
     <main className="flex-1 min-w-0 overflow-y-auto glass-scroll px-10 py-8">
       <div className="max-w-[640px] space-y-6">
@@ -54,6 +81,7 @@ export function NewTeam({ bots, onStarted }: { bots: Bot[]; onStarted: (id: stri
             {lead ? `@${lead.handle} 把目标拆成任务卡，空闲的 Bot 领了并行去做，最后由它汇总交付` : "先建一个 Bot"}
           </p>
         </header>
+
         <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-4 py-3">
           <textarea
             aria-label="团队目标"
@@ -65,6 +93,27 @@ export function NewTeam({ bots, onStarted }: { bots: Bot[]; onStarted: (id: stri
             className="w-full resize-none bg-transparent outline-none text-[13.5px] leading-relaxed placeholder:text-[var(--text-muted)]"
           />
         </div>
+
+        <section className="space-y-2">
+          <h3 className="text-[12px] text-[var(--text-muted)]">绑定项目（可选）</h3>
+          <div className="max-w-[320px]">
+            <CustomSelect
+              value={projectId}
+              onChange={setProjectId}
+              options={[
+                { value: "", label: "不绑定项目（使用默认工作区）" },
+                ...projects.map((p) => ({ value: p.id, label: p.name })),
+              ]}
+            />
+          </div>
+          {selectedProject && (
+            <p className="text-[11.5px] text-[var(--text-muted)]">
+              团队将自动继承「{selectedProject.name}」的项目说明与项目记忆
+              {selectedProject.workspace ? `，并在 ${selectedProject.workspace} 中协作` : ""}。
+            </p>
+          )}
+        </section>
+
         <section className="space-y-2">
           <h3 className="text-[12px] text-[var(--text-muted)]">谁来干活</h3>
           <div className="flex flex-wrap gap-2">
@@ -90,6 +139,7 @@ export function NewTeam({ bots, onStarted }: { bots: Bot[]; onStarted: (id: stri
               })}
           </div>
         </section>
+
         <div className="flex items-center gap-3">
           <button type="button" onClick={start} disabled={!goal.trim() || members.length === 0 || busy} className="ui-btn-primary !h-9">
             开始
@@ -101,10 +151,35 @@ export function NewTeam({ bots, onStarted }: { bots: Bot[]; onStarted: (id: stri
   );
 }
 
-function TaskCard({ task, bots }: { task: TeamTask; bots: Bot[] }) {
+function TaskCard({
+  task,
+  bots,
+  teamMembers,
+  onRetry,
+}: {
+  task: TeamTask;
+  bots: Bot[];
+  teamMembers: Bot[];
+  onRetry: (taskId: string, assignee: string | undefined) => Promise<void>;
+}) {
   const { openSession } = useHost();
+  const [reassign, setReassign] = useState<string>("__keep__");
+  const [retrying, setRetrying] = useState(false);
+
   const owner = bots.find((b) => b.id === (task.owner ?? task.assignee));
   const failed = task.status === "failed";
+
+  const handleRetry = async () => {
+    if (retrying) return;
+    setRetrying(true);
+    try {
+      const target = reassign === "__keep__" ? undefined : reassign === "__any__" ? "" : reassign;
+      await onRetry(task.id, target);
+    } finally {
+      setRetrying(false);
+    }
+  };
+
   const body = (
     <>
       <div className="flex items-start gap-2">
@@ -131,27 +206,75 @@ function TaskCard({ task, bots }: { task: TeamTask; bots: Bot[] }) {
       </div>
     </>
   );
-  const cls = "w-full block text-left px-3 py-2.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)]";
-  return task.session_id ? (
-    <button type="button" title="打开它的对话" onClick={() => openSession(task.session_id!)} className={`${cls} hover:border-[var(--text-muted)] cursor-pointer`}>
-      {body}
-    </button>
-  ) : (
-    <div className={cls}>{body}</div>
+
+  return (
+    <div className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] overflow-hidden">
+      {task.session_id ? (
+        <button
+          type="button"
+          title="打开它的对话"
+          onClick={() => openSession(task.session_id!)}
+          className="w-full block text-left px-3 py-2.5 hover:bg-[var(--bg-subtle)]/60 cursor-pointer"
+        >
+          {body}
+        </button>
+      ) : (
+        <div className="px-3 py-2.5">{body}</div>
+      )}
+      {failed && (
+        <div className="px-3 py-2 border-t border-[var(--border-hairline)] bg-[var(--bg-subtle)]/40 flex items-center gap-1.5">
+          <div className="flex-1 min-w-0">
+            <CustomSelect
+              value={reassign}
+              onChange={setReassign}
+              options={[
+                { value: "__keep__", label: "原指派" },
+                { value: "__any__", label: "任意空闲 Bot" },
+                ...teamMembers.map((b) => ({ value: b.id, label: `@${b.handle}` })),
+              ]}
+            />
+          </div>
+          <button
+            type="button"
+            disabled={retrying}
+            onClick={() => void handleRetry()}
+            className="h-7 px-2.5 win-btn inline-flex items-center gap-1 text-[11.5px] shrink-0 cursor-pointer disabled:opacity-50"
+          >
+            <RefreshIcon className={`w-3 h-3 ${retrying ? "animate-spin" : ""}`} />
+            重试
+          </button>
+        </div>
+      )}
+    </div>
   );
 }
 
-/** One team: the lead's report once delivered, the task board, and the messages between Bots. */
+/** One team: the lead's report once delivered, the task board, mid-flight steering, and messages. */
 export function TeamBoardView({ teamId, bots }: { teamId: string; bots: Bot[] }) {
   const { openSession } = useHost();
   const [board, setBoard] = useState<TeamBoard | null>(null);
+  const [projects, setProjects] = useState<Project[]>([]);
   const [error, setError] = useState("");
+  const [toast, setToast] = useState("");
+  const [steerText, setSteerText] = useState("");
+  const [steerTo, setSteerTo] = useState("");
+  const [steering, setSteering] = useState(false);
+  const [savingArt, setSavingArt] = useState(false);
+
+  const flash = useCallback((msg: string) => {
+    setToast(msg);
+    window.setTimeout(() => setToast((cur) => (cur === msg ? "" : cur)), 3200);
+  }, []);
+
   const load = useCallback(() => {
     api.teamBoard(teamId).then(setBoard).catch((e) => setError(String(e)));
   }, [teamId]);
+
   useEffect(() => {
     setBoard(null);
+    setError("");
     load();
+    api.listProjects().then(setProjects).catch(() => {});
     const un = api.onTeamUpdated((id) => {
       if (id === teamId) load();
     });
@@ -162,39 +285,143 @@ export function TeamBoardView({ teamId, bots }: { teamId: string; bots: Bot[] })
 
   if (!board) return <main className="flex-1 min-w-0 px-10 py-8 text-[12.5px] text-[var(--text-muted)]">{error || "…"}</main>;
   const { team, tasks, messages } = board;
-  const handle = (id: string | null) => (id === null ? "所有人" : `@${bots.find((b) => b.id === id)?.handle ?? "?"}`);
+  const handle = (id: string | null) => {
+    if (id === null) return "所有人";
+    if (id === "user") return "你";
+    return `@${bots.find((b) => b.id === id)?.handle ?? "?"}`;
+  };
   const done = tasks.filter((t) => t.status === "completed").length;
   const live = team.status === "planning" || team.status === "running" || team.status === "summarizing";
   const lead = bots.find((b) => b.id === team.lead_id);
+  const teamMembers = bots.filter((b) => team.members.includes(b.id));
+  const project = team.project_id ? projects.find((p) => p.id === team.project_id) : undefined;
+
+  const sendSteer = async () => {
+    const content = steerText.trim();
+    if (!content || steering) return;
+    setSteering(true);
+    setError("");
+    try {
+      const msg = await api.steerTeam(team.id, content, steerTo || null);
+      setSteerText("");
+      flash(msg);
+      load();
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setSteering(false);
+    }
+  };
+
+  const retryTask = async (taskId: string, assignee: string | undefined) => {
+    setError("");
+    try {
+      await api.retryTeamTask(team.id, taskId, assignee);
+      flash("已重新放回任务板");
+      load();
+    } catch (e) {
+      setError(String(e));
+    }
+  };
+
+  const saveArtifact = async () => {
+    if (savingArt) return;
+    setSavingArt(true);
+    setError("");
+    try {
+      await api.saveTeamArtifact(team.id);
+      flash("已存为成品（可在「全部成品」中查看与编辑）");
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setSavingArt(false);
+    }
+  };
+
+  const exportMarkdown = async () => {
+    if (!team.summary) return;
+    const safeName = team.goal.replace(/[<>:"/\\|?*]+/g, "-").slice(0, 32).trim() || "team-report";
+    const content = `# 团队交付 · ${team.goal}\n\n${team.summary}\n`;
+    const saved = await api.saveMarkdownExport(`${safeName}.md`, content).catch((e) => {
+      setError(String(e));
+      return null;
+    });
+    if (saved) flash(`已导出：${saved}`);
+  };
 
   return (
     <main className="flex-1 min-w-0 flex flex-col">
       <header className="shrink-0 px-6 py-3 border-b border-[var(--border-hairline)] flex items-center gap-3">
         {lead && <BotAvatar bot={lead} state={team.status === "planning" || team.status === "summarizing" ? "thinking" : live ? "working" : "idle"} size={34} />}
         <div className="min-w-0 flex-1">
-          <h2 className="text-[14px] font-semibold truncate">{team.goal}</h2>
+          <div className="flex items-center gap-2 min-w-0">
+            <h2 className="text-[14px] font-semibold truncate">{team.goal}</h2>
+            {project && (
+              <span className="shrink-0 inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[var(--bg-subtle)] text-[11px] text-[var(--text-secondary)]">
+                <FolderIcon className="w-3 h-3" />
+                {project.name}
+              </span>
+            )}
+          </div>
           <p className={`text-[11.5px] truncate ${team.status === "failed" ? "text-[var(--danger)]" : "text-[var(--text-muted)]"}`}>
             {[TEAM_STATUS_LABEL[team.status], tasks.length ? `${done}/${tasks.length} 张完成` : "", team.note, formatWhen(team.created_at)].filter(Boolean).join(" · ")}
           </p>
         </div>
         {team.summary_session && (
-          <button type="button" onClick={() => openSession(team.summary_session!)} className="h-8 px-3 win-btn text-[12.5px] cursor-pointer">
+          <button type="button" onClick={() => openSession(team.summary_session!)} className="h-8 px-3 win-btn text-[12.5px] cursor-pointer shrink-0">
             总管的汇总对话
           </button>
         )}
         {live && (
-          <button type="button" onClick={() => void api.stopTeam(team.id).then(load)} className="h-8 px-3 win-btn text-[12.5px] cursor-pointer">
+          <button type="button" onClick={() => void api.stopTeam(team.id).then(load)} className="h-8 px-3 win-btn text-[12.5px] cursor-pointer shrink-0">
             停下
           </button>
         )}
       </header>
+
+      {(toast || error) && (
+        <div
+          className={`shrink-0 px-6 py-1.5 border-b border-[var(--border-hairline)] text-[12px] ${
+            error ? "text-[var(--danger)] bg-[var(--danger-soft)]" : "text-[var(--accent)] bg-[var(--accent-soft)]"
+          }`}
+        >
+          {error || toast}
+        </div>
+      )}
+
       <div className="flex-1 min-h-0 overflow-y-auto glass-scroll px-6 py-5 space-y-6">
         {team.summary && (
-          <section className="max-w-[760px] text-[13.5px] leading-[1.75]">
-            <MarkdownView content={team.summary} />
+          <section className="max-w-[760px] space-y-3">
+            <div className="flex items-center justify-between gap-2 pb-2 border-b border-[var(--border-hairline)]">
+              <h3 className="text-[12.5px] font-medium text-[var(--text-secondary)]">交付说明</h3>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={savingArt}
+                  onClick={() => void saveArtifact()}
+                  className="h-7 px-2.5 win-btn inline-flex items-center gap-1.5 text-[11.5px] cursor-pointer disabled:opacity-50"
+                >
+                  <BookIcon className="w-3.5 h-3.5" />
+                  存为成品
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void exportMarkdown()}
+                  className="h-7 px-2.5 win-btn inline-flex items-center gap-1.5 text-[11.5px] cursor-pointer"
+                >
+                  <DownloadIcon className="w-3.5 h-3.5" />
+                  导出 Markdown
+                </button>
+              </div>
+            </div>
+            <div className="text-[13.5px] leading-[1.75]">
+              <MarkdownView content={team.summary} />
+            </div>
           </section>
         )}
+
         {tasks.length === 0 && team.status === "planning" && <p className="text-[12.5px] text-[var(--text-muted)]">@{lead?.handle} 正在把目标拆成任务卡…</p>}
+
         {tasks.length > 0 && (
           <div className="grid grid-cols-3 gap-4 items-start">
             {COLUMNS.map((col) => {
@@ -205,13 +432,14 @@ export function TeamBoardView({ teamId, bots }: { teamId: string; bots: Bot[] })
                     {col.label} <span className="font-mono-num">{list.length}</span>
                   </h3>
                   {list.map((t) => (
-                    <TaskCard key={t.id} task={t} bots={bots} />
+                    <TaskCard key={t.id} task={t} bots={bots} teamMembers={teamMembers} onRetry={retryTask} />
                   ))}
                 </section>
               );
             })}
           </div>
         )}
+
         {messages.length > 0 && (
           <section className="max-w-[760px] space-y-2">
             <h3 className="text-[12px] text-[var(--text-muted)]">留言</h3>
@@ -229,6 +457,39 @@ export function TeamBoardView({ teamId, bots }: { teamId: string; bots: Bot[] })
           </section>
         )}
       </div>
+
+      {live && (
+        <div className="shrink-0 px-6 py-3 border-t border-[var(--border-hairline)] bg-[var(--bg-surface)]">
+          <form
+            className="max-w-[760px] flex items-center gap-2"
+            onSubmit={(e) => {
+              e.preventDefault();
+              void sendSteer();
+            }}
+          >
+            <div className="w-[128px] shrink-0">
+              <CustomSelect
+                value={steerTo}
+                onChange={setSteerTo}
+                options={[
+                  { value: "", label: "给所有人" },
+                  ...teamMembers.map((b) => ({ value: b.id, label: `@${b.handle}` })),
+                ]}
+              />
+            </div>
+            <input
+              aria-label="向团队补充指示"
+              value={steerText}
+              onChange={(e) => setSteerText(e.target.value)}
+              placeholder="运行中随时补充说明或纠偏，Enter 发送给正在工作的 Bot"
+              className="flex-1 min-w-0 h-8 px-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] outline-none text-[12.5px] focus:border-[var(--accent)] placeholder:text-[var(--text-muted)]"
+            />
+            <button type="submit" disabled={!steerText.trim() || steering} className="ui-btn-primary !h-8 shrink-0">
+              补充
+            </button>
+          </form>
+        </div>
+      )}
     </main>
   );
 }

@@ -80,9 +80,9 @@ export function WorkspaceApp() {
     setActive("bots");
     setBotRequest({ id, n: Date.now() });
   }, []);
-  const openTeam = useCallback((id: string) => {
+  const openTeam = useCallback((id: string, projectId?: string | null) => {
     setActive("bots");
-    setBotRequest({ id, team: true, n: Date.now() });
+    setBotRequest({ id, team: true, projectId: projectId ?? null, n: Date.now() });
   }, []);
   const [projectRequest, setProjectRequest] = useState<{ id: string; n: number } | null>(null);
   const openProject = useCallback((id: string) => {
@@ -301,7 +301,7 @@ export function WorkspaceApp() {
               </div>
             </Column>
           )}
-          {active === "projects" && <ProjectsView request={projectRequest} />}
+          {active === "projects" && <ProjectsView request={projectRequest} onStartTeam={(pid) => openTeam("", pid)} />}
           {active === "bots" && <BotsView request={botRequest} />}
           {active === "token" && <TokenView />}
           {active === "settings" && <SettingsTab layout="studio" sectionRequest={settingsRequest} />}

@@ -12,6 +12,7 @@ pub fn init_schema(conn: &Connection) -> Result<(), String> {
             goal TEXT NOT NULL,
             lead_id TEXT NOT NULL,
             members TEXT NOT NULL,
+            project_id TEXT,
             status TEXT NOT NULL,
             note TEXT NOT NULL DEFAULT '',
             summary TEXT NOT NULL DEFAULT '',
@@ -67,6 +68,8 @@ pub struct Team {
     pub lead_id: String,
     /// The colleagues taking tasks, by id.
     pub members: Vec<String>,
+    /// Optional project whose folder, instructions and memory this team works in.
+    pub project_id: Option<String>,
     /// `planning` · `running` · `summarizing` · `done` · `stopped` · `failed`.
     pub status: String,
     /// Why it stopped or failed.
@@ -129,7 +132,7 @@ pub struct Planned {
     pub assignee: Option<String>,
 }
 
-const TEAM_COLUMNS: &str = "id, goal, lead_id, members, status, note, summary, summary_session, created_at, updated_at";
+const TEAM_COLUMNS: &str = "id, goal, lead_id, members, project_id, status, note, summary, summary_session, created_at, updated_at";
 const TASK_COLUMNS: &str = "id, team_id, seq, subject, description, blocked_by, assignee, status, owner, session_id, result, updated_at";
 
 fn read_team(r: &rusqlite::Row) -> rusqlite::Result<Team> {
@@ -139,12 +142,13 @@ fn read_team(r: &rusqlite::Row) -> rusqlite::Result<Team> {
         goal: r.get(1)?,
         lead_id: r.get(2)?,
         members: serde_json::from_str(&members).unwrap_or_default(),
-        status: r.get(4)?,
-        note: r.get(5)?,
-        summary: r.get(6)?,
-        summary_session: r.get(7)?,
-        created_at: r.get(8)?,
-        updated_at: r.get(9)?,
+        project_id: r.get(4)?,
+        status: r.get(5)?,
+        note: r.get(6)?,
+        summary: r.get(7)?,
+        summary_session: r.get(8)?,
+        created_at: r.get(9)?,
+        updated_at: r.get(10)?,
     })
 }
 
@@ -166,12 +170,20 @@ fn read_task(r: &rusqlite::Row) -> rusqlite::Result<Task> {
     })
 }
 
-pub fn create(conn: &Connection, goal: &str, lead_id: &str, members: &[String], now: i64) -> Result<Team, String> {
+pub fn create(
+    conn: &Connection,
+    goal: &str,
+    lead_id: &str,
+    members: &[String],
+    project_id: Option<&str>,
+    now: i64,
+) -> Result<Team, String> {
     let id = Uuid::new_v4().to_string();
     let members_json = serde_json::to_string(members).map_err(|e| e.to_string())?;
+    let project_id = project_id.map(str::trim).filter(|p| !p.is_empty());
     conn.execute(
-        "INSERT INTO teams(id, goal, lead_id, members, status, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, 'planning', ?5, ?5)",
-        params![id, goal.trim(), lead_id, members_json, now],
+        "INSERT INTO teams(id, goal, lead_id, members, project_id, status, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, 'planning', ?6, ?6)",
+        params![id, goal.trim(), lead_id, members_json, project_id, now],
     )
     .map_err(|e| format!("建立团队失败：{e}"))?;
     get(conn, &id)
@@ -307,6 +319,58 @@ pub fn fail_stranded(conn: &Connection, team_id: &str, now: i64) -> Result<usize
     Ok(count)
 }
 
+/// Resets a failed task (and any downstream tasks that failed only because their prerequisite
+/// failed) back to `pending`. `assignee`: `None` keeps existing assignee, `Some(None)` opens it
+/// to any free teammate, `Some(Some(bot_id))` assigns to `bot_id`.
+pub fn reset_task_for_retry(
+    conn: &Connection,
+    team_id: &str,
+    task_id: &str,
+    assignee: Option<Option<&str>>,
+    now: i64,
+) -> Result<Task, String> {
+    let all = tasks(conn, team_id)?;
+    let target = all.iter().find(|t| t.id == task_id).ok_or("找不到这张任务卡")?;
+    if target.status != "failed" {
+        return Err("只能重试未完成的任务卡".into());
+    }
+    let next_assignee = match assignee {
+        Some(a) => a,
+        None => target.assignee.as_deref(),
+    };
+    let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+    tx.execute(
+        "UPDATE team_tasks SET status = 'pending', owner = NULL, session_id = NULL, result = '', assignee = ?2, updated_at = ?3 WHERE id = ?1",
+        params![task_id, next_assignee, now],
+    )
+    .map_err(|e| e.to_string())?;
+    // Unblock downstream tasks that were marked failed only because of a failed prerequisite.
+    let mut revived = vec![target.seq];
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for t in &all {
+            if t.id == task_id || t.status != "failed" || t.result != "前置任务没有完成" || revived.contains(&t.seq) {
+                continue;
+            }
+            if t.blocked_by.iter().any(|b| revived.contains(b)) {
+                tx.execute(
+                    "UPDATE team_tasks SET status = 'pending', owner = NULL, session_id = NULL, result = '', updated_at = ?2 WHERE id = ?1",
+                    params![t.id, now],
+                )
+                .map_err(|e| e.to_string())?;
+                revived.push(t.seq);
+                changed = true;
+            }
+        }
+    }
+    tx.commit().map_err(|e| e.to_string())?;
+    tasks(conn, team_id)?
+        .into_iter()
+        .find(|t| t.id == task_id)
+        .ok_or_else(|| "找不到这张任务卡".to_string())
+}
+
 /// The team task a session works on.
 pub fn task_of_session(conn: &Connection, session_id: &str) -> Result<Option<Task>, String> {
     conn.query_row(&format!("SELECT {TASK_COLUMNS} FROM team_tasks WHERE session_id = ?1"), [session_id], read_task)
@@ -363,7 +427,7 @@ mod tests {
     #[test]
     fn tasks_are_claimed_in_order_once_unblocked() {
         let conn = db();
-        let team = create(&conn, "做个网站", "lead", &["a".into(), "b".into()], 1).unwrap();
+        let team = create(&conn, "做个网站", "lead", &["a".into(), "b".into()], None, 1).unwrap();
         add_tasks(&conn, &team.id, &[plan("调研", &[], None), plan("实现", &[1, 2, 9], None), plan("审查", &[2], Some("b"))], 1).unwrap();
         // A task cannot wait on itself or on one after it.
         assert_eq!(tasks(&conn, &team.id).unwrap()[1].blocked_by, vec![1]);
@@ -379,12 +443,18 @@ mod tests {
         finish_task(&conn, &second.id, "failed", "", 5).unwrap();
         assert_eq!(fail_stranded(&conn, &team.id, 6).unwrap(), 1);
         assert!(tasks(&conn, &team.id).unwrap().iter().all(|t| t.status != "pending"));
+
+        // Retrying the failed task also reopens the downstream stranded task.
+        let retried = reset_task_for_retry(&conn, &team.id, &second.id, Some(Some("a")), 7).unwrap();
+        assert_eq!((retried.status.as_str(), retried.assignee.as_deref()), ("pending", Some("a")));
+        assert_eq!(tasks(&conn, &team.id).unwrap()[2].status, "pending");
     }
 
     #[test]
     fn direct_messages_are_read_once_and_broadcasts_reach_everyone() {
         let conn = db();
-        let team = create(&conn, "目标", "lead", &["a".into(), "b".into()], 1).unwrap();
+        let team = create(&conn, "目标", "lead", &["a".into(), "b".into()], Some("proj-1"), 1).unwrap();
+        assert_eq!(team.project_id.as_deref(), Some("proj-1"));
         post(&conn, &team.id, "a", Some("b"), "接口改了", false, 1).unwrap();
         post(&conn, &team.id, "a", None, "我先做前端", false, 2).unwrap();
         assert_eq!(take_inbox(&conn, &team.id, "b").unwrap().len(), 2);
@@ -396,7 +466,7 @@ mod tests {
     #[test]
     fn runs_cut_off_by_a_restart_are_marked_stopped() {
         let conn = db();
-        let team = create(&conn, "目标", "lead", &["a".into()], 1).unwrap();
+        let team = create(&conn, "目标", "lead", &["a".into()], None, 1).unwrap();
         add_tasks(&conn, &team.id, &[plan("一", &[], None)], 1).unwrap();
         claim_next(&conn, &team.id, "a", 2).unwrap();
         init_schema(&conn).unwrap();

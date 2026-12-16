@@ -1554,13 +1554,75 @@ pub fn browser_open_external(url: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub fn start_team(app: AppHandle, goal: String, member_ids: Vec<String>) -> Result<String, String> {
-    crate::engine::team::start(&app, &goal, &member_ids)
+pub fn start_team(
+    app: AppHandle,
+    goal: String,
+    member_ids: Vec<String>,
+    project_id: Option<String>,
+) -> Result<String, String> {
+    crate::engine::team::start(&app, &goal, &member_ids, project_id.as_deref())
 }
 
 #[tauri::command]
 pub fn stop_team(app: AppHandle, id: String) -> Result<(), String> {
     crate::engine::team::stop(&app, &id)
+}
+
+#[tauri::command]
+pub fn steer_team(
+    app: AppHandle,
+    id: String,
+    content: String,
+    recipient: Option<String>,
+) -> Result<String, String> {
+    crate::engine::team::steer(&app, &id, &content, recipient.as_deref())
+}
+
+#[tauri::command]
+pub fn retry_team_task(
+    app: AppHandle,
+    team_id: String,
+    task_id: String,
+    assignee: Option<String>,
+) -> Result<(), String> {
+    crate::engine::team::retry_task(&app, &team_id, &task_id, assignee)
+}
+
+#[tauri::command]
+pub fn save_team_artifact(app: AppHandle, id: String) -> Result<String, String> {
+    crate::engine::team::save_as_artifact(&app, &id)
+}
+
+#[tauri::command]
+pub fn export_template_pack(
+    state: State<'_, AppState>,
+    include_bots: bool,
+    include_projects: bool,
+    include_routines: bool,
+) -> Result<String, String> {
+    let pack = crate::storage::templates::export_pack(
+        &state.db.lock().unwrap(),
+        include_bots,
+        include_projects,
+        include_routines,
+    )?;
+    serde_json::to_string_pretty(&pack).map_err(|e| format!("序列化模板包失败：{e}"))
+}
+
+#[tauri::command]
+pub fn import_template_pack(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    path: String,
+) -> Result<crate::storage::templates::ImportReport, String> {
+    let raw = std::fs::read_to_string(&path).map_err(|e| format!("读取模板包失败：{e}"))?;
+    let report = crate::storage::templates::import_pack(
+        &state.db.lock().unwrap(),
+        &raw,
+        chrono::Utc::now().timestamp(),
+    )?;
+    let _ = crate::events::life_updated(&app);
+    Ok(report)
 }
 
 #[tauri::command]

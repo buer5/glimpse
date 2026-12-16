@@ -5,7 +5,7 @@ import { CustomSelect } from "../shared/CustomSelect";
 import { MarkdownView } from "../shared/MarkdownView";
 import { formatWhen } from "../shared/format";
 import { useHost } from "../shared/host";
-import { ColumnsIcon, EditIcon, PlayIcon, PlusIcon, TrashIcon } from "../shared/icons";
+import { ColumnsIcon, DownloadIcon, EditIcon, PlayIcon, PlusIcon, TrashIcon } from "../shared/icons";
 import { api } from "../shared/ipc";
 import type {
   ActivityPulse,
@@ -24,6 +24,7 @@ import { RoutinesView } from "../panel/tabs/RoutinesView";
 import { BOT_MODE_LABEL, BotForm, NEW_BOT } from "../panel/tabs/TeamSettings";
 import { ApprovalBar, displayText, ToolActivity, toolDoing, toolIcon } from "../panel/tabs/agentUi";
 import { NewTeam, TEAM_STATUS_LABEL, TeamBoardView } from "./TeamView";
+import { TemplatePackDialog } from "./TemplatePackDialog";
 
 const DESKS = [
   { id: "inbox", label: "待你确认" },
@@ -665,15 +666,20 @@ function RosterRow({ active, onClick, avatar, title, meta, metaTone, time }: {
 }
 
 /** Bots: each colleague keeps its own conversation, works on its own, and can be watched or taken over. */
-/** Opens a colleague, or a team with `team` (`id: ""` starts a new one). */
-export type BotRequest = { id: string; team?: boolean; n: number };
+/** Opens a colleague, or a team with `team` (`id: ""` starts a new one, optionally bound to `projectId`). */
+export type BotRequest = { id: string; team?: boolean; projectId?: string | null; n: number };
 
 const selectionOf = (request: BotRequest): Selection => (request.team ? { team: request.id } : { bot: request.id });
 
 export function BotsView({ request }: { request: BotRequest | null }) {
   const [sel, setSel] = useState<Selection | null>(() => (request ? selectionOf(request) : null));
+  const [teamProjectId, setTeamProjectId] = useState<string | null>(() => request?.projectId ?? null);
+  const [packOpen, setPackOpen] = useState(false);
   useEffect(() => {
-    if (request) setSel(selectionOf(request));
+    if (request) {
+      setSel(selectionOf(request));
+      if (request.team && request.id === "") setTeamProjectId(request.projectId ?? null);
+    }
   }, [request]);
   const [editing, setEditing] = useState(false);
   const [bots, setBots] = useState<Bot[]>([]);
@@ -808,6 +814,9 @@ export function BotsView({ request }: { request: BotRequest | null }) {
               <span className="font-mono-num">{busy}</span> 个在干活 · <span className="font-mono-num">{waiting}</span> 件等你
             </p>
           </div>
+          <button type="button" title="导入 / 导出模板包" onClick={() => setPackOpen(true)} className="ui-icon-btn !w-8 !h-8">
+            <DownloadIcon className="w-4 h-4" />
+          </button>
           <button type="button" title="新建 Bot" onClick={() => pick({ newBot: true })} className="ui-icon-btn !w-8 !h-8">
             <PlusIcon className="w-4 h-4" />
           </button>
@@ -947,7 +956,9 @@ export function BotsView({ request }: { request: BotRequest | null }) {
       {team === "" && (
         <NewTeam
           bots={bots}
+          initialProjectId={teamProjectId}
           onStarted={(id) => {
+            setTeamProjectId(null);
             api.listTeams().then(setTeams).catch(() => {});
             setSel({ team: id });
           }}
@@ -976,6 +987,7 @@ export function BotsView({ request }: { request: BotRequest | null }) {
           {desk === "pulse" && <Pulse />}
         </main>
       )}
+      {packOpen && <TemplatePackDialog onClose={() => setPackOpen(false)} onImported={load} />}
     </div>
   );
 }

@@ -2,10 +2,11 @@ import { useEffect, useState } from "react";
 import { AskGlimpse } from "./AskGlimpse";
 import { formatWhen } from "../shared/format";
 import { useHost } from "../shared/host";
-import { FolderIcon, PlusIcon } from "../shared/icons";
+import { AgentIcon, DownloadIcon, FolderIcon, PlusIcon } from "../shared/icons";
 import { api } from "../shared/ipc";
 import type { Project, SessionItem } from "../shared/types";
 import { NEW_PROJECT, ProjectForm } from "../panel/tabs/ProjectSettings";
+import { TemplatePackDialog } from "./TemplatePackDialog";
 
 function ProjectSessions({ project }: { project: Project }) {
   const { openSession } = useHost();
@@ -42,9 +43,16 @@ function ProjectSessions({ project }: { project: Project }) {
 }
 
 /** Projects: the list on the left, the chosen one's settings, memory and conversations on the right. */
-export function ProjectsView({ request }: { request: { id: string; n: number } | null }) {
+export function ProjectsView({
+  request,
+  onStartTeam,
+}: {
+  request: { id: string; n: number } | null;
+  onStartTeam?: (projectId: string) => void;
+}) {
   const [list, setList] = useState<Project[]>([]);
   const [selected, setSelected] = useState<string | null>(request?.id ?? null);
+  const [packOpen, setPackOpen] = useState(false);
   useEffect(() => {
     if (request) setSelected(request.id);
   }, [request]);
@@ -65,9 +73,14 @@ export function ProjectsView({ request }: { request: { id: string; n: number } |
       <div className="w-[280px] shrink-0 border-r border-[var(--border-hairline)] flex flex-col">
         <header className="h-14 shrink-0 px-4 flex items-center justify-between border-b border-[var(--border-hairline)]">
           <h1 className="text-[15px] font-semibold tracking-tight">项目</h1>
-          <button type="button" title="新建项目" onClick={() => setSelected("")} className="ui-icon-btn !w-8 !h-8">
-            <PlusIcon className="w-4 h-4" />
-          </button>
+          <div className="flex items-center gap-1">
+            <button type="button" title="导入 / 导出模板包" onClick={() => setPackOpen(true)} className="ui-icon-btn !w-8 !h-8">
+              <DownloadIcon className="w-4 h-4" />
+            </button>
+            <button type="button" title="新建项目" onClick={() => setSelected("")} className="ui-icon-btn !w-8 !h-8">
+              <PlusIcon className="w-4 h-4" />
+            </button>
+          </div>
         </header>
         <div className="flex-1 overflow-y-auto glass-scroll px-2 py-2 space-y-0.5">
           {list.map((p) => (
@@ -94,13 +107,25 @@ export function ProjectsView({ request }: { request: { id: string; n: number } |
       <div className="flex-1 min-w-0 overflow-y-auto glass-scroll">
         {project && (
           <div className="max-w-[760px] px-10 py-8 space-y-8">
-            <header>
-              <h2 className="text-[20px] font-semibold tracking-tight">{project.id ? project.name : "新建项目"}</h2>
-              <p className="mt-1 text-[12.5px] text-[var(--text-muted)] truncate">
-                {project.id
-                  ? [`${project.sessions} 段对话`, project.workspace ?? "没有绑定文件夹", project.archived && "已归档"].filter(Boolean).join(" · ")
-                  : "说说想做什么，Glimpse 会问清楚再建好；也可以自己填"}
-              </p>
+            <header className="flex items-start justify-between gap-4">
+              <div className="min-w-0 flex-1">
+                <h2 className="text-[20px] font-semibold tracking-tight">{project.id ? project.name : "新建项目"}</h2>
+                <p className="mt-1 text-[12.5px] text-[var(--text-muted)] truncate">
+                  {project.id
+                    ? [`${project.sessions} 段对话`, project.workspace ?? "没有绑定文件夹", project.archived && "已归档"].filter(Boolean).join(" · ")
+                    : "说说想做什么，Glimpse 会问清楚再建好；也可以自己填"}
+                </p>
+              </div>
+              {project.id && !project.archived && onStartTeam && (
+                <button
+                  type="button"
+                  onClick={() => onStartTeam(project.id)}
+                  className="h-8 px-3 win-btn inline-flex items-center gap-1.5 text-[12.5px] shrink-0 cursor-pointer"
+                >
+                  <AgentIcon className="w-3.5 h-3.5" />
+                  发起团队任务
+                </button>
+              )}
             </header>
             {!project.id && <AskGlimpse />}
             <ProjectForm
@@ -115,6 +140,7 @@ export function ProjectsView({ request }: { request: { id: string; n: number } |
           </div>
         )}
       </div>
+      {packOpen && <TemplatePackDialog onClose={() => setPackOpen(false)} onImported={load} />}
     </div>
   );
 }

@@ -358,14 +358,14 @@ pub fn start_agent(
     mode: AgentMode,
     goal: Option<String>,
 ) -> Result<String, String> {
-    launch_agent(app, session_id, text, mode, goal, false, Relay::default())
+    launch_agent(app, session_id, text, mode, goal, false, Relay::default(), None)
 }
 
 /// Runs a task Glimpse started on its own (a problem the scan saw twice) in a new session. The
 /// user's conversation and the Agents switch stay as they are; the caller parks the session as
 /// the unread result.
 pub fn start_background_agent(app: AppHandle, text: String, mode: AgentMode) -> Result<String, String> {
-    launch_agent(app, None, text, mode, None, true, Relay::default())
+    launch_agent(app, None, text, mode, None, true, Relay::default(), None)
 }
 
 /// Hand-offs between colleagues in one conversation stop after this many in a row.
@@ -385,8 +385,13 @@ struct Relay {
 }
 
 /// Runs a team task (or the lead's report) as the colleague the text calls, in a new conversation.
-pub(crate) fn start_team_run(app: AppHandle, text: String, mode: AgentMode) -> Result<String, String> {
-    launch_agent(app, None, text, mode, None, true, Relay { team: true, ..Relay::default() })
+pub(crate) fn start_team_run(
+    app: AppHandle,
+    text: String,
+    mode: AgentMode,
+    project_id: Option<&str>,
+) -> Result<String, String> {
+    launch_agent(app, None, text, mode, None, true, Relay { team: true, ..Relay::default() }, project_id)
 }
 
 fn launch_agent(
@@ -397,13 +402,20 @@ fn launch_agent(
     goal: Option<String>,
     background: bool,
     relay: Relay,
+    project_id: Option<&str>,
 ) -> Result<String, String> {
     let st = app.state::<AppState>();
     let (cfg, model, api_key) = crate::commands::resolve_model_and_key(&st)?;
     // A conversation in a project with its own folder works there.
     let project_folder = match session_id.as_deref() {
         Some(sid) => crate::storage::projects::workspace_of(&st.db.lock().unwrap(), sid)?,
-        None => None,
+        None => match project_id {
+            Some(pid) => crate::storage::projects::list(&st.db.lock().unwrap())?
+                .into_iter()
+                .find(|p| p.id == pid)
+                .and_then(|p| p.workspace),
+            None => None,
+        },
     };
     let workspace = PathBuf::from(project_folder.as_deref().unwrap_or(&cfg.agent_workspace).trim());
     std::fs::create_dir_all(&workspace)
@@ -442,16 +454,22 @@ fn launch_agent(
                 crate::storage::history::sync_session_on_user_turn(&conn, &existing, &text, true)?;
                 existing
             }
-            None => create_session_with_message(
-                &conn,
-                &format!("Agent · {}", text.chars().take(22).collect::<String>()),
-                "开发",
-                "Glimpse Agent",
-                ORIGIN_USER,
-                "user",
-                &text,
-                Utc::now().timestamp(),
-            )?,
+            None => {
+                let created = create_session_with_message(
+                    &conn,
+                    &format!("Agent · {}", text.chars().take(22).collect::<String>()),
+                    "开发",
+                    "Glimpse Agent",
+                    ORIGIN_USER,
+                    "user",
+                    &text,
+                    Utc::now().timestamp(),
+                )?;
+                if let Some(pid) = project_id {
+                    let _ = crate::storage::projects::assign(&conn, &created, Some(pid));
+                }
+                created
+            }
         };
         // Date, mode and goal travel as a stored `context` message, written only when they change,
         // so the system prompt and earlier turns stay identical (cacheable) across runs.
@@ -570,7 +588,7 @@ fn relay_on(app: &AppHandle, session_id: &str, from: &str, mode: AgentMode, goal
         return;
     }
     let text = format!("@{} {task}\n（@{from} 转交）", bot.handle);
-    match launch_agent(app.clone(), Some(session_id.to_string()), text, mode, goal, true, relay) {
+    match launch_agent(app.clone(), Some(session_id.to_string()), text, mode, goal, true, relay, None) {
         Ok(_) => {
             let _ = crate::events::session_updated(app, session_id.to_string());
         }

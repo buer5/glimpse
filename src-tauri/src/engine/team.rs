@@ -1,12 +1,14 @@
 //! Agent Team: the lead splits a goal into task cards, idle colleagues claim them and work in
-//! parallel (each in its own conversation), message each other through the `Team` tool, and the
-//! lead writes the report once the board is through.
+//! parallel (each in its own conversation, inheriting the bound Project when set), message each
+//! other through the `Team` tool, accept mid-flight user steering and task retries, and the lead
+//! writes the delivery report once the board is through.
 
 use crate::engine::agent_tools::AgentMode;
 use crate::llm::provider::{stream_completion, ChatMessageInput};
 use crate::state::AppState;
 use crate::storage::bots::{self, Bot};
 use crate::storage::history::get_session_messages;
+use crate::storage::projects;
 use crate::storage::team::{self, Planned, Task};
 use chrono::Utc;
 use serde_json::Value;
@@ -27,9 +29,9 @@ fn changed(app: &AppHandle, team_id: &str) {
     let _ = app.emit(TEAM_UPDATED, team_id.to_string());
 }
 
-/// Starts a team on `goal` with the colleagues `member_ids`; returns the team's id. The work goes
-/// on in the background.
-pub fn start(app: &AppHandle, goal: &str, member_ids: &[String]) -> Result<String, String> {
+/// Starts a team on `goal` with the colleagues `member_ids` (optionally bound to `project_id`);
+/// returns the team's id. The work goes on in the background.
+pub fn start(app: &AppHandle, goal: &str, member_ids: &[String], project_id: Option<&str>) -> Result<String, String> {
     let goal = goal.trim();
     if goal.is_empty() {
         return Err("先写下团队要完成的目标".into());
@@ -43,7 +45,16 @@ pub fn start(app: &AppHandle, goal: &str, member_ids: &[String]) -> Result<Strin
         if members.is_empty() {
             return Err("至少选一个 Bot 来干活".into());
         }
-        team::create(&conn, goal, &lead.id, &members, now())?
+        let project_id = match project_id.map(str::trim).filter(|p| !p.is_empty()) {
+            Some(pid) => {
+                if !projects::list(&conn)?.iter().any(|p| p.id == pid) {
+                    return Err("绑定的项目不存在".into());
+                }
+                Some(pid)
+            }
+            None => None,
+        };
+        team::create(&conn, goal, &lead.id, &members, project_id, now())?
     };
     changed(app, &team.id);
     let app = app.clone();
@@ -81,20 +92,149 @@ pub fn stop(app: &AppHandle, team_id: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Sends a mid-flight instruction from the user to the whole team (`recipient: None`) or a
+/// specific colleague (`recipient: Some(bot_id)`), steering active runs immediately and queuing
+/// it on the team board for pending tasks.
+pub fn steer(app: &AppHandle, team_id: &str, content: &str, recipient: Option<&str>) -> Result<String, String> {
+    let content = content.trim();
+    if content.is_empty() {
+        return Err("先输入要补充给团队的说明".into());
+    }
+    let recipient = recipient.map(str::trim).filter(|r| !r.is_empty());
+    let (live_sessions, target_label) = {
+        let conn = app.state::<AppState>().inner().db.lock().unwrap();
+        let t = team::get(&conn, team_id)?;
+        let all = bots::list(&conn)?;
+        let target_label = match recipient {
+            None => "全体成员".to_string(),
+            Some(bid) => {
+                let bot = all.iter().find(|b| b.id == bid).ok_or("团队里找不到这位 Bot")?;
+                format!("@{}", bot.handle)
+            }
+        };
+        let mut live: Vec<String> = team::tasks(&conn, team_id)?
+            .into_iter()
+            .filter(|o| o.status == "in_progress")
+            .filter(|o| recipient.is_none_or(|r| o.owner.as_deref() == Some(r)))
+            .filter_map(|o| o.session_id)
+            .collect();
+        if t.status == "summarizing" && recipient.is_none_or(|r| r == t.lead_id) {
+            if let Some(sid) = t.summary_session {
+                live.push(sid);
+            }
+        }
+        let note = format!("（用户的中途补充指示）{content}");
+        let mut steered = 0usize;
+        for sid in &live {
+            if crate::engine::agent::steer_agent(app, sid, &note).is_ok() {
+                steered += 1;
+            }
+        }
+        let delivered = recipient.is_some() && steered > 0;
+        team::post(&conn, team_id, "user", recipient, content, delivered, now())?;
+        (steered, target_label)
+    };
+    changed(app, team_id);
+    if live_sessions > 0 {
+        Ok(format!("已传达给正在工作的 {target_label}"))
+    } else {
+        Ok(format!("已留言给 {target_label}，将在后续任务中生效"))
+    }
+}
+
+/// Retries a failed task card (optionally reassigning to `assignee`: `None` keeps existing,
+/// `Some("")` opens to any free colleague, `Some(bot_id)` assigns to that Bot). If the team was
+/// already finished/stopped/failed, resumes the board coordinator loop.
+pub fn retry_task(app: &AppHandle, team_id: &str, task_id: &str, assignee: Option<String>) -> Result<(), String> {
+    let should_spawn = {
+        let conn = app.state::<AppState>().inner().db.lock().unwrap();
+        let t = team::get(&conn, team_id)?;
+        let next_assignee: Option<Option<&str>> = assignee.as_deref().map(|a| {
+            let trimmed = a.trim();
+            if trimmed.is_empty() { None } else { Some(trimmed) }
+        });
+        if let Some(Some(bot_id)) = next_assignee {
+            if !t.members.iter().any(|m| m == bot_id) {
+                return Err("指定的 Bot 不在这个团队里".into());
+            }
+        }
+        team::reset_task_for_retry(&conn, team_id, task_id, next_assignee, now())?;
+        let idle = matches!(t.status.as_str(), "done" | "stopped" | "failed");
+        if idle {
+            team::set_status(&conn, team_id, "running", "", now())?;
+        }
+        idle
+    };
+    changed(app, team_id);
+    if should_spawn {
+        let app = app.clone();
+        let id = team_id.to_string();
+        tauri::async_runtime::spawn(async move {
+            if let Err(e) = run_board(&app, &id).await {
+                let _ = team::set_status(&app.state::<AppState>().inner().db.lock().unwrap(), &id, "failed", &e, now());
+            }
+            changed(&app, &id);
+        });
+    }
+    Ok(())
+}
+
+/// Saves a team's delivery report as an Artifact so it can be edited and exported later.
+pub fn save_as_artifact(app: &AppHandle, team_id: &str) -> Result<String, String> {
+    let id = {
+        let conn = app.state::<AppState>().inner().db.lock().unwrap();
+        let b = team::board(&conn, team_id)?;
+        let body = if !b.team.summary.trim().is_empty() {
+            b.team.summary.clone()
+        } else {
+            let mut lines = vec![format!("# 团队任务：{}", b.team.goal)];
+            for t in &b.tasks {
+                lines.push(format!("\n## #{} {}（{}）\n{}", t.seq, t.subject, t.status, t.result));
+            }
+            lines.join("\n")
+        };
+        let title = format!("团队交付 · {}", b.team.goal.chars().take(48).collect::<String>());
+        crate::storage::artifacts::add(&conn, &title, &body, None, b.team.summary_session.as_deref(), now())?
+    };
+    let _ = crate::events::life_updated(app);
+    Ok(id)
+}
+
 fn status(app: &AppHandle, team_id: &str) -> Result<String, String> {
     Ok(team::get(&app.state::<AppState>().inner().db.lock().unwrap(), team_id)?.status)
 }
 
-async fn run(app: &AppHandle, team_id: &str) -> Result<(), String> {
-    let (goal, lead, members) = {
-        let conn = app.state::<AppState>().inner().db.lock().unwrap();
-        let t = team::get(&conn, team_id)?;
-        let all = bots::list(&conn)?;
-        let lead = all.iter().find(|b| b.id == t.lead_id).cloned().ok_or("总管不在了")?;
-        let members: Vec<Bot> = all.into_iter().filter(|b| t.members.contains(&b.id)).collect();
-        (t.goal, lead, members)
+fn load_team_context(app: &AppHandle, team_id: &str) -> Result<(String, Bot, Vec<Bot>, Option<String>, Option<String>), String> {
+    let conn = app.state::<AppState>().inner().db.lock().unwrap();
+    let t = team::get(&conn, team_id)?;
+    let all = bots::list(&conn)?;
+    let lead = all.iter().find(|b| b.id == t.lead_id).cloned().ok_or("总管不在了")?;
+    let members: Vec<Bot> = all.into_iter().filter(|b| t.members.contains(&b.id)).collect();
+    let project_brief = if let Some(pid) = t.project_id.as_deref() {
+        projects::list(&conn)?.into_iter().find(|p| p.id == pid).map(|p| {
+            let mems = projects::memories(&conn, &p.id).unwrap_or_default();
+            let mut s = format!("所属项目：{}", p.name);
+            if let Some(ws) = p.workspace.as_deref().filter(|w| !w.is_empty()) {
+                s.push_str(&format!("\n项目目录：{ws}"));
+            }
+            if !p.instructions.trim().is_empty() {
+                s.push_str(&format!("\n项目说明：{}", p.instructions.trim()));
+            }
+            if !mems.is_empty() {
+                let items: Vec<String> = mems.iter().take(8).map(|m| format!("- {}", m.content)).collect();
+                s.push_str(&format!("\n项目记忆：\n{}", items.join("\n")));
+            }
+            s
+        })
+    } else {
+        None
     };
-    let plan = plan(app, &goal, &lead, &members).await?;
+    Ok((t.goal, lead, members, t.project_id, project_brief))
+}
+
+async fn run(app: &AppHandle, team_id: &str) -> Result<(), String> {
+    let (goal, lead, members, _project_id, project_brief) = load_team_context(app, team_id)?;
+    let plan = plan(app, &goal, &lead, &members, project_brief.as_deref()).await?;
     if status(app, team_id)? == "stopped" {
         return Ok(());
     }
@@ -104,7 +244,11 @@ async fn run(app: &AppHandle, team_id: &str) -> Result<(), String> {
         team::set_status(&conn, team_id, "running", "", now())?;
     }
     changed(app, team_id);
+    run_board(app, team_id).await
+}
 
+async fn run_board(app: &AppHandle, team_id: &str) -> Result<(), String> {
+    let (goal, lead, members, project_id, _project_brief) = load_team_context(app, team_id)?;
     loop {
         if status(app, team_id)? == "stopped" {
             return Ok(());
@@ -117,7 +261,7 @@ async fn run(app: &AppHandle, team_id: &str) -> Result<(), String> {
             }
             let claimed = team::claim_next(&app.state::<AppState>().inner().db.lock().unwrap(), team_id, &bot.id, now())?;
             if let Some(task) = claimed {
-                begin(app, team_id, &goal, bot, &members, &task)?;
+                begin(app, team_id, &goal, bot, &members, &task, project_id.as_deref())?;
                 moved = true;
             }
         }
@@ -141,11 +285,11 @@ async fn run(app: &AppHandle, team_id: &str) -> Result<(), String> {
         tokio::time::sleep(TICK).await;
     }
     changed(app, team_id);
-    summarize(app, team_id, &goal, &lead, &members).await
+    summarize(app, team_id, &goal, &lead, &members, project_id.as_deref()).await
 }
 
 /// The lead's plan for `goal`, asked for as JSON.
-async fn plan(app: &AppHandle, goal: &str, lead: &Bot, members: &[Bot]) -> Result<Vec<Planned>, String> {
+async fn plan(app: &AppHandle, goal: &str, lead: &Bot, members: &[Bot], project_brief: Option<&str>) -> Result<Vec<Planned>, String> {
     let st = app.state::<AppState>();
     let (cfg, _, api_key) = crate::commands::resolve_model_and_key(&st)?;
     let model = if lead.tier == "light" { cfg.light_model.clone() } else { cfg.deep_model.clone() };
@@ -162,7 +306,11 @@ async fn plan(app: &AppHandle, goal: &str, lead: &Bot, members: &[Bot]) -> Resul
          只输出 JSON，不要别的文字：{{\"tasks\":[{{\"subject\":\"简短标题\",\"description\":\"要做什么、交付什么、做完的标准\",\"blocked_by\":[前置任务的序号，从 1 开始],\"assignee\":\"指定的队员称呼，可省略\"}}]}}",
         lead.handle
     );
-    let msg = ChatMessageInput { role: "user".into(), content: format!("目标：{goal}"), image: None };
+    let user_content = match project_brief {
+        Some(pb) => format!("{pb}\n\n目标：{goal}"),
+        None => format!("目标：{goal}"),
+    };
+    let msg = ChatMessageInput { role: "user".into(), content: user_content, image: None };
     let (reply, _) = stream_completion(&st.http_client, cfg.provider, &cfg.base_url, &api_key, &model, &system, &[msg], |_| {}).await?;
     let mut tasks = parse_plan(&reply)?;
     for t in &mut tasks {
@@ -194,8 +342,16 @@ fn parse_plan(reply: &str) -> Result<Vec<Planned>, String> {
     Ok(tasks)
 }
 
-/// Hands `task` to `bot` in a conversation of its own.
-fn begin(app: &AppHandle, team_id: &str, goal: &str, bot: &Bot, members: &[Bot], task: &Task) -> Result<(), String> {
+/// Hands `task` to `bot` in a conversation of its own (bound to `project_id` when set).
+fn begin(
+    app: &AppHandle,
+    team_id: &str,
+    goal: &str,
+    bot: &Bot,
+    members: &[Bot],
+    task: &Task,
+    project_id: Option<&str>,
+) -> Result<(), String> {
     let st = app.state::<AppState>();
     let (inputs, inbox) = {
         let conn = st.db.lock().unwrap();
@@ -207,7 +363,12 @@ fn begin(app: &AppHandle, team_id: &str, goal: &str, bot: &Bot, members: &[Bot],
             .collect();
         (inputs, team::take_inbox(&conn, team_id, &bot.id)?)
     };
-    let handle_of = |id: &str| members.iter().find(|b| b.id == id).map_or("总管".to_string(), |b| format!("@{}", b.handle));
+    let handle_of = |id: &str| {
+        if id == "user" {
+            return "用户".to_string();
+        }
+        members.iter().find(|b| b.id == id).map_or("总管".to_string(), |b| format!("@{}", b.handle))
+    };
     let mates: Vec<String> = members.iter().filter(|b| b.id != bot.id).map(|b| format!("@{}", b.handle)).collect();
     let mut text = format!(
         "@{} 【团队任务 #{}】{}\n{}\n\n团队目标：{goal}",
@@ -227,7 +388,7 @@ fn begin(app: &AppHandle, team_id: &str, goal: &str, bot: &Bot, members: &[Bot],
          需要队友（{}）配合或要告诉他们什么，用 Team 工具留言；不要在回复最后写「@称呼」转交。",
         if mates.is_empty() { "暂无".to_string() } else { mates.join("、") }
     ));
-    let session = crate::engine::agent::start_team_run(app.clone(), text, bot.mode)?;
+    let session = crate::engine::agent::start_team_run(app.clone(), text, bot.mode, project_id)?;
     let conn = st.db.lock().unwrap();
     team::set_task_session(&conn, &task.id, &session)?;
     bots::set_thread(&conn, &session, &bot.id)?;
@@ -272,14 +433,26 @@ fn settle_finished(app: &AppHandle, team_id: &str) -> Result<bool, String> {
 }
 
 /// The lead's report on the whole board, written in a conversation of its own.
-async fn summarize(app: &AppHandle, team_id: &str, goal: &str, lead: &Bot, members: &[Bot]) -> Result<(), String> {
+async fn summarize(
+    app: &AppHandle,
+    team_id: &str,
+    goal: &str,
+    lead: &Bot,
+    members: &[Bot],
+    project_id: Option<&str>,
+) -> Result<(), String> {
     let (tasks, to_lead) = {
         let conn = app.state::<AppState>().inner().db.lock().unwrap();
         team::set_status(&conn, team_id, "summarizing", "", now())?;
         (team::tasks(&conn, team_id)?, team::take_inbox(&conn, team_id, &lead.id)?)
     };
     changed(app, team_id);
-    let handle_of = |id: &str| members.iter().find(|b| b.id == id).map_or(String::new(), |b| format!("@{}", b.handle));
+    let handle_of = |id: &str| {
+        if id == "user" {
+            return "用户".to_string();
+        }
+        members.iter().find(|b| b.id == id).map_or(String::new(), |b| format!("@{}", b.handle))
+    };
     let mut text = format!("@{} 【团队汇总】团队目标：{goal}\n\n各任务结果：", lead.handle);
     for t in &tasks {
         let who = t.owner.as_deref().map(handle_of).unwrap_or_default();
@@ -287,13 +460,13 @@ async fn summarize(app: &AppHandle, team_id: &str, goal: &str, lead: &Bot, membe
         text.push_str(&format!("\n\n#{} {}（{who} · {state}）\n{}", t.seq, t.subject, t.result));
     }
     if !to_lead.is_empty() {
-        text.push_str("\n\n队员给你的留言：");
+        text.push_str("\n\n给总管的留言与补充：");
         for m in &to_lead {
             text.push_str(&format!("\n- {}：{}", handle_of(&m.sender), m.content));
         }
     }
     text.push_str("\n\n请核对这些结果，给用户写一份交付说明：目标完成到什么程度、产出在哪、还有什么没做或有风险。不要再派活。");
-    let session = crate::engine::agent::start_team_run(app.clone(), text, bots::stricter(lead.mode, AgentMode::ReadOnly))?;
+    let session = crate::engine::agent::start_team_run(app.clone(), text, bots::stricter(lead.mode, AgentMode::ReadOnly), project_id)?;
     {
         let conn = app.state::<AppState>().inner().db.lock().unwrap();
         bots::set_thread(&conn, &session, &lead.id)?;
@@ -327,7 +500,12 @@ pub fn tool(app: &AppHandle, session_id: Option<&str>, call: &crate::engine::ass
     let t = team::get(&conn, &task.team_id)?;
     let all = bots::list(&conn)?;
     let me = task.owner.clone().unwrap_or_default();
-    let handle_of = |id: &str| all.iter().find(|b| b.id == id).map_or("?".to_string(), |b| format!("@{}", b.handle));
+    let handle_of = |id: &str| {
+        if id == "user" {
+            return "用户".to_string();
+        }
+        all.iter().find(|b| b.id == id).map_or("?".to_string(), |b| format!("@{}", b.handle))
+    };
     match call.action() {
         "message" => {
             let content = call.str("content").unwrap_or("");

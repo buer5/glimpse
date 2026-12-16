@@ -868,12 +868,22 @@ export interface Team {
   goal: string;
   lead_id: string;
   members: string[];
+  project_id?: string | null;
   status: "planning" | "running" | "summarizing" | "done" | "stopped" | "failed";
   note: string;
   summary: string;
   summary_session: string | null;
   created_at: number;
   updated_at: number;
+}
+
+export interface TemplateImportReport {
+  bots_imported: number;
+  bots_skipped: number;
+  projects_imported: number;
+  projects_skipped: number;
+  routines_imported: number;
+  routines_skipped: number;
 }
 
 export interface TeamTask {

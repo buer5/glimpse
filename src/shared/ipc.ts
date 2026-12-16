@@ -46,6 +46,7 @@ import type {
   Team,
   TeamBoard,
   TeamTask,
+  TemplateImportReport,
   Project,
   ProjectFields,
   ProjectMemory,
@@ -623,9 +624,51 @@ export const api = {
     isTauriRuntime() ? invoke<void>("browser_open_external", { url }) : Promise.resolve(void window.open(url, "_blank", "noopener")),
   onBrowser: (cb: (state: BrowserState) => void): Promise<UnlistenFn> => safeListen<BrowserState>("glimpse://browser", cb),
   /** Starts an Agent Team on `goal`; returns the team's id. */
-  startTeam: (goal: string, memberIds: string[]) =>
-    isTauriRuntime() ? invoke<string>("start_team", { goal, memberIds }) : Promise.resolve(previewBoard.team.id),
+  startTeam: (goal: string, memberIds: string[], projectId?: string | null) =>
+    isTauriRuntime()
+      ? invoke<string>("start_team", { goal, memberIds, projectId: projectId ?? null })
+      : Promise.resolve(previewBoard.team.id),
   stopTeam: (id: string) => (isTauriRuntime() ? invoke<void>("stop_team", { id }) : Promise.resolve()),
+  steerTeam: (id: string, content: string, recipient?: string | null) =>
+    isTauriRuntime()
+      ? invoke<string>("steer_team", { id, content, recipient: recipient ?? null })
+      : Promise.resolve("已传达给团队"),
+  retryTeamTask: (teamId: string, taskId: string, assignee?: string | null) =>
+    isTauriRuntime()
+      ? invoke<void>("retry_team_task", { teamId, taskId, assignee: assignee === undefined ? null : assignee })
+      : Promise.resolve(),
+  saveTeamArtifact: (id: string) =>
+    isTauriRuntime() ? invoke<string>("save_team_artifact", { id }) : Promise.resolve("art-team"),
+  exportTemplatePack: async (opts: { bots: boolean; projects: boolean; routines: boolean }): Promise<string | null> => {
+    const json = isTauriRuntime()
+      ? await invoke<string>("export_template_pack", {
+          includeBots: opts.bots,
+          includeProjects: opts.projects,
+          includeRoutines: opts.routines,
+        })
+      : JSON.stringify({ kind: "glimpse-template-pack", version: 1, bots: [], projects: [], routines: [] }, null, 2);
+    if (!isTauriRuntime()) return "glimpse-templates.json";
+    const targetPath = await saveDialog({
+      defaultPath: "glimpse-templates.json",
+      filters: [{ name: "Glimpse 模板包", extensions: ["json"] }],
+    });
+    if (!targetPath) return null;
+    await invoke<void>("save_markdown_export", { path: targetPath, content: json });
+    return targetPath;
+  },
+  importTemplatePack: async (): Promise<TemplateImportReport | null> => {
+    if (!isTauriRuntime()) {
+      return { bots_imported: 1, bots_skipped: 4, projects_imported: 1, projects_skipped: 0, routines_imported: 1, routines_skipped: 0 };
+    }
+    const picked = await openDialog({
+      multiple: false,
+      directory: false,
+      filters: [{ name: "Glimpse 模板包", extensions: ["json"] }],
+    });
+    const path = typeof picked === "string" ? picked : null;
+    if (!path) return null;
+    return invoke<TemplateImportReport>("import_template_pack", { path });
+  },
   listTeams: () => (isTauriRuntime() ? invoke<Team[]>("list_teams") : Promise.resolve([previewBoard.team])),
   teamBoard: (id: string) => (isTauriRuntime() ? invoke<TeamBoard>("team_board", { id }) : Promise.resolve(previewBoard)),
   onTeamUpdated: (cb: (teamId: string) => void): Promise<UnlistenFn> => safeListen<string>("glimpse://team", cb),

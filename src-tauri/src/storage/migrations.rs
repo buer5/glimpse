@@ -74,6 +74,7 @@ const STEPS: &[(&str, Step)] = &[
         }
         Ok(())
     }),
+    ("teams.project_id", |c| add_columns(c, "teams", &[("project_id", "TEXT")])),
 ];
 
 pub const LATEST: u32 = STEPS.len() as u32;
@@ -166,7 +167,8 @@ mod tests {
                  ('d', 'Plain', '', '', 'light', 'Default', 0, 3, '');",
         )
         .unwrap();
-        conn.pragma_update(None, "user_version", LATEST - 1).unwrap();
+        let before_looks = STEPS.iter().position(|(n, _)| *n == "bots: looks from the avatar catalogue").unwrap() as u32;
+        conn.pragma_update(None, "user_version", before_looks).unwrap();
         run(&conn).unwrap();
         let looks: Vec<String> =
             conn.prepare("SELECT look FROM bots ORDER BY id").unwrap().query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect();

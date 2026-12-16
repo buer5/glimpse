@@ -1,21 +1,88 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { confirm } from "@tauri-apps/plugin-dialog";
 import { MorphOrb } from "../shared/AgentCloud";
 import { AskBar, askAnswer } from "../shared/AskBar";
 import { BotAvatar } from "../shared/BotAvatar";
+import { composeImages, type EncodedImage } from "../shared/composeImages";
 import { MarkdownView } from "../shared/MarkdownView";
 import { formatWhen } from "../shared/format";
-import { CloseIcon, ColumnsIcon, GlobeIcon, PlusIcon, SearchIcon } from "../shared/icons";
+import {
+  AgentIcon,
+  ChatIcon,
+  CheckIcon,
+  CloseIcon,
+  ColumnsIcon,
+  EditIcon,
+  FileImageIcon,
+  FolderIcon,
+  GlobeIcon,
+  PinIcon,
+  PlusIcon,
+  ScanIcon,
+  SearchIcon,
+  TrashIcon,
+} from "../shared/icons";
 import { api } from "../shared/ipc";
-import type { Bot, MessageItem, SessionItem, ToolCard } from "../shared/types";
-import { ApprovalBar, displayText, toolIcon } from "../panel/tabs/agentUi";
+import type { AgentMode, Bot, FileChange, MessageItem, Project, SessionItem, ThinkingLevel, ToolCard } from "../shared/types";
+import {
+  AgentModeMenu,
+  ApprovalBar,
+  ChangesCard,
+  displayText,
+  isConnectedTool,
+  RunBar,
+  SummaryDivider,
+  ThinkingMenu,
+  TodoDock,
+  todoItems,
+  ToolActivity,
+  toolIcon,
+} from "../panel/tabs/agentUi";
 
-/** A reply as it streams in, per conversation. */
+/** A chat reply as it streams in, per conversation. */
 interface LiveReply {
   requestId: string;
   text: string;
+  cards: ToolCard[];
   done: boolean;
   error: string | null;
 }
+
+/** An agent run as it streams in, per conversation. */
+interface AgentLive {
+  startedAt: number;
+  cards: ToolCard[];
+  steps: string[];
+  text: Record<string, string>;
+  done: boolean;
+  error: string | null;
+}
+
+const emptyAgentLive = (): AgentLive => ({
+  startedAt: Date.now(),
+  cards: [],
+  steps: [],
+  text: {},
+  done: false,
+  error: null,
+});
+
+interface SlashItem {
+  cmd: string;
+  hint: string;
+  insert: string;
+  immediate?: boolean;
+}
+
+const SLASH_ITEMS: SlashItem[] = [
+  { cmd: "/plan", hint: "切到 Plan 模式先出计划再执行", insert: "/plan " },
+  { cmd: "/project", hint: "把当前对话归入项目（/project - 移出）", insert: "/project " },
+  { cmd: "/compact", hint: "立即压缩前文节省上下文", insert: "/compact", immediate: true },
+  { cmd: "/detail", hint: "展开上一轮答复的详细版本", insert: "/detail", immediate: true },
+  { cmd: "/btw", hint: "顺口问一个不进上下文的旁支问题", insert: "/btw " },
+  { cmd: "/rewind", hint: "撤销 Agent 上一轮的文件改动", insert: "/rewind", immediate: true },
+  { cmd: "/new", hint: "开启一段新对话", insert: "/new", immediate: true },
+];
 
 function dayLabel(unixSecs: number): string {
   const d = new Date(unixSecs * 1000);
@@ -27,39 +94,123 @@ function dayLabel(unixSecs: number): string {
   return `${d.getMonth() + 1} 月 ${d.getDate()} 日`;
 }
 
+function parseCard(content: string): ToolCard | null {
+  try {
+    return JSON.parse(content) as ToolCard;
+  } catch {
+    return null;
+  }
+}
+
+function fileToImage(file: File): Promise<EncodedImage> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const dataUrl = String(reader.result ?? "");
+      const idx = dataUrl.indexOf(",");
+      if (idx < 0) return reject(new Error("无法读取图片"));
+      resolve({ mime: file.type || "image/png", base64: dataUrl.slice(idx + 1) });
+    };
+    reader.onerror = () => reject(new Error("无法读取图片"));
+    reader.readAsDataURL(file);
+  });
+}
+
+type TimelineItem =
+  | { kind: "user"; index: number; m: MessageItem }
+  | { kind: "assistant"; m: MessageItem }
+  | { kind: "summary"; m: MessageItem }
+  | { kind: "ask"; id: string; card: ToolCard }
+  | { kind: "tools"; id: string; cards: ToolCard[] };
+
+function buildTimeline(messages: MessageItem[]): TimelineItem[] {
+  const out: TimelineItem[] = [];
+  let pendingTools: ToolCard[] = [];
+  const flushTools = () => {
+    if (pendingTools.length === 0) return;
+    out.push({ kind: "tools", id: pendingTools[0].id, cards: pendingTools });
+    pendingTools = [];
+  };
+  for (let i = 0; i < messages.length; i++) {
+    const m = messages[i];
+    if (m.role === "context") continue;
+    if (m.role === "tool") {
+      const card = parseCard(m.content);
+      if (!card) continue;
+      if (card.tool === "Ask" && card.status === "done") {
+        flushTools();
+        out.push({ kind: "ask", id: card.id, card });
+      } else {
+        pendingTools.push(card);
+      }
+      continue;
+    }
+    flushTools();
+    if (m.role === "user") out.push({ kind: "user", index: i, m });
+    else if (m.role === "assistant") out.push({ kind: "assistant", m });
+    else if (m.role === "summary") out.push({ kind: "summary", m });
+  }
+  flushTools();
+  return out;
+}
+
 function ConversationList({
   sessions,
+  running,
   query,
   onQuery,
   current,
   onPick,
   onNew,
+  onPin,
+  onRename,
+  onDelete,
   split,
   onToggleSplit,
   browsing,
   onToggleBrowser,
 }: {
-  browsing: boolean;
-  onToggleBrowser: () => void;
   sessions: SessionItem[];
+  running: Set<string>;
   query: string;
   onQuery: (q: string) => void;
   current: (string | null)[];
   onPick: (sid: string) => void;
   onNew: () => void;
+  onPin: (sid: string) => void;
+  onRename: (sid: string, title: string) => void;
+  onDelete: (sid: string, title: string) => void;
   split: boolean;
   onToggleSplit: () => void;
+  browsing: boolean;
+  onToggleBrowser: () => void;
 }) {
+  const [renaming, setRenaming] = useState<string | null>(null);
+  const [renameText, setRenameText] = useState("");
+
   const groups = useMemo(() => {
+    const sorted = [...sessions].sort((a, b) => b.updated_at - a.updated_at);
+    const pinned = sorted.filter((s) => s.pinned);
+    const rest = sorted.filter((s) => !s.pinned);
     const out: { label: string; items: SessionItem[] }[] = [];
-    for (const s of [...sessions].sort((a, b) => b.updated_at - a.updated_at)) {
+    if (pinned.length > 0) out.push({ label: "置顶", items: pinned });
+    for (const s of rest) {
       const label = dayLabel(s.updated_at);
       const last = out[out.length - 1];
-      if (last?.label === label) last.items.push(s);
+      if (last && last.label === label) last.items.push(s);
       else out.push({ label, items: [s] });
     }
     return out;
   }, [sessions]);
+
+  const commitRename = () => {
+    if (!renaming) return;
+    const next = renameText.trim();
+    const id = renaming;
+    setRenaming(null);
+    if (next) onRename(id, next);
+  };
+
   return (
     <div className="w-[280px] shrink-0 border-r border-[var(--border-hairline)] flex flex-col">
       <header className="h-14 shrink-0 px-4 flex items-center gap-1 border-b border-[var(--border-hairline)]">
@@ -102,21 +253,85 @@ function ConversationList({
         {groups.map((g) => (
           <div key={g.label} className="pt-2">
             <div className="px-2.5 pb-1 text-[11px] text-[var(--text-muted)]">{g.label}</div>
-            {g.items.map((s) => (
-              <button
-                key={s.id}
-                type="button"
-                onClick={() => onPick(s.id)}
-                className={`w-full px-2.5 py-1.5 rounded-md text-left cursor-pointer ${
-                  current.includes(s.id) ? "bg-[var(--bg-subtle)]" : "hover:bg-[var(--bg-subtle)]"
-                }`}
-              >
-                <div className="text-[13px] truncate">{s.title}</div>
-                <div className="text-[11px] text-[var(--text-muted)] truncate">
-                  {[s.project, formatWhen(s.updated_at)].filter(Boolean).join(" · ")}
+            {g.items.map((s) => {
+              const active = current.includes(s.id);
+              const isRunning = running.has(s.id);
+              if (renaming === s.id) {
+                return (
+                  <div key={s.id} className="px-2 py-1">
+                    <input
+                      autoFocus
+                      value={renameText}
+                      onChange={(e) => setRenameText(e.target.value)}
+                      onBlur={commitRename}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") commitRename();
+                        if (e.key === "Escape") setRenaming(null);
+                      }}
+                      className="w-full h-7 px-2 rounded-md border border-[var(--accent)] bg-[var(--bg-surface)] text-[12.5px] outline-none"
+                    />
+                  </div>
+                );
+              }
+              return (
+                <div
+                  key={s.id}
+                  className={`group relative rounded-md ${active ? "bg-[var(--bg-subtle)]" : "hover:bg-[var(--bg-subtle)]"}`}
+                >
+                  <button
+                    type="button"
+                    onClick={() => onPick(s.id)}
+                    className="w-full px-2.5 py-1.5 pr-16 text-left cursor-pointer"
+                  >
+                    <div className="flex items-center gap-1.5">
+                      {s.pinned && <PinIcon className="w-3 h-3 shrink-0 text-[var(--text-muted)]" />}
+                      <span className="min-w-0 flex-1 text-[13px] truncate">{s.title}</span>
+                    </div>
+                    <div className="text-[11px] text-[var(--text-muted)] truncate">
+                      {[isRunning ? "运行中" : null, s.project, formatWhen(s.updated_at)].filter(Boolean).join(" · ")}
+                    </div>
+                  </button>
+                  <div className="absolute right-1.5 top-1/2 -translate-y-1/2 hidden group-hover:flex items-center gap-0.5 bg-[var(--bg-subtle)] rounded-md pl-1">
+                    <button
+                      type="button"
+                      title={s.pinned ? "取消置顶" : "置顶"}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onPin(s.id);
+                      }}
+                      className={`w-6 h-6 rounded flex items-center justify-center cursor-pointer hover:bg-[var(--bg-surface)] ${
+                        s.pinned ? "text-[var(--accent)]" : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                      }`}
+                    >
+                      <PinIcon className="w-3 h-3" />
+                    </button>
+                    <button
+                      type="button"
+                      title="重命名"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setRenaming(s.id);
+                        setRenameText(s.title);
+                      }}
+                      className="w-6 h-6 rounded flex items-center justify-center text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-surface)] cursor-pointer"
+                    >
+                      <EditIcon className="w-3 h-3" />
+                    </button>
+                    <button
+                      type="button"
+                      title="删除对话"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onDelete(s.id, s.title);
+                      }}
+                      className="w-6 h-6 rounded flex items-center justify-center text-[var(--text-muted)] hover:text-[var(--danger)] hover:bg-[var(--bg-surface)] cursor-pointer"
+                    >
+                      <TrashIcon className="w-3 h-3" />
+                    </button>
+                  </div>
                 </div>
-              </button>
-            ))}
+              );
+            })}
           </div>
         ))}
         {groups.length === 0 && <p className="px-2.5 py-3 text-[12px] text-[var(--text-muted)]">{query ? "没有找到" : "还没有对话"}</p>}
@@ -125,45 +340,93 @@ function ConversationList({
   );
 }
 
-function parseCard(content: string): ToolCard | null {
-  try {
-    return JSON.parse(content) as ToolCard;
-  } catch {
-    return null;
-  }
+function ProjectPicker({
+  current,
+  projects,
+  onSelect,
+}: {
+  current: string | null | undefined;
+  projects: Project[];
+  onSelect: (name: string | null) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const onDown = (e: MouseEvent) => {
+      if (!ref.current?.contains(e.target as Node)) setOpen(false);
+    };
+    window.addEventListener("mousedown", onDown);
+    return () => window.removeEventListener("mousedown", onDown);
+  }, [open]);
+
+  const activeProjects = projects.filter((p) => !p.archived);
+  return (
+    <div ref={ref} className="relative shrink-0">
+      <button
+        type="button"
+        onClick={() => setOpen((v) => !v)}
+        title="设置对话所属项目"
+        className={`h-7 px-2 rounded-md flex items-center gap-1.5 text-[11.5px] cursor-pointer transition-colors ${
+          current
+            ? "bg-[var(--bg-subtle)] text-[var(--text-primary)] hover:bg-[var(--bg-elevated)]"
+            : "text-[var(--text-muted)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]"
+        }`}
+      >
+        <FolderIcon className="w-3.5 h-3.5 shrink-0" />
+        <span className="max-w-[120px] truncate">{current || "归入项目"}</span>
+      </button>
+      {open && (
+        <div
+          role="menu"
+          className="menu-pop absolute right-0 top-full mt-1 w-[200px] p-1 rounded-[10px] border border-[var(--border-hairline)] bg-[var(--bg-elevated)] shadow-[0_8px_24px_rgba(0,0,0,0.16)] z-30"
+        >
+          {activeProjects.length === 0 ? (
+            <div className="px-2.5 py-2 text-[11.5px] text-[var(--text-muted)]">还没有项目，先在「项目」页新建</div>
+          ) : (
+            activeProjects.map((p) => (
+              <button
+                key={p.id}
+                type="button"
+                onClick={() => {
+                  onSelect(p.name);
+                  setOpen(false);
+                }}
+                className="w-full px-2 py-1.5 rounded-[7px] flex items-center gap-2 text-left text-[12px] hover:bg-[var(--bg-subtle)] cursor-pointer"
+              >
+                <span className="flex-1 min-w-0 truncate">{p.name}</span>
+                {current === p.name && <CheckIcon className="w-3.5 h-3.5 shrink-0 text-[var(--accent)]" />}
+              </button>
+            ))
+          )}
+          {current && (
+            <button
+              type="button"
+              onClick={() => {
+                onSelect(null);
+                setOpen(false);
+              }}
+              className="mt-1 pt-1.5 border-t border-[var(--border-hairline)] w-full px-2 py-1 rounded-[7px] text-left text-[11.5px] text-[var(--text-muted)] hover:text-[var(--danger)] hover:bg-[var(--bg-subtle)] cursor-pointer"
+            >
+              移出当前项目
+            </button>
+          )}
+        </div>
+      )}
+    </div>
+  );
 }
 
-function Message({ m }: { m: MessageItem }) {
-  if (m.role === "user") {
-    return (
-      <div className="flex justify-end">
-        <div className="max-w-[80%] px-3.5 py-2 rounded-lg bg-[var(--bg-subtle)] text-[13.5px] leading-relaxed whitespace-pre-wrap break-words">
-          {displayText(m.content)}
-        </div>
-      </div>
-    );
+const AGENT_MODE_KEY = "glimpse.workspace.agentMode";
+const VALID_AGENT_MODES: AgentMode[] = ["Plan", "ReadOnly", "Default", "Auto", "Turbo"];
+
+function readStoredAgentMode(): AgentMode {
+  try {
+    const raw = localStorage.getItem(AGENT_MODE_KEY) as AgentMode | null;
+    return raw && VALID_AGENT_MODES.includes(raw) ? raw : "Default";
+  } catch {
+    return "Default";
   }
-  if (m.role === "assistant") {
-    return (
-      <div className="text-[13.5px] leading-[1.75]">
-        <MarkdownView content={displayText(m.content)} />
-      </div>
-    );
-  }
-  if (m.role === "tool") {
-    const card = parseCard(m.content);
-    if (card?.tool === "Ask" && card.status === "done") {
-      return (
-        <div className="text-[12.5px] leading-relaxed border-l border-[var(--border-hairline)] pl-3">
-          <div className="text-[var(--text-muted)]">{card.summary}</div>
-          <div>{askAnswer(card)}</div>
-        </div>
-      );
-    }
-    return card?.summary ? <div className="text-[12px] text-[var(--text-muted)] truncate">· {card.summary}</div> : null;
-  }
-  if (m.role === "summary") return <div className="text-center text-[11.5px] text-[var(--text-muted)]">前面的对话已压缩</div>;
-  return null;
 }
 
 const STARTERS = ["把今天的待办排个先后", "解释一下我刚复制的报错", "帮我写一封请假邮件", "总结最近没做完的事"];
@@ -179,31 +442,49 @@ function greeting(): string {
 
 function ChatPane({
   sessionId,
+  session,
   title,
   reply,
+  agentLive,
+  agentRunning,
+  thinkingLevel,
+  onThinkingChange,
+  defaultAgentMode,
+  bots,
+  projects,
   focused,
   closable,
   onFocus,
   onSession,
   onClose,
   onSettled,
+  onAgentSettled,
+  onSessionsChanged,
   recent,
   onPick,
   onOpenBot,
   seed,
 }: {
-  /** Text to start the composer with. */
   seed: { text: string; n: number } | null;
   sessionId: string | null;
+  session: SessionItem | undefined;
   title: string;
   reply: LiveReply | undefined;
+  agentLive: AgentLive | undefined;
+  agentRunning: boolean;
+  thinkingLevel: ThinkingLevel | null;
+  onThinkingChange: (l: ThinkingLevel | null) => void;
+  defaultAgentMode: AgentMode;
+  bots: Bot[];
+  projects: Project[];
   focused: boolean;
   closable: boolean;
   onFocus: () => void;
-  onSession: (sid: string) => void;
+  onSession: (sid: string | null) => void;
   onClose: () => void;
   onSettled: (sid: string) => void;
-  /** The latest conversations, offered on a new one's first screen. */
+  onAgentSettled: (sid: string) => void;
+  onSessionsChanged: () => void;
   recent: SessionItem[];
   onPick: (sid: string) => void;
   onOpenBot: (botId: string) => void;
@@ -211,35 +492,59 @@ function ChatPane({
   const [messages, setMessages] = useState<MessageItem[]>([]);
   const [draft, setDraft] = useState("");
   const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
   const [sending, setSending] = useState(false);
+  const [useAgent, setUseAgent] = useState(false);
+  const [agentMode, setAgentModeState] = useState<AgentMode>(defaultAgentMode);
+  const setAgentMode = useCallback((m: AgentMode) => {
+    setAgentModeState(m);
+    try {
+      localStorage.setItem(AGENT_MODE_KEY, m);
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
+  const [attachScreen, setAttachScreen] = useState(false);
+  const [images, setImages] = useState<EncodedImage[]>([]);
+  const [editingIndex, setEditingIndex] = useState<number | null>(null);
+  const [changes, setChanges] = useState<FileChange[]>([]);
+  const [ephemeral, setEphemeral] = useState<{ label: string; text: string } | null>(null);
+  const [planReady, setPlanReady] = useState(false);
+  const [menuIdx, setMenuIdx] = useState(0);
+
+  const lastAgentModeRef = useRef<AgentMode>(defaultAgentMode);
   const bottomRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    setAgentMode(defaultAgentMode);
+  }, [defaultAgentMode]);
+
   useEffect(() => {
     if (!seed) return;
     setDraft(seed.text);
     window.setTimeout(() => inputRef.current?.focus(), 0);
   }, [seed]);
-  const streaming = Boolean(reply && !reply.done);
-  const fresh = !sessionId && messages.length === 0 && !reply;
-  // A card the reply holds still at until the user answers: a question, or a change to confirm.
-  const [waiting, setWaiting] = useState<ToolCard | null>(null);
+
+  const chatStreaming = Boolean(reply && !reply.done);
+  const busy = chatStreaming || agentRunning;
+  const fresh = !sessionId && messages.length === 0 && !reply && !agentLive;
+
+  // Sync whether the opened conversation belongs to Agents mode, and fetch its last file changes.
   useEffect(() => {
-    setWaiting(null);
-    const un = api.onChatTool((ev) => {
-      if (ev.session_id !== sessionId) return;
-      setWaiting((cur) => (ev.card.status === "pending" ? ev.card : cur?.id === ev.card.id ? null : cur));
-    });
-    return () => {
-      un.then((fn) => fn());
-    };
+    setEditingIndex(null);
+    setEphemeral(null);
+    setPlanReady(false);
+    setNotice("");
+    if (!sessionId) {
+      setMessages([]);
+      setChanges([]);
+      return;
+    }
+    api.sessionAgent(sessionId).then(setUseAgent).catch(() => {});
+    api.lastRunChanges(sessionId).then(setChanges).catch(() => setChanges([]));
   }, [sessionId]);
-  useEffect(() => {
-    if (reply?.done) setWaiting(null);
-  }, [reply?.done]);
-  const [bots, setBots] = useState<Bot[]>([]);
-  useEffect(() => {
-    if (fresh) api.listBots().then(setBots).catch(() => {});
-  }, [fresh]);
 
   const load = useCallback(() => {
     if (!sessionId) {
@@ -260,12 +565,15 @@ function ChatPane({
   // Another window (or an agent run) wrote to this conversation.
   useEffect(() => {
     const un = api.onSessionUpdated((sid) => {
-      if (sid === sessionId && !streaming) void load();
+      if (sid === sessionId && !busy) {
+        void load();
+        api.lastRunChanges(sid).then(setChanges).catch(() => {});
+      }
     });
     return () => {
       un.then((fn) => fn());
     };
-  }, [sessionId, streaming, load]);
+  }, [sessionId, busy, load]);
 
   useEffect(() => {
     if (!sessionId || !reply?.done) return;
@@ -274,25 +582,193 @@ function ChatPane({
   }, [sessionId, reply?.done, reply?.error, load, onSettled]);
 
   useEffect(() => {
-    bottomRef.current?.scrollIntoView({ block: "end" });
-  }, [messages.length, reply?.text]);
+    if (!sessionId || !agentLive?.done) return;
+    if (agentLive.error) setError(agentLive.error);
+    else if (lastAgentModeRef.current === "Plan") setPlanReady(true);
+    void load().then(() => {
+      api.lastRunChanges(sessionId).then(setChanges).catch(() => {});
+      onAgentSettled(sessionId);
+    });
+  }, [sessionId, agentLive?.done, agentLive?.error, load, onAgentSettled]);
 
-  const send = async () => {
-    const text = draft.trim();
-    if (!text || streaming || sending) return;
-    setDraft("");
+  useEffect(() => {
+    bottomRef.current?.scrollIntoView({ block: "end" });
+  }, [messages.length, reply?.text, agentLive?.steps.length, agentLive?.cards.length]);
+
+  const timeline = useMemo(() => buildTimeline(messages), [messages]);
+
+  // Pending card from either live Chat tools or live Agent tools.
+  const waiting: ToolCard | null = useMemo(() => {
+    const fromAgent = agentLive?.cards.find((c) => c.status === "pending");
+    if (fromAgent) return fromAgent;
+    const fromChat = reply?.cards.find((c) => c.status === "pending");
+    if (fromChat) return fromChat;
+    for (let i = messages.length - 1; i >= 0; i--) {
+      if (messages[i].role !== "tool") continue;
+      const c = parseCard(messages[i].content);
+      if (c?.status === "pending") return c;
+    }
+    return null;
+  }, [agentLive?.cards, reply?.cards, messages]);
+
+  const latestTodoCard = useMemo(() => {
+    if (!agentRunning || !agentLive) return null;
+    for (let i = agentLive.cards.length - 1; i >= 0; i--) {
+      const c = agentLive.cards[i];
+      if ((c.tool === "Checklist" || c.tool === "Todo") && todoItems(c)?.length) return c;
+    }
+    return null;
+  }, [agentRunning, agentLive]);
+
+  // Completion menu: `/` at start of draft, or `@query` at end of draft.
+  const completion = useMemo(() => {
+    if (draft.startsWith("/") && !draft.includes(" ") && !draft.includes("\n")) {
+      const q = draft.toLowerCase();
+      const items = SLASH_ITEMS.filter((s) => s.cmd.startsWith(q));
+      return items.length > 0 ? { kind: "slash" as const, items } : null;
+    }
+    const m = draft.match(/(?:^|\s)@([^\s@]*)$/);
+    if (m && bots.length > 0) {
+      const q = m[1].toLowerCase();
+      const items = bots.filter((b) => b.handle.toLowerCase().startsWith(q) || b.name.toLowerCase().includes(q));
+      return items.length > 0 ? { kind: "bot" as const, items, prefixLen: m[1].length + 1 } : null;
+    }
+    return null;
+  }, [draft, bots]);
+
+  useEffect(() => {
+    setMenuIdx(0);
+  }, [completion?.kind, completion?.items.length]);
+
+  const applySlash = (item: SlashItem) => {
+    if (item.immediate) {
+      setDraft("");
+      void runCommand(item.cmd);
+      return;
+    }
+    setDraft(item.insert);
+    inputRef.current?.focus();
+  };
+
+  const applyBot = (bot: Bot, prefixLen: number) => {
+    const before = draft.slice(0, draft.length - prefixLen);
+    const atStart = before.trim().length === 0;
+    setDraft(`${before}@${bot.handle} `);
+    if (atStart) setUseAgent(true);
+    inputRef.current?.focus();
+  };
+
+  const runCommand = async (raw: string): Promise<boolean> => {
+    const trimmed = raw.trim();
+    if (trimmed === "/new") {
+      onSession(null);
+      setNotice("");
+      setError("");
+      return true;
+    }
+    if (trimmed === "/compact") {
+      if (!sessionId) {
+        setError("先发一条消息再压缩上下文");
+        return true;
+      }
+      setSending(true);
+      try {
+        await api.compactSession(sessionId);
+        await load();
+        setNotice("已压缩前文上下文");
+      } catch (e) {
+        setError(String(e));
+      } finally {
+        setSending(false);
+      }
+      return true;
+    }
+    if (trimmed === "/detail") {
+      if (!sessionId) {
+        setError("当前还没有可展开的答复");
+        return true;
+      }
+      setSending(true);
+      try {
+        const text = await api.detailAnswer(sessionId);
+        setEphemeral({ label: "详细说明（仅本次展示）", text });
+      } catch (e) {
+        setError(String(e));
+      } finally {
+        setSending(false);
+      }
+      return true;
+    }
+    if (trimmed.startsWith("/btw ")) {
+      const q = trimmed.slice(5).trim();
+      if (!q) return true;
+      setSending(true);
+      try {
+        const text = await api.sideQuestion(sessionId, q);
+        setEphemeral({ label: `顺口一问 · ${q}`, text });
+      } catch (e) {
+        setError(String(e));
+      } finally {
+        setSending(false);
+      }
+      return true;
+    }
+    if (trimmed === "/rewind") {
+      if (!sessionId) return true;
+      const ok = await confirm("确定撤销这一轮 Agent 对文件的改动吗？", { title: "确认撤销改动", kind: "warning" });
+      if (!ok) return true;
+      try {
+        const res = await api.rewindSession(sessionId);
+        setNotice(res.length ? `已撤销：${res.join("、")}` : "没有可撤销的文件改动");
+        setChanges([]);
+      } catch (e) {
+        setError(String(e));
+      }
+      return true;
+    }
+    if (trimmed === "/project" || trimmed.startsWith("/project ")) {
+      if (!sessionId) {
+        setError("先开启对话再归入项目");
+        return true;
+      }
+      const arg = trimmed.slice("/project".length).trim();
+      if (!arg) {
+        setNotice(projects.length ? `可用项目：${projects.map((p) => p.name).join(" · ")}` : "还没有项目");
+        return true;
+      }
+      try {
+        const target = arg === "-" ? null : arg;
+        await api.assignSessionProject(sessionId, target);
+        onSessionsChanged();
+        setNotice(target ? `已归入项目「${target}」` : "已移出项目");
+      } catch (e) {
+        setError(String(e));
+      }
+      return true;
+    }
+    if (trimmed.startsWith("/plan ")) {
+      const task = trimmed.slice(6).trim();
+      if (!task) return true;
+      setUseAgent(true);
+      setAgentMode("Plan");
+      await dispatchAgent(task, "Plan");
+      return true;
+    }
+    return false;
+  };
+
+  const dispatchAgent = async (text: string, mode: AgentMode) => {
     setError("");
+    setNotice("");
+    setPlanReady(false);
     setSending(true);
+    lastAgentModeRef.current = mode;
     try {
-      const sid = await api.sendChatMessage({
-        session_id: sessionId,
-        text,
-        attach_screen: false,
-        allow_web: true,
-        image_base64: null,
-        image_mime: null,
-        window: "workspace",
-      });
+      if (editingIndex !== null && sessionId) {
+        await api.truncateSessionFrom(sessionId, editingIndex);
+        setEditingIndex(null);
+      }
+      const sid = await api.sendAgentMessage(sessionId, text, mode, null);
       if (sid !== sessionId) onSession(sid);
       else await load();
     } catch (e) {
@@ -303,13 +779,131 @@ function ChatPane({
     }
   };
 
+  const send = async () => {
+    const text = draft.trim();
+    if ((!text && images.length === 0) || sending) return;
+
+    // Mid-flight steer for a running agent in this pane.
+    if (agentRunning && sessionId) {
+      if (!text) return;
+      setDraft("");
+      setError("");
+      try {
+        await api.steerAgent(sessionId, text);
+        setNotice("已补充给正在运行的 Agent");
+      } catch (e) {
+        setDraft(text);
+        setError(String(e));
+      }
+      return;
+    }
+    if (chatStreaming) return;
+
+    setDraft("");
+    setError("");
+    setNotice("");
+
+    if (text.startsWith("/") && images.length === 0) {
+      const handled = await runCommand(text);
+      if (handled) return;
+    }
+
+    // Starting with `@bot` routes directly to Agents mode.
+    const mentionBot = /^@([^\s]+)/.exec(text);
+    const goAgent = useAgent || Boolean(mentionBot && bots.some((b) => b.handle.toLowerCase() === mentionBot[1].toLowerCase()));
+    if (goAgent) {
+      if (!useAgent) setUseAgent(true);
+      await dispatchAgent(text, agentMode);
+      return;
+    }
+
+    setSending(true);
+    const attachedImages = images;
+    const withScreen = attachScreen;
+    setImages([]);
+    setAttachScreen(false);
+    try {
+      if (editingIndex !== null && sessionId) {
+        await api.truncateSessionFrom(sessionId, editingIndex);
+        setEditingIndex(null);
+      }
+      const merged = attachedImages.length > 0 ? await composeImages(attachedImages) : null;
+      const sid = await api.sendChatMessage({
+        session_id: sessionId,
+        text: text || "看看这张图",
+        attach_screen: withScreen,
+        allow_web: true,
+        image_base64: merged?.base64 ?? null,
+        image_mime: merged?.mime ?? null,
+        window: "workspace",
+      });
+      if (sid !== sessionId) onSession(sid);
+      else await load();
+    } catch (e) {
+      setDraft(text);
+      setImages(attachedImages);
+      setAttachScreen(withScreen);
+      setError(String(e));
+    } finally {
+      setSending(false);
+    }
+  };
+
   const stop = () => {
     if (!sessionId) return;
     void api.stopSideStream(sessionId).then(() => {
       onSettled(sessionId);
+      onAgentSettled(sessionId);
       void load();
     });
   };
+
+  const handlePaste = async (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
+    const items = Array.from(e.clipboardData.items).filter((i) => i.type.startsWith("image/"));
+    if (items.length === 0) return;
+    e.preventDefault();
+    const added: EncodedImage[] = [];
+    for (const item of items) {
+      const file = item.getAsFile();
+      if (!file) continue;
+      try {
+        added.push(await fileToImage(file));
+      } catch {
+        // skip unreadable clipboard image
+      }
+    }
+    if (added.length > 0) setImages((cur) => [...cur, ...added].slice(0, 6));
+  };
+
+  const handlePickFiles = async (files: FileList | null) => {
+    if (!files || files.length === 0) return;
+    const added: EncodedImage[] = [];
+    for (const f of Array.from(files)) {
+      if (!f.type.startsWith("image/")) continue;
+      try {
+        added.push(await fileToImage(f));
+      } catch {
+        // skip unreadable file
+      }
+    }
+    if (added.length > 0) setImages((cur) => [...cur, ...added].slice(0, 6));
+  };
+
+  const executePlan = (mode: AgentMode) => {
+    setAgentMode(mode);
+    setPlanReady(false);
+    void dispatchAgent("按上面的计划开始执行", mode);
+  };
+
+  const onUndoCard = (card: ToolCard) => {
+    if (!sessionId) return;
+    api
+      .resolveToolCard(sessionId, card.id, "undo")
+      .then(() => load())
+      .catch((e) => setError(String(e)));
+  };
+
+  const liveAgentText = agentLive ? agentLive.steps.map((id) => agentLive.text[id] ?? "").filter(Boolean).join("\n\n") : "";
 
   return (
     <section onMouseDown={onFocus} className="flex-1 min-w-0 flex flex-col">
@@ -318,16 +912,31 @@ function ChatPane({
       >
         <span className="flex-1 min-w-0 truncate text-[14px] font-semibold tracking-tight">{title}</span>
         {sessionId && (
+          <ProjectPicker
+            current={session?.project}
+            projects={projects}
+            onSelect={(name) => {
+              api
+                .assignSessionProject(sessionId, name)
+                .then(() => {
+                  onSessionsChanged();
+                  setNotice(name ? `已归入项目「${name}」` : "已移出项目");
+                })
+                .catch((e) => setError(String(e)));
+            }}
+          />
+        )}
+        {sessionId && (
           <button
             type="button"
             onClick={() => api.openSessionInPanel(sessionId)}
-            className="text-[12px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
+            className="text-[12px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer shrink-0"
           >
             在小窗继续
           </button>
         )}
         {closable && (
-          <button type="button" title="关闭这一栏" onClick={onClose} className="ui-icon-btn !w-7 !h-7">
+          <button type="button" title="关闭这一栏" onClick={onClose} className="ui-icon-btn !w-7 !h-7 shrink-0">
             <CloseIcon className="w-3.5 h-3.5" />
           </button>
         )}
@@ -392,18 +1001,109 @@ function ChatPane({
             )}
           </div>
         ) : (
-        <div className="max-w-[760px] mx-auto px-6 py-5 space-y-4">
-          {messages.map((m) => (
-            <Message key={m.id} m={m} />
-          ))}
-          {reply && !reply.done && (
-            <div className="text-[13.5px] leading-[1.75]">
-              {reply.text ? <MarkdownView content={displayText(reply.text)} /> : <span className="text-[var(--text-muted)]">正在想…</span>}
-            </div>
-          )}
-          {error && <p className="text-[12px] text-[var(--danger)]">{error}</p>}
-          <div ref={bottomRef} />
-        </div>
+          <div className="max-w-[760px] mx-auto px-6 py-5 space-y-4">
+            {timeline.map((item) => {
+              if (item.kind === "user") {
+                const text = displayText(item.m.content);
+                return (
+                  <div key={item.m.id} className="group flex items-start justify-end gap-1.5">
+                    {!busy && (
+                      <button
+                        type="button"
+                        title="编辑并重发"
+                        onClick={() => {
+                          setEditingIndex(item.index);
+                          setDraft(text);
+                          inputRef.current?.focus();
+                        }}
+                        className="mt-1.5 w-6 h-6 rounded opacity-0 group-hover:opacity-100 flex items-center justify-center text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-subtle)] cursor-pointer transition-opacity"
+                      >
+                        <EditIcon className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                    <div className="max-w-[80%] px-3.5 py-2 rounded-lg bg-[var(--bg-subtle)] text-[13.5px] leading-relaxed whitespace-pre-wrap break-words">
+                      {text}
+                    </div>
+                  </div>
+                );
+              }
+              if (item.kind === "assistant") {
+                const text = displayText(item.m.content);
+                if (!text) return null;
+                return (
+                  <div key={item.m.id} className="text-[13.5px] leading-[1.75]">
+                    <MarkdownView content={text} />
+                  </div>
+                );
+              }
+              if (item.kind === "summary") {
+                return <SummaryDivider key={item.m.id} text={item.m.content} />;
+              }
+              if (item.kind === "ask") {
+                return (
+                  <div key={item.id} className="text-[12.5px] leading-relaxed border-l border-[var(--border-hairline)] pl-3">
+                    <div className="text-[var(--text-muted)]">{item.card.summary}</div>
+                    <div>{askAnswer(item.card)}</div>
+                  </div>
+                );
+              }
+              return <ToolActivity key={item.id} cards={item.cards} onUndo={onUndoCard} />;
+            })}
+
+            {reply && !reply.done && (
+              <div className="space-y-2">
+                {reply.cards.length > 0 && <ToolActivity cards={reply.cards} onUndo={onUndoCard} />}
+                <div className="text-[13.5px] leading-[1.75]">
+                  {reply.text ? <MarkdownView content={displayText(reply.text)} /> : <span className="text-[var(--text-muted)]">正在想…</span>}
+                </div>
+              </div>
+            )}
+
+            {(agentRunning || (agentLive && !agentLive.done)) && (
+              <div className="space-y-2">
+                {agentLive && agentLive.cards.length > 0 && <ToolActivity cards={agentLive.cards} />}
+                <div className="text-[13.5px] leading-[1.75]">
+                  {liveAgentText ? <MarkdownView content={displayText(liveAgentText)} /> : <span className="text-[var(--text-muted)]">Agent 正在处理…</span>}
+                </div>
+              </div>
+            )}
+
+            {changes.length > 0 && !busy && sessionId && (
+              <div className="-ml-[30px]">
+                <ChangesCard
+                  changes={changes}
+                  onUndo={async () => {
+                    const res = await api.rewindSession(sessionId);
+                    setChanges([]);
+                    return res;
+                  }}
+                />
+              </div>
+            )}
+
+            {ephemeral && (
+              <div className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-4 py-3 space-y-2">
+                <div className="flex items-center justify-between gap-2 text-[11.5px] text-[var(--text-muted)]">
+                  <span>{ephemeral.label}</span>
+                  <button
+                    type="button"
+                    onClick={() => setEphemeral(null)}
+                    className="ui-icon-btn !w-6 !h-6"
+                    title="收起"
+                  >
+                    <CloseIcon className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+                <div className="text-[13px] leading-[1.7]">
+                  <MarkdownView content={ephemeral.text} />
+                </div>
+              </div>
+            )}
+
+            {notice && <p className="text-[12px] text-[var(--text-muted)]">{notice}</p>}
+            {error && <p className="text-[12px] text-[var(--danger)]">{error}</p>}
+            <div ref={bottomRef} />
+          </div>
         )}
       </div>
       {!fresh && <div className="shrink-0 px-6 pb-5">{composer(false)}</div>}
@@ -412,35 +1112,181 @@ function ChatPane({
 
   function composer(big: boolean) {
     return (
-      <div className="max-w-[760px] mx-auto">
+      <div className="max-w-[760px] mx-auto relative">
+        {editingIndex !== null && (
+          <div className="mb-2 px-3 py-1.5 rounded-lg bg-[var(--bg-subtle)] flex items-center justify-between gap-2 text-[12px]">
+            <span className="text-[var(--text-secondary)]">正在编辑历史消息，发送后将从此处重新生成</span>
+            <button
+              type="button"
+              onClick={() => {
+                setEditingIndex(null);
+                setDraft("");
+              }}
+              className="text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+            >
+              取消
+            </button>
+          </div>
+        )}
+
+        {agentRunning && (
+          <RunBar
+            cards={agentLive?.cards ?? []}
+            startedAt={agentLive?.startedAt ?? Date.now()}
+            waiting={Boolean(waiting)}
+          />
+        )}
+        {latestTodoCard && <TodoDock card={latestTodoCard} />}
+
         {waiting?.tool === "Ask" && <AskBar key={waiting.id} card={waiting} />}
         {waiting && waiting.tool !== "Ask" && sessionId && (
           <ApprovalBar
             key={waiting.id}
             icon={toolIcon(waiting.tool)}
-            title="Glimpse 等你确认"
+            title={isConnectedTool(waiting.tool) ? `${useAgent ? "Agent" : "Glimpse"} 想调用外部工具` : "Glimpse 等你确认"}
             summary={waiting.summary}
             detail={waiting.detail}
             reason={waiting.note}
             onRespond={(approve) =>
               void (waiting.confirm != null
-                ? api.resolveToolCard(sessionId, waiting.id, approve ? "confirm" : "cancel").then(() => setWaiting(null))
+                ? api.resolveToolCard(sessionId, waiting.id, approve ? "confirm" : "cancel").then(() => load())
                 : api.respondAgentTool(waiting.id, approve)
               ).catch((e) => setError(String(e)))
             }
+            onAlways={
+              isConnectedTool(waiting.tool)
+                ? () =>
+                    void api
+                      .alwaysAllowTool(waiting.tool)
+                      .then(() => api.respondAgentTool(waiting.id, true))
+                      .catch((e) => setError(String(e)))
+                : undefined
+            }
           />
         )}
+
+        {planReady && !busy && (
+          <div className="mb-2 px-3.5 py-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-subtle)] flex items-center gap-2 text-[12px]">
+            <span className="min-w-0 flex-1 font-medium text-[var(--accent)]">计划已就绪</span>
+            <button
+              type="button"
+              onClick={() => {
+                setPlanReady(false);
+                inputRef.current?.focus();
+              }}
+              className="h-6 px-2.5 rounded-full text-[var(--text-secondary)] hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)] cursor-pointer"
+            >
+              修改计划
+            </button>
+            <button
+              type="button"
+              onClick={() => executePlan("Auto")}
+              className="h-6 px-2.5 rounded-full text-[var(--text-secondary)] hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)] cursor-pointer"
+            >
+              Auto 执行
+            </button>
+            <button
+              type="button"
+              onClick={() => executePlan("Default")}
+              className="h-6 px-3 rounded-full font-medium bg-[var(--accent)] text-white hover:opacity-90 cursor-pointer"
+            >
+              执行 · 逐步审批
+            </button>
+          </div>
+        )}
+
+        {completion && (
+          <div className="menu-pop absolute left-0 right-0 bottom-full mb-1.5 p-1 rounded-[12px] border border-[var(--border-hairline)] bg-[var(--bg-elevated)] shadow-[0_8px_24px_rgba(0,0,0,0.16)] z-30 max-h-[240px] overflow-y-auto glass-scroll">
+            {completion.kind === "slash"
+              ? completion.items.map((item, idx) => (
+                  <button
+                    key={item.cmd}
+                    type="button"
+                    onMouseDown={(e) => {
+                      e.preventDefault();
+                      applySlash(item);
+                    }}
+                    className={`w-full px-2.5 py-1.5 rounded-[8px] flex items-center gap-3 text-left text-[12.5px] cursor-pointer ${
+                      idx === menuIdx ? "bg-[var(--bg-subtle)]" : "hover:bg-[var(--bg-subtle)]"
+                    }`}
+                  >
+                    <span className="font-mono-num font-medium text-[var(--accent)]">{item.cmd}</span>
+                    <span className="flex-1 min-w-0 truncate text-[var(--text-secondary)]">{item.hint}</span>
+                  </button>
+                ))
+              : completion.items.map((bot, idx) => (
+                  <button
+                    key={bot.id}
+                    type="button"
+                    onMouseDown={(e) => {
+                      e.preventDefault();
+                      applyBot(bot, completion.prefixLen);
+                    }}
+                    className={`w-full px-2.5 py-1.5 rounded-[8px] flex items-center gap-2.5 text-left text-[12.5px] cursor-pointer ${
+                      idx === menuIdx ? "bg-[var(--bg-subtle)]" : "hover:bg-[var(--bg-subtle)]"
+                    }`}
+                  >
+                    <BotAvatar bot={bot} size={22} frozen />
+                    <span className="font-mono-num font-medium">@{bot.handle}</span>
+                    <span className="text-[var(--text-secondary)] truncate">{bot.name}</span>
+                  </button>
+                ))}
+          </div>
+        )}
+
         <div
-          className={`flex items-end gap-2 border border-[var(--border-hairline)] bg-[var(--bg-surface)] ${
-            big ? "rounded-xl px-4 py-3" : "rounded-lg px-3 py-2"
+          className={`border border-[var(--border-hairline)] bg-[var(--bg-surface)] ${
+            big ? "rounded-xl px-4 pt-3 pb-2.5" : "rounded-lg px-3 pt-2.5 pb-2"
           }`}
         >
+          {images.length > 0 && (
+            <div className="mb-2 flex flex-wrap gap-2">
+              {images.map((img, i) => (
+                <div key={i} className="relative group w-14 h-14 rounded-md overflow-hidden border border-[var(--border-hairline)]">
+                  <img src={`data:${img.mime};base64,${img.base64}`} alt={`附件 ${i + 1}`} className="w-full h-full object-cover" />
+                  <button
+                    type="button"
+                    title="移除图片"
+                    onClick={() => setImages((cur) => cur.filter((_, j) => j !== i))}
+                    className="absolute top-0.5 right-0.5 w-4 h-4 rounded-full bg-black/70 text-white flex items-center justify-center cursor-pointer"
+                  >
+                    <CloseIcon className="w-2.5 h-2.5" />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+
           <textarea
             ref={inputRef}
             aria-label="消息"
             value={draft}
             onChange={(e) => setDraft(e.target.value)}
+            onPaste={(e) => void handlePaste(e)}
             onKeyDown={(e) => {
+              if (completion) {
+                if (e.key === "ArrowDown") {
+                  e.preventDefault();
+                  setMenuIdx((i) => (i + 1) % completion.items.length);
+                  return;
+                }
+                if (e.key === "ArrowUp") {
+                  e.preventDefault();
+                  setMenuIdx((i) => (i - 1 + completion.items.length) % completion.items.length);
+                  return;
+                }
+                if ((e.key === "Tab" || (e.key === "Enter" && !e.shiftKey)) && !e.nativeEvent.isComposing) {
+                  e.preventDefault();
+                  if (completion.kind === "slash") applySlash(completion.items[menuIdx] ?? completion.items[0]);
+                  else applyBot(completion.items[menuIdx] ?? completion.items[0], completion.prefixLen);
+                  return;
+                }
+                if (e.key === "Escape") {
+                  e.preventDefault();
+                  setDraft((d) => d + " ");
+                  return;
+                }
+              }
               if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
                 e.preventDefault();
                 void send();
@@ -448,18 +1294,122 @@ function ChatPane({
             }}
             rows={big ? 3 : 2}
             autoFocus={big}
-            placeholder={big ? "问点什么，或者交代一件事" : "发消息，Enter 发送，Shift+Enter 换行"}
-            className="flex-1 min-w-0 resize-none bg-transparent outline-none text-[13.5px] leading-relaxed placeholder:text-[var(--text-muted)]"
+            placeholder={
+              agentRunning
+                ? "补充给正在运行的 Agent，Enter 发送"
+                : useAgent
+                  ? "交代任务给 Agent，可用 @同事 指定角色，或输入 /plan"
+                  : big
+                    ? "问点什么，或者输入 / 使用命令、@ 呼叫 Bot、粘贴图片"
+                    : "发消息，Enter 发送，Shift+Enter 换行"
+            }
+            className="w-full resize-none bg-transparent outline-none text-[13.5px] leading-relaxed placeholder:text-[var(--text-muted)]"
           />
-          {streaming ? (
-            <button type="button" onClick={stop} className="h-8 px-3 win-btn text-[12.5px] cursor-pointer shrink-0">
-              停止
-            </button>
-          ) : (
-            <button type="button" onClick={() => void send()} disabled={!draft.trim() || sending} className="ui-btn-primary !h-8 shrink-0">
-              发送
-            </button>
-          )}
+
+          <div className="mt-2 pt-2 border-t border-[var(--border-hairline)] flex items-center justify-between gap-2">
+            <div className="flex items-center gap-1 flex-wrap">
+              <div className="inline-flex items-center rounded-full bg-[var(--bg-subtle)] p-0.5 text-[11.5px]">
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => setUseAgent(false)}
+                  className={`h-6 px-2.5 rounded-full flex items-center gap-1 cursor-pointer transition-colors disabled:opacity-50 ${
+                    !useAgent ? "bg-[var(--bg-surface)] text-[var(--text-primary)] font-medium shadow-2xs" : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                  }`}
+                >
+                  <ChatIcon className="w-3 h-3" />
+                  对话
+                </button>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => setUseAgent(true)}
+                  className={`h-6 px-2.5 rounded-full flex items-center gap-1 cursor-pointer transition-colors disabled:opacity-50 ${
+                    useAgent ? "bg-[var(--bg-surface)] text-[var(--text-primary)] font-medium shadow-2xs" : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                  }`}
+                >
+                  <AgentIcon className="w-3 h-3" />
+                  Agents
+                </button>
+              </div>
+
+              {useAgent ? (
+                <AgentModeMenu mode={agentMode} disabled={busy} onChange={setAgentMode} />
+              ) : (
+                <>
+                  <input
+                    ref={fileInputRef}
+                    type="file"
+                    accept="image/*"
+                    multiple
+                    className="hidden"
+                    onChange={(e) => {
+                      void handlePickFiles(e.target.files);
+                      e.target.value = "";
+                    }}
+                  />
+                  <button
+                    type="button"
+                    disabled={busy}
+                    title="添加图片（也可直接粘贴截图）"
+                    onClick={() => fileInputRef.current?.click()}
+                    className={`h-7 px-2 rounded-full flex items-center gap-1 text-[11.5px] cursor-pointer disabled:opacity-50 ${
+                      images.length > 0
+                        ? "text-[var(--accent)] bg-[var(--accent-soft)]"
+                        : "text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]"
+                    }`}
+                  >
+                    <FileImageIcon className="w-3.5 h-3.5" />
+                    <span>{images.length > 0 ? `图片 ${images.length}` : "图片"}</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    title="发送时附带当前屏幕画面"
+                    onClick={() => setAttachScreen((v) => !v)}
+                    className={`h-7 px-2 rounded-full flex items-center gap-1 text-[11.5px] cursor-pointer disabled:opacity-50 ${
+                      attachScreen
+                        ? "text-[var(--accent)] bg-[var(--accent-soft)]"
+                        : "text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]"
+                    }`}
+                  >
+                    <ScanIcon className="w-3.5 h-3.5" />
+                    <span>看屏幕</span>
+                  </button>
+                </>
+              )}
+            </div>
+
+            <div className="flex items-center gap-1.5 shrink-0">
+              <ThinkingMenu level={thinkingLevel} disabled={busy} onChange={onThinkingChange} />
+              {busy ? (
+                <>
+                  <button type="button" onClick={stop} className="h-7 px-3 win-btn text-[12px] cursor-pointer shrink-0">
+                    停止
+                  </button>
+                  {agentRunning && (
+                    <button
+                      type="button"
+                      onClick={() => void send()}
+                      disabled={!draft.trim() || sending}
+                      className="ui-btn-primary !h-7 shrink-0"
+                    >
+                      补充
+                    </button>
+                  )}
+                </>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => void send()}
+                  disabled={(!draft.trim() && images.length === 0) || sending}
+                  className="ui-btn-primary !h-7 shrink-0"
+                >
+                  发送
+                </button>
+              )}
+            </div>
+          </div>
         </div>
       </div>
     );
@@ -483,10 +1433,16 @@ export function ChatModule({
   onToggleBrowser: () => void;
 }) {
   const [sessions, setSessions] = useState<SessionItem[]>([]);
+  const [projects, setProjects] = useState<Project[]>([]);
+  const [bots, setBots] = useState<Bot[]>([]);
   const [query, setQuery] = useState("");
   const [panes, setPanes] = useState<(string | null)[]>([null]);
   const [focus, setFocus] = useState(0);
   const [live, setLive] = useState<Record<string, LiveReply>>({});
+  const [agentLive, setAgentLive] = useState<Record<string, AgentLive>>({});
+  const [runningSessions, setRunningSessions] = useState<Set<string>>(new Set());
+  const [thinkingLevel, setThinkingLevel] = useState<ThinkingLevel | null>(null);
+  const defaultAgentMode = useMemo(() => readStoredAgentMode(), []);
 
   const loadSessions = useCallback(() => {
     api
@@ -501,22 +1457,90 @@ export function ChatModule({
   }, [loadSessions]);
 
   useEffect(() => {
-    const un = api.onSessionUpdated(() => loadSessions());
+    api.listBots().then(setBots).catch(() => {});
+    api.listProjects().then(setProjects).catch(() => {});
+    api
+      .getState()
+      .then((s) => {
+        setRunningSessions(new Set(s.agent_running_sessions));
+        setThinkingLevel(s.thinking_level);
+      })
+      .catch(() => {});
+    const subs = [
+      api.onState((s) => {
+        setRunningSessions(new Set(s.agent_running_sessions));
+        setThinkingLevel(s.thinking_level);
+      }),
+      api.onSessionUpdated(() => {
+        loadSessions();
+        api.listProjects().then(setProjects).catch(() => {});
+      }),
+    ];
     return () => {
-      un.then((fn) => fn());
+      subs.forEach((u) => u.then((fn) => fn()));
     };
   }, [loadSessions]);
 
   useEffect(() => {
-    const un = api.onChatStream((ev) => {
-      setLive((cur) => {
-        const prev = cur[ev.session_id];
-        const base = prev && prev.requestId === ev.request_id && !ev.reset ? prev.text : "";
-        return { ...cur, [ev.session_id]: { requestId: ev.request_id, text: base + (ev.delta ?? ""), done: ev.done, error: ev.error } };
-      });
-    });
+    const subs = [
+      api.onChatStream((ev) => {
+        setLive((cur) => {
+          const prev = cur[ev.session_id];
+          const same = prev && prev.requestId === ev.request_id && !ev.reset;
+          return {
+            ...cur,
+            [ev.session_id]: {
+              requestId: ev.request_id,
+              text: (same ? prev.text : "") + (ev.delta ?? ""),
+              cards: same ? prev.cards : [],
+              done: ev.done,
+              error: ev.error,
+            },
+          };
+        });
+      }),
+      api.onChatTool((ev) => {
+        setLive((cur) => {
+          const prev = cur[ev.session_id] ?? { requestId: ev.request_id, text: "", cards: [], done: false, error: null };
+          const idx = prev.cards.findIndex((c) => c.id === ev.card.id);
+          const cards = idx < 0 ? [...prev.cards, ev.card] : prev.cards.map((c, i) => (i === idx ? ev.card : c));
+          return { ...cur, [ev.session_id]: { ...prev, cards } };
+        });
+      }),
+      api.onAgentEvent((ev) => {
+        setAgentLive((prev) => {
+          const cur = prev[ev.session_id] && !prev[ev.session_id].done ? prev[ev.session_id] : emptyAgentLive();
+          let next: AgentLive;
+          if (ev.kind === "delta") {
+            const existing = cur.text[ev.step_id] ?? "";
+            next = {
+              ...cur,
+              steps: cur.steps.includes(ev.step_id) ? cur.steps : [...cur.steps, ev.step_id],
+              text: { ...cur.text, [ev.step_id]: existing + ev.text },
+            };
+          } else if (ev.kind === "step_text") {
+            next = {
+              ...cur,
+              steps: cur.steps.includes(ev.step_id) ? cur.steps : [...cur.steps, ev.step_id],
+              text: { ...cur.text, [ev.step_id]: ev.text },
+            };
+          } else if (ev.kind === "tool") {
+            const idx = cur.cards.findIndex((c) => c.id === ev.card.id);
+            next = {
+              ...cur,
+              cards: idx < 0 ? [...cur.cards, ev.card] : cur.cards.map((c, i) => (i === idx ? ev.card : c)),
+            };
+          } else if (ev.kind === "done") {
+            next = { ...cur, done: true, error: ev.error };
+          } else {
+            return prev;
+          }
+          return { ...prev, [ev.session_id]: next };
+        });
+      }),
+    ];
     return () => {
-      un.then((fn) => fn());
+      subs.forEach((u) => u.then((fn) => fn()));
     };
   }, []);
 
@@ -539,18 +1563,51 @@ export function ChatModule({
     });
   }, []);
 
+  const settleAgent = useCallback((sid: string) => {
+    setAgentLive((cur) => {
+      const { [sid]: _, ...rest } = cur;
+      return rest;
+    });
+  }, []);
+
+  const handlePin = (sid: string) => {
+    api.toggleSessionPin(sid).then(loadSessions).catch(() => {});
+  };
+
+  const handleRename = (sid: string, nextTitle: string) => {
+    api.renameSession(sid, nextTitle).then(loadSessions).catch(() => {});
+  };
+
+  const handleDelete = async (sid: string, sessionTitle: string) => {
+    const ok = await confirm(`确定删除对话「${sessionTitle}」吗？`, { title: "删除对话", kind: "warning" });
+    if (!ok) return;
+    await api.deleteSession(sid).catch(() => {});
+    setPanes((cur) => cur.map((p) => (p === sid ? null : p)));
+    loadSessions();
+  };
+
+  const handleThinkingChange = (level: ThinkingLevel | null) => {
+    setThinkingLevel(level);
+    api.setThinkingLevel(level).catch(() => {});
+  };
+
   const recent = useMemo(() => [...sessions].sort((a, b) => b.updated_at - a.updated_at).slice(0, 4), [sessions]);
-  const titleOf = (sid: string | null) => (sid ? (sessions.find((s) => s.id === sid)?.title ?? "对话") : "新对话");
+  const sessionOf = (sid: string | null) => (sid ? sessions.find((s) => s.id === sid) : undefined);
+  const titleOf = (sid: string | null) => (sid ? (sessionOf(sid)?.title ?? "对话") : "新对话");
 
   return (
     <div className="h-full flex">
       <ConversationList
         sessions={sessions}
+        running={runningSessions}
         query={query}
         onQuery={setQuery}
         current={panes}
         onPick={(sid) => openIn(focus, sid)}
         onNew={() => openIn(focus, null)}
+        onPin={handlePin}
+        onRename={handleRename}
+        onDelete={(sid, t) => void handleDelete(sid, t)}
         split={panes.length > 1}
         onToggleSplit={() => {
           setPanes((cur) => (cur.length > 1 ? [cur[focus] ?? null] : [...cur, null]));
@@ -565,8 +1622,16 @@ export function ChatModule({
             <ChatPane
               key={i}
               sessionId={sid}
+              session={sessionOf(sid)}
               title={titleOf(sid)}
               reply={sid ? live[sid] : undefined}
+              agentLive={sid ? agentLive[sid] : undefined}
+              agentRunning={Boolean(sid && runningSessions.has(sid))}
+              thinkingLevel={thinkingLevel}
+              onThinkingChange={handleThinkingChange}
+              defaultAgentMode={defaultAgentMode}
+              bots={bots}
+              projects={projects}
               focused={panes.length > 1 && focus === i}
               closable={panes.length > 1}
               onFocus={() => setFocus(i)}
@@ -579,9 +1644,11 @@ export function ChatModule({
                 setFocus(0);
               }}
               onSettled={settle}
+              onAgentSettled={settleAgent}
+              onSessionsChanged={loadSessions}
               seed={focus === i ? seed : null}
               recent={recent}
-              onPick={(sid) => openIn(i, sid)}
+              onPick={(nextSid) => openIn(i, nextSid)}
               onOpenBot={onOpenBot}
             />
           ))}

@@ -8,6 +8,7 @@ import { KnowledgeGroup } from "../panel/tabs/ConnectionsSettings";
 import { LifeTab } from "../panel/tabs/LifeTab";
 import { MemoryTab } from "../panel/tabs/MemoryTab";
 import { ScheduleTab } from "../panel/tabs/ScheduleTab";
+import { SettingsTab, type SettingsSection } from "../panel/tabs/SettingsTab";
 import { ChatModule, type ChatRequest } from "./ChatModule";
 import { BotsView, type BotRequest } from "./BotsView";
 import { BrowserPanel } from "./BrowserPanel";
@@ -58,12 +59,17 @@ function Column({ title, children, wide = false }: { title: string; children: Re
     </div>
   );
 }
-type ModuleId = (typeof MODULES)[number]["id"];
+type ModuleId = (typeof MODULES)[number]["id"] | "settings";
 
 /** Glimpse Studio, the big window. */
 export function WorkspaceApp() {
   useTheme();
   const [active, setActive] = useState<ModuleId>("home");
+  const [settingsRequest, setSettingsRequest] = useState<{ section: SettingsSection; n: number } | null>(null);
+  const openSettings = useCallback((section?: SettingsSection) => {
+    setActive("settings");
+    if (section) setSettingsRequest({ section, n: Date.now() });
+  }, []);
   const [chatRequest, setChatRequest] = useState<ChatRequest | null>(null);
   const openSession = useCallback((sid: string) => {
     setActive("chat");
@@ -141,11 +147,11 @@ export function WorkspaceApp() {
       runAgentTask: (task) => {
         api.sendAgentMessage(null, task, "Default", null).then(openSession).catch(() => {});
       },
-      openConnections: () => void api.openPanelSettings(),
+      openConnections: () => openSettings("connections"),
       scheduleView,
       setScheduleView,
     }),
-    [openSession, send, scheduleView]
+    [openSession, openSettings, send, scheduleView]
   );
   const commands = useMemo<Command[]>(
     () => [
@@ -169,8 +175,16 @@ export function WorkspaceApp() {
         icon: <Icon className="w-4 h-4" />,
         run: () => setActive(id),
       })),
+      {
+        id: "go:settings",
+        group: "前往",
+        label: "设置",
+        keywords: "settings config 配置 模型 连接 快捷键 备份",
+        icon: <SettingsIcon className="w-4 h-4" />,
+        run: () => openSettings(),
+      },
     ],
-    [openTeam, openProject]
+    [openTeam, openProject, openSettings]
   );
 
   // A conversation handed over by the small window's 展开到大窗口.
@@ -222,15 +236,23 @@ export function WorkspaceApp() {
           <button
             type="button"
             title="设置"
-            onClick={() => void api.openPanelSettings()}
-            className="mt-auto w-[56px] py-1.5 rounded-lg flex flex-col items-center gap-1 text-[var(--text-muted)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)] cursor-pointer"
+            onClick={() => openSettings()}
+            className={`mt-auto w-[56px] py-1.5 rounded-lg flex flex-col items-center gap-1 cursor-pointer ${
+              active === "settings"
+                ? "bg-[var(--bg-subtle)] text-[var(--text-primary)]"
+                : "text-[var(--text-muted)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]"
+            }`}
           >
             <SettingsIcon className="w-[18px] h-[18px]" />
-            <span className="text-[10.5px]">设置</span>
+            <span className={`text-[10.5px] ${active === "settings" ? "font-medium" : ""}`}>设置</span>
           </button>
         </aside>
         <main
-          className={`flex-1 min-w-0 glass-scroll ${active === "chat" || active === "bots" || active === "home" ? "overflow-hidden" : "overflow-y-auto"}`}
+          className={`flex-1 min-w-0 glass-scroll ${
+            active === "chat" || active === "bots" || active === "home" || active === "projects" || active === "settings"
+              ? "overflow-hidden"
+              : "overflow-y-auto"
+          }`}
         >
           {active === "home" && <HomeView onGo={setActive} onOpenBot={openBot} onOpenTeam={openTeam} />}
           {active === "chat" && (
@@ -270,6 +292,7 @@ export function WorkspaceApp() {
           {active === "projects" && <ProjectsView request={projectRequest} />}
           {active === "bots" && <BotsView request={botRequest} />}
           {active === "token" && <TokenView />}
+          {active === "settings" && <SettingsTab layout="studio" sectionRequest={settingsRequest} />}
         </main>
         {paletteOpen && (
           <CommandPalette

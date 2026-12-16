@@ -871,12 +871,13 @@ pub fn stop_chat_stream(app: AppHandle, state: State<'_, AppState>, session_id: 
     }
 }
 
-/// Stops a reply streaming in the big window.
+/// Stops a reply streaming in the big window, or an agent running in `session_id`.
 #[tauri::command]
-pub fn stop_side_stream(state: State<'_, AppState>, session_id: String) {
+pub fn stop_side_stream(app: AppHandle, state: State<'_, AppState>, session_id: String) {
     if let Some(handle) = state.runtime.lock().unwrap().side_streams.remove(&session_id) {
         handle.abort();
     }
+    agent::stop_run(&app, &session_id);
 }
 
 #[tauri::command]

@@ -28,13 +28,14 @@ import type {
   Place,
   PlaceInfo,
   ProviderKind,
+  StateSnapshot,
   UsageSummary,
   VisualState,
   VoiceConfigPayload,
   VoiceModelEntry,
   VoiceStatusView,
 } from "../../shared/types";
-import { usePanelStore } from "../store";
+import { useOptionalPanelStore } from "../store";
 import { ConnectionsSettings } from "./ConnectionsSettings";
 import { PricingGroup, ProfilesBlock } from "./ModelExtras";
 import { FluentToggle, Group, Row } from "./settingsUi";
@@ -79,12 +80,12 @@ const THEME_OPTIONS = [
 ] as const;
 
 const SECTIONS = [
-  { id: "model", label: "模型" },
-  { id: "privacy", label: "感知" },
-  { id: "voice", label: "语音" },
-  { id: "agents", label: "Agents" },
-  { id: "connections", label: "连接" },
-  { id: "lab", label: "外观" },
+  { id: "model", label: "模型", studioLabel: "模型与单价", desc: "Provider、多套配置与费用单价" },
+  { id: "privacy", label: "感知", studioLabel: "感知与隐私", desc: "扫屏频率、黑名单、Today 与省电" },
+  { id: "voice", label: "语音", studioLabel: "语音", desc: "唤醒词、离线识别与朗读音色" },
+  { id: "agents", label: "Agents", studioLabel: "Agents 与项目", desc: "权限模式、工作区、同事与项目" },
+  { id: "connections", label: "连接", studioLabel: "连接与知识库", desc: "日历订阅、MCP 与本地知识库" },
+  { id: "lab", label: "外观", studioLabel: "外观与备份", desc: "主题、快捷键、备份恢复与更新" },
 ] as const;
 
 /** Today: where the weather is for, and whether Today opens on the day's first look. */
@@ -1031,9 +1032,31 @@ const HISTORY_RETENTION_OPTIONS = [
   { v: 0, label: "永久" },
 ] as const;
 
-export function SettingsTab({ initialSection = "model" }: { initialSection?: SettingsSection }) {
-  const { snap, refreshConfigMeta, updateInfo, refreshUpdateCheck } = usePanelStore();
+export function SettingsTab({
+  initialSection = "model",
+  layout = "panel",
+  sectionRequest,
+}: {
+  initialSection?: SettingsSection;
+  layout?: "panel" | "studio";
+  sectionRequest?: { section: SettingsSection; n: number } | null;
+}) {
+  const panelStore = useOptionalPanelStore();
+  const [localSnap, setLocalSnap] = useState<StateSnapshot | null>(null);
+  useEffect(() => {
+    if (panelStore) return;
+    api.getState().then(setLocalSnap).catch(() => {});
+    const un = api.onState(setLocalSnap);
+    return () => {
+      un.then((fn) => fn());
+    };
+  }, [panelStore]);
+  const snap = panelStore ? panelStore.snap : localSnap;
+  const updateInfo = panelStore ? panelStore.updateInfo : null;
   const [section, setSection] = useState<SettingsSection>(initialSection);
+  useEffect(() => {
+    if (sectionRequest) setSection(sectionRequest.section);
+  }, [sectionRequest]);
   const [cfg, setCfg] = useState<ConfigView | null>(null);
   const [usage, setUsage] = useState<UsageSummary | null>(null);
   const [version, setVersion] = useState("");
@@ -1069,7 +1092,7 @@ export function SettingsTab({ initialSection = "model" }: { initialSection?: Set
       const info = await api.checkUpdate();
       setUpdate(info);
       setUpdateMsg(info.newer ? `新版本 ${info.latest} 可以安装` : `已是最新版本 ${info.current}`);
-      await refreshUpdateCheck();
+      await panelStore?.refreshUpdateCheck();
     } catch (e) {
       setUpdateMsg(String(e));
     } finally {
@@ -1213,7 +1236,7 @@ export function SettingsTab({ initialSection = "model" }: { initialSection?: Set
       setKwText(k);
       setSavedBaseline(snapshotConfig(saved, p, k));
       setApiKeyInput("");
-      refreshConfigMeta();
+      panelStore?.refreshConfigMeta();
       setSavedMsg(clearKey ? "已清除密钥" : "已保存 · 热键即时生效");
       window.setTimeout(() => setSavedMsg(""), 2500);
     } catch (e) {
@@ -1229,25 +1252,60 @@ export function SettingsTab({ initialSection = "model" }: { initialSection?: Set
   const callPct = usage ? Math.min(100, Math.round((usage.vision_calls / callLimit) * 100)) : 0;
 
   const statusText = errMsg || savedMsg || (isDirty ? "有未保存的修改" : "所有设置已保存");
+  const currentSection = SECTIONS.find((s) => s.id === section) ?? SECTIONS[0];
+
+  const isStudio = layout === "studio";
 
   return (
-    <div className="relative h-full flex flex-col text-xs">
-      <div className="px-3 py-2 border-b border-[var(--border-hairline)] shrink-0">
-        <div className="ui-seg ui-seg-fill w-full">
-          {SECTIONS.map((s) => (
-            <button
-              key={s.id}
-              type="button"
-              data-active={section === s.id}
-              onClick={() => setSection(s.id)}
-            >
-              {s.label}
-            </button>
-          ))}
+    <div className={`relative h-full flex ${isStudio ? "flex-row" : "flex-col"} text-xs`}>
+      {isStudio ? (
+        <aside className="w-[248px] shrink-0 border-r border-[var(--border-hairline)] flex flex-col">
+          <header className="h-14 shrink-0 px-4 flex items-center justify-between border-b border-[var(--border-hairline)]">
+            <h1 className="text-[15px] font-semibold tracking-tight">设置</h1>
+            {version && <span className="font-mono-num text-[11px] text-[var(--text-muted)]">v{version}</span>}
+          </header>
+          <nav className="flex-1 overflow-y-auto glass-scroll px-2 py-2 space-y-0.5">
+            {SECTIONS.map((s) => (
+              <button
+                key={s.id}
+                type="button"
+                onClick={() => setSection(s.id)}
+                className={`w-full px-3 py-2 rounded-lg text-left cursor-pointer transition-colors ${
+                  section === s.id ? "bg-[var(--bg-subtle)] text-[var(--text-primary)]" : "text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]"
+                }`}
+              >
+                <div className={`text-[13px] ${section === s.id ? "font-medium" : ""}`}>{s.studioLabel}</div>
+                <div className="mt-0.5 text-[11px] text-[var(--text-muted)] truncate">{s.desc}</div>
+              </button>
+            ))}
+          </nav>
+        </aside>
+      ) : (
+        <div className="px-3 py-2 border-b border-[var(--border-hairline)] shrink-0">
+          <div className="ui-seg ui-seg-fill w-full">
+            {SECTIONS.map((s) => (
+              <button
+                key={s.id}
+                type="button"
+                data-active={section === s.id}
+                onClick={() => setSection(s.id)}
+              >
+                {s.label}
+              </button>
+            ))}
+          </div>
         </div>
-      </div>
+      )}
 
-      <div className="flex-1 overflow-y-auto glass-scroll px-3 py-3 space-y-4">
+      <div className="flex-1 min-w-0 flex flex-col">
+      <div className={`flex-1 overflow-y-auto glass-scroll ${isStudio ? "px-10 py-8" : "px-3 py-3"} space-y-4`}>
+        <div className={isStudio ? "max-w-[720px] space-y-5" : "space-y-4"}>
+        {isStudio && (
+          <header className="pb-1">
+            <h2 className="text-[18px] font-semibold tracking-tight">{currentSection.studioLabel}</h2>
+            <p className="mt-1 text-[12.5px] text-[var(--text-muted)]">{currentSection.desc}</p>
+          </header>
+        )}
         {section === "model" && (
           <>
             <Group title="多模态 Provider 与密钥">
@@ -1700,10 +1758,11 @@ export function SettingsTab({ initialSection = "model" }: { initialSection?: Set
             </Group>
           </>
         )}
+        </div>
       </div>
 
       {(section !== "voice" || isDirty) && (
-      <div className="h-11 px-3 border-t border-[var(--border-hairline)] bg-[var(--bg-surface)] flex items-center justify-between gap-2 shrink-0">
+      <div className={`h-11 ${isStudio ? "px-10" : "px-3"} border-t border-[var(--border-hairline)] bg-[var(--bg-surface)] flex items-center justify-between gap-2 shrink-0`}>
         <span
           className={`text-[11px] truncate ${
             errMsg
@@ -1725,6 +1784,7 @@ export function SettingsTab({ initialSection = "model" }: { initialSection?: Set
         </button>
       </div>
       )}
+      </div>
 
       {drawer && (
         <div className="absolute inset-0 z-20 flex flex-col justify-end">

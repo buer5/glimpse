@@ -1409,6 +1409,10 @@ export function PanelProvider({ children }: { children: ReactNode }) {
   );
 }
 
+export function useOptionalPanelStore() {
+  return useContext(PanelContext);
+}
+
 export function usePanelStore() {
   const ctx = useContext(PanelContext);
   if (!ctx) throw new Error("usePanelStore must be used inside PanelProvider");

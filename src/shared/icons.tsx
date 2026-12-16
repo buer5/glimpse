@@ -26,6 +26,7 @@ import {
   ChevronDown,
   ChevronLeft,
   ChevronRight,
+  ChevronUp,
   ClipboardPaste,
   Clock,
   Copy,
@@ -126,6 +127,7 @@ export const ArrowUpIcon = icon(ArrowUp);
 export const ChevronLeftIcon = icon(ChevronLeft);
 export const ChevronRightIcon = icon(ChevronRight);
 export const ChevronDownIcon = icon(ChevronDown);
+export const ChevronUpIcon = icon(ChevronUp);
 export const AlertIcon = icon(TriangleAlert);
 export const ListIcon = icon(List);
 export const TerminalIcon = icon(SquareTerminal);

@@ -538,6 +538,8 @@ impl ToolCall {
             ToolCall::Checklist { .. } | ToolCall::Finish { .. } | ToolCall::Task { .. } => true,
             // The user's own data and outside services are outside any workspace, so Auto asks
             // before changing them.
+            // The built-in browser is the agent's own workplace: Auto clicks there on its own.
+            ToolCall::Assistant(c) if c.tool == "Browser" => true,
             ToolCall::Assistant(_) | ToolCall::Connected(_) => false,
         }
     }

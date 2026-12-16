@@ -31,6 +31,7 @@ import {
 } from "../../shared/schedule";
 import type { CalendarEvent, EventRepeat, LifeOverview, OwnEvent, ScheduleView } from "../../shared/types";
 import { useHost } from "../../shared/host";
+import { DateInput, TimeInput } from "../../shared/Pickers";
 import { RemindersView, useReminders } from "./RemindersView";
 import { ArtifactsView } from "./ArtifactsView";
 import { RoutinesView } from "./RoutinesView";
@@ -261,8 +262,8 @@ function EventForm({ event, day, onClose }: { event: OwnEvent | null; day: strin
   };
 
   const label = "w-7 shrink-0 text-[11px] text-[var(--text-secondary)]";
-  const dateInput = "ui-input !w-[132px] font-mono-num";
-  const timeInput = "ui-input !w-[100px] font-mono-num";
+  const dateInput = "!w-[132px]";
+  const timeInput = "!w-[100px]";
   return (
     <form
       onSubmit={(e) => {
@@ -296,17 +297,13 @@ function EventForm({ event, day, onClose }: { event: OwnEvent | null; day: strin
       </div>
       <div className="flex items-center gap-1.5">
         <span className={label}>开始</span>
-        <input type="date" aria-label="开始日期" value={startDay} onChange={(e) => moveStart(e.target.value, startTime)} className={dateInput} />
-        {!allDay && (
-          <input type="time" aria-label="开始时间" value={startTime} onChange={(e) => moveStart(startDay, e.target.value)} className={timeInput} />
-        )}
+        <DateInput ariaLabel="开始日期" value={startDay} onChange={(v) => moveStart(v, startTime)} className={dateInput} />
+        {!allDay && <TimeInput ariaLabel="开始时间" value={startTime} onChange={(v) => moveStart(startDay, v)} className={timeInput} />}
       </div>
       <div className="flex items-center gap-1.5">
         <span className={label}>结束</span>
-        <input type="date" aria-label="结束日期" value={endDay} onChange={(e) => setEndDay(e.target.value)} className={dateInput} />
-        {!allDay && (
-          <input type="time" aria-label="结束时间" value={endTime} onChange={(e) => setEndTime(e.target.value)} className={timeInput} />
-        )}
+        <DateInput ariaLabel="结束日期" value={endDay} onChange={setEndDay} className={dateInput} />
+        {!allDay && <TimeInput ariaLabel="结束时间" value={endTime} onChange={setEndTime} className={timeInput} />}
       </div>
       <div className="flex items-center gap-1.5">
         <span className={label}>重复</span>
@@ -320,12 +317,13 @@ function EventForm({ event, day, onClose }: { event: OwnEvent | null; day: strin
         {repeat && (
           <>
             <span className="shrink-0 text-[11px] text-[var(--text-secondary)]">到</span>
-            <input
-              type="date"
-              aria-label="重复到哪天为止"
+            <DateInput
+              ariaLabel="重复到哪天为止"
               title="不填就一直重复"
               value={until}
-              onChange={(e) => setUntil(e.target.value)}
+              onChange={setUntil}
+              clearable
+              placeholder="一直重复"
               className={dateInput}
             />
           </>

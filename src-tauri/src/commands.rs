@@ -1493,6 +1493,36 @@ pub fn send_to_bot(app: AppHandle, state: State<'_, AppState>, bot_id: String, t
 }
 
 #[tauri::command]
+pub async fn browser_open(app: AppHandle, url: String) -> Result<(), String> {
+    crate::engine::browser::open(&app, &url).await
+}
+
+#[tauri::command]
+pub async fn browser_bounds(app: AppHandle, x: f64, y: f64, width: f64, height: f64, visible: bool) -> Result<(), String> {
+    crate::engine::browser::set_bounds(&app, x, y, width, height, visible)
+}
+
+#[tauri::command]
+pub async fn browser_navigate(app: AppHandle, action: String) -> Result<(), String> {
+    crate::engine::browser::navigate(&app, &action)
+}
+
+#[tauri::command]
+pub fn browser_state(app: AppHandle) -> crate::engine::browser::BrowserState {
+    crate::engine::browser::current(&app)
+}
+
+#[tauri::command]
+pub fn browser_close_panel(app: AppHandle) {
+    crate::engine::browser::close_panel(&app);
+}
+
+#[tauri::command]
+pub fn browser_takeover(app: AppHandle, paused: bool) {
+    crate::engine::browser::set_paused(&app, paused);
+}
+
+#[tauri::command]
 pub fn start_team(app: AppHandle, goal: String, member_ids: Vec<String>) -> Result<String, String> {
     crate::engine::team::start(&app, &goal, &member_ids)
 }
@@ -2416,7 +2446,7 @@ pub fn respond_approval(
         return Ok("已拒绝".to_string());
     }
     let conn = state.db.lock().unwrap();
-    let msg = execute_proposal(&conn, &proposal)?;
+    let msg = execute_proposal(&app, &conn, &proposal)?;
     show_hook_phrase(&app, msg.clone(), 3);
     Ok(msg)
 }

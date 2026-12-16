@@ -4,7 +4,6 @@ use serde::{Deserialize, Serialize};
 
 #[cfg(windows)]
 use windows::{
-    core::PCWSTR,
     Win32::{
         Foundation::{HANDLE, HWND},
         System::{
@@ -12,10 +11,6 @@ use windows::{
                 CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
             },
             Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE},
-        },
-        UI::{
-            Shell::ShellExecuteW,
-            WindowsAndMessaging::SW_SHOWNORMAL,
         },
     },
 };
@@ -118,36 +113,15 @@ pub fn copy_text_to_clipboard(text: &str) -> Result<(), String> {
     }
 }
 
-pub fn open_url_safe(url: &str) -> Result<(), String> {
-    let valid = validate_http_url(url)?;
-    #[cfg(windows)]
-    unsafe {
-        let wide_url: Vec<u16> = valid.encode_utf16().chain(std::iter::once(0)).collect();
-        let wide_open: Vec<u16> = "open\0".encode_utf16().collect();
-        let res = ShellExecuteW(
-            HWND::default(),
-            PCWSTR(wide_open.as_ptr()),
-            PCWSTR(wide_url.as_ptr()),
-            PCWSTR::null(),
-            PCWSTR::null(),
-            SW_SHOWNORMAL,
-        );
-        if (res.0 as isize) <= 32 {
-            return Err("打开浏览器链接失败".to_string());
-        }
-    }
-    Ok(())
-}
-
-pub fn execute_proposal(conn: &Connection, proposal: &ActionProposal) -> Result<String, String> {
+pub fn execute_proposal(app: &tauri::AppHandle, conn: &Connection, proposal: &ActionProposal) -> Result<String, String> {
     match proposal.kind {
         ActionKind::CopyToClipboard => {
             copy_text_to_clipboard(&proposal.payload)?;
             Ok("已写入剪贴板".to_string())
         }
         ActionKind::OpenUrl => {
-            open_url_safe(&proposal.payload)?;
-            Ok("已打开链接".to_string())
+            crate::engine::browser::open_later(app, validate_http_url(&proposal.payload)?)?;
+            Ok("已在内置浏览器打开".to_string())
         }
         ActionKind::SaveMemory => {
             upsert_memory(

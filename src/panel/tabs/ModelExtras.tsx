@@ -4,6 +4,7 @@ import { CustomSelect } from "../../shared/CustomSelect";
 import { EditIcon, PlusIcon, TrashIcon } from "../../shared/icons";
 import { api } from "../../shared/ipc";
 import type { ModelPricing, ModelProfileView } from "../../shared/types";
+import { NumberInput } from "../../shared/Pickers";
 import { Group } from "./settingsUi";
 
 /** Saved model setups: pick one to put it in use, or save the one in use under a name. */
@@ -197,14 +198,13 @@ export function PricingGroup() {
             className="ui-input !h-7 font-mono-num"
           />
           {PRICE_FIELDS.map((f) => (
-            <input
+            <NumberInput
               key={f.key}
-              type="number"
               min={0}
-              step="any"
+              step={0.1}
               value={draft[f.key] ?? ""}
-              onChange={(e) => setDraft({ ...draft, [f.key]: e.target.value })}
-              className="ui-input !h-7 !px-1.5 text-right font-mono-num"
+              onChange={(v) => setDraft({ ...draft, [f.key]: v })}
+              className="!h-7 !pl-1.5"
             />
           ))}
           <button type="submit" title="添加或更新这个模型的单价" disabled={!draft.model?.trim()} className="ui-icon-btn !w-6 !h-6 disabled:opacity-40">
@@ -214,17 +214,16 @@ export function PricingGroup() {
         <div className="flex items-center justify-between gap-2 pt-1">
           <label className="flex items-center gap-1.5 text-[var(--text-secondary)]">
             汇率 1 美元 =
-            <input
-              type="number"
+            <NumberInput
               min={0.01}
-              step="any"
+              step={0.01}
               value={rate}
-              onChange={(e) => {
-                setRate(e.target.value);
-                setUsdToCny(Number(e.target.value));
+              onChange={(v) => {
+                setRate(v);
+                setUsdToCny(Number(v));
               }}
               placeholder={String(DEFAULT_USD_CNY)}
-              className="ui-input !h-7 !w-16 text-right font-mono-num"
+              className="!h-7 !w-20"
             />
             元
           </label>

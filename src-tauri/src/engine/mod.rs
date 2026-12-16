@@ -3,6 +3,7 @@ pub mod agent;
 pub mod agent_tools;
 pub mod approval;
 pub mod assistant;
+pub mod browser;
 pub mod async_tasks;
 pub mod calendar;
 pub mod chat_turn;

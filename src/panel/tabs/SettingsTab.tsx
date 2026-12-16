@@ -10,6 +10,7 @@ import { CustomSelect } from "../../shared/CustomSelect";
 import { api } from "../../shared/ipc";
 import { isTauriRuntime } from "../../shared/lifePreview";
 import { MarkdownView } from "../../shared/MarkdownView";
+import { NumberInput } from "../../shared/Pickers";
 import {
   getV180State,
   KOKORO_SPEAKERS,
@@ -1360,23 +1361,19 @@ export function SettingsTab({ initialSection = "model" }: { initialSection?: Set
               <div className="ui-block grid grid-cols-2 gap-2">
                 <label className="block">
                   <span className="ui-label">日 Token 上限（M）</span>
-                  <input
-                    type="number"
+                  <NumberInput
                     min={0.01}
                     step={0.1}
                     value={Number((cfg.daily_token_limit / 1_000_000).toFixed(3))}
-                    onChange={(e) => setCfg({ ...cfg, daily_token_limit: Math.round(Number(e.target.value) * 1_000_000) })}
-                    className="ui-input"
+                    onChange={(v) => setCfg({ ...cfg, daily_token_limit: Math.round(Number(v) * 1_000_000) })}
                   />
                 </label>
                 <label className="block">
                   <span className="ui-label">日视觉次数上限</span>
-                  <input
-                    type="number"
+                  <NumberInput
                     min={1}
                     value={cfg.daily_call_limit}
-                    onChange={(e) => setCfg({ ...cfg, daily_call_limit: Number(e.target.value) })}
-                    className="ui-input"
+                    onChange={(v) => setCfg({ ...cfg, daily_call_limit: Number(v) })}
                   />
                 </label>
               </div>
@@ -1422,23 +1419,21 @@ export function SettingsTab({ initialSection = "model" }: { initialSection?: Set
 
             <Group title="主动感知节奏">
               <Row title="停顿触发" desc="键鼠静止多久后尝试主动扫描 · 2–30 秒">
-                <input
-                  type="number"
+                <NumberInput
                   min={2}
                   max={30}
                   value={cfg.pause_trigger_secs}
-                  onChange={(e) => setCfg({ ...cfg, pause_trigger_secs: Number(e.target.value) })}
-                  className="ui-input !w-20 text-right"
+                  onChange={(v) => setCfg({ ...cfg, pause_trigger_secs: Number(v) })}
+                  className="!w-20"
                 />
               </Row>
               <Row title="主动扫描冷却" desc="两次主动提示的最短间隔 · 5–300 秒">
-                <input
-                  type="number"
+                <NumberInput
                   min={5}
                   max={300}
                   value={cfg.proactive_cooldown_secs}
-                  onChange={(e) => setCfg({ ...cfg, proactive_cooldown_secs: Number(e.target.value) })}
-                  className="ui-input !w-20 text-right"
+                  onChange={(v) => setCfg({ ...cfg, proactive_cooldown_secs: Number(v) })}
+                  className="!w-20"
                 />
               </Row>
               <FluentToggle

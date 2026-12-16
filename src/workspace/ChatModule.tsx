@@ -4,7 +4,7 @@ import { AskBar, askAnswer } from "../shared/AskBar";
 import { BotAvatar } from "../shared/BotAvatar";
 import { MarkdownView } from "../shared/MarkdownView";
 import { formatWhen } from "../shared/format";
-import { CloseIcon, ColumnsIcon, PlusIcon, SearchIcon } from "../shared/icons";
+import { CloseIcon, ColumnsIcon, GlobeIcon, PlusIcon, SearchIcon } from "../shared/icons";
 import { api } from "../shared/ipc";
 import type { Bot, MessageItem, SessionItem, ToolCard } from "../shared/types";
 import { ApprovalBar, displayText, toolIcon } from "../panel/tabs/agentUi";
@@ -36,7 +36,11 @@ function ConversationList({
   onNew,
   split,
   onToggleSplit,
+  browsing,
+  onToggleBrowser,
 }: {
+  browsing: boolean;
+  onToggleBrowser: () => void;
   sessions: SessionItem[];
   query: string;
   onQuery: (q: string) => void;
@@ -68,6 +72,15 @@ function ConversationList({
           className={`ui-icon-btn !w-8 !h-8 ${split ? "bg-[var(--accent-soft)]" : ""}`}
         >
           <ColumnsIcon className="w-4 h-4" />
+        </button>
+        <button
+          type="button"
+          title={browsing ? "收起浏览器" : "打开浏览器"}
+          data-active={browsing}
+          onClick={onToggleBrowser}
+          className={`ui-icon-btn !w-8 !h-8 ${browsing ? "bg-[var(--accent-soft)]" : ""}`}
+        >
+          <GlobeIcon className="w-4 h-4" />
         </button>
         <button type="button" title="新对话" onClick={onNew} className="ui-icon-btn !w-8 !h-8">
           <PlusIcon className="w-4 h-4" />
@@ -460,9 +473,14 @@ export type ChatRequest = { sid: string | null; draft?: string; n: number };
 export function ChatModule({
   request,
   onOpenBot,
+  browser,
+  onToggleBrowser,
 }: {
   request: ChatRequest | null;
   onOpenBot: (botId: string) => void;
+  /** The built-in browser panel, beside the conversations when open. */
+  browser: React.ReactNode;
+  onToggleBrowser: () => void;
 }) {
   const [sessions, setSessions] = useState<SessionItem[]>([]);
   const [query, setQuery] = useState("");
@@ -538,6 +556,8 @@ export function ChatModule({
           setPanes((cur) => (cur.length > 1 ? [cur[focus] ?? null] : [...cur, null]));
           setFocus(panes.length > 1 ? 0 : 1);
         }}
+        browsing={Boolean(browser)}
+        onToggleBrowser={onToggleBrowser}
       />
       <div className="flex-1 min-w-0 flex flex-col">
         <div className="flex-1 min-h-0 flex divide-x divide-[var(--border-hairline)]">
@@ -567,6 +587,7 @@ export function ChatModule({
           ))}
         </div>
       </div>
+      {browser}
     </div>
   );
 }

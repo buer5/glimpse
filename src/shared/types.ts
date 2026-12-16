@@ -833,6 +833,19 @@ export interface Bot {
   look: string;
 }
 
+/** The built-in browser beside the conversation in the big window. */
+export interface BrowserState {
+  url: string;
+  title: string;
+  loading: boolean;
+  /** The panel should be open. */
+  open: boolean;
+  /** An agent has been working the page lately. */
+  agent: boolean;
+  /** The user has taken over; the agent waits. */
+  paused: boolean;
+}
+
 /** Agent Team: a goal the lead split into task cards for the colleagues. */
 export interface Team {
   id: string;

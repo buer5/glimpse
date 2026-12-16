@@ -80,15 +80,17 @@ impl Outcome {
     }
 }
 
-pub const TOOL_NAMES: [&str; 15] =
-    ["Agenda", "Calendar", "Todo", "Remind", "Routine", "Memory", "Knowledge", "Life", "Info", "WebSearch", "WebFetch", "Project", "Team", "Ask", "Agent"];
+pub const TOOL_NAMES: [&str; 16] = [
+    "Agenda", "Calendar", "Todo", "Remind", "Routine", "Memory", "Knowledge", "Life", "Info", "WebSearch", "WebFetch", "Browser", "Project", "Team",
+    "Ask", "Agent",
+];
 
 /// Whether `surface` offers `tool`: Agents mode is asked for from a chat, and a routine does not
 /// set up routines of its own.
 pub fn offers(surface: Surface, tool: &str) -> bool {
     match tool {
         "Agent" => surface == Surface::Chat,
-        "Team" => surface == Surface::Agent,
+        "Team" | "Browser" => surface == Surface::Agent,
         // A routine runs with nobody there to answer.
         "Routine" | "Ask" => surface != Surface::Routine,
         _ => true,
@@ -107,6 +109,7 @@ fn actions(tool: &str) -> &'static [(&'static str, Effect)] {
         "Memory" => &[("search", Read), ("save", Create), ("forget", Change)],
         "Project" => &[("list", Read), ("add", Create)],
         "Team" => &[("board", Read), ("message", Read)],
+        "Browser" => &[("open", Read), ("read", Read), ("scroll", Read), ("back", Read), ("click", Change), ("type", Change)],
         "Knowledge" => &[("search", Read), ("read", Read)],
         "Life" => &[
             ("overview", Read),
@@ -145,6 +148,10 @@ fn action_alias(tool: &str, action: &str) -> String {
         ("Knowledge", "find" | "query" | "list") => "search",
         ("Knowledge", "open" | "get" | "fetch") => "read",
         ("Project", "show" | "all" | "query" | "get" | "find" | "search") => "list",
+        ("Browser", "navigate" | "goto" | "go" | "visit" | "load") => "open",
+        ("Browser", "get" | "view" | "look" | "snapshot" | "page") => "read",
+        ("Browser", "press" | "tap") => "click",
+        ("Browser", "fill" | "input" | "enter" | "select") => "type",
         ("Life", "list" | "show") => "overview",
         ("Life", "habit") => "add_habit",
         ("Life", "countdown") => "add_countdown",
@@ -281,6 +288,18 @@ fn validate(tool: &'static str, obj: &Value) -> Result<Call, String> {
                     }
                 }
                 ("Memory", "save") => need("content", "要记住的事实")?,
+                ("Browser", "open") => {
+                    need("url", "网址")?;
+                    crate::engine::browser::parse_url(str_arg(&args, "url").unwrap_or_default())?;
+                }
+                ("Browser", "click" | "type") => {
+                    if !args["ref"].as_u64().is_some_and(|r| r > 0) {
+                        return Err("Browser 的 click / type 要给 ref：read 结果里元素的编号".into());
+                    }
+                    if action == "type" && args.get("text").and_then(Value::as_str).is_none() {
+                        return Err("Browser type 缺少参数 text（要填的内容）".into());
+                    }
+                }
                 ("Team", "message") => {
                     need("to", "队友称呼，或 all")?;
                     need("content", "留言内容")?;
@@ -393,6 +412,18 @@ pub fn summary(call: &Call) -> String {
         ("Memory", "save") => text("content"),
         ("Project", "list") => "查看项目".into(),
         ("Team", "board") => "看任务板".into(),
+        ("Browser", "open") => text("url"),
+        ("Browser", "read") => "读取页面".into(),
+        ("Browser", "scroll") => if call.str("direction") == Some("up") { "往上翻".into() } else { "往下翻".into() },
+        ("Browser", "back") => "后退".into(),
+        ("Browser", action) => {
+            let r = call.args["ref"].as_u64().unwrap_or(0) as u32;
+            let what = crate::engine::browser::label_of(r).unwrap_or_else(|| format!("[{r}]"));
+            match action {
+                "click" => format!("点击{what}"),
+                _ => format!("在{what}里填入「{}」", one_line(call.args["text"].as_str().unwrap_or(""), 30)),
+            }
+        }
         ("Team", _) => format!("留言给 {} · {}", text("to"), one_line(&text("content"), 30)),
         ("Project", "add") => match call.str("folder") {
             Some(folder) => format!("新项目 · {} · {folder}", text("name")),
@@ -446,6 +477,7 @@ pub async fn run(app: &AppHandle, session_id: Option<&str>, call: &Call) -> Resu
         "Agent" => Err("Agent 只能在对话里申请".into()),
         "Ask" => Err("Ask 只能在对话或 Agent 里向用户提问".into()),
         "Team" => crate::engine::team::tool(app, session_id, call).map(Outcome::text),
+        "Browser" => crate::engine::browser::tool(app, call).await.map(Outcome::text),
         "Knowledge" => {
             let call = call.clone();
             tokio::task::spawn_blocking(move || read_knowledge(&knowledge::open()?, &call))
@@ -855,6 +887,13 @@ fn read_knowledge(conn: &Connection, call: &Call) -> Result<Outcome, String> {
 /// the call with its target and days pinned, so that confirming it later, even on another day,
 /// does what the card says.
 pub fn prepare(app: &AppHandle, call: &Call) -> Result<(String, Call), String> {
+    // A click or typing names the element from the page the agent last read.
+    if call.tool == "Browser" {
+        let r = call.args["ref"].as_u64().unwrap_or(0) as u32;
+        crate::engine::browser::label_of(r).ok_or("先用 Browser read 看清页面，再按编号操作")?;
+        let page = crate::engine::browser::state();
+        return Ok((format!("{} · {}", summary(call), if page.title.is_empty() { page.url } else { page.title }), call.clone()));
+    }
     let st = app.state::<AppState>();
     let conn = st.db.lock().unwrap();
     prepare_data(&conn, call, Local::now().date_naive())
@@ -1661,6 +1700,19 @@ pub fn schema(surface: Surface) -> Vec<Value> {
         f("WebSearch", "联网搜索最新资料、文档或新闻，返回标题、链接和摘要", json!({ "query": s("搜索关键词") }), &["query"]),
         f("WebFetch", "读取一个网页的正文", json!({ "url": s("http(s) 地址") }), &["url"]),
         f(
+            "Browser",
+            "大窗口里的内置浏览器，用户能看着你操作、随时接管：open 打开网址 · read 读页面正文并列出能点、能填的元素（带编号）· click 按编号点击 · type 按编号填写（submit=true 填完回车提交）· scroll 翻页 · back 后退。先 open，再 read 拿编号，每次 click / type 后再 read 看结果。只查资料用 WebSearch / WebFetch 更快；要登录、点按钮、填表单时用它",
+            json!({
+                "action": e("操作", &["open", "read", "click", "type", "scroll", "back"]),
+                "url": s("open 的网址"),
+                "ref": { "type": "integer", "description": "click / type 的元素编号，来自最近一次 read" },
+                "text": s("type 要填的内容；下拉框写选项文字"),
+                "submit": { "type": "boolean", "description": "type 填完后回车提交" },
+                "direction": e("scroll 的方向", &["down", "up"])
+            }),
+            &["action"],
+        ),
+        f(
             "Project",
             "用户的项目（每个项目有自己的文件夹、规矩和项目记忆，对话可以归进项目）：list 列出项目 · add 新建项目。新建前先用 Ask 问清楚要做什么、放在哪，再一次建好",
             json!({
@@ -1941,7 +1993,11 @@ mod tests {
         let names = |surface: Surface| -> Vec<String> {
             schema(surface).iter().map(|t| t["function"]["name"].as_str().unwrap().to_string()).collect()
         };
-        assert_eq!(names(Surface::Chat), TOOL_NAMES.iter().filter(|t| **t != "Team").map(|t| t.to_string()).collect::<Vec<_>>());
+        assert_eq!(
+            names(Surface::Chat),
+            TOOL_NAMES.iter().filter(|t| !matches!(**t, "Team" | "Browser")).map(|t| t.to_string()).collect::<Vec<_>>()
+        );
+        assert!(names(Surface::Agent).contains(&"Browser".to_string()));
         assert!(names(Surface::Agent).contains(&"Team".to_string()));
         assert!(!names(Surface::Agent).contains(&"Agent".to_string()));
         assert!(names(Surface::Agent).contains(&"Routine".to_string()));
@@ -1969,6 +2025,19 @@ mod tests {
         assert!(run_data(&conn, None, &call).unwrap_err().contains("已经有"));
         assert!(parse(&json!({ "tool": "Project", "action": "add", "name": "x", "folder": "相对/路径" })).unwrap().is_err());
         std::fs::remove_dir(&dir).unwrap();
+    }
+
+    #[test]
+    fn browser_calls_are_checked_and_clicks_wait_for_approval() {
+        let open = parse(&json!({ "tool": "Browser", "action": "goto", "url": "example.com" })).unwrap().unwrap();
+        assert_eq!((open.action(), effect(&open)), ("open", Effect::Read));
+        assert!(parse(&json!({ "tool": "Browser", "action": "open", "url": "file:///c:/x" })).unwrap().is_err());
+        let click = parse(&json!({ "tool": "Browser", "action": "click", "ref": 3 })).unwrap().unwrap();
+        assert_eq!(effect(&click), Effect::Change);
+        assert!(parse(&json!({ "tool": "Browser", "action": "click" })).unwrap().is_err());
+        assert!(parse(&json!({ "tool": "Browser", "action": "type", "ref": 2 })).unwrap().is_err());
+        let fill = parse(&json!({ "tool": "Browser", "action": "fill", "ref": 2, "text": "" })).unwrap().unwrap();
+        assert_eq!(fill.action(), "type");
     }
 
     #[test]

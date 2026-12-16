@@ -5,6 +5,7 @@ import { ChatIcon, CheckIcon, ClockIcon, CloseIcon, EditIcon, RefreshIcon, Today
 import { daysUntil, formatDaysLeft, shortMonthDay } from "../../shared/lifeParser";
 import type { AutoCareItem, EntryTargetKind, LifeNote, LifeOverview } from "../../shared/types";
 import { useHost } from "../../shared/host";
+import { DateInput, TimeInput } from "../../shared/Pickers";
 
 const SERIF = '"Source Serif 4", "Source Han Serif SC", "Noto Serif SC", "SimSun", serif';
 
@@ -80,21 +81,8 @@ function TodoDetails({
   return (
     <div className="mt-1.5 mb-1 ml-[22px] space-y-1.5">
       <div className="flex items-center gap-1.5">
-        <input
-          type="date"
-          aria-label="截止日期"
-          value={date}
-          onChange={(e) => setDate(e.target.value)}
-          className="ui-input !h-7 !w-[128px] px-1.5 font-mono-num text-[12px]"
-        />
-        <input
-          type="time"
-          aria-label="截止时间"
-          value={time}
-          disabled={!date}
-          onChange={(e) => setTime(e.target.value)}
-          className="ui-input !h-7 !w-[84px] px-1.5 font-mono-num text-[12px]"
-        />
+        <DateInput ariaLabel="截止日期" value={date} onChange={setDate} clearable placeholder="截止日期" className="!h-7 !w-[128px] px-1.5 text-[12px]" />
+        <TimeInput ariaLabel="截止时间" value={time} disabled={!date} onChange={setTime} className="!h-7 !w-[84px] px-1.5 text-[12px]" />
         <div className="ui-seg">
           {PRIORITY_OPTIONS.map((opt) => (
             <button key={opt.v} type="button" data-active={priority === opt.v} onClick={() => setPriority(opt.v)}>

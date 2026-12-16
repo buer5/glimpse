@@ -1,15 +1,16 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { entryText, HostProvider, type Host } from "../shared/host";
 import { api } from "../shared/ipc";
 import { MorphOrb } from "../shared/AgentCloud";
 import { AgentIcon, BrainIcon, ChartIcon, ChatIcon, FolderIcon, HomeIcon, ListIcon, PlusIcon, SettingsIcon, TodayIcon } from "../shared/icons";
-import type { ScheduleView } from "../shared/types";
+import type { BrowserState, ScheduleView } from "../shared/types";
 import { KnowledgeGroup } from "../panel/tabs/ConnectionsSettings";
 import { LifeTab } from "../panel/tabs/LifeTab";
 import { MemoryTab } from "../panel/tabs/MemoryTab";
 import { ScheduleTab } from "../panel/tabs/ScheduleTab";
 import { ChatModule, type ChatRequest } from "./ChatModule";
 import { BotsView, type BotRequest } from "./BotsView";
+import { BrowserPanel } from "./BrowserPanel";
 import { CommandPalette, type Command } from "./CommandPalette";
 import { HomeView } from "./HomeView";
 import { ProjectsView } from "./ProjectsView";
@@ -84,6 +85,29 @@ export function WorkspaceApp() {
   }, []);
   const [scheduleView, setScheduleView] = useState<ScheduleView>("events");
   const [paletteOpen, setPaletteOpen] = useState(false);
+  // The built-in browser: opening something in it brings up the chat page with the panel.
+  const [browser, setBrowser] = useState<BrowserState | null>(null);
+  const [browsing, setBrowsing] = useState(false);
+  const browsingRef = useRef(false);
+  browsingRef.current = browsing;
+  useEffect(() => {
+    const follow = (s: BrowserState) => {
+      setBrowser(s);
+      if (s.open && !browsingRef.current) {
+        setBrowsing(true);
+        setActive("chat");
+      }
+    };
+    api.browserState().then(follow).catch(() => {});
+    const un = api.onBrowser(follow);
+    return () => {
+      un.then((fn) => fn());
+    };
+  }, []);
+  const closeBrowser = useCallback(() => {
+    setBrowsing(false);
+    void api.browserClosePanel();
+  }, []);
   const send = useCallback(
     async (text: string) => {
       const sid = await api.sendChatMessage({
@@ -209,7 +233,22 @@ export function WorkspaceApp() {
           className={`flex-1 min-w-0 glass-scroll ${active === "chat" || active === "bots" || active === "home" ? "overflow-hidden" : "overflow-y-auto"}`}
         >
           {active === "home" && <HomeView onGo={setActive} onOpenBot={openBot} onOpenTeam={openTeam} />}
-          {active === "chat" && <ChatModule request={chatRequest} onOpenBot={openBot} />}
+          {active === "chat" && (
+            <ChatModule
+              request={chatRequest}
+              onOpenBot={openBot}
+              browser={
+                browsing ? (
+                  <BrowserPanel
+                    state={browser ?? { url: "", title: "", loading: false, open: true, agent: false, paused: false }}
+                    covered={paletteOpen}
+                    onClose={closeBrowser}
+                  />
+                ) : null
+              }
+              onToggleBrowser={() => (browsing ? closeBrowser() : setBrowsing(true))}
+            />
+          )}
           {active === "schedule" && (
             <Column title="日程">
               <ScheduleTab />

@@ -41,6 +41,7 @@ import type {
   Backup,
   Bot,
   BotThread,
+  BrowserState,
   Team,
   TeamBoard,
   TeamTask,
@@ -590,6 +591,22 @@ export const api = {
             last_text: "三件事已经拆好：先让 @Scout 查资料，再交给 @Builder 改代码。",
           },
         ]),
+  /** Opens a web address in the big window's built-in browser. */
+  browserOpen: (url: string) =>
+    isTauriRuntime() ? invoke<void>("browser_open", { url }) : Promise.resolve(void window.open(url, "_blank", "noopener")),
+  /** Where the browser's page area is in the big window; `visible: false` hides the page. */
+  browserBounds: (x: number, y: number, width: number, height: number, visible: boolean) =>
+    isTauriRuntime() ? invoke<void>("browser_bounds", { x, y, width, height, visible }) : Promise.resolve(),
+  browserNavigate: (action: "back" | "forward" | "reload") =>
+    isTauriRuntime() ? invoke<void>("browser_navigate", { action }) : Promise.resolve(),
+  browserState: () =>
+    isTauriRuntime()
+      ? invoke<BrowserState>("browser_state")
+      : Promise.resolve<BrowserState>({ url: "", title: "", loading: false, open: false, agent: false, paused: false }),
+  browserClosePanel: () => (isTauriRuntime() ? invoke<void>("browser_close_panel") : Promise.resolve()),
+  /** The user takes the page over (`true`) or hands it back to the agent. */
+  browserTakeover: (paused: boolean) => (isTauriRuntime() ? invoke<void>("browser_takeover", { paused }) : Promise.resolve()),
+  onBrowser: (cb: (state: BrowserState) => void): Promise<UnlistenFn> => safeListen<BrowserState>("glimpse://browser", cb),
   /** Starts an Agent Team on `goal`; returns the team's id. */
   startTeam: (goal: string, memberIds: string[]) =>
     isTauriRuntime() ? invoke<string>("start_team", { goal, memberIds }) : Promise.resolve(previewBoard.team.id),

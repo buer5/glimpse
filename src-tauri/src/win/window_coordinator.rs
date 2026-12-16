@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::Duration;
-use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
+use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, WebviewUrl, WebviewWindowBuilder, Window, WindowEvent};
 
 pub const LABEL: &str = "workspace";
 const WIDTH: f64 = 1240.0;
@@ -42,7 +42,7 @@ fn load_geometry() -> Option<Geometry> {
     serde_json::from_str(&std::fs::read_to_string(geometry_path()).ok()?).ok()
 }
 
-fn save_geometry(window: &WebviewWindow) {
+fn save_geometry(window: &Window) {
     let (Ok(pos), Ok(size), Ok(maximized)) = (window.outer_position(), window.inner_size(), window.is_maximized()) else {
         return;
     };
@@ -74,7 +74,7 @@ fn monitor_rects(app: &AppHandle) -> Vec<Rect> {
         .collect()
 }
 
-fn restore_geometry(app: &AppHandle, window: &WebviewWindow) {
+fn restore_geometry(app: &AppHandle, window: &Window) {
     let Some(g) = load_geometry() else {
         let _ = window.center();
         return;
@@ -90,7 +90,7 @@ fn restore_geometry(app: &AppHandle, window: &WebviewWindow) {
     }
 }
 
-fn hide(window: &WebviewWindow) {
+fn hide(window: &Window) {
     save_geometry(window);
     let _ = window.hide();
     let generation = HIDDEN_GEN.fetch_add(1, Ordering::SeqCst) + 1;
@@ -100,7 +100,7 @@ fn hide(window: &WebviewWindow) {
         if HIDDEN_GEN.load(Ordering::SeqCst) != generation {
             return;
         }
-        if let Some(w) = app.get_webview_window(LABEL) {
+        if let Some(w) = app.get_window(LABEL) {
             if !w.is_visible().unwrap_or(true) {
                 let _ = w.destroy();
             }
@@ -108,7 +108,9 @@ fn hide(window: &WebviewWindow) {
     });
 }
 
-fn build(app: &AppHandle) -> Result<WebviewWindow, String> {
+/// The window, not its page: with the built-in browser it holds two webviews, and only `Window`
+/// finds it then.
+fn build(app: &AppHandle) -> Result<Window, String> {
     let window = WebviewWindowBuilder::new(app, LABEL, WebviewUrl::App("workspace.html".into()))
         .title("Glimpse Studio")
         .inner_size(WIDTH, HEIGHT)
@@ -116,7 +118,9 @@ fn build(app: &AppHandle) -> Result<WebviewWindow, String> {
         .resizable(true)
         .visible(false)
         .build()
-        .map_err(|e| format!("打开大窗口失败：{e}"))?;
+        .map_err(|e| format!("打开大窗口失败：{e}"))?
+        .as_ref()
+        .window();
     restore_geometry(app, &window);
     let handle = window.clone();
     window.on_window_event(move |event| {
@@ -145,7 +149,7 @@ pub fn take_handoff() -> Option<String> {
 
 /// Shows the big window, building it if needed, and brings it to the front.
 pub fn open_workspace(app: &AppHandle) -> Result<(), String> {
-    let window = match app.get_webview_window(LABEL) {
+    let window = match app.get_window(LABEL) {
         Some(w) => w,
         None => build(app)?,
     };

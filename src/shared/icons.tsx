@@ -5,11 +5,13 @@
 import {
   ArrowUp,
   AudioLines,
+  Bookmark,
   BookOpen,
   Bot,
   CalendarDays,
   ChartColumn,
   Captions,
+  ExternalLink,
   NotebookPen,
   Cloud,
   CloudDrizzle,
@@ -160,6 +162,8 @@ export const AnchorLeftIcon = icon(PanelLeft);
 export const AnchorRightIcon = icon(PanelRight);
 export const PlugIcon = icon(Plug);
 export const PlayIcon = icon(Play);
+export const BookmarkIcon = icon(Bookmark);
+export const ExternalLinkIcon = icon(ExternalLink);
 
 /** The glyph for a WMO weather code, as Open-Meteo reports it. */
 export function WeatherIcon({ code, day = true, ...props }: LucideProps & { code: number; day?: boolean }) {

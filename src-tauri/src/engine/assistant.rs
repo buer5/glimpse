@@ -109,7 +109,18 @@ fn actions(tool: &str) -> &'static [(&'static str, Effect)] {
         "Memory" => &[("search", Read), ("save", Create), ("forget", Change)],
         "Project" => &[("list", Read), ("add", Create)],
         "Team" => &[("board", Read), ("message", Read)],
-        "Browser" => &[("open", Read), ("read", Read), ("scroll", Read), ("back", Read), ("click", Change), ("type", Change)],
+        "Browser" => &[
+            ("open", Read),
+            ("read", Read),
+            ("scroll", Read),
+            ("back", Read),
+            ("find", Read),
+            ("wait", Read),
+            ("screenshot", Read),
+            ("tabs", Read),
+            ("click", Change),
+            ("type", Change),
+        ],
         "Knowledge" => &[("search", Read), ("read", Read)],
         "Life" => &[
             ("overview", Read),
@@ -152,6 +163,10 @@ fn action_alias(tool: &str, action: &str) -> String {
         ("Browser", "get" | "view" | "look" | "snapshot" | "page") => "read",
         ("Browser", "press" | "tap") => "click",
         ("Browser", "fill" | "input" | "enter" | "select") => "type",
+        ("Browser", "search" | "locate") => "find",
+        ("Browser", "sleep" | "wait_for") => "wait",
+        ("Browser", "capture" | "snap" | "shot") => "screenshot",
+        ("Browser", "tab" | "list_tabs" | "switch_tab") => "tabs",
         ("Life", "list" | "show") => "overview",
         ("Life", "habit") => "add_habit",
         ("Life", "countdown") => "add_countdown",
@@ -292,6 +307,25 @@ fn validate(tool: &'static str, obj: &Value) -> Result<Call, String> {
                     need("url", "网址")?;
                     crate::engine::browser::parse_url(str_arg(&args, "url").unwrap_or_default())?;
                 }
+                ("Browser", "find") => {
+                    if !has("query") && !has("text") {
+                        return Err("Browser find 缺少参数 query（要查找的关键词）".into());
+                    }
+                }
+                ("Browser", "tabs") => {
+                    let op = str_arg(&args, "op").unwrap_or("list");
+                    if !matches!(op, "list" | "new" | "switch" | "close") {
+                        return Err(format!("Browser tabs 的 op 只能是 list / new / switch / close，收到 {op}"));
+                    }
+                    if op == "new" {
+                        if let Some(u) = str_arg(&args, "url").filter(|u| !u.is_empty()) {
+                            crate::engine::browser::parse_url(u)?;
+                        }
+                    }
+                    if op == "switch" {
+                        need("id", "要切换的标签页 id")?;
+                    }
+                }
                 ("Browser", "click" | "type") => {
                     if !args["ref"].as_u64().is_some_and(|r| r > 0) {
                         return Err("Browser 的 click / type 要给 ref：read 结果里元素的编号".into());
@@ -416,6 +450,18 @@ pub fn summary(call: &Call) -> String {
         ("Browser", "read") => "读取页面".into(),
         ("Browser", "scroll") => if call.str("direction") == Some("up") { "往上翻".into() } else { "往下翻".into() },
         ("Browser", "back") => "后退".into(),
+        ("Browser", "find") => format!("页内查找 · {}", call.str("query").or_else(|| call.str("text")).unwrap_or("")),
+        ("Browser", "wait") => match call.str("text") {
+            Some(t) => format!("等待出现「{}」", one_line(t, 24)),
+            None => "等待页面稳定".into(),
+        },
+        ("Browser", "screenshot") => "截取当前视口".into(),
+        ("Browser", "tabs") => match call.str("op").unwrap_or("list") {
+            "new" => "新建标签页".into(),
+            "switch" => format!("切换标签 {}", text("id")),
+            "close" => "关闭标签页".into(),
+            _ => "查看标签页".into(),
+        },
         ("Browser", action) => {
             let r = call.args["ref"].as_u64().unwrap_or(0) as u32;
             let what = crate::engine::browser::label_of(r).unwrap_or_else(|| format!("[{r}]"));
@@ -1701,12 +1747,18 @@ pub fn schema(surface: Surface) -> Vec<Value> {
         f("WebFetch", "读取一个网页的正文", json!({ "url": s("http(s) 地址") }), &["url"]),
         f(
             "Browser",
-            "大窗口里的内置浏览器，用户能看着你操作、随时接管：open 打开网址 · read 读页面正文并列出能点、能填的元素（带编号）· click 按编号点击 · type 按编号填写（submit=true 填完回车提交）· scroll 翻页 · back 后退。先 open，再 read 拿编号，每次 click / type 后再 read 看结果。只查资料用 WebSearch / WebFetch 更快；要登录、点按钮、填表单时用它",
+            "大窗口里的内置浏览器（支持多标签），用户能看着你操作、随时接管：open 打开网址（new_tab=true 在新标签打开）· read 读正文并列出可操作元素编号 · click 点击 · type 填写（submit=true 回车提交）· scroll 翻页 · back 后退 · find 页内查找关键词 · wait 等待加载或某段文字出现 · screenshot 截取当前视口看画面 · tabs 管理标签页（op=list/new/switch/close）。只查资料用 WebSearch / WebFetch 更快；要交互、看渲染画面或跨多页操作时用它",
             json!({
-                "action": e("操作", &["open", "read", "click", "type", "scroll", "back"]),
-                "url": s("open 的网址"),
+                "action": e("操作", &["open", "read", "click", "type", "scroll", "back", "find", "wait", "screenshot", "tabs"]),
+                "url": s("open 或 tabs(op=new) 的网址"),
+                "new_tab": { "type": "boolean", "description": "open 时在新标签打开" },
                 "ref": { "type": "integer", "description": "click / type 的元素编号，来自最近一次 read" },
-                "text": s("type 要填的内容；下拉框写选项文字"),
+                "text": s("type 要填的内容（下拉框写选项文字），或 wait 等待出现的文字"),
+                "query": s("find 要在页面内查找的关键词"),
+                "question": s("screenshot 时希望重点观察的问题"),
+                "ms": { "type": "integer", "description": "wait 最长等待毫秒数（500-15000）" },
+                "op": e("tabs 子操作", &["list", "new", "switch", "close"]),
+                "id": s("tabs switch / close 的标签页 id"),
                 "submit": { "type": "boolean", "description": "type 填完后回车提交" },
                 "direction": e("scroll 的方向", &["down", "up"])
             }),
@@ -2038,6 +2090,16 @@ mod tests {
         assert!(parse(&json!({ "tool": "Browser", "action": "type", "ref": 2 })).unwrap().is_err());
         let fill = parse(&json!({ "tool": "Browser", "action": "fill", "ref": 2, "text": "" })).unwrap().unwrap();
         assert_eq!(fill.action(), "type");
+        let find = parse(&json!({ "tool": "Browser", "action": "find", "query": "pricing" })).unwrap().unwrap();
+        assert_eq!((find.action(), effect(&find)), ("find", Effect::Read));
+        assert!(parse(&json!({ "tool": "Browser", "action": "find" })).unwrap().is_err());
+        let wait = parse(&json!({ "tool": "Browser", "action": "wait", "text": "完成", "ms": 3000 })).unwrap().unwrap();
+        assert_eq!((wait.action(), effect(&wait)), ("wait", Effect::Read));
+        let shot = parse(&json!({ "tool": "Browser", "action": "capture" })).unwrap().unwrap();
+        assert_eq!((shot.action(), effect(&shot)), ("screenshot", Effect::Read));
+        let tabs = parse(&json!({ "tool": "Browser", "action": "tabs", "op": "list" })).unwrap().unwrap();
+        assert_eq!((tabs.action(), effect(&tabs)), ("tabs", Effect::Read));
+        assert!(parse(&json!({ "tool": "Browser", "action": "tabs", "op": "switch" })).unwrap().is_err());
     }
 
     #[test]

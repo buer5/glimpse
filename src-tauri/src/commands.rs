@@ -1524,6 +1524,36 @@ pub fn browser_takeover(app: AppHandle, paused: bool) {
 }
 
 #[tauri::command]
+pub async fn browser_new_tab(app: AppHandle, url: Option<String>) -> Result<String, String> {
+    crate::engine::browser::new_tab(&app, url.as_deref()).await
+}
+
+#[tauri::command]
+pub fn browser_switch_tab(app: AppHandle, id: String) -> Result<(), String> {
+    crate::engine::browser::switch_tab(&app, &id)
+}
+
+#[tauri::command]
+pub fn browser_close_tab(app: AppHandle, id: String) -> Result<(), String> {
+    crate::engine::browser::close_tab(&app, &id)
+}
+
+#[tauri::command]
+pub async fn browser_extract(app: AppHandle) -> Result<crate::engine::browser::BrowserPageClip, String> {
+    crate::engine::browser::extract_page(&app).await
+}
+
+#[tauri::command]
+pub async fn browser_clip_knowledge(app: AppHandle) -> Result<String, String> {
+    crate::engine::browser::clip_to_knowledge(&app).await
+}
+
+#[tauri::command]
+pub fn browser_open_external(url: String) -> Result<(), String> {
+    crate::engine::browser::open_external(&url)
+}
+
+#[tauri::command]
 pub fn start_team(app: AppHandle, goal: String, member_ids: Vec<String>) -> Result<String, String> {
     crate::engine::team::start(&app, &goal, &member_ids)
 }

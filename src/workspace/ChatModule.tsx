@@ -1416,8 +1416,8 @@ function ChatPane({
   }
 }
 
-/** Opens a conversation, or a new one (`sid: null`) with `draft` waiting in its composer. */
-export type ChatRequest = { sid: string | null; draft?: string; n: number };
+/** Opens a conversation (`sid`), starts a new one (`sid: null`), or seeds the active pane (`sid: undefined`). */
+export type ChatRequest = { sid?: string | null; draft?: string; n: number };
 
 /** Conversations: the list, and one or two of them open side by side. */
 export function ChatModule({
@@ -1550,7 +1550,7 @@ export function ChatModule({
 
   const [seed, setSeed] = useState<{ text: string; n: number } | null>(null);
   useEffect(() => {
-    if (request) openIn(focus, request.sid);
+    if (request && request.sid !== undefined) openIn(focus, request.sid);
     if (request?.draft) setSeed({ text: request.draft, n: request.n });
     // Only a new request opens a conversation; the focused pane is read at that moment.
     // eslint-disable-next-line react-hooks/exhaustive-deps

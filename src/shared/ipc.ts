@@ -41,6 +41,7 @@ import type {
   Backup,
   Bot,
   BotThread,
+  BrowserPageClip,
   BrowserState,
   Team,
   TeamBoard,
@@ -602,10 +603,24 @@ export const api = {
   browserState: () =>
     isTauriRuntime()
       ? invoke<BrowserState>("browser_state")
-      : Promise.resolve<BrowserState>({ url: "", title: "", loading: false, open: false, agent: false, paused: false }),
+      : Promise.resolve<BrowserState>({ url: "", title: "", loading: false, open: false, agent: false, paused: false, active_tab: null, tabs: [] }),
   browserClosePanel: () => (isTauriRuntime() ? invoke<void>("browser_close_panel") : Promise.resolve()),
   /** The user takes the page over (`true`) or hands it back to the agent. */
   browserTakeover: (paused: boolean) => (isTauriRuntime() ? invoke<void>("browser_takeover", { paused }) : Promise.resolve()),
+  browserNewTab: (url?: string | null) =>
+    isTauriRuntime() ? invoke<string>("browser_new_tab", { url: url ?? null }) : Promise.resolve("t1"),
+  browserSwitchTab: (id: string) =>
+    isTauriRuntime() ? invoke<void>("browser_switch_tab", { id }) : Promise.resolve(),
+  browserCloseTab: (id: string) =>
+    isTauriRuntime() ? invoke<void>("browser_close_tab", { id }) : Promise.resolve(),
+  browserExtract: () =>
+    isTauriRuntime()
+      ? invoke<BrowserPageClip>("browser_extract")
+      : Promise.resolve<BrowserPageClip>({ url: "", title: "", text: "", selection: "" }),
+  browserClipKnowledge: () =>
+    isTauriRuntime() ? invoke<string>("browser_clip_knowledge") : Promise.resolve("web-clip.md"),
+  browserOpenExternal: (url: string) =>
+    isTauriRuntime() ? invoke<void>("browser_open_external", { url }) : Promise.resolve(void window.open(url, "_blank", "noopener")),
   onBrowser: (cb: (state: BrowserState) => void): Promise<UnlistenFn> => safeListen<BrowserState>("glimpse://browser", cb),
   /** Starts an Agent Team on `goal`; returns the team's id. */
   startTeam: (goal: string, memberIds: string[]) =>

@@ -446,7 +446,7 @@ pub fn get_foreground_context() -> Result<WindowContext, String> {
 }
 
 #[cfg(windows)]
-fn capture_rect_jpeg_b64(rect: (i32, i32, i32, i32)) -> Result<(String, u64, u32, u32), String> {
+pub(crate) fn capture_rect_jpeg_b64(rect: (i32, i32, i32, i32)) -> Result<(String, u64, u32, u32), String> {
     let width = (rect.2 - rect.0).max(1);
     let height = (rect.3 - rect.1).max(1);
 

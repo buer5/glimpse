@@ -262,9 +262,21 @@ export function WorkspaceApp() {
               browser={
                 browsing ? (
                   <BrowserPanel
-                    state={browser ?? { url: "", title: "", loading: false, open: true, agent: false, paused: false }}
+                    state={
+                      browser ?? {
+                        url: "",
+                        title: "",
+                        loading: false,
+                        open: true,
+                        agent: false,
+                        paused: false,
+                        active_tab: null,
+                        tabs: [],
+                      }
+                    }
                     covered={paletteOpen}
                     onClose={closeBrowser}
+                    onSendToChat={(draft) => setChatRequest({ draft, n: Date.now() })}
                   />
                 ) : null
               }

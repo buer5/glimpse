@@ -834,6 +834,13 @@ export interface Bot {
 }
 
 /** The built-in browser beside the conversation in the big window. */
+export interface BrowserTab {
+  id: string;
+  url: string;
+  title: string;
+  loading: boolean;
+}
+
 export interface BrowserState {
   url: string;
   title: string;
@@ -844,6 +851,15 @@ export interface BrowserState {
   agent: boolean;
   /** The user has taken over; the agent waits. */
   paused: boolean;
+  active_tab: string | null;
+  tabs: BrowserTab[];
+}
+
+export interface BrowserPageClip {
+  url: string;
+  title: string;
+  text: string;
+  selection: string;
 }
 
 /** Agent Team: a goal the lead split into task cards for the colleagues. */

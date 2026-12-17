@@ -1,5 +1,12 @@
 # Changelog
 
+## 3.9.0
+
+-   **原生工具调用直通**：OpenAI 兼容接口、Claude 与 Gemini 的原生函数调用直接以结构化 `tool_calls` / `tool_use` / `functionCall` 与对应 `tool_result` / `functionResponse` 往返直通，不再绕回 markdown 文本块，解析更稳、省 token；遇到不支持原生 tools 的网关自动无感降级。
+-   **提示词四层拼装与缓存复用**：Agent 系统提示词按变化频率分为「系统（全局静态）→ 项目（环境、AGENTS.md、项目说明）→ 技能（Skills 与 MCP 工具）→ 会话（记忆与隔离状态）」四层；Claude 自动在稳定层边界放置 `cache_control` 断点，OpenAI / Gemini 共享最长字节一致前缀。
+-   **并行 Git Worktree 隔离与自动合并**：可写 Agent 运行在 Git 仓库时自动分配独立 worktree（`<repo>/.git/glimpse-worktrees/agent-*`）和临时分支，多 Agent 与团队队员并行改代码互不打架；完成后自动序列化 squash 合并回主工作区并清理，若遇冲突则保持主工作区无损并保留隔离分支供检查。
+-   **单次运行预算上限与断点续跑**：支持在设置或通过 `/budget 50k` / `/budget $0.5` 为每次运行设定 Token 或美元花费上限，运行中实时显示步数、消耗与隔离分支；达到上限或程序意外重启后自动保存断点（含 worktree 状态），在大窗口首页与对话页一键「接着跑」或「放弃」。
+
 ## 3.8.0
 
 -   **内置浏览器实机修整（多显示器 / DPI / 残影）**：大窗口拉伸、切换不同缩放比例显示器或关闭隐藏时同步校正并收起子 WebView 边界，解决窗口拉伸偏移与收起后残影问题；剪藏菜单与历史抽屉展开时自动避让子窗口。

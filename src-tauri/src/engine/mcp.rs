@@ -114,6 +114,18 @@ pub struct ServerStatus {
     pub last_error: Option<String>,
 }
 
+/// Detailed live diagnostics for one MCP server, for the Studio MCP Debug Workbench.
+#[derive(Debug, Clone)]
+pub struct ServerInspect {
+    pub name: String,
+    pub running: bool,
+    pub starting: bool,
+    pub start_ms: Option<u64>,
+    pub elapsed_ms: Option<u64>,
+    pub last_error: Option<String>,
+    pub logs: Vec<String>,
+}
+
 /// Reads the `mcpServers` block of a Claude Desktop / Cursor config. VS Code's `servers` block
 /// and a bare `{"name": {...}}` map work too.
 pub fn parse_import(json: &str) -> Result<McpImport, String> {
@@ -502,7 +514,6 @@ impl StderrTail {
         self.lines.lock().unwrap().back().cloned()
     }
 
-    #[cfg(test)]
     fn lines(&self) -> Vec<String> {
         self.lines.lock().unwrap().iter().cloned().collect()
     }
@@ -1155,6 +1166,10 @@ struct SlotState {
     last_error: Option<String>,
     /// While a start is under way: when it began and the stderr it is collecting.
     progress: Option<(Instant, Arc<StderrTail>)>,
+    /// Most recent stderr buffer kept after startup so logs remain inspectable.
+    last_stderr: Option<Arc<StderrTail>>,
+    /// Startup latency in milliseconds of the last launch attempt.
+    last_start_ms: Option<u64>,
     /// Starts that ran to an end, so a caller can tell whether one finished while it waited.
     launches: u64,
     /// Calls under way; the server is not idle while there are any.
@@ -1257,6 +1272,35 @@ impl McpHub {
             .collect()
     }
 
+    pub fn inspect(&self) -> Vec<ServerInspect> {
+        let slots = self.slots.lock().unwrap().clone();
+        slots
+            .iter()
+            .map(|slot| {
+                let state = slot.state.lock().unwrap();
+                let running = state.client.as_ref().is_some_and(|c| c.is_alive());
+                let elapsed_ms = state.progress.as_ref().map(|(since, _)| since.elapsed().as_millis() as u64);
+                let tail = state
+                    .progress
+                    .as_ref()
+                    .map(|(_, t)| Arc::clone(t))
+                    .or_else(|| state.last_stderr.clone());
+                let logs = tail
+                    .map(|t| t.lines().into_iter().map(|l| slot.mask(&l)).collect())
+                    .unwrap_or_default();
+                ServerInspect {
+                    name: slot.config.name.clone(),
+                    running,
+                    starting: state.starting,
+                    start_ms: state.last_start_ms,
+                    elapsed_ms,
+                    last_error: state.last_error.as_deref().map(|e| slot.mask(e)),
+                    logs,
+                }
+            })
+            .collect()
+    }
+
     fn slot(&self, server: &str) -> Result<Arc<Slot>, String> {
         let slots = self.slots.lock().unwrap();
         slots.iter().find(|s| s.config.name == server).cloned().ok_or_else(|| format!("「{server}」没有接入，或者已经停用"))
@@ -1290,6 +1334,8 @@ impl Slot {
                 retired: false,
                 last_error: None,
                 progress: None,
+                last_stderr: None,
+                last_start_ms: None,
                 launches: 0,
                 calls: 0,
                 last_used: Instant::now(),
@@ -1378,16 +1424,26 @@ impl Slot {
     }
 
     async fn start(&self) -> Result<(Arc<McpClient>, Listing), String> {
+        let started_at = Instant::now();
         let stderr = StderrTail::new();
-        self.state.lock().unwrap().progress = Some((Instant::now(), Arc::clone(&stderr)));
-        let client = McpClient::spawn_with(&self.config, &self.cwd, stderr).await?;
-        match client.listing().await {
-            Ok(listing) => Ok((Arc::new(client), listing)),
-            Err(e) => {
-                client.shutdown().await;
-                Err(e)
+        {
+            let mut state = self.state.lock().unwrap();
+            state.progress = Some((started_at, Arc::clone(&stderr)));
+            state.last_stderr = Some(Arc::clone(&stderr));
+        }
+        let res = async {
+            let client = McpClient::spawn_with(&self.config, &self.cwd, stderr).await?;
+            match client.listing().await {
+                Ok(listing) => Ok((Arc::new(client), listing)),
+                Err(e) => {
+                    client.shutdown().await;
+                    Err(e)
+                }
             }
         }
+        .await;
+        self.state.lock().unwrap().last_start_ms = Some(started_at.elapsed().as_millis() as u64);
+        res
     }
 
     async fn retire(&self) {

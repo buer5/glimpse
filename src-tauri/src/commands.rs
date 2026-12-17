@@ -1986,6 +1986,21 @@ pub fn mcp_servers(app: AppHandle) -> Result<Vec<crate::engine::connectors::Serv
     crate::engine::connectors::view(&app)
 }
 
+#[tauri::command]
+pub fn mcp_debug_view(app: AppHandle) -> Result<Vec<crate::engine::connectors::McpServerDebugView>, String> {
+    crate::engine::connectors::debug_view(&app)
+}
+
+#[tauri::command]
+pub async fn mcp_test_tool(
+    app: AppHandle,
+    server: String,
+    tool: String,
+    arguments: serde_json::Value,
+) -> Result<crate::engine::connectors::McpTestResult, String> {
+    crate::engine::connectors::test_tool(&app, &server, &tool, arguments).await
+}
+
 /// Connects the servers in a pasted JSON config or command line. Returns the names of the remote
 /// servers it had to leave out.
 #[tauri::command]
@@ -2116,6 +2131,38 @@ pub async fn remove_knowledge_source(id: String) -> Result<knowledge_index::View
 #[tauri::command]
 pub fn refresh_knowledge() {
     knowledge_index::wake();
+}
+
+#[tauri::command]
+pub async fn knowledge_search_debug(query: String, limit: Option<usize>) -> Result<Vec<knowledge::DebugHit>, String> {
+    let limit = limit.unwrap_or(12).clamp(1, 30);
+    tokio::task::spawn_blocking(move || {
+        let conn = knowledge::open()?;
+        knowledge::search_debug(&conn, &query, limit)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn knowledge_list_docs(source_id: String, limit: Option<usize>) -> Result<Vec<knowledge::SourceDoc>, String> {
+    let limit = limit.unwrap_or(200).clamp(1, 500);
+    tokio::task::spawn_blocking(move || {
+        let conn = knowledge::open()?;
+        knowledge::list_source_docs(&conn, &source_id, limit)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn knowledge_rebuild_source(source_id: String) -> Result<knowledge_index::View, String> {
+    with_knowledge(move |conn| {
+        knowledge::reset_source_docs(conn, &source_id)?;
+        knowledge_index::wake();
+        Ok(())
+    })
+    .await
 }
 
 /// Saves an image pasted from the clipboard (a screenshot has no file behind it) so it can be

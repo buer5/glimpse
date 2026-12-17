@@ -536,11 +536,8 @@ pub async fn clip_to_knowledge(app: &AppHandle) -> Result<String, String> {
     let md = format_clip_markdown(&clip, &captured_at);
     std::fs::write(&path, md).map_err(|e| format!("写入网页剪藏失败：{e}"))?;
 
-    let st = app.state::<crate::state::AppState>();
-    {
-        let conn = st.db.lock().unwrap();
-        let _ = crate::storage::knowledge::add_source(&conn, &dir.to_string_lossy())?;
-    }
+    let conn = crate::storage::knowledge::open()?;
+    let _ = crate::storage::knowledge::add_source(&conn, &dir.to_string_lossy())?;
     crate::engine::knowledge_index::wake();
     Ok(path.file_name().and_then(|n| n.to_str()).unwrap_or(&file_name).to_string())
 }

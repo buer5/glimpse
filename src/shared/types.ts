@@ -128,6 +128,54 @@ export interface KnowledgeView {
   progress: { source_id: string; done: number; total: number } | null;
 }
 
+export interface KnowledgeDebugHit {
+  path: string;
+  title: string;
+  part: number;
+  score: number;
+  chunk_chars: number;
+  doc_chars: number;
+  share_pct: number;
+  snippet: string;
+  body: string;
+}
+
+export interface KnowledgeSourceDoc {
+  path: string;
+  title: string;
+  mtime: number;
+  size: number;
+  chunks: number;
+}
+
+export interface McpToolDebugView {
+  name: string;
+  description: string;
+  read_only: boolean;
+  rule: McpToolRule;
+  input_schema: Record<string, unknown>;
+}
+
+export interface McpServerDebugView {
+  name: string;
+  command: string;
+  enabled: boolean;
+  running: boolean;
+  starting: boolean;
+  start_ms: number | null;
+  elapsed_ms: number | null;
+  error: string | null;
+  logs: string[];
+  tools: McpToolDebugView[];
+}
+
+export interface McpTestResult {
+  ok: boolean;
+  elapsed_ms: number;
+  output: string;
+  error: string | null;
+}
+
 export interface DroppedPayload {
   /** Content of the text files among `files`. */
   text: string;

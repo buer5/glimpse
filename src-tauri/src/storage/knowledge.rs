@@ -108,6 +108,30 @@ pub struct Hit {
     pub part: usize,
 }
 
+/// Detailed match returned to the Knowledge Debug Workbench.
+#[derive(Debug, Clone, Serialize)]
+pub struct DebugHit {
+    pub path: String,
+    pub title: String,
+    pub part: usize,
+    pub score: f64,
+    pub chunk_chars: usize,
+    pub doc_chars: usize,
+    pub share_pct: f64,
+    pub snippet: String,
+    pub body: String,
+}
+
+/// One indexed document under a Knowledge Source.
+#[derive(Debug, Clone, Serialize)]
+pub struct SourceDoc {
+    pub path: String,
+    pub title: String,
+    pub mtime: i64,
+    pub size: i64,
+    pub chunks: i64,
+}
+
 /// Opens the knowledge database, creating it on first use.
 pub fn open() -> Result<Connection, String> {
     let dir = app_data_dir();
@@ -627,6 +651,93 @@ pub fn search(conn: &Connection, query: &str, limit: usize) -> Result<Vec<Hit>, 
         }
     }
     Ok(hits)
+}
+
+/// Like `search`, returning relevance score, chunk character count, document character share, and
+/// full chunk body for the Studio Knowledge Debug Workbench.
+pub fn search_debug(conn: &Connection, query: &str, limit: usize) -> Result<Vec<DebugHit>, String> {
+    let query = Query::parse(query).ok_or("请提供要在知识库里搜索的关键词")?;
+    let cap = limit.saturating_mul(8).clamp(40, 200);
+    let mut found: HashMap<i64, Candidate> = HashMap::new();
+    fetch(conn, &mut found, &query.all_words(), cap)?;
+    fetch(conn, &mut found, &query.any_word(), cap)?;
+    if let Some(pieces) = query.any_piece() {
+        fetch(conn, &mut found, &pieces, cap)?;
+    }
+    let mut scored: Vec<(f64, Candidate)> = found
+        .into_values()
+        .filter_map(|c| {
+            let score = query.score(&c.name, c.chunk.as_ref().map_or("", |(_, body)| body));
+            let relevance = -c.rank / (1.0 - c.rank);
+            (score > 0.0).then_some((score + 0.5 * relevance, c))
+        })
+        .collect();
+    scored.sort_by(|(a, x), (b, y)| b.total_cmp(a).then_with(|| x.path.cmp(&y.path)).then(x.seq.cmp(&y.seq)));
+
+    let mut kept: HashMap<i64, Vec<i64>> = HashMap::new();
+    let mut doc_totals: HashMap<i64, usize> = HashMap::new();
+    let mut hits = Vec::new();
+    for (score, c) in scored {
+        let seqs = kept.entry(c.doc_id).or_default();
+        if seqs.len() >= MAX_HITS_PER_DOC || seqs.iter().any(|s| (s - c.seq).abs() <= 1) {
+            continue;
+        }
+        seqs.push(c.seq);
+        let (start, body) = c.chunk.unwrap_or_default();
+        let chunk_chars = body.chars().count();
+        let doc_chars = *doc_totals.entry(c.doc_id).or_insert_with(|| {
+            conn.query_row(
+                "SELECT COALESCE(SUM(LENGTH(body)), 0) FROM chunks WHERE id >= ?1 AND id < ?2",
+                params![c.doc_id * CHUNK_SPAN, (c.doc_id + 1) * CHUNK_SPAN],
+                |r| r.get::<_, i64>(0),
+            )
+            .unwrap_or(0) as usize
+        });
+        let share_pct = if doc_chars > 0 {
+            ((chunk_chars as f64 / doc_chars as f64) * 1000.0).round() / 10.0
+        } else {
+            0.0
+        };
+        hits.push(DebugHit {
+            snippet: query.snippet(&body, SNIPPET_CHARS),
+            part: start as usize / PART_CHARS + 1,
+            path: c.path,
+            title: c.title,
+            score: (score * 100.0).round() / 100.0,
+            chunk_chars,
+            doc_chars,
+            share_pct,
+            body,
+        });
+        if hits.len() == limit {
+            break;
+        }
+    }
+    Ok(hits)
+}
+
+/// Lists indexed documents belonging to a single Knowledge Source, ordered by path.
+pub fn list_source_docs(conn: &Connection, source_id: &str, limit: usize) -> Result<Vec<SourceDoc>, String> {
+    let mut stmt = conn
+        .prepare("SELECT path, title, mtime, size, chunks FROM docs WHERE source_id = ?1 ORDER BY path LIMIT ?2")
+        .map_err(|e| format!("读取文档列表失败：{e}"))?;
+    let rows = stmt
+        .query_map(params![source_id, limit as i64], |r| {
+            Ok(SourceDoc { path: r.get(0)?, title: r.get(1)?, mtime: r.get(2)?, size: r.get(3)?, chunks: r.get(4)? })
+        })
+        .map_err(|e| format!("读取文档列表失败：{e}"))?;
+    rows.collect::<Result<_, _>>().map_err(|e| format!("读取文档列表失败：{e}"))
+}
+
+/// Clears indexed docs of a single source so the background indexer rebuilds it from scratch.
+pub fn reset_source_docs(conn: &Connection, source_id: &str) -> Result<(), String> {
+    let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)
+        .map_err(|e| format!("重建知识库来源失败：{e}"))?;
+    tx.execute("DELETE FROM docs WHERE source_id = ?1", [source_id])
+        .map_err(|e| format!("清理来源索引失败：{e}"))?;
+    tx.execute("UPDATE sources SET indexed_at = NULL, note = NULL, error = NULL WHERE id = ?1", [source_id])
+        .map_err(|e| format!("重置来源状态失败：{e}"))?;
+    tx.commit().map_err(|e| format!("提交重建失败：{e}"))
 }
 
 /// Adds the best chunks for an FTS5 expression, a few per document so that one long document
@@ -1165,5 +1276,28 @@ mod tests {
         assert_eq!(doc_title(Path::new("a/周报.md"), "\n# 第 48 周周报 \n正文"), "第 48 周周报");
         assert_eq!(doc_title(Path::new("a/note.md"), "#tag\n# 标题"), "note");
         assert_eq!(doc_title(Path::new("plan.txt"), "# 标题"), "plan");
+    }
+
+    #[test]
+    fn search_debug_reports_scores_shares_and_source_reset() {
+        let dir = TempDir::new();
+        let file = dir.write("guide.md", "# 部署指南\n\n使用 Tauri 打包 Windows 安装包，并配置 D 盘编译缓存。");
+        let conn = open_at(&dir.0.join("k.db")).unwrap();
+        let src = add_source(&conn, dir.path()).unwrap();
+        let entry = FileEntry { path: file.to_string_lossy().into_owned(), mtime: 10, size: 100, cloud_only: false };
+        upsert_doc(&conn, &src.id, &entry, "部署指南", "使用 Tauri 打包 Windows 安装包，并配置 D 盘编译缓存。").unwrap();
+
+        let hits = search_debug(&conn, "Tauri 安装包", 5).unwrap();
+        assert_eq!(hits.len(), 1);
+        assert!(hits[0].score > 0.0);
+        assert!(hits[0].chunk_chars > 0 && hits[0].doc_chars >= hits[0].chunk_chars);
+        assert!(hits[0].share_pct > 0.0 && hits[0].share_pct <= 100.0);
+
+        let docs = list_source_docs(&conn, &src.id, 50).unwrap();
+        assert_eq!(docs.len(), 1);
+        assert_eq!(docs[0].chunks, 1);
+
+        reset_source_docs(&conn, &src.id).unwrap();
+        assert!(list_source_docs(&conn, &src.id, 50).unwrap().is_empty());
     }
 }

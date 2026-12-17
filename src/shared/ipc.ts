@@ -68,11 +68,15 @@ import type {
   EventFields,
   EveningSummary,
   HabitItem,
+  KnowledgeDebugHit,
+  KnowledgeSourceDoc,
   KnowledgeView,
   LifeNote,
   LifeOverview,
   LogicalRect,
+  McpServerDebugView,
   McpServerView,
+  McpTestResult,
   McpToolRule,
   MemoryItem,
   MessageItem,
@@ -344,6 +348,32 @@ export const api = {
     return Promise.resolve(previewKnowledge);
   },
   refreshKnowledge: () => (isTauriRuntime() ? invoke<void>("refresh_knowledge") : Promise.resolve()),
+  knowledgeSearchDebug: (query: string, limit = 12) =>
+    isTauriRuntime()
+      ? invoke<KnowledgeDebugHit[]>("knowledge_search_debug", { query, limit })
+      : Promise.resolve<KnowledgeDebugHit[]>([
+          {
+            path: "D:\\资料\\笔记\\部署指南.md",
+            title: "部署指南",
+            part: 1,
+            score: 4.82,
+            chunk_chars: 420,
+            doc_chars: 1680,
+            share_pct: 25.0,
+            snippet: "使用 【Tauri】 打包 Windows 【安装包】，并配置非 C 盘编译缓存。",
+            body: "使用 Tauri 打包 Windows 安装包，并配置非 C 盘编译缓存。",
+          },
+        ]),
+  knowledgeListDocs: (sourceId: string, limit = 200) =>
+    isTauriRuntime()
+      ? invoke<KnowledgeSourceDoc[]>("knowledge_list_docs", { sourceId, limit })
+      : Promise.resolve<KnowledgeSourceDoc[]>([
+          { path: "D:\\资料\\笔记\\部署指南.md", title: "部署指南", mtime: Date.now(), size: 3200, chunks: 3 },
+        ]),
+  knowledgeRebuildSource: (sourceId: string) =>
+    isTauriRuntime()
+      ? invoke<KnowledgeView>("knowledge_rebuild_source", { sourceId })
+      : Promise.resolve(previewKnowledge),
   onKnowledge: (cb: (view: KnowledgeView) => void) => safeListen<KnowledgeView>("glimpse://knowledge", cb),
   calendarEvents: (from: string, days: number) =>
     isTauriRuntime()
@@ -381,6 +411,38 @@ export const api = {
       : Promise.resolve(previewCalendar.settings()),
   mcpServers: () =>
     isTauriRuntime() ? invoke<McpServerView[]>("mcp_servers") : Promise.resolve(previewMcp.servers()),
+  mcpDebugView: () =>
+    isTauriRuntime()
+      ? invoke<McpServerDebugView[]>("mcp_debug_view")
+      : Promise.resolve<McpServerDebugView[]>(
+          previewMcp.servers().map((s) => ({
+            name: s.name,
+            command: s.command,
+            enabled: s.enabled,
+            running: s.enabled && !s.error,
+            starting: s.starting,
+            start_ms: 420,
+            elapsed_ms: null,
+            error: s.error,
+            logs: ["[preview] MCP server ready"],
+            tools: s.tools.map((t) => ({
+              name: t.name,
+              description: t.description,
+              read_only: t.read_only,
+              rule: t.rule,
+              input_schema: { type: "object", properties: {} },
+            })),
+          }))
+        ),
+  mcpTestTool: (server: string, tool: string, args: Record<string, unknown>) =>
+    isTauriRuntime()
+      ? invoke<McpTestResult>("mcp_test_tool", { server, tool, arguments: args })
+      : Promise.resolve<McpTestResult>({
+          ok: true,
+          elapsed_ms: 42,
+          output: JSON.stringify({ preview: true, server, tool, args }, null, 2),
+          error: null,
+        }),
   /** Connects the servers in a JSON config or a command line. Returns the names of those that have
    * only a URL, which Glimpse cannot run. */
   addMcpServers: (text: string) =>

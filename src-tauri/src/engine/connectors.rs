@@ -790,6 +790,111 @@ pub fn view(app: &AppHandle) -> Result<Vec<ServerView>, String> {
         .collect())
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub struct McpToolDebugView {
+    pub name: String,
+    pub description: String,
+    pub read_only: bool,
+    pub rule: Rule,
+    pub input_schema: Value,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct McpServerDebugView {
+    pub name: String,
+    pub command: String,
+    pub enabled: bool,
+    pub running: bool,
+    pub starting: bool,
+    pub start_ms: Option<u64>,
+    pub elapsed_ms: Option<u64>,
+    pub error: Option<String>,
+    pub logs: Vec<String>,
+    pub tools: Vec<McpToolDebugView>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct McpTestResult {
+    pub ok: bool,
+    pub elapsed_ms: u64,
+    pub output: String,
+    pub error: Option<String>,
+}
+
+/// Detailed live view for the Studio MCP Debug Workbench: startup duration, stderr tail, and full
+/// tool JSON input schemas.
+pub fn debug_view(app: &AppHandle) -> Result<Vec<McpServerDebugView>, String> {
+    let live = app.state::<McpHub>().inspect();
+    let servers = stored(&app.state::<AppState>().db.lock().unwrap())?;
+    Ok(servers
+        .into_iter()
+        .map(|s| {
+            let setup = s.setup();
+            let info = live.iter().find(|r| r.name == s.name);
+            let error = match (&setup, info) {
+                (Err(e), _) => Some(e.clone()),
+                (_, Some(r)) => r.last_error.as_deref().map(redact_secrets),
+                _ => None,
+            };
+            McpServerDebugView {
+                name: s.name,
+                command: setup.as_ref().map(masked_command).unwrap_or_default(),
+                enabled: s.enabled,
+                running: info.is_some_and(|r| r.running),
+                starting: info.is_some_and(|r| r.starting),
+                start_ms: info.and_then(|r| r.start_ms),
+                elapsed_ms: info.and_then(|r| r.elapsed_ms),
+                error,
+                logs: info
+                    .map(|r| r.logs.iter().map(|l| redact_secrets(l)).collect())
+                    .unwrap_or_default(),
+                tools: s
+                    .tools
+                    .iter()
+                    .flatten()
+                    .map(|t| McpToolDebugView {
+                        name: t.name.clone(),
+                        description: t.description.clone(),
+                        read_only: t.read_only,
+                        rule: rule_for(t, &s.rules),
+                        input_schema: t.input_schema.clone(),
+                    })
+                    .collect(),
+            }
+        })
+        .collect())
+}
+
+/// Runs a single MCP tool directly from the Studio Debug Workbench and returns timing + raw output.
+pub async fn test_tool(app: &AppHandle, server: &str, tool: &str, arguments: Value) -> Result<McpTestResult, String> {
+    if !arguments.is_object() {
+        return Err("工具参数必须是 JSON 对象，例如 {}".into());
+    }
+    let started = std::time::Instant::now();
+    let called = app.state::<McpHub>().call(server, tool, arguments).await;
+    let elapsed_ms = started.elapsed().as_millis() as u64;
+    if let Some(listing) = called.listing {
+        let _ = keep_listing(app, server, Ok(listing));
+    }
+    match called.output {
+        Ok(out) => {
+            let text = redact_secrets(&out.text);
+            Ok(McpTestResult {
+                ok: !out.is_error,
+                elapsed_ms,
+                output: if out.is_error { String::new() } else { text.clone() },
+                error: out.is_error.then_some(text),
+            })
+        }
+        Err(err) => Ok(McpTestResult {
+            ok: false,
+            elapsed_ms,
+            output: String::new(),
+            error: Some(redact_secrets(&err)),
+        }),
+    }
+}
+
 /// A start past a couple of seconds, in words; the first run of `npx` / `uvx` downloads the
 /// package before the server can answer.
 fn start_note(took: Duration, line: Option<&str>) -> Option<String> {

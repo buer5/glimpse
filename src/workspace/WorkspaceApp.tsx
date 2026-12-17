@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { entryText, HostProvider, type Host } from "../shared/host";
 import { api } from "../shared/ipc";
 import { MorphOrb } from "../shared/AgentCloud";
-import { AgentIcon, BrainIcon, ChartIcon, ChatIcon, FolderIcon, HomeIcon, ListIcon, PlusIcon, SettingsIcon, TodayIcon } from "../shared/icons";
+import { AgentIcon, BrainIcon, ChartIcon, ChatIcon, FolderIcon, HomeIcon, ListIcon, PlugIcon, PlusIcon, SearchIcon, SettingsIcon, TodayIcon } from "../shared/icons";
 import type { BrowserState, ScheduleView } from "../shared/types";
 import { KnowledgeGroup } from "../panel/tabs/ConnectionsSettings";
 import { LifeTab } from "../panel/tabs/LifeTab";
@@ -14,6 +14,8 @@ import { BotsView, type BotRequest } from "./BotsView";
 import { BrowserPanel } from "./BrowserPanel";
 import { CommandPalette, type Command } from "./CommandPalette";
 import { HomeView } from "./HomeView";
+import { KnowledgeDebugView } from "./KnowledgeDebugView";
+import { McpDebugView } from "./McpDebugView";
 import { ProjectsView } from "./ProjectsView";
 import { TokenView } from "./TokenView";
 
@@ -90,6 +92,7 @@ export function WorkspaceApp() {
     setProjectRequest({ id, n: Date.now() });
   }, []);
   const [scheduleView, setScheduleView] = useState<ScheduleView>("events");
+  const [memorySub, setMemorySub] = useState<"base" | "kb-debug" | "mcp-debug">("base");
   const [paletteOpen, setPaletteOpen] = useState(false);
   // The built-in browser: opening something in it brings up the chat page with the panel.
   const [browser, setBrowser] = useState<BrowserState | null>(null);
@@ -175,6 +178,28 @@ export function WorkspaceApp() {
         icon: <Icon className="w-4 h-4" />,
         run: () => setActive(id),
       })),
+      {
+        id: "go:kb-debug",
+        group: "前往",
+        label: "知识库检索调试台",
+        keywords: "knowledge debug search 知识库 索引 命中 调试",
+        icon: <SearchIcon className="w-4 h-4" />,
+        run: () => {
+          setActive("memory");
+          setMemorySub("kb-debug");
+        },
+      },
+      {
+        id: "go:mcp-debug",
+        group: "前往",
+        label: "MCP 实时日志与工具试跑台",
+        keywords: "mcp debug log tool 日志 试跑 调试",
+        icon: <PlugIcon className="w-4 h-4" />,
+        run: () => {
+          setActive("memory");
+          setMemorySub("mcp-debug");
+        },
+      },
       {
         id: "go:settings",
         group: "前往",
@@ -294,12 +319,39 @@ export function WorkspaceApp() {
             </Column>
           )}
           {active === "memory" && (
-            <Column title="记忆本与知识库" wide>
-              <div className="grid grid-cols-[minmax(0,1fr)_340px] gap-8 items-start">
-                <MemoryTab />
-                <KnowledgeGroup />
-              </div>
-            </Column>
+            <div className="max-w-[1120px] mx-auto px-10 py-8 space-y-6">
+              <header className="flex items-center justify-between gap-4 border-b border-[var(--border-hairline)] pb-4">
+                <h1 className="text-[18px] font-semibold tracking-tight">记忆、知识库与工具调试</h1>
+                <div className="inline-flex items-center rounded-lg bg-[var(--bg-subtle)] p-0.5 text-[12px]">
+                  {[
+                    { id: "base" as const, label: "记忆本与来源" },
+                    { id: "kb-debug" as const, label: "知识库检索台" },
+                    { id: "mcp-debug" as const, label: "MCP 调试台" },
+                  ].map((tab) => (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      onClick={() => setMemorySub(tab.id)}
+                      className={`h-7 px-3 rounded-md cursor-pointer transition-colors ${
+                        memorySub === tab.id
+                          ? "bg-[var(--bg-surface)] text-[var(--text-primary)] font-medium shadow-2xs"
+                          : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                      }`}
+                    >
+                      {tab.label}
+                    </button>
+                  ))}
+                </div>
+              </header>
+              {memorySub === "base" && (
+                <div className="grid grid-cols-[minmax(0,1fr)_340px] gap-8 items-start">
+                  <MemoryTab />
+                  <KnowledgeGroup />
+                </div>
+              )}
+              {memorySub === "kb-debug" && <KnowledgeDebugView />}
+              {memorySub === "mcp-debug" && <McpDebugView />}
+            </div>
           )}
           {active === "projects" && <ProjectsView request={projectRequest} onStartTeam={(pid) => openTeam("", pid)} />}
           {active === "bots" && <BotsView request={botRequest} />}

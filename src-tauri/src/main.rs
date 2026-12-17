@@ -585,6 +585,8 @@ fn main() {
             commands::browser_close_tab,
             commands::browser_extract,
             commands::browser_clip_knowledge,
+            commands::browser_clip_note,
+            commands::browser_set_context,
             commands::browser_open_external,
             commands::start_team,
             commands::stop_team,

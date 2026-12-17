@@ -66,7 +66,9 @@ pub fn init_schema(conn: &Connection) -> Result<(), String> {
             created_at INTEGER NOT NULL,
             folder TEXT,
             folder_seen INTEGER,
-            bot_id TEXT
+            bot_id TEXT,
+            watch_url TEXT,
+            watch_hash TEXT
         );",
     )
     .map_err(|e| format!("Failed to create routines table: {e}"))
@@ -97,6 +99,8 @@ pub struct Routine {
     pub folder: Option<String>,
     /// The colleague that runs it, in its own role.
     pub bot_id: Option<String>,
+    /// Optional webpage URL to monitor for content changes before invoking the model.
+    pub watch_url: Option<String>,
 }
 
 /// What an edit sets; `None` leaves a field as it is.
@@ -113,6 +117,9 @@ pub struct RoutineFields {
     /// The colleague that runs it; empty hands it back to Glimpse.
     #[serde(default)]
     pub bot_id: Option<String>,
+    /// Webpage URL to monitor; empty clears it.
+    #[serde(default)]
+    pub watch_url: Option<String>,
 }
 
 fn given(text: &Option<String>) -> Option<&str> {
@@ -200,14 +207,53 @@ fn describe(start: NaiveDateTime, repeat: Option<&str>) -> String {
 }
 
 const COLUMNS: &str =
-    "id, name, prompt, start, repeat, next_at, last_run_at, last_note, last_failed, last_session_id, folder, bot_id";
+    "id, name, prompt, start, repeat, next_at, last_run_at, last_note, last_failed, last_session_id, folder, bot_id, watch_url";
 
-/// The schedule in words; a `watch` routine names its folder.
-fn when_of(start: NaiveDateTime, repeat: Option<&str>, folder: Option<&str>) -> String {
-    match (repeat, folder) {
-        (Some("watch"), Some(folder)) => format!("{} 有新文件时", folder_name(folder)),
-        _ => describe(start, repeat),
+/// The schedule in words; a `watch` routine names its folder, a webpage watch names its host.
+fn when_of(start: NaiveDateTime, repeat: Option<&str>, folder: Option<&str>, watch_url: Option<&str>) -> String {
+    if let (Some("watch"), Some(folder)) = (repeat, folder) {
+        return format!("{} 有新文件时", folder_name(folder));
     }
+    let base = describe(start, repeat);
+    match watch_url {
+        Some(url) => format!("{base} · 盯梢 {}", watch_host(url)),
+        None => base,
+    }
+}
+
+fn watch_host(url: &str) -> String {
+    let trimmed = url.trim_start_matches("https://").trim_start_matches("http://");
+    let host = trimmed.split('/').next().unwrap_or(url).trim_start_matches("www.");
+    if host.is_empty() { url.to_string() } else { host.to_string() }
+}
+
+fn watched_url(raw: &str) -> Result<String, String> {
+    let s = raw.trim();
+    if s.starts_with("http://") || s.starts_with("https://") {
+        if s.len() <= 10 || s.contains(char::is_whitespace) {
+            return Err(format!("盯梢网址格式不对：{s}"));
+        }
+        return Ok(s.to_string());
+    }
+    if !s.contains(char::is_whitespace) && s.contains('.') {
+        return Ok(format!("https://{s}"));
+    }
+    Err(format!("盯梢网址需要是有效的 http:// 或 https:// 链接：{s}"))
+}
+
+/// Stable FNV-1a 64-bit digest over whitespace-normalized text so layout spacing jitter does not
+/// trigger false change alerts.
+fn web_watch_hash(text: &str) -> String {
+    let mut h: u64 = 0xcbf29ce484222325;
+    for word in text.split_whitespace() {
+        for &b in word.as_bytes() {
+            h ^= b as u64;
+            h = h.wrapping_mul(0x100000001b3);
+        }
+        h ^= b' ' as u64;
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    format!("{h:016x}")
 }
 
 fn folder_name(folder: &str) -> &str {
@@ -227,8 +273,9 @@ fn read(r: &Row<'_>) -> rusqlite::Result<Routine> {
     let start: String = r.get(3)?;
     let repeat: Option<String> = r.get(4)?;
     let folder: Option<String> = r.get(10)?;
+    let watch_url: Option<String> = r.get(12)?;
     Ok(Routine {
-        when: read_start(&start).map(|s| when_of(s, repeat.as_deref(), folder.as_deref())).unwrap_or_default(),
+        when: read_start(&start).map(|s| when_of(s, repeat.as_deref(), folder.as_deref(), watch_url.as_deref())).unwrap_or_default(),
         running: RUNNING.lock().unwrap().contains(&id),
         id,
         name: r.get(1)?,
@@ -242,6 +289,7 @@ fn read(r: &Row<'_>) -> rusqlite::Result<Routine> {
         last_session_id: r.get(9)?,
         folder,
         bot_id: r.get(11)?,
+        watch_url,
     })
 }
 
@@ -287,11 +335,12 @@ pub fn add(conn: &Connection, fields: &RoutineFields, now: DateTime<Local>) -> R
     if repeat.as_deref() == Some("watch") && folder.is_none() {
         return Err("要选一个盯着的文件夹".into());
     }
+    let watch_url = given(&fields.watch_url).map(watched_url).transpose()?;
     let next_at = upcoming(start, repeat.as_deref(), now)?;
     let id = Uuid::new_v4().to_string();
     conn.execute(
-        "INSERT INTO routines(id, name, prompt, start, repeat, next_at, created_at, folder, bot_id) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-        params![id, short_name(given(&fields.name).unwrap_or(prompt)), prompt, start.format(MINUTE).to_string(), repeat, next_at, now.timestamp(), folder, given(&fields.bot_id)],
+        "INSERT INTO routines(id, name, prompt, start, repeat, next_at, created_at, folder, bot_id, watch_url) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+        params![id, short_name(given(&fields.name).unwrap_or(prompt)), prompt, start.format(MINUTE).to_string(), repeat, next_at, now.timestamp(), folder, given(&fields.bot_id), watch_url],
     )
     .map_err(|e| format!("保存例行任务失败：{e}"))?;
     get(conn, &id)
@@ -322,6 +371,9 @@ pub fn changed(routine: &Routine, fields: &RoutineFields, now: DateTime<Local>) 
     if let Some(bot) = &fields.bot_id {
         next.bot_id = given(&Some(bot.clone())).map(str::to_string);
     }
+    if let Some(url) = &fields.watch_url {
+        next.watch_url = given(&Some(url.clone())).map(watched_url).transpose()?;
+    }
     if next.repeat.as_deref() == Some("watch") && next.folder.is_none() {
         return Err("要选一个盯着的文件夹".into());
     }
@@ -329,18 +381,19 @@ pub fn changed(routine: &Routine, fields: &RoutineFields, now: DateTime<Local>) 
     if (&next.start, &next.repeat) != (&routine.start, &routine.repeat) {
         next.next_at = Some(upcoming(start, next.repeat.as_deref(), now)?);
     }
-    next.when = when_of(start, next.repeat.as_deref(), next.folder.as_deref());
+    next.when = when_of(start, next.repeat.as_deref(), next.folder.as_deref(), next.watch_url.as_deref());
     Ok(next)
 }
 
 pub fn update(conn: &Connection, id: &str, fields: &RoutineFields, now: DateTime<Local>) -> Result<Routine, String> {
     let next = changed(&get(conn, id)?, fields, now)?;
-    // Another folder starts from what is in it now.
+    // Another folder or watched webpage starts fresh from what is there now.
     conn.execute(
         "UPDATE routines SET name = ?2, prompt = ?3, start = ?4, repeat = ?5, next_at = ?6,
-            folder_seen = CASE WHEN folder IS ?7 THEN folder_seen END, folder = ?7, bot_id = ?8
+            folder_seen = CASE WHEN folder IS ?7 THEN folder_seen END, folder = ?7, bot_id = ?8,
+            watch_hash = CASE WHEN watch_url IS ?9 THEN watch_hash END, watch_url = ?9
          WHERE id = ?1",
-        params![id, next.name, next.prompt, next.start, next.repeat, next.next_at, next.folder, next.bot_id],
+        params![id, next.name, next.prompt, next.start, next.repeat, next.next_at, next.folder, next.bot_id, next.watch_url],
     )
     .map_err(|e| format!("保存例行任务失败：{e}"))?;
     get(conn, id)
@@ -592,6 +645,33 @@ async fn attempt(app: &AppHandle, routine: &Routine, asked: bool, files: &[PathB
     static ONE_AT_A_TIME: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     let _turn = ONE_AT_A_TIME.lock().await;
     let st = app.state::<AppState>();
+    let mut watched_block = String::new();
+    if let Some(url) = routine.watch_url.as_deref() {
+        let fetched = crate::engine::agent_tools::web_fetch(&crate::engine::agent_tools::fetch_client(), url).await?;
+        let hash = web_watch_hash(&fetched);
+        let prev_hash: Option<String> = {
+            let conn = st.db.lock().unwrap();
+            let prev: Option<String> = conn
+                .query_row("SELECT watch_hash FROM routines WHERE id = ?1", [&routine.id], |row| row.get(0))
+                .optional()
+                .map_err(|e| format!("读取例行任务失败：{e}"))?
+                .flatten();
+            if prev.as_deref() != Some(hash.as_str()) {
+                let _ = conn.execute("UPDATE routines SET watch_hash = ?2 WHERE id = ?1", params![routine.id, hash]);
+            }
+            prev
+        };
+        if !asked && (prev_hash.is_none() || prev_hash.as_deref() == Some(hash.as_str())) {
+            // Baseline snapshot or unchanged page: stay silent without spending LLM tokens.
+            return Ok(Outcome::Quiet);
+        }
+        let clipped: String = fetched.chars().take(8000).collect();
+        let state_label = if prev_hash.is_some() { "网页内容已发生变化" } else { "首次手动检查" };
+        watched_block = format!(
+            "盯梢网页状态：{state_label}\n<watched_page url=\"{url}\">\n{}\n</watched_page>",
+            clipped.trim()
+        );
+    }
     let (cfg, model, api_key) = match resolve_model_and_key(&st) {
         Ok(resolved) => resolved,
         Err(why) => return Ok(Outcome::Failed { why, session: None }),
@@ -611,7 +691,14 @@ async fn attempt(app: &AppHandle, routine: &Routine, asked: bool, files: &[PathB
                 system = format!("{system}\n{}", crate::storage::bots::role_text(&bot, &crate::storage::bots::list(&conn)?));
             }
         }
-        let request = request_text(routine, last_result(&conn, &routine.id)?, &files_text(files));
+        let mut attachments = files_text(files);
+        if !watched_block.is_empty() {
+            if !attachments.is_empty() {
+                attachments.push_str("\n\n");
+            }
+            attachments.push_str(&watched_block);
+        }
+        let request = request_text(routine, last_result(&conn, &routine.id)?, &attachments);
         let now = Local::now().timestamp();
         let session =
             create_session_with_message(&conn, &routine.name, "杂活", "Glimpse", ORIGIN_AUTO, "user", &routine.prompt, now)?;
@@ -982,5 +1069,40 @@ mod tests {
         assert!(Claim::new("r2").is_some());
         drop(claim);
         assert!(Claim::new("r1").is_some());
+    }
+
+    #[test]
+    fn web_watch_validates_url_and_hashes_content() {
+        let conn = db();
+        let now = zoned("2026-12-11 07:00");
+        assert!(add(
+            &conn,
+            &RoutineFields { prompt: Some("看更新".into()), repeat: Some("hourly".into()), watch_url: Some("not a url".into()), ..Default::default() },
+            now,
+        )
+        .is_err());
+
+        let r = add(
+            &conn,
+            &RoutineFields {
+                name: Some("版本盯梢".into()),
+                prompt: Some("网页有更新就总结给我".into()),
+                repeat: Some("hourly".into()),
+                watch_url: Some("github.com/tauri-apps/tauri/releases".into()),
+                ..Default::default()
+            },
+            now,
+        )
+        .unwrap();
+        assert_eq!(r.watch_url.as_deref(), Some("https://github.com/tauri-apps/tauri/releases"));
+        assert!(r.when.contains("盯梢 github.com"), "{}", r.when);
+
+        assert_eq!(web_watch_hash("hello   world\n\t2.0"), web_watch_hash("hello world 2.0"));
+        assert_ne!(web_watch_hash("hello world 2.0"), web_watch_hash("hello world 2.1"));
+
+        // Clearing watch_url removes it cleanly.
+        let cleared = update(&conn, &r.id, &RoutineFields { watch_url: Some(String::new()), ..Default::default() }, now).unwrap();
+        assert_eq!(cleared.watch_url, None);
+        assert!(!cleared.when.contains("盯梢"));
     }
 }

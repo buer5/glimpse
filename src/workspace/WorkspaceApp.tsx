@@ -296,7 +296,9 @@ export function WorkspaceApp() {
                         agent: false,
                         paused: false,
                         active_tab: null,
+                        agent_tab: null,
                         tabs: [],
+                        last_download: null,
                       }
                     }
                     covered={paletteOpen}

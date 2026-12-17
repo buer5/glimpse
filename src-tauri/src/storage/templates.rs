@@ -243,6 +243,7 @@ pub fn import_pack(conn: &Connection, raw_json: &str, now_ts: i64) -> Result<Imp
             repeat: r.repeat.clone().or_else(|| Some("daily".into())),
             folder: None,
             bot_id,
+            ..Default::default()
         };
         if routines::add(conn, &fields, now_local).is_ok() {
             report.routines_imported += 1;
@@ -305,6 +306,7 @@ mod tests {
                 repeat: Some("workdays".into()),
                 folder: None,
                 bot_id: bots::find(&src, "Writer").unwrap().map(|b| b.id),
+                ..Default::default()
             },
             Local::now(),
         )

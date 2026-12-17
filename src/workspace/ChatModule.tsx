@@ -1548,6 +1548,12 @@ export function ChatModule({
     setPanes((cur) => cur.map((p, i) => (i === index ? sid : p)));
   }, []);
 
+  // Keep the built-in browser aware of the focused conversation so downloads save into its Project folder.
+  const focusedSessionId = panes[focus] ?? null;
+  useEffect(() => {
+    void api.browserSetContext(focusedSessionId);
+  }, [focusedSessionId]);
+
   const [seed, setSeed] = useState<{ text: string; n: number } | null>(null);
   useEffect(() => {
     if (request && request.sid !== undefined) openIn(focus, request.sid);

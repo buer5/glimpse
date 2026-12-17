@@ -693,6 +693,8 @@ export interface Routine {
   folder: string | null;
   /** The colleague that runs it, in its own role. */
   bot_id: string | null;
+  /** Optional webpage URL watched for content changes. */
+  watch_url: string | null;
 }
 
 /** A finished piece a routine left in Make. */
@@ -717,6 +719,8 @@ export interface RoutineFields {
   folder?: string | null;
   /** The colleague that runs it; empty hands it back to Glimpse. */
   bot_id?: string | null;
+  /** Webpage URL to monitor; empty clears it. */
+  watch_url?: string | null;
 }
 
 /** A city picked in Settings. */
@@ -887,6 +891,8 @@ export interface BrowserTab {
   url: string;
   title: string;
   loading: boolean;
+  /** `"user"` or `"agent"`: isolated tabs so the user and Agent never fight over the same page. */
+  owner: "user" | "agent" | string;
 }
 
 export interface BrowserState {
@@ -900,7 +906,10 @@ export interface BrowserState {
   /** The user has taken over; the agent waits. */
   paused: boolean;
   active_tab: string | null;
+  agent_tab: string | null;
   tabs: BrowserTab[];
+  /** Most recent completed download summary (saved to project folder & recorded as Artifact). */
+  last_download: string | null;
 }
 
 export interface BrowserPageClip {

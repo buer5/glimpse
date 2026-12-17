@@ -92,6 +92,7 @@ fn restore_geometry(app: &AppHandle, window: &Window) {
 
 fn hide(window: &Window) {
     save_geometry(window);
+    crate::engine::browser::hide_all(window.app_handle());
     let _ = window.hide();
     let generation = HIDDEN_GEN.fetch_add(1, Ordering::SeqCst) + 1;
     let app = window.app_handle().clone();
@@ -123,12 +124,16 @@ fn build(app: &AppHandle) -> Result<Window, String> {
         .window();
     restore_geometry(app, &window);
     let handle = window.clone();
-    window.on_window_event(move |event| {
-        if let WindowEvent::CloseRequested { api, .. } = event {
+    window.on_window_event(move |event| match event {
+        WindowEvent::CloseRequested { api, .. } => {
             // Closing only hides it: the orb, routines and running agents carry on.
             api.prevent_close();
             hide(&handle);
         }
+        WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {
+            crate::engine::browser::sync_bounds(handle.app_handle());
+        }
+        _ => {}
     });
     Ok(window)
 }

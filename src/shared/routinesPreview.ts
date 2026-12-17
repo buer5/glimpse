@@ -76,8 +76,13 @@ function readAt(at: string): Date {
 }
 
 const folderName = (folder: string) => folder.split(/[\\/]/).filter(Boolean).pop() ?? folder;
-const whenOf = (start: Date, repeat: RoutineRepeat | null, folder: string | null) =>
-  repeat === "watch" && folder ? `${folderName(folder)} 有新文件时` : describe(start, repeat);
+const watchHost = (url: string) => url.replace(/^https?:\/\//i, "").split("/")[0].replace(/^www\./i, "") || url;
+const whenOf = (start: Date, repeat: RoutineRepeat | null, folder: string | null, watchUrl: string | null = null) =>
+  repeat === "watch" && folder
+    ? `${folderName(folder)} 有新文件时`
+    : watchUrl
+      ? `${describe(start, repeat)} · 盯梢 ${watchHost(watchUrl)}`
+      : describe(start, repeat);
 
 function make(id: string, name: string, prompt: string, start: Date, repeat: RoutineRepeat | null, last: Partial<Routine> = {}): Routine {
   return {
@@ -95,6 +100,7 @@ function make(id: string, name: string, prompt: string, start: Date, repeat: Rou
     last_session_id: null,
     folder: null,
     bot_id: null,
+    watch_url: null,
     ...last,
   };
 }
@@ -155,6 +161,7 @@ export const previewRoutines = {
     const next = moved ? nextRun(start, repeat) : old.next_at;
     if (moved && next === null) throw new Error(`${describe(start, null)} 已经过去了，换一个之后的时间`);
     const name = (fields.name?.trim() || old?.name || prompt.split("\n")[0]).slice(0, 20);
+    const watch_url = fields.watch_url === undefined ? (old?.watch_url ?? null) : fields.watch_url?.trim() || null;
     return saved({
       ...(old ?? make(crypto.randomUUID(), name, prompt, start, repeat)),
       name,
@@ -163,7 +170,8 @@ export const previewRoutines = {
       repeat,
       folder,
       bot_id: fields.bot_id === undefined ? (old?.bot_id ?? null) : fields.bot_id || null,
-      when: whenOf(start, repeat, folder),
+      watch_url,
+      when: whenOf(start, repeat, folder, watch_url),
       next_at: next,
     });
   },

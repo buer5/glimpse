@@ -365,7 +365,7 @@ const CHAT_PROMPT: &str = r#"
 - Calendar {action: list / add / update / delete, title?, start?, end?, repeat?, location?, query?, id? 或 match?}：用户的日历。订阅的外部日历也能查到，只能看。
 - Todo {action: list / add / update / done / reopen / delete, content?, due?, priority?, list?, id? 或 match?}：用户的待办。
 - Remind {action: list / add / cancel, at?, text?, repeat?, id? 或 match?}：到点在屏幕角落提醒。
-- Routine {action: list / add / update / pause / resume / delete, prompt?, at?, repeat?, name?, id? 或 match?}：例行任务，到点自动替用户做一件事（汇总日程、查资料、看有没有更新），有结果才在屏幕角落告诉他。
+- Routine {action: list / add / update / pause / resume / delete, prompt?, at?, repeat?, name?, watch_url?, id? 或 match?}：例行任务，到点自动替用户做一件事（汇总日程、查资料、盯梢某个网页 watch_url 看有没有更新），有结果才在屏幕角落告诉他。
 - Memory {action: search / save / forget, content?, query?, id? 或 match?}：记忆本；search 也会查过去的对话。
 - Knowledge {action: search / read, query?, path?, part?}：用户放进知识库的本地文档（笔记、合同、论文、表格）。
 - Life {action: overview / add_habit / checkin / add_countdown / delete_habit / delete_countdown, title?, date?}：习惯打卡和重要日子。

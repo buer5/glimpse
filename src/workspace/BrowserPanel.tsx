@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  AgentIcon,
   BookIcon,
   BookmarkIcon,
   ChatIcon,
@@ -9,8 +10,10 @@ import {
   CloseIcon,
   CopyIcon,
   ExternalLinkIcon,
+  EyeIcon,
   GlobeIcon,
   HistoryIcon,
+  NoteIcon,
   PlusIcon,
   RefreshIcon,
 } from "../shared/icons";
@@ -88,14 +91,31 @@ export function BrowserPanel({
   const [bookmarks, setBookmarks] = useState<SavedPage[]>(() => readJson<SavedPage[]>(BOOKMARKS_KEY, []));
   const [history, setHistory] = useState<SavedPage[]>(() => readJson<SavedPage[]>(HISTORY_KEY, []));
   const [showHistory, setShowHistory] = useState(false);
+  const [clipMenuOpen, setClipMenuOpen] = useState(false);
+  const [watching, setWatching] = useState(false);
+  const [winWidth, setWinWidth] = useState(() => window.innerWidth);
   const [copied, setCopied] = useState(false);
   const [clipping, setClipping] = useState(false);
   const [extracting, setExtracting] = useState(false);
   const [toast, setToast] = useState<{ text: string; err?: boolean } | null>(null);
+  const lastDownloadRef = useRef<string | null>(state.last_download ?? null);
 
   const flash = useCallback((text: string, err = false) => {
     setToast({ text, err });
     window.setTimeout(() => setToast((cur) => (cur?.text === text ? null : cur)), 3200);
+  }, []);
+
+  useEffect(() => {
+    if (state.last_download && state.last_download !== lastDownloadRef.current) {
+      lastDownloadRef.current = state.last_download;
+      flash(`已下载到项目文件夹并记为成品 · ${state.last_download}`);
+    }
+  }, [state.last_download, flash]);
+
+  useEffect(() => {
+    const onResize = () => setWinWidth(window.innerWidth);
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
   }, []);
 
   useEffect(() => {
@@ -118,27 +138,45 @@ export function BrowserPanel({
   }, [state.url, state.title]);
 
   const clampedWidth = useMemo(() => {
-    const maxW = Math.max(MIN_WIDTH, Math.min(1080, Math.floor(window.innerWidth * 0.65)));
+    const maxW = Math.max(MIN_WIDTH, Math.min(1080, Math.floor(winWidth * 0.65)));
     return Math.min(maxW, Math.max(MIN_WIDTH, width));
-  }, [width]);
+  }, [width, winWidth]);
 
-  const showPage = Boolean(state.url) && !covered && !dragging && !showHistory;
+  const showPage = Boolean(state.url) && !covered && !dragging && !showHistory && !clipMenuOpen;
   useEffect(() => {
     const el = areaRef.current;
     if (!el) return;
+    let raf = 0;
     const place = () => {
-      const r = el.getBoundingClientRect();
-      void api.browserBounds(r.left, r.top, r.width, r.height, showPage && r.width > 0 && r.height > 0);
+      cancelAnimationFrame(raf);
+      raf = requestAnimationFrame(() => {
+        const r = el.getBoundingClientRect();
+        void api.browserBounds(r.left, r.top, r.width, r.height, showPage && r.width > 0 && r.height > 0);
+      });
     };
     place();
     const ro = new ResizeObserver(place);
     ro.observe(el);
     window.addEventListener("resize", place);
+    // Re-sync bounds when dragged across monitors with different DPI scaling.
+    let mq: MediaQueryList | null = null;
+    const listenDpr = () => {
+      mq?.removeEventListener("change", onDpr);
+      mq = window.matchMedia(`(resolution: ${window.devicePixelRatio}dppx)`);
+      mq.addEventListener("change", onDpr);
+    };
+    const onDpr = () => {
+      place();
+      listenDpr();
+    };
+    listenDpr();
     return () => {
+      cancelAnimationFrame(raf);
       ro.disconnect();
       window.removeEventListener("resize", place);
+      mq?.removeEventListener("change", onDpr);
     };
-  }, [showPage, clampedWidth, bookmarks.length]);
+  }, [showPage, clampedWidth, bookmarks.length, state.agent, state.paused, Boolean(toast)]);
 
   // Leaving the chat page or closing the panel takes the native webview away with it.
   useEffect(() => () => void api.browserBounds(0, 0, 0, 0, false), []);
@@ -243,16 +281,50 @@ export function BrowserPanel({
     }
   };
 
-  const clipToKnowledge = async () => {
+  const clipToKnowledge = async (selectionOnly: boolean) => {
     if (!state.url || clipping) return;
+    setClipMenuOpen(false);
     setClipping(true);
     try {
-      const file = await api.browserClipKnowledge();
-      flash(`已存入知识库 · ${file}`);
+      const file = await api.browserClipKnowledge(selectionOnly);
+      flash(`已${selectionOnly ? "剪藏选中内容" : "剪藏整页"}到知识库 · ${file}`);
     } catch (e) {
       flash(String(e), true);
     } finally {
       setClipping(false);
+    }
+  };
+
+  const clipToNote = async (selectionOnly: boolean) => {
+    if (!state.url || clipping) return;
+    setClipMenuOpen(false);
+    setClipping(true);
+    try {
+      await api.browserClipNote(selectionOnly);
+      flash(`已${selectionOnly ? "剪藏选中内容" : "剪藏整页"}到随手记`);
+    } catch (e) {
+      flash(String(e), true);
+    } finally {
+      setClipping(false);
+    }
+  };
+
+  const watchCurrentPage = async () => {
+    if (!state.url || watching) return;
+    setWatching(true);
+    try {
+      const title = state.title.trim() || hostOf(state.url);
+      await api.saveRoutine(null, {
+        name: `盯梢 ${title}`.slice(0, 20),
+        prompt: `检查网页 ${state.url} 是否有实质更新。如果有变化，用 2–4 条要点总结变动并提醒我；如果没有变化，保持安静。`,
+        repeat: "hourly",
+        watch_url: state.url,
+      });
+      flash(`已开启网页盯梢 · 每小时监测 ${hostOf(state.url)}`);
+    } catch (e) {
+      flash(String(e), true);
+    } finally {
+      setWatching(false);
     }
   };
 
@@ -313,13 +385,16 @@ export function BrowserPanel({
                     type="button"
                     onClick={() => {
                       setShowHistory(false);
+                      setClipMenuOpen(false);
                       void api.browserSwitchTab(t.id);
                     }}
-                    title={t.url || label}
+                    title={t.owner === "agent" ? `Agent 标签 · ${t.url || label}` : t.url || label}
                     className="flex-1 min-w-0 flex items-center gap-1.5 text-left cursor-pointer"
                   >
                     {t.loading ? (
                       <RefreshIcon className="w-3 h-3 shrink-0 animate-spin text-[var(--accent)]" />
+                    ) : t.owner === "agent" ? (
+                      <AgentIcon className="w-3 h-3 shrink-0 text-[var(--accent)]" />
                     ) : (
                       <GlobeIcon className="w-3 h-3 shrink-0 text-[var(--text-muted)]" />
                     )}
@@ -413,14 +488,62 @@ export function BrowserPanel({
         >
           <ChatIcon className="w-3.5 h-3.5" />
         </button>
+        <div className="relative">
+          <button
+            type="button"
+            title="网页剪藏（知识库 / 随手记）"
+            disabled={!state.url || clipping}
+            onClick={() => setClipMenuOpen((v) => !v)}
+            className={`ui-icon-btn !w-7 !h-7 disabled:opacity-40 ${clipMenuOpen ? "bg-[var(--accent-soft)] text-[var(--accent)]" : ""}`}
+          >
+            <BookIcon className="w-3.5 h-3.5" />
+          </button>
+          {clipMenuOpen && (
+            <div className="absolute right-0 top-8 z-30 w-44 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] py-1 shadow-md text-[12px]">
+              <button
+                type="button"
+                onClick={() => void clipToKnowledge(false)}
+                className="w-full px-3 py-1.5 text-left flex items-center gap-2 hover:bg-[var(--bg-subtle)] cursor-pointer"
+              >
+                <BookIcon className="w-3.5 h-3.5 text-[var(--text-muted)]" />
+                <span>整页存入知识库</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => void clipToKnowledge(true)}
+                className="w-full px-3 py-1.5 text-left flex items-center gap-2 hover:bg-[var(--bg-subtle)] cursor-pointer"
+              >
+                <BookIcon className="w-3.5 h-3.5 text-[var(--accent)]" />
+                <span>选中内容存知识库</span>
+              </button>
+              <div className="my-1 border-t border-[var(--border-hairline)]" />
+              <button
+                type="button"
+                onClick={() => void clipToNote(false)}
+                className="w-full px-3 py-1.5 text-left flex items-center gap-2 hover:bg-[var(--bg-subtle)] cursor-pointer"
+              >
+                <NoteIcon className="w-3.5 h-3.5 text-[var(--text-muted)]" />
+                <span>整页存入随手记</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => void clipToNote(true)}
+                className="w-full px-3 py-1.5 text-left flex items-center gap-2 hover:bg-[var(--bg-subtle)] cursor-pointer"
+              >
+                <NoteIcon className="w-3.5 h-3.5 text-[var(--accent)]" />
+                <span>选中内容存随手记</span>
+              </button>
+            </div>
+          )}
+        </div>
         <button
           type="button"
-          title="提取正文存入知识库"
-          disabled={!state.url || clipping}
-          onClick={() => void clipToKnowledge()}
+          title="网页盯梢：每小时检测本页更新，有变化时提醒"
+          disabled={!state.url || watching}
+          onClick={() => void watchCurrentPage()}
           className="ui-icon-btn !w-7 !h-7 disabled:opacity-40"
         >
-          <BookIcon className="w-3.5 h-3.5" />
+          <EyeIcon className="w-3.5 h-3.5" />
         </button>
         <button
           type="button"
@@ -556,8 +679,11 @@ export function BrowserPanel({
               )}
             </div>
           </div>
-        ) : (covered || dragging) ? (
-          <div className="absolute inset-0 bg-[var(--bg-subtle)] flex items-center justify-center text-[12px] text-[var(--text-muted)]">
+        ) : (covered || dragging || clipMenuOpen) ? (
+          <div
+            onClick={() => clipMenuOpen && setClipMenuOpen(false)}
+            className="absolute inset-0 bg-[var(--bg-subtle)] flex items-center justify-center text-[12px] text-[var(--text-muted)]"
+          >
             {dragging ? `${Math.round(clampedWidth)} px` : null}
           </div>
         ) : null}

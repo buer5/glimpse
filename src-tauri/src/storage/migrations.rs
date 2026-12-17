@@ -75,6 +75,7 @@ const STEPS: &[(&str, Step)] = &[
         Ok(())
     }),
     ("teams.project_id", |c| add_columns(c, "teams", &[("project_id", "TEXT")])),
+    ("routines.watch_url", |c| add_columns(c, "routines", &[("watch_url", "TEXT"), ("watch_hash", "TEXT")])),
 ];
 
 pub const LATEST: u32 = STEPS.len() as u32;

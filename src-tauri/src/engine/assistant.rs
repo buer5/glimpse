@@ -1328,11 +1328,19 @@ fn reminder_line(r: &reminders::Reminder, now: chrono::DateTime<Local>) -> Strin
     format!("{} · {}（id: {}）", reminder_when(r, now), r.text, r.id)
 }
 
-const ROUTINE_FIELDS: [&str; 5] = ["name", "prompt", "at", "repeat", "folder"];
+const ROUTINE_FIELDS: [&str; 6] = ["name", "prompt", "at", "repeat", "folder", "watch_url"];
 
 fn routine_fields(call: &Call) -> RoutineFields {
     let text = |k: &str| call.str(k).map(str::to_string);
-    RoutineFields { name: text("name"), prompt: text("prompt"), at: text("at"), repeat: text("repeat"), folder: text("folder"), bot_id: None }
+    RoutineFields {
+        name: text("name"),
+        prompt: text("prompt"),
+        at: text("at"),
+        repeat: text("repeat"),
+        folder: text("folder"),
+        bot_id: None,
+        watch_url: text("watch_url"),
+    }
 }
 
 /// `早报 · 工作日 08:30 · 下次 明天 08:30 · 上次：两个会（id: …）`, then what it does.
@@ -1368,6 +1376,12 @@ fn routine_changes(old: &Routine, new: &Routine) -> String {
         changes.push(format!("时间改为{}", new.when));
         if old.next_at.is_none() {
             changes.push("恢复运行".into());
+        }
+    }
+    if new.watch_url != old.watch_url {
+        match &new.watch_url {
+            Some(url) => changes.push(format!("盯梢网页改为 {url}")),
+            None => changes.push("取消网页盯梢".into()),
         }
     }
     if changes.is_empty() {

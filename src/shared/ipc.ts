@@ -666,7 +666,18 @@ export const api = {
   browserState: () =>
     isTauriRuntime()
       ? invoke<BrowserState>("browser_state")
-      : Promise.resolve<BrowserState>({ url: "", title: "", loading: false, open: false, agent: false, paused: false, active_tab: null, tabs: [] }),
+      : Promise.resolve<BrowserState>({
+          url: "",
+          title: "",
+          loading: false,
+          open: false,
+          agent: false,
+          paused: false,
+          active_tab: null,
+          agent_tab: null,
+          tabs: [],
+          last_download: null,
+        }),
   browserClosePanel: () => (isTauriRuntime() ? invoke<void>("browser_close_panel") : Promise.resolve()),
   /** The user takes the page over (`true`) or hands it back to the agent. */
   browserTakeover: (paused: boolean) => (isTauriRuntime() ? invoke<void>("browser_takeover", { paused }) : Promise.resolve()),
@@ -680,8 +691,12 @@ export const api = {
     isTauriRuntime()
       ? invoke<BrowserPageClip>("browser_extract")
       : Promise.resolve<BrowserPageClip>({ url: "", title: "", text: "", selection: "" }),
-  browserClipKnowledge: () =>
-    isTauriRuntime() ? invoke<string>("browser_clip_knowledge") : Promise.resolve("web-clip.md"),
+  browserClipKnowledge: (selectionOnly = false) =>
+    isTauriRuntime() ? invoke<string>("browser_clip_knowledge", { selectionOnly }) : Promise.resolve("web-clip.md"),
+  browserClipNote: (selectionOnly = false) =>
+    isTauriRuntime() ? invoke<string>("browser_clip_note", { selectionOnly }) : Promise.resolve("网页剪藏（预览）"),
+  browserSetContext: (sessionId: string | null) =>
+    isTauriRuntime() ? invoke<void>("browser_set_context", { sessionId }) : Promise.resolve(),
   browserOpenExternal: (url: string) =>
     isTauriRuntime() ? invoke<void>("browser_open_external", { url }) : Promise.resolve(void window.open(url, "_blank", "noopener")),
   onBrowser: (cb: (state: BrowserState) => void): Promise<UnlistenFn> => safeListen<BrowserState>("glimpse://browser", cb),

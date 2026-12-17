@@ -26,9 +26,10 @@ interface Draft {
   repeat: RepeatChoice;
   prompt: string;
   folder: string;
+  watchUrl: string;
 }
 
-const EMPTY: Draft = { name: "", at: "", repeat: "daily", prompt: "", folder: "" };
+const EMPTY: Draft = { name: "", at: "", repeat: "daily", prompt: "", folder: "", watchUrl: "" };
 
 /** Ready-made routines the empty list offers; picking one fills the form. */
 const TEMPLATES: (Draft & { when: string })[] = [
@@ -38,6 +39,7 @@ const TEMPLATES: (Draft & { when: string })[] = [
     at: "08:30",
     repeat: "workdays",
     folder: "",
+    watchUrl: "",
     prompt:
       "写今天的晨报：先列今天最要紧的 3 件事（看日程、今天截止和高优先的待办）；下一个会议从知识库和记忆里找 3 条会前要知道的资料；昨晚到现在例行任务的结果一句话带过；其余不急的放到最后的「其他」里。",
   },
@@ -47,6 +49,7 @@ const TEMPLATES: (Draft & { when: string })[] = [
     at: "10:00",
     repeat: "weekends",
     folder: "",
+    watchUrl: "",
     prompt: "写一份周末简报：只看个人安排、重要日子、生活类待办和天气，不提工作。",
   },
   {
@@ -55,6 +58,7 @@ const TEMPLATES: (Draft & { when: string })[] = [
     at: "18:30",
     repeat: "workdays",
     folder: "",
+    watchUrl: "",
     prompt: "复盘今天：列出今天完成的待办、还没做完的事和明天上午的安排，给一条明天最该先做的建议。",
   },
   {
@@ -63,6 +67,7 @@ const TEMPLATES: (Draft & { when: string })[] = [
     at: "09:50",
     repeat: "hourly",
     folder: "",
+    watchUrl: "",
     prompt:
       "看接下来 70 分钟内有没有开始的日程。有就从知识库和记忆里找和它相关的内容，写 3 条会前要知道的背景；没有就保持安静。",
   },
@@ -72,7 +77,17 @@ const TEMPLATES: (Draft & { when: string })[] = [
     at: "",
     repeat: "watch",
     folder: "",
+    watchUrl: "",
     prompt: "给新来的每个文件写 3 条要点：是什么文件、看得出的话是谁发来的、有没有要我处理的事项和截止日期。",
+  },
+  {
+    name: "网页更新盯梢",
+    when: "每小时整点 · 网页有变化时提醒",
+    at: "09:00",
+    repeat: "hourly",
+    folder: "",
+    watchUrl: "https://",
+    prompt: "检查盯梢网页的最新变动，用 2–4 条要点总结与上次相比新增或修改了什么；没有实质变化就保持安静。",
   },
   {
     name: "临期待办提醒",
@@ -80,6 +95,7 @@ const TEMPLATES: (Draft & { when: string })[] = [
     at: "09:00",
     repeat: "hourly",
     folder: "",
+    watchUrl: "",
     prompt:
       "看有没有今天截止、离截止不到 4 小时还没完成的高优先待办；有就温和提醒我，并给一个拆成小步的建议；没有就保持安静。",
   },
@@ -89,6 +105,7 @@ const TEMPLATES: (Draft & { when: string })[] = [
     at: "周五 17:00",
     repeat: "weekly",
     folder: "",
+    watchUrl: "",
     prompt:
       "起草本周周报：根据本周完成的待办和参加的日程，按主题归纳成 3–5 项进展，再列下周计划和需要协调的事。写成可以直接修改的完整文档。",
   },
@@ -172,7 +189,7 @@ function RoutineEntry({ routine: r, onEdit, onChanged }: { routine: Routine; onE
           <div title={r.prompt} className={`text-[13px] leading-snug truncate ${on ? "" : "text-[var(--text-muted)]"}`}>
             {r.name}
           </div>
-          <div title={r.folder ?? undefined} className="mt-0.5 text-[11px] font-mono-num text-[var(--text-muted)]">
+          <div title={r.watch_url ?? r.folder ?? undefined} className="mt-0.5 text-[11px] font-mono-num text-[var(--text-muted)]">
             {r.when} · <span className={r.running ? "text-[var(--accent)]" : ""}>{state}</span>
           </div>
           {last &&
@@ -247,6 +264,7 @@ function RoutineForm({ routine, draft, onClose }: { routine: Routine | null; dra
   const [repeat, setRepeat] = useState<RepeatChoice>(draft.repeat);
   const [prompt, setPrompt] = useState(draft.prompt);
   const [folder, setFolder] = useState(draft.folder);
+  const [watchUrl, setWatchUrl] = useState(draft.watchUrl);
   const [error, setError] = useState("");
   const watching = repeat === "watch";
 
@@ -265,6 +283,7 @@ function RoutineForm({ routine, draft, onClose }: { routine: Routine | null; dra
         at: watching ? null : !routine || atEdited ? at.trim() || null : null,
         repeat,
         folder: watching ? folder.trim() || null : null,
+        watch_url: watching ? "" : watchUrl.trim(),
       })
       .then(onClose)
       .catch((e) => setError(String(e)));
@@ -313,7 +332,7 @@ function RoutineForm({ routine, draft, onClose }: { routine: Routine | null; dra
           className={watching ? "!w-[112px]" : "!w-[84px]"}
         />
       </div>
-      {watching && (
+      {watching ? (
         <div className="flex items-center gap-1.5">
           <input
             aria-label="文件夹"
@@ -326,6 +345,14 @@ function RoutineForm({ routine, draft, onClose }: { routine: Routine | null; dra
             <FolderOpenIcon className="w-4 h-4" />
           </button>
         </div>
+      ) : (
+        <input
+          aria-label="盯梢网址"
+          value={watchUrl}
+          onChange={(e) => setWatchUrl(e.target.value)}
+          placeholder="盯梢网址（可选，如 https://…，网页有变化时才触发）"
+          className="ui-input w-full font-mono-num"
+        />
       )}
       <textarea
         aria-label="要做的事"
@@ -402,7 +429,17 @@ export function RoutinesView() {
                     routine={r}
                     onChanged={refresh}
                     onEdit={() =>
-                      setForm({ routine: r, draft: { name: r.name, at: atOf(r), repeat: r.repeat ?? "none", prompt: r.prompt, folder: r.folder ?? "" } })
+                      setForm({
+                        routine: r,
+                        draft: {
+                          name: r.name,
+                          at: atOf(r),
+                          repeat: r.repeat ?? "none",
+                          prompt: r.prompt,
+                          folder: r.folder ?? "",
+                          watchUrl: r.watch_url ?? "",
+                        },
+                      })
                     }
                   />
                 )

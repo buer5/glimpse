@@ -1544,8 +1544,18 @@ pub async fn browser_extract(app: AppHandle) -> Result<crate::engine::browser::B
 }
 
 #[tauri::command]
-pub async fn browser_clip_knowledge(app: AppHandle) -> Result<String, String> {
-    crate::engine::browser::clip_to_knowledge(&app).await
+pub async fn browser_clip_knowledge(app: AppHandle, selection_only: Option<bool>) -> Result<String, String> {
+    crate::engine::browser::clip_to_knowledge(&app, selection_only.unwrap_or(false)).await
+}
+
+#[tauri::command]
+pub async fn browser_clip_note(app: AppHandle, selection_only: Option<bool>) -> Result<String, String> {
+    crate::engine::browser::clip_to_note(&app, selection_only.unwrap_or(false)).await
+}
+
+#[tauri::command]
+pub fn browser_set_context(session_id: Option<String>) {
+    crate::engine::browser::set_context(session_id);
 }
 
 #[tauri::command]

@@ -514,7 +514,7 @@ export function PanelProvider({ children }: { children: ReactNode }) {
         setMessages((prev) => upsertCard(prev, ev.card));
       } else if (ev.kind === "compacted") {
         setMessages((prev) => [...prev, { id: crypto.randomUUID(), role: "summary", content: ev.summary }]);
-      } else {
+      } else if (ev.kind === "done") {
         agentStepBufRef.current = {};
         streamingRef.current = false;
         setStreaming(false);

@@ -26,5 +26,6 @@ pub mod voice;
 pub mod voice_kws;
 pub mod voice_live;
 pub mod voice_text;
+pub mod worktree;
 #[cfg(windows)]
 pub mod voice_sherpa;

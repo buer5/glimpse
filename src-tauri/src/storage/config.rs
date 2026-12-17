@@ -244,6 +244,15 @@ pub struct AppConfig {
     /// Agent Auto mode runs edits and commands freely only inside this folder.
     #[serde(default = "default_agent_workspace")]
     pub agent_workspace: String,
+    /// Isolate each writable Agent run inside its own git worktree and merge back when done.
+    #[serde(default = "default_true")]
+    pub agent_worktree_isolation: bool,
+    /// Per-run token budget cap for Agent runs (`0` = unlimited).
+    #[serde(default)]
+    pub agent_max_tokens_per_run: u64,
+    /// Per-run cost budget cap in USD for Agent runs (`0.0` = unlimited).
+    #[serde(default)]
+    pub agent_max_cost_usd_per_run: f64,
     /// A problem a scan has already noted, seen again, goes straight to the agent.
     #[serde(default = "default_true")]
     pub auto_agent_on_repeat: bool,
@@ -376,6 +385,9 @@ impl Default for AppConfig {
             battery_saver: true,
             profiles: Vec::new(),
             agent_workspace: default_agent_workspace(),
+            agent_worktree_isolation: true,
+            agent_max_tokens_per_run: 0,
+            agent_max_cost_usd_per_run: 0.0,
             location: None,
             today_on_open: false,
             config_version: CONFIG_VERSION,
@@ -422,6 +434,12 @@ pub struct ConfigView {
     pub chat_per_hour: u32,
     #[serde(default = "default_agent_workspace")]
     pub agent_workspace: String,
+    #[serde(default = "default_true")]
+    pub agent_worktree_isolation: bool,
+    #[serde(default)]
+    pub agent_max_tokens_per_run: u64,
+    #[serde(default)]
+    pub agent_max_cost_usd_per_run: f64,
     /// A problem a scan has already noted, seen again, goes straight to the agent.
     #[serde(default = "default_true")]
     pub auto_agent_on_repeat: bool,
@@ -470,6 +488,12 @@ pub struct SaveConfigInput {
     pub chat_per_hour: u32,
     #[serde(default = "default_agent_workspace")]
     pub agent_workspace: String,
+    #[serde(default = "default_true")]
+    pub agent_worktree_isolation: bool,
+    #[serde(default)]
+    pub agent_max_tokens_per_run: u64,
+    #[serde(default)]
+    pub agent_max_cost_usd_per_run: f64,
     /// A problem a scan has already noted, seen again, goes straight to the agent.
     #[serde(default = "default_true")]
     pub auto_agent_on_repeat: bool,
@@ -528,6 +552,9 @@ impl AppConfig {
             auto_memory_extract: self.auto_memory_extract,
             chat_per_hour: self.chat_per_hour,
             agent_workspace: self.agent_workspace.clone(),
+            agent_worktree_isolation: self.agent_worktree_isolation,
+            agent_max_tokens_per_run: self.agent_max_tokens_per_run,
+            agent_max_cost_usd_per_run: self.agent_max_cost_usd_per_run,
             auto_agent_on_repeat: self.auto_agent_on_repeat,
             history_retention_days: self.history_retention_days,
             scan_other_desktops: self.scan_other_desktops,
@@ -572,6 +599,13 @@ impl AppConfig {
             return Err("工作区要写完整路径，例如 D:\\Work\\Agent".to_string());
         }
         self.agent_workspace = ws.trim_end_matches(['\\', '/']).to_string();
+        self.agent_worktree_isolation = input.agent_worktree_isolation;
+        self.agent_max_tokens_per_run = input.agent_max_tokens_per_run;
+        self.agent_max_cost_usd_per_run = if input.agent_max_cost_usd_per_run.is_finite() && input.agent_max_cost_usd_per_run > 0.0 {
+            input.agent_max_cost_usd_per_run.min(1000.0)
+        } else {
+            0.0
+        };
 
         if input.clear_api_key.unwrap_or(false) {
             self.api_key_encrypted = None;
@@ -715,6 +749,9 @@ mod tests {
             auto_memory_extract: cfg.auto_memory_extract,
             chat_per_hour: cfg.chat_per_hour,
             agent_workspace: cfg.agent_workspace.clone(),
+            agent_worktree_isolation: cfg.agent_worktree_isolation,
+            agent_max_tokens_per_run: cfg.agent_max_tokens_per_run,
+            agent_max_cost_usd_per_run: cfg.agent_max_cost_usd_per_run,
             auto_agent_on_repeat: cfg.auto_agent_on_repeat,
             history_retention_days: cfg.history_retention_days,
             scan_other_desktops: cfg.scan_other_desktops,

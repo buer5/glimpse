@@ -1008,6 +1008,9 @@ function snapshotConfig(c: ConfigView, procText: string, kwText: string): string
     auto_memory_extract: c.auto_memory_extract,
     chat_per_hour: c.chat_per_hour,
     agent_workspace: c.agent_workspace.trim(),
+    agent_worktree_isolation: c.agent_worktree_isolation,
+    agent_max_tokens_per_run: Number(c.agent_max_tokens_per_run) || 0,
+    agent_max_cost_usd_per_run: Number(c.agent_max_cost_usd_per_run) || 0,
     auto_agent_on_repeat: c.auto_agent_on_repeat,
     history_retention_days: c.history_retention_days,
     scan_other_desktops: c.scan_other_desktops,
@@ -1223,6 +1226,9 @@ export function SettingsTab({
         auto_memory_extract: cfg.auto_memory_extract,
         chat_per_hour: cfg.chat_per_hour,
         agent_workspace: cfg.agent_workspace.trim(),
+        agent_worktree_isolation: cfg.agent_worktree_isolation,
+        agent_max_tokens_per_run: Math.max(0, Math.round(Number(cfg.agent_max_tokens_per_run) || 0)),
+        agent_max_cost_usd_per_run: Math.max(0, Number(cfg.agent_max_cost_usd_per_run) || 0),
         auto_agent_on_repeat: cfg.auto_agent_on_repeat,
         history_retention_days: cfg.history_retention_days,
         scan_other_desktops: cfg.scan_other_desktops,
@@ -1645,6 +1651,40 @@ export function SettingsTab({
                   </button>
                 </div>
               </div>
+            </Group>
+            <Group title="并行隔离与单次预算">
+              <FluentToggle
+                label="并行 Git Worktree 隔离"
+                desc="每个可写 Agent 运行在独立 Git worktree 分支中，做完后自动合并回主工作区；并行改代码互不打架，遇冲突保留分支不损主目录"
+                checked={cfg.agent_worktree_isolation}
+                onChange={(v) => setCfg({ ...cfg, agent_worktree_isolation: v })}
+              />
+              <Row
+                title="单次 Token 上限"
+                desc="达到上限自动保存断点并暂停（0 为不限）；也可在对话前加 /budget 50k 临时指定"
+              >
+                <input
+                  type="number"
+                  min={0}
+                  step={10000}
+                  value={cfg.agent_max_tokens_per_run}
+                  onChange={(e) => setCfg({ ...cfg, agent_max_tokens_per_run: Math.max(0, Number(e.target.value) || 0) })}
+                  className="ui-input !w-[120px] font-mono-num text-right"
+                />
+              </Row>
+              <Row
+                title="单次花费上限（USD）"
+                desc="按模型单价实时累计，达到上限自动保存断点并暂停（0 为不限）；也可加 /budget $0.5 临时指定"
+              >
+                <input
+                  type="number"
+                  min={0}
+                  step={0.1}
+                  value={cfg.agent_max_cost_usd_per_run}
+                  onChange={(e) => setCfg({ ...cfg, agent_max_cost_usd_per_run: Math.max(0, Number(e.target.value) || 0) })}
+                  className="ui-input !w-[120px] font-mono-num text-right"
+                />
+              </Row>
             </Group>
             <Group title="自动处理">
               <FluentToggle

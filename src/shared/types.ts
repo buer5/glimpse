@@ -296,7 +296,45 @@ export type AgentEvent =
   | { kind: "tool"; session_id: string; card: ToolCard }
   | { kind: "done"; session_id: string; error: string | null }
   | { kind: "compacted"; session_id: string; summary: string }
-  | { kind: "step_text"; session_id: string; step_id: string; text: string };
+  | { kind: "step_text"; session_id: string; step_id: string; text: string }
+  | {
+      kind: "budget";
+      session_id: string;
+      tokens_used: number;
+      max_tokens: number;
+      cost_micros: number;
+      max_cost_micros: number;
+      step: number;
+      worktree_branch: string | null;
+    };
+
+export interface LayerTokens {
+  system: number;
+  project: number;
+  skills: number;
+  session: number;
+}
+
+export interface AgentCheckpoint {
+  session_id: string;
+  run_id: string;
+  session_title: string;
+  task: string;
+  mode: AgentMode;
+  goal: string | null;
+  workspace: string;
+  worktree_path: string | null;
+  worktree_branch: string | null;
+  worktree_repo: string | null;
+  worktree_base_commit: string | null;
+  step: number;
+  tokens_used: number;
+  cost_micros: number;
+  max_tokens: number;
+  max_cost_micros: number;
+  status: "running" | "interrupted" | "budget_paused" | string;
+  updated_at: number;
+}
 
 /** One row of the agent's `Checklist`; the card's `detail` holds the JSON array. */
 export interface TodoItem {
@@ -335,6 +373,12 @@ export interface ConfigView {
   auto_memory_extract: boolean;
   chat_per_hour: number;
   agent_workspace: string;
+  /** Isolate each writable Agent run inside its own git worktree and merge back when done. */
+  agent_worktree_isolation: boolean;
+  /** Per-run token budget cap for Agent runs (`0` = unlimited). */
+  agent_max_tokens_per_run: number;
+  /** Per-run cost budget cap in USD for Agent runs (`0` = unlimited). */
+  agent_max_cost_usd_per_run: number;
   /** A problem a scan has already noted, seen again, goes straight to the agent. */
   auto_agent_on_repeat: boolean;
   /** Unpinned conversations untouched this many days are deleted; 0 keeps them all. */
@@ -373,6 +417,9 @@ export interface SaveConfigInput {
   auto_memory_extract: boolean;
   chat_per_hour: number;
   agent_workspace: string;
+  agent_worktree_isolation: boolean;
+  agent_max_tokens_per_run: number;
+  agent_max_cost_usd_per_run: number;
   /** A problem a scan has already noted, seen again, goes straight to the agent. */
   auto_agent_on_repeat: boolean;
   /** Unpinned conversations untouched this many days are deleted; 0 keeps them all. */

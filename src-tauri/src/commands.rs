@@ -632,10 +632,10 @@ pub fn send_chat_message(
         let key = format!("chat:{session_id}");
         let mut rt = state.runtime.lock().unwrap();
         match rt.agent_heads.get(&key) {
-            Some((f, head)) if *f == fingerprint => head.clone(),
+            Some((f, head)) if *f == fingerprint => head.render(),
             _ => {
                 let head = build_chat_prompt(&memories, &asked_text, &tools);
-                rt.remember_head(key, fingerprint, head.clone());
+                rt.remember_head(key, fingerprint, crate::llm::prompts::LayeredPrompt::single(head.clone()));
                 head
             }
         }
@@ -887,12 +887,42 @@ pub fn send_agent_message(
     text: String,
     mode: AgentMode,
     goal: Option<String>,
+    max_tokens: Option<u64>,
+    max_cost_usd: Option<f64>,
 ) -> Result<String, String> {
     let text = text.trim().to_string();
     if text.is_empty() {
         return Err("任务内容不能为空".to_string());
     }
-    agent::start_agent(app, session_id, text, mode, goal.filter(|g| !g.trim().is_empty()))
+    agent::start_agent_with_budget(
+        app,
+        session_id,
+        text,
+        mode,
+        goal.filter(|g| !g.trim().is_empty()),
+        max_tokens,
+        max_cost_usd,
+    )
+}
+
+#[tauri::command]
+pub fn list_agent_checkpoints(state: State<'_, AppState>) -> Result<Vec<agent::AgentCheckpoint>, String> {
+    agent::list_checkpoints(&state.db.lock().unwrap())
+}
+
+#[tauri::command]
+pub fn resume_agent_checkpoint(
+    app: AppHandle,
+    session_id: String,
+    extra_tokens: Option<u64>,
+    extra_cost_usd: Option<f64>,
+) -> Result<String, String> {
+    agent::resume_checkpoint(app, session_id, extra_tokens, extra_cost_usd)
+}
+
+#[tauri::command]
+pub fn dismiss_agent_checkpoint(app: AppHandle, session_id: String) -> Result<(), String> {
+    agent::dismiss_checkpoint(&app, &session_id)
 }
 
 /// `/btw`: a quick side question answered from the recent conversation. Nothing is stored and

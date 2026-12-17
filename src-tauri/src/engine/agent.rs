@@ -4,20 +4,26 @@
 //! calling a tool.
 
 use crate::engine::agent_tools::{
-    decide, decide_connected, execute, parse_calls, parse_tool_blocks, resolve_path, spill, walk_files, AgentMode,
-    Decision, ToolCall, ToolClass,
+    decide, decide_connected, execute, parse_calls, parse_native_calls, parse_tool_blocks, resolve_path, spill,
+    walk_files, AgentMode, Decision, ToolCall, ToolClass,
 };
 use crate::engine::connectors::Toolset;
+use crate::engine::worktree::{self, MergeReport, WorktreeLease};
 use crate::llm::prompts::{
-    agent_session_update, build_agent_prompt, build_subagent_prompt, AgentContext, SkillInfo, COMPACT_PROMPT,
+    agent_session_update, build_agent_prompt_layered, build_subagent_prompt, AgentContext, LayerTokens, LayeredPrompt,
+    SkillInfo, COMPACT_PROMPT,
 };
-use crate::llm::provider::{estimate_tokens, stream_completion, ChatMessageInput};
+use crate::llm::provider::{
+    estimate_tokens, native_calls_as_blocks_vec, stream_completion, stream_completion_native, ChatMessageInput,
+    NativeMessage, NativeToolResult,
+};
 use crate::llm::quota::record_usage;
 use crate::state::{emit_state, AppState, Answer, Approval, WAITING_HINT};
 use crate::storage::history::{
     append_message, create_session_with_message, get_session_messages, MessageItem, ORIGIN_USER,
 };
 use chrono::Utc;
+use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use tauri::{AppHandle, Emitter, Manager};
@@ -79,6 +85,298 @@ pub enum AgentEvent {
     Compacted { session_id: String, summary: String },
     /// The step's final display text (repeats removed), replacing what was streamed.
     StepText { session_id: String, step_id: String, text: String },
+    /// Live run budget and isolation telemetry emitted after each step.
+    Budget {
+        session_id: String,
+        tokens_used: u64,
+        max_tokens: u64,
+        cost_micros: u64,
+        max_cost_micros: u64,
+        step: usize,
+        worktree_branch: Option<String>,
+    },
+}
+
+/// Persisted checkpoint for an Agent run so interrupted or budget-paused tasks can resume cleanly
+/// after an app restart (including reattaching their isolated git worktree).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AgentCheckpoint {
+    pub session_id: String,
+    pub run_id: String,
+    pub session_title: String,
+    pub task: String,
+    pub mode: AgentMode,
+    pub goal: Option<String>,
+    pub workspace: String,
+    pub worktree_path: Option<String>,
+    pub worktree_branch: Option<String>,
+    pub worktree_repo: Option<String>,
+    pub worktree_base_commit: Option<String>,
+    pub step: usize,
+    pub tokens_used: u64,
+    pub cost_micros: u64,
+    pub max_tokens: u64,
+    pub max_cost_micros: u64,
+    /// `"running"` | `"interrupted"` | `"budget_paused"`
+    pub status: String,
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct RunBudget {
+    pub max_tokens: u64,
+    pub max_cost_micros: u64,
+    pub tokens_used: u64,
+    pub cost_micros: u64,
+    pub start_step: usize,
+}
+
+impl RunBudget {
+    fn exceeded_reason(&self) -> Option<String> {
+        if self.max_tokens > 0 && self.tokens_used >= self.max_tokens {
+            return Some(format!(
+                "已达到单次 Token 预算上限（已用 {} / 上限 {} tokens）",
+                self.tokens_used, self.max_tokens
+            ));
+        }
+        if self.max_cost_micros > 0 && self.cost_micros >= self.max_cost_micros {
+            return Some(format!(
+                "已达到单次花费预算上限（已用 ${:.4} / 上限 ${:.4}）",
+                self.cost_micros as f64 / 1_000_000.0,
+                self.max_cost_micros as f64 / 1_000_000.0
+            ));
+        }
+        None
+    }
+}
+
+pub fn init_checkpoint_schema_sql(conn: &Connection) -> rusqlite::Result<()> {
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS agent_checkpoints (
+            session_id TEXT PRIMARY KEY,
+            run_id TEXT NOT NULL,
+            task TEXT NOT NULL,
+            mode TEXT NOT NULL,
+            goal TEXT,
+            workspace TEXT NOT NULL,
+            worktree_path TEXT,
+            worktree_branch TEXT,
+            worktree_repo TEXT,
+            worktree_base_commit TEXT,
+            step INTEGER NOT NULL DEFAULT 0,
+            tokens_used INTEGER NOT NULL DEFAULT 0,
+            cost_micros INTEGER NOT NULL DEFAULT 0,
+            max_tokens INTEGER NOT NULL DEFAULT 0,
+            max_cost_micros INTEGER NOT NULL DEFAULT 0,
+            status TEXT NOT NULL,
+            updated_at INTEGER NOT NULL
+        );",
+    )
+}
+
+pub fn init_checkpoint_schema(conn: &Connection) -> Result<(), String> {
+    init_checkpoint_schema_sql(conn).map_err(|e| format!("Failed to create agent_checkpoints table: {e}"))
+}
+
+fn mode_to_str(mode: AgentMode) -> &'static str {
+    match mode {
+        AgentMode::Plan => "Plan",
+        AgentMode::ReadOnly => "ReadOnly",
+        AgentMode::Default => "Default",
+        AgentMode::Auto => "Auto",
+        AgentMode::Turbo => "Turbo",
+    }
+}
+
+fn str_to_mode(s: &str) -> AgentMode {
+    match s {
+        "Plan" => AgentMode::Plan,
+        "ReadOnly" => AgentMode::ReadOnly,
+        "Auto" => AgentMode::Auto,
+        "Turbo" => AgentMode::Turbo,
+        _ => AgentMode::Default,
+    }
+}
+
+/// Called once on startup: any Agent run that was still `"running"` when the process exited is
+/// marked `"interrupted"` so the user can resume it with one click.
+pub fn mark_interrupted_checkpoints(conn: &Connection) -> Result<usize, String> {
+    conn.execute(
+        "UPDATE agent_checkpoints SET status = 'interrupted', updated_at = ?1 WHERE status = 'running'",
+        params![Utc::now().timestamp()],
+    )
+    .map_err(|e| format!("更新未完成任务状态失败：{e}"))
+}
+
+fn upsert_checkpoint(
+    conn: &Connection,
+    session_id: &str,
+    run_id: &str,
+    task: &str,
+    mode: AgentMode,
+    goal: Option<&str>,
+    workspace: &Path,
+    lease: Option<&WorktreeLease>,
+    budget: &RunBudget,
+    status: &str,
+) -> Result<(), String> {
+    conn.execute(
+        "INSERT INTO agent_checkpoints(
+            session_id, run_id, task, mode, goal, workspace,
+            worktree_path, worktree_branch, worktree_repo, worktree_base_commit,
+            step, tokens_used, cost_micros, max_tokens, max_cost_micros, status, updated_at
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)
+         ON CONFLICT(session_id) DO UPDATE SET
+            run_id = excluded.run_id,
+            task = excluded.task,
+            mode = excluded.mode,
+            goal = excluded.goal,
+            workspace = excluded.workspace,
+            worktree_path = excluded.worktree_path,
+            worktree_branch = excluded.worktree_branch,
+            worktree_repo = excluded.worktree_repo,
+            worktree_base_commit = excluded.worktree_base_commit,
+            step = excluded.step,
+            tokens_used = excluded.tokens_used,
+            cost_micros = excluded.cost_micros,
+            max_tokens = excluded.max_tokens,
+            max_cost_micros = excluded.max_cost_micros,
+            status = excluded.status,
+            updated_at = excluded.updated_at",
+        params![
+            session_id,
+            run_id,
+            task,
+            mode_to_str(mode),
+            goal,
+            workspace.to_string_lossy().to_string(),
+            lease.map(|l| l.worktree_path.to_string_lossy().to_string()),
+            lease.map(|l| l.branch.clone()),
+            lease.map(|l| l.repo_root.to_string_lossy().to_string()),
+            lease.map(|l| l.base_commit.clone()),
+            budget.start_step as i64,
+            budget.tokens_used as i64,
+            budget.cost_micros as i64,
+            budget.max_tokens as i64,
+            budget.max_cost_micros as i64,
+            status,
+            Utc::now().timestamp(),
+        ],
+    )
+    .map(|_| ())
+    .map_err(|e| format!("保存任务断点失败：{e}"))
+}
+
+fn update_checkpoint_progress(conn: &Connection, session_id: &str, step: usize, tokens_used: u64, cost_micros: u64) {
+    let _ = conn.execute(
+        "UPDATE agent_checkpoints SET step = ?2, tokens_used = ?3, cost_micros = ?4, updated_at = ?5 WHERE session_id = ?1",
+        params![session_id, step as i64, tokens_used as i64, cost_micros as i64, Utc::now().timestamp()],
+    );
+}
+
+fn set_checkpoint_status(conn: &Connection, session_id: &str, status: &str) {
+    let _ = conn.execute(
+        "UPDATE agent_checkpoints SET status = ?2, updated_at = ?3 WHERE session_id = ?1",
+        params![session_id, status, Utc::now().timestamp()],
+    );
+}
+
+pub fn delete_checkpoint(conn: &Connection, session_id: &str) -> Result<(), String> {
+    conn.execute("DELETE FROM agent_checkpoints WHERE session_id = ?1", [session_id])
+        .map(|_| ())
+        .map_err(|e| format!("清理任务断点失败：{e}"))
+}
+
+fn read_checkpoint(r: &rusqlite::Row<'_>) -> rusqlite::Result<AgentCheckpoint> {
+    let mode_str: String = r.get(4)?;
+    Ok(AgentCheckpoint {
+        session_id: r.get(0)?,
+        run_id: r.get(1)?,
+        session_title: r.get::<_, Option<String>>(2)?.unwrap_or_else(|| "Agent 任务".into()),
+        task: r.get(3)?,
+        mode: str_to_mode(&mode_str),
+        goal: r.get(5)?,
+        workspace: r.get(6)?,
+        worktree_path: r.get(7)?,
+        worktree_branch: r.get(8)?,
+        worktree_repo: r.get(9)?,
+        worktree_base_commit: r.get(10)?,
+        step: r.get::<_, i64>(11)?.max(0) as usize,
+        tokens_used: r.get::<_, i64>(12)?.max(0) as u64,
+        cost_micros: r.get::<_, i64>(13)?.max(0) as u64,
+        max_tokens: r.get::<_, i64>(14)?.max(0) as u64,
+        max_cost_micros: r.get::<_, i64>(15)?.max(0) as u64,
+        status: r.get(16)?,
+        updated_at: r.get(17)?,
+    })
+}
+
+pub fn get_checkpoint(conn: &Connection, session_id: &str) -> Result<Option<AgentCheckpoint>, String> {
+    conn.query_row(
+        "SELECT c.session_id, c.run_id, s.title, c.task, c.mode, c.goal, c.workspace,
+                c.worktree_path, c.worktree_branch, c.worktree_repo, c.worktree_base_commit,
+                c.step, c.tokens_used, c.cost_micros, c.max_tokens, c.max_cost_micros, c.status, c.updated_at
+         FROM agent_checkpoints c
+         LEFT JOIN sessions s ON s.id = c.session_id
+         WHERE c.session_id = ?1",
+        [session_id],
+        read_checkpoint,
+    )
+    .optional()
+    .map_err(|e| format!("读取任务断点失败：{e}"))
+}
+
+/// Lists resumable (`interrupted` or `budget_paused`) Agent runs, newest first.
+pub fn list_checkpoints(conn: &Connection) -> Result<Vec<AgentCheckpoint>, String> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT c.session_id, c.run_id, s.title, c.task, c.mode, c.goal, c.workspace,
+                    c.worktree_path, c.worktree_branch, c.worktree_repo, c.worktree_base_commit,
+                    c.step, c.tokens_used, c.cost_micros, c.max_tokens, c.max_cost_micros, c.status, c.updated_at
+             FROM agent_checkpoints c
+             LEFT JOIN sessions s ON s.id = c.session_id
+             WHERE c.status IN ('interrupted', 'budget_paused')
+             ORDER BY c.updated_at DESC",
+        )
+        .map_err(|e| e.to_string())?;
+    let rows = stmt.query_map([], read_checkpoint).map_err(|e| e.to_string())?;
+    rows.collect::<Result<_, _>>().map_err(|e| format!("读取未完成任务列表失败：{e}"))
+}
+
+/// Parses an optional inline `/budget <tokens|$usd>` prefix from user text, returning
+/// `(remaining_text, optional_max_tokens, optional_max_cost_micros)`.
+pub fn parse_budget_directive(text: &str) -> (String, Option<u64>, Option<u64>) {
+    let trimmed = text.trim();
+    let Some(rest) = trimmed.strip_prefix("/budget") else {
+        return (text.to_string(), None, None);
+    };
+    if !rest.is_empty() && !rest.starts_with(char::is_whitespace) {
+        return (text.to_string(), None, None);
+    }
+    let rest = rest.trim_start();
+    let mut parts = rest.splitn(2, char::is_whitespace);
+    let Some(token) = parts.next().filter(|s| !s.is_empty()) else {
+        return (text.to_string(), None, None);
+    };
+    let tail = parts.next().unwrap_or("").trim().to_string();
+    if let Some(usd_str) = token.strip_prefix('$') {
+        if let Ok(usd) = usd_str.parse::<f64>() {
+            if usd.is_finite() && usd > 0.0 {
+                return (tail, None, Some((usd * 1_000_000.0).round() as u64));
+            }
+        }
+    } else {
+        let lower = token.to_ascii_lowercase();
+        let parsed = if let Some(k) = lower.strip_suffix('k') {
+            k.parse::<f64>().ok().map(|v| (v * 1000.0).round() as u64)
+        } else {
+            lower.parse::<u64>().ok()
+        };
+        if let Some(n) = parsed.filter(|&n| n > 0) {
+            return (tail, Some(n), None);
+        }
+    }
+    (text.to_string(), None, None)
 }
 
 fn emit(app: &AppHandle, ev: AgentEvent) {
@@ -358,14 +656,132 @@ pub fn start_agent(
     mode: AgentMode,
     goal: Option<String>,
 ) -> Result<String, String> {
-    launch_agent(app, session_id, text, mode, goal, false, Relay::default(), None)
+    start_agent_with_budget(app, session_id, text, mode, goal, None, None)
+}
+
+pub fn start_agent_with_budget(
+    app: AppHandle,
+    session_id: Option<String>,
+    text: String,
+    mode: AgentMode,
+    goal: Option<String>,
+    max_tokens: Option<u64>,
+    max_cost_usd: Option<f64>,
+) -> Result<String, String> {
+    let (cleaned_text, inline_tokens, inline_cost_micros) = parse_budget_directive(&text);
+    let final_text = if cleaned_text.trim().is_empty() { text } else { cleaned_text };
+    let cfg_budget = {
+        let st = app.state::<AppState>();
+        let rt = st.runtime.lock().unwrap();
+        (
+            rt.config.agent_max_tokens_per_run,
+            if rt.config.agent_max_cost_usd_per_run > 0.0 {
+                (rt.config.agent_max_cost_usd_per_run * 1_000_000.0).round() as u64
+            } else {
+                0
+            },
+        )
+    };
+    let eff_tokens = max_tokens.or(inline_tokens).unwrap_or(cfg_budget.0);
+    let eff_cost_micros = max_cost_usd
+        .filter(|v| v.is_finite() && *v > 0.0)
+        .map(|v| (v * 1_000_000.0).round() as u64)
+        .or(inline_cost_micros)
+        .unwrap_or(cfg_budget.1);
+    let budget = RunBudget {
+        max_tokens: eff_tokens,
+        max_cost_micros: eff_cost_micros,
+        ..Default::default()
+    };
+    launch_agent(app, session_id, final_text, mode, goal, false, Relay::default(), None, budget, None)
+}
+
+/// Resumes an interrupted or budget-paused Agent task from its persisted checkpoint (reattaching
+/// its isolated git worktree if present).
+pub fn resume_checkpoint(
+    app: AppHandle,
+    session_id: String,
+    extra_tokens: Option<u64>,
+    extra_cost_usd: Option<f64>,
+) -> Result<String, String> {
+    let st = app.state::<AppState>();
+    let cp = get_checkpoint(&st.db.lock().unwrap(), &session_id)?
+        .ok_or_else(|| "这个任务没有可续跑的断点".to_string())?;
+    let existing_wt = match (
+        cp.worktree_repo.as_deref(),
+        cp.worktree_path.as_deref(),
+        cp.worktree_branch.as_deref(),
+        cp.worktree_base_commit.as_deref(),
+    ) {
+        (Some(repo), Some(wt), Some(branch), Some(base)) => {
+            worktree::reattach(Path::new(repo), Path::new(wt), Path::new(&cp.workspace), branch, base)
+        }
+        _ => None,
+    };
+
+    // If paused by budget, extend the ceiling so resuming actually has room to continue.
+    let mut max_tokens = cp.max_tokens;
+    if let Some(add) = extra_tokens.filter(|&v| v > 0) {
+        max_tokens = cp.tokens_used.saturating_add(add);
+    } else if cp.status == "budget_paused" && max_tokens > 0 && cp.tokens_used >= max_tokens {
+        max_tokens = cp.tokens_used.saturating_add(max_tokens.max(50_000));
+    }
+
+    let mut max_cost_micros = cp.max_cost_micros;
+    if let Some(add_usd) = extra_cost_usd.filter(|v| v.is_finite() && *v > 0.0) {
+        max_cost_micros = cp.cost_micros.saturating_add((add_usd * 1_000_000.0).round() as u64);
+    } else if cp.status == "budget_paused" && max_cost_micros > 0 && cp.cost_micros >= max_cost_micros {
+        max_cost_micros = cp.cost_micros.saturating_add(max_cost_micros.max(500_000));
+    }
+
+    let budget = RunBudget {
+        max_tokens,
+        max_cost_micros,
+        tokens_used: cp.tokens_used,
+        cost_micros: cp.cost_micros,
+        start_step: cp.step,
+    };
+    let resume_prompt = format!(
+        "从上次断点继续执行未完成的任务（上次已执行到第 {} 步）。请先核对步骤清单和已有文件进度，跳过已完成部分，直接把剩下的做完。",
+        cp.step
+    );
+    launch_agent(
+        app,
+        Some(cp.session_id),
+        resume_prompt,
+        cp.mode,
+        cp.goal,
+        false,
+        Relay::default(),
+        None,
+        budget,
+        existing_wt,
+    )
+}
+
+/// Discards a persisted checkpoint and cleans up any leftover isolated git worktree.
+pub fn dismiss_checkpoint(app: &AppHandle, session_id: &str) -> Result<(), String> {
+    let st = app.state::<AppState>();
+    let cp = {
+        let conn = st.db.lock().unwrap();
+        let cp = get_checkpoint(&conn, session_id)?;
+        delete_checkpoint(&conn, session_id)?;
+        cp
+    };
+    if let Some(cp) = cp {
+        if let (Some(repo), Some(wt), Some(branch)) = (cp.worktree_repo, cp.worktree_path, cp.worktree_branch) {
+            worktree::cleanup(Path::new(&repo), Path::new(&wt), &branch);
+        }
+    }
+    let _ = crate::events::session_updated(app, session_id.to_string());
+    Ok(())
 }
 
 /// Runs a task Glimpse started on its own (a problem the scan saw twice) in a new session. The
 /// user's conversation and the Agents switch stay as they are; the caller parks the session as
 /// the unread result.
 pub fn start_background_agent(app: AppHandle, text: String, mode: AgentMode) -> Result<String, String> {
-    launch_agent(app, None, text, mode, None, true, Relay::default(), None)
+    launch_agent(app, None, text, mode, None, true, Relay::default(), None, RunBudget::default(), None)
 }
 
 /// Hand-offs between colleagues in one conversation stop after this many in a row.
@@ -391,9 +807,21 @@ pub(crate) fn start_team_run(
     mode: AgentMode,
     project_id: Option<&str>,
 ) -> Result<String, String> {
-    launch_agent(app, None, text, mode, None, true, Relay { team: true, ..Relay::default() }, project_id)
+    launch_agent(
+        app,
+        None,
+        text,
+        mode,
+        None,
+        true,
+        Relay { team: true, ..Relay::default() },
+        project_id,
+        RunBudget::default(),
+        None,
+    )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn launch_agent(
     app: AppHandle,
     session_id: Option<String>,
@@ -403,6 +831,8 @@ fn launch_agent(
     background: bool,
     relay: Relay,
     project_id: Option<&str>,
+    budget: RunBudget,
+    existing_worktree: Option<WorktreeLease>,
 ) -> Result<String, String> {
     let st = app.state::<AppState>();
     let (cfg, model, api_key) = crate::commands::resolve_model_and_key(&st)?;
@@ -421,29 +851,7 @@ fn launch_agent(
     std::fs::create_dir_all(&workspace)
         .map_err(|e| format!("工作区 {} 无法创建（{e}），可以在 设置 → Agents 里换一个文件夹。", workspace.display()))?;
 
-    let mentions: Vec<ToolCard> = mentioned_paths(&text)
-        .into_iter()
-        .filter(|p| std::fs::metadata(resolve_path(&workspace, p)).is_ok_and(|m| m.is_file() && m.len() <= MENTION_MAX_BYTES))
-        // Files with text are read in up front; images and other binaries stay as paths in the
-        // message for the agent to handle.
-        .filter_map(|p| {
-            let call = ToolCall::Read { path: p, offset: 1, limit: 2000 };
-            let output = execute(&call, &workspace).ok()?;
-            Some(ToolCard {
-                undo: None,
-                confirm: None,
-                id: Uuid::new_v4().to_string(),
-                tool: call.name().into(),
-                summary: call.summary(),
-                detail: None,
-                status: "done".into(),
-                output: Some(output),
-                note: None,
-            })
-        })
-        .collect();
-
-    let (session_id, history, memories, connected, bot, run_mode) = {
+    let (session_id, history, memories, project_instructions, connected, bot, run_mode) = {
         let conn = st.db.lock().unwrap();
         // A message that calls a colleague runs as that colleague: its tier, and at most its mode.
         let bot = crate::storage::bots::addressed(&conn, &text)?.map(|(bot, _)| bot);
@@ -482,14 +890,11 @@ fn launch_agent(
             append_message(&conn, &sid, "context", &update)?;
         }
         crate::storage::history::set_session_agent(&conn, &sid, true)?;
-        // Stored right after the message so later turns and reopened sessions still see them.
-        for card in &mentions {
-            append_message(&conn, &sid, "tool", &serde_json::to_string(card).map_err(|e| e.to_string())?)?;
-        }
         let history = get_session_messages(&conn, &sid)?;
         let connected = Toolset::load(&conn)?.scoped(&sid);
         let memories = crate::storage::projects::memories_for_session(&conn, Some(&sid))?;
-        (sid, history, memories, connected, bot, run_mode)
+        let project_instructions = crate::storage::projects::instructions_of(&conn, &sid)?;
+        (sid, history, memories, project_instructions, connected, bot, run_mode)
     };
     let model = match bot.as_ref().map(|b| b.tier.as_str()) {
         Some("light") => cfg.light_model.clone(),
@@ -498,6 +903,76 @@ fn launch_agent(
     };
 
     let run_id = Uuid::new_v4().to_string();
+
+    // Parallel git worktree isolation for writable Agent runs inside Git repositories.
+    let worktree_lease = if let Some(wt) = existing_worktree {
+        Some(wt)
+    } else if cfg.agent_worktree_isolation && !matches!(run_mode, AgentMode::ReadOnly | AgentMode::Plan) {
+        match worktree::create(&workspace, &run_id) {
+            Ok(lease) => {
+                crate::storage::logs::agent_log(
+                    &session_id,
+                    &format!("worktree created: {} ({})", lease.branch, lease.worktree_path.display()),
+                );
+                Some(lease)
+            }
+            Err(e) => {
+                crate::storage::logs::agent_log(&session_id, &format!("worktree skipped: {e}"));
+                None
+            }
+        }
+    } else {
+        None
+    };
+    let effective_workspace = worktree_lease
+        .as_ref()
+        .map(|l| l.effective_workspace.clone())
+        .unwrap_or_else(|| workspace.clone());
+
+    let mentions: Vec<ToolCard> = mentioned_paths(&text)
+        .into_iter()
+        .filter(|p| std::fs::metadata(resolve_path(&effective_workspace, p)).is_ok_and(|m| m.is_file() && m.len() <= MENTION_MAX_BYTES))
+        .filter_map(|p| {
+            let call = ToolCall::Read { path: p, offset: 1, limit: 2000 };
+            let output = execute(&call, &effective_workspace).ok()?;
+            Some(ToolCard {
+                undo: None,
+                confirm: None,
+                id: Uuid::new_v4().to_string(),
+                tool: call.name().into(),
+                summary: call.summary(),
+                detail: None,
+                status: "done".into(),
+                output: Some(output),
+                note: None,
+            })
+        })
+        .collect();
+
+    let history = {
+        let conn = st.db.lock().unwrap();
+        for card in &mentions {
+            append_message(&conn, &session_id, "tool", &serde_json::to_string(card).map_err(|e| e.to_string())?)?;
+        }
+        let _ = upsert_checkpoint(
+            &conn,
+            &session_id,
+            &run_id,
+            &text,
+            run_mode,
+            goal.as_deref(),
+            &workspace,
+            worktree_lease.as_ref(),
+            &budget,
+            "running",
+        );
+        if mentions.is_empty() {
+            history
+        } else {
+            get_session_messages(&conn, &session_id)?
+        }
+    };
+
     {
         let mut rt = st.runtime.lock().unwrap();
         // A new run in the same conversation replaces the one there; runs elsewhere go on.
@@ -522,6 +997,14 @@ fn launch_agent(
     let run_id_clone = run_id.clone();
     let from = bot.map(|b| b.handle);
     let handle = tauri::async_runtime::spawn(async move {
+        let worktree_note = worktree_lease.as_ref().map(|l| {
+            format!(
+                "当前运行在独立 Git Worktree 隔离工作区中（分支 {}，目录 {}）。你可以安心修改文件与跑测试，完成后系统会自动将改动合并回主工作区 {}。",
+                l.branch,
+                l.effective_workspace.display(),
+                l.repo_root.display()
+            )
+        });
         let ctx = RunCtx {
             app: &app_clone,
             session_id: &sid,
@@ -529,12 +1012,72 @@ fn launch_agent(
             model: &model,
             api_key: &api_key,
             mode: run_mode,
-            workspace: &workspace,
+            workspace: &effective_workspace,
             run_id: run_id_clone.clone(),
             connected: &connected,
+            project_instructions: project_instructions.as_deref(),
+            worktree_note: worktree_note.as_deref(),
+            worktree_branch: worktree_lease.as_ref().map(|l| l.branch.as_str()),
         };
         let goal_clone = goal.clone();
-        let error = run_loop(&ctx, history, &memories, goal.as_deref()).await.err();
+        let outcome = run_loop(&ctx, history, &memories, goal.as_deref(), budget).await;
+        let error = match outcome {
+            Ok(RunExit::Completed) => {
+                // Merge isolated worktree changes back into the main repository.
+                if let Some(ref lease) = worktree_lease {
+                    let note = match worktree::merge_back(lease) {
+                        Ok(MergeReport::NoChanges) => None,
+                        Ok(MergeReport::Merged { files, branch }) => Some(format!(
+                            "已从隔离工作树（`{branch}`）自动合并 {} 个文件改动到主工作区：{}",
+                            files.len(),
+                            files.iter().take(6).cloned().collect::<Vec<_>>().join("、")
+                        )),
+                        Ok(MergeReport::Conflict { branch, worktree_path, files, detail }) => Some(format!(
+                            "隔离工作树（`{branch}`）与主工作区存在合并冲突，主工作区保持原样未受破坏，你的改动已完整保留在分支 `{branch}`（目录 `{}`，涉及 {} 个文件）。\n冲突详情：{detail}",
+                            worktree_path.display(),
+                            files.len()
+                        )),
+                        Err(e) => Some(format!("隔离工作树合并失败（分支 `{}` 仍已保留）：{e}", lease.branch)),
+                    };
+                    if let Some(msg) = note {
+                        let _ = append_message(&app_clone.state::<AppState>().db.lock().unwrap(), &sid, "assistant", &msg);
+                        emit(
+                            &app_clone,
+                            AgentEvent::Delta {
+                                session_id: sid.clone(),
+                                step_id: format!("{run_id_clone}-merge"),
+                                text: msg,
+                            },
+                        );
+                    }
+                }
+                let _ = delete_checkpoint(&app_clone.state::<AppState>().db.lock().unwrap(), &sid);
+                None
+            }
+            Ok(RunExit::BudgetPaused(notice)) => {
+                let st = app_clone.state::<AppState>();
+                {
+                    let conn = st.db.lock().unwrap();
+                    set_checkpoint_status(&conn, &sid, "budget_paused");
+                    let _ = append_message(&conn, &sid, "assistant", &notice);
+                }
+                emit(
+                    &app_clone,
+                    AgentEvent::Delta {
+                        session_id: sid.clone(),
+                        step_id: format!("{run_id_clone}-budget"),
+                        text: notice,
+                    },
+                );
+                let _ = crate::events::session_updated(&app_clone, sid.clone());
+                None
+            }
+            Err(err) => {
+                set_checkpoint_status(&app_clone.state::<AppState>().db.lock().unwrap(), &sid, "interrupted");
+                let _ = crate::events::session_updated(&app_clone, sid.clone());
+                Some(err)
+            }
+        };
         crate::storage::logs::agent_log(&sid, &format!("run end: {}", error.as_deref().unwrap_or("finished")));
         {
             let st = app_clone.state::<AppState>();
@@ -588,7 +1131,7 @@ fn relay_on(app: &AppHandle, session_id: &str, from: &str, mode: AgentMode, goal
         return;
     }
     let text = format!("@{} {task}\n（@{from} 转交）", bot.handle);
-    match launch_agent(app.clone(), Some(session_id.to_string()), text, mode, goal, true, relay, None) {
+    match launch_agent(app.clone(), Some(session_id.to_string()), text, mode, goal, true, relay, None, RunBudget::default(), None) {
         Ok(_) => {
             let _ = crate::events::session_updated(app, session_id.to_string());
         }
@@ -609,6 +1152,14 @@ struct RunCtx<'a> {
     run_id: String,
     /// The tools of the services the user connected.
     connected: &'a Toolset,
+    project_instructions: Option<&'a str>,
+    worktree_note: Option<&'a str>,
+    worktree_branch: Option<&'a str>,
+}
+
+enum RunExit {
+    Completed,
+    BudgetPaused(String),
 }
 
 /// Every step resends the whole conversation, so old tool output is where most tokens go. Pruning
@@ -659,7 +1210,56 @@ fn clear_old_tool_results(convo: &mut [ChatMessageInput], system_chars: usize) -
     true
 }
 
-/// Same call, same arguments, nothing changed in between: the third time is a loop.
+/// Under context pressure, shrinks all but the latest tool-result turns in place (for `NativeMessage`).
+fn clear_old_native_tool_results(convo: &mut [NativeMessage], system_chars: usize) -> bool {
+    let size = system_chars + convo.iter().map(NativeMessage::estimated_chars).sum::<usize>();
+    if size < PRUNE_AT_CHARS {
+        return false;
+    }
+    let result_turns: Vec<usize> = convo
+        .iter()
+        .enumerate()
+        .filter(|(_, m)| match m {
+            NativeMessage::ToolResults(_) => true,
+            NativeMessage::Plain(p) => p.role == "user" && p.content.starts_with("[工具结果]"),
+            _ => false,
+        })
+        .map(|(i, _)| i)
+        .collect();
+    let keep_from = result_turns.len().saturating_sub(KEEP_FULL_RESULT_TURNS);
+    for &i in &result_turns[..keep_from] {
+        match &mut convo[i] {
+            NativeMessage::Plain(p) => p.content = head_tail(&p.content, OLD_RESULT_HEAD, OLD_RESULT_TAIL),
+            NativeMessage::ToolResults(results) => {
+                for r in results {
+                    r.content = head_tail(&r.content, OLD_RESULT_HEAD, OLD_RESULT_TAIL);
+                }
+            }
+            _ => {}
+        }
+    }
+    true
+}
+
+/// Flattens `NativeMessage` history into plain turns for the context compactor.
+fn flatten_for_compact(convo: &[NativeMessage]) -> Vec<ChatMessageInput> {
+    convo
+        .iter()
+        .map(|m| match m {
+            NativeMessage::Plain(p) => p.clone(),
+            NativeMessage::AssistantToolCalls { text, calls } => ChatMessageInput {
+                role: "assistant".into(),
+                content: format!("{}{}", text.trim(), native_calls_as_blocks_vec(calls)).trim().to_string(),
+                image: None,
+            },
+            NativeMessage::ToolResults(results) => ChatMessageInput {
+                role: "user".into(),
+                content: results.iter().map(|r| r.content.as_str()).collect::<Vec<_>>().join("\n\n"),
+                image: None,
+            },
+        })
+        .collect()
+}
 const REPEAT_LIMIT: u32 = 2;
 /// Outside services change on their own, so asking one the same thing again can bring news.
 const CONNECTED_REPEAT_LIMIT: u32 = 10;
@@ -806,10 +1406,10 @@ impl LoopGuard {
     }
 }
 
-/// The session's agent system prompt: reused while its inputs (workspace, AGENTS.md, skills) are
-/// unchanged, so memories learned mid-session do not rewrite the cached prefix. A changed input
-/// or an app restart builds it afresh.
-fn session_head(ctx: &RunCtx<'_>, memories: &[crate::storage::memory::MemoryItem]) -> String {
+/// The session's layered agent system prompt (`system` → `project` → `skills` → `session`):
+/// reused while its stable inputs (workspace, AGENTS.md, project rules, skills) are unchanged,
+/// so memories learned mid-session never bust the cached prefix.
+fn session_head(ctx: &RunCtx<'_>, memories: &[crate::storage::memory::MemoryItem]) -> LayeredPrompt {
     use std::hash::{Hash, Hasher};
     let workspace_str = ctx.workspace.to_string_lossy();
     let home = dirs::home_dir().map(|h| h.to_string_lossy().to_string()).unwrap_or_default();
@@ -817,18 +1417,20 @@ fn session_head(ctx: &RunCtx<'_>, memories: &[crate::storage::memory::MemoryItem
         (global_instructions(), project_instructions(ctx.workspace), discover_skills(ctx.workspace));
     let connected = ctx.connected.prompt();
     let build = |memories| {
-        build_agent_prompt(&AgentContext {
+        build_agent_prompt_layered(&AgentContext {
             workspace: &workspace_str,
             home: &home,
             memories,
             global_docs: global_docs.as_deref(),
             project_docs: project_docs.as_deref(),
+            project_instructions: ctx.project_instructions,
+            worktree_note: ctx.worktree_note,
             skills: &skills,
             connected: &connected,
         })
     };
     let mut h = std::collections::hash_map::DefaultHasher::new();
-    build(&[]).hash(&mut h);
+    build(&[]).render().hash(&mut h);
     let fingerprint = h.finish();
     let st = ctx.app.state::<AppState>();
     let mut rt = st.runtime.lock().unwrap();
@@ -842,15 +1444,14 @@ fn session_head(ctx: &RunCtx<'_>, memories: &[crate::storage::memory::MemoryItem
     }
 }
 
-/// Appends user text to the conversation, joining a trailing user turn (Claude rejects two user
-/// turns in a row).
-fn push_user(convo: &mut Vec<ChatMessageInput>, text: &str) {
+/// Appends user text to the native conversation, joining a trailing plain user turn.
+fn push_user_native(convo: &mut Vec<NativeMessage>, text: &str) {
     match convo.last_mut() {
-        Some(m) if m.role == "user" => {
+        Some(NativeMessage::Plain(m)) if m.role == "user" => {
             m.content.push_str("\n\n");
             m.content.push_str(text);
         }
-        _ => convo.push(ChatMessageInput { role: "user".into(), content: text.to_string(), image: None }),
+        _ => convo.push(NativeMessage::plain("user", text)),
     }
 }
 
@@ -883,36 +1484,48 @@ async fn run_loop(
     history: Vec<MessageItem>,
     memories: &[crate::storage::memory::MemoryItem],
     goal: Option<&str>,
-) -> Result<(), String> {
+    mut budget: RunBudget,
+) -> Result<RunExit, String> {
     let (app, session_id) = (ctx.app, ctx.session_id);
     let st = app.state::<AppState>();
     let system = session_head(ctx, memories);
-    let mut convo = to_llm_messages(&history);
+    let system_chars = system.total_chars();
+    let system_tokens = {
+        let t = system.layer_tokens();
+        t.system + t.project + t.skills + t.session
+    };
+    let mut convo: Vec<NativeMessage> = to_llm_messages(&history).into_iter().map(NativeMessage::Plain).collect();
     let mut guard = LoopGuard::default();
     let mut nudges = 0;
     // Whether the latest Checklist still has steps to do.
     let mut open_steps = false;
     // Set when the model API refused the conversation as too long.
     let mut overflowed = false;
-    for step in 0usize.. {
-        if step == MAX_STEPS {
+    for step in budget.start_step.. {
+        if step >= budget.start_step + MAX_STEPS {
             return Err(format!("这一轮已经走了 {MAX_STEPS} 步还没做完，先停在这里免得白白消耗额度；回复「继续」可以接着做。"));
+        }
+        if let Some(reason) = budget.exceeded_reason() {
+            return Ok(RunExit::BudgetPaused(format!(
+                "{reason}。任务进度已保存为断点，调高预算或点击「继续」可从第 {step} 步接着运行。"
+            )));
         }
         // What the user added while the agent was working steers the current task.
         for text in take_steering(ctx) {
             append_message(&st.db.lock().unwrap(), session_id, "user", &text)?;
-            push_user(&mut convo, &text);
+            push_user_native(&mut convo, &text);
         }
-        if clear_old_tool_results(&mut convo, system.chars().count()) {
+        if clear_old_native_tool_results(&mut convo, system_chars) {
             guard.forget_reads();
         }
-        let size = estimate_tokens(&system) + convo.iter().map(|m| estimate_tokens(&m.content)).sum::<usize>();
+        let size = system_tokens + convo.iter().map(NativeMessage::estimated_tokens).sum::<usize>();
         let compacting = (size > COMPACT_AT_TOKENS || std::mem::take(&mut overflowed)) && convo.len() > 1;
         if compacting {
-            let summary = compact(app, ctx.cfg, ctx.model, ctx.api_key, &convo, COMPACT_PROMPT).await?;
+            let flat = flatten_for_compact(&convo);
+            let summary = compact(app, ctx.cfg, ctx.model, ctx.api_key, &flat, COMPACT_PROMPT).await?;
             append_message(&st.db.lock().unwrap(), session_id, "summary", &summary)?;
             emit(app, AgentEvent::Compacted { session_id: session_id.to_string(), summary: summary.clone() });
-            convo = vec![ChatMessageInput { role: "user".into(), content: summary_turn(&summary), image: None }];
+            convo = vec![NativeMessage::plain("user", summary_turn(&summary))];
             guard.forget_reads();
         }
         let step_id = format!("{}-{step}", ctx.run_id);
@@ -923,7 +1536,7 @@ async fn run_loop(
         let first_token = std::sync::atomic::AtomicU64::new(0);
         let mut attempt = 0;
         let sent = loop {
-            let sent = crate::llm::provider::stream_completion_tools(
+            let sent = stream_completion_native(
                 &st.http_client,
                 ctx.cfg.provider,
                 &ctx.cfg.base_url,
@@ -945,62 +1558,90 @@ async fn run_loop(
             )
             .await
             .inspect_err(|e| crate::storage::logs::agent_log(session_id, &format!("step {step}: request failed: {e}")));
-            let (reply, usage) = match sent {
+            let resp = match sent {
                 // Folded into a summary, the conversation fits again; once per step.
                 Err(e) if !compacting && convo.len() > 1 && crate::llm::provider::context_overflow(&e) => break None,
                 sent => sent?,
             };
-            // An empty reply is a gateway or model hiccup; asking again usually gets a real one.
-            if !reply.trim().is_empty() || attempt >= EMPTY_REPLY_RETRIES {
-                break Some((reply, usage));
+            // An empty reply (no prose AND no native tool calls) is a gateway hiccup; retry.
+            if !resp.text.trim().is_empty() || !resp.tool_calls.is_empty() || attempt >= EMPTY_REPLY_RETRIES {
+                break Some(resp);
             }
             attempt += 1;
             crate::storage::logs::agent_log(session_id, &format!("step {step}: empty reply, retry {attempt}"));
             tokio::time::sleep(std::time::Duration::from_millis(1500 * attempt as u64)).await;
         };
-        let Some((reply, usage)) = sent else {
+        let Some(resp) = sent else {
             overflowed = true;
             continue;
         };
-        if reply.trim().is_empty() {
+        if resp.text.trim().is_empty() && resp.tool_calls.is_empty() {
             return Err(EMPTY_REPLIES.into());
         }
 
-        let raw_chars = reply.chars().count();
-        let reply = collapse_repeats(&reply);
-        let (prose, calls) = parse_calls(&reply, ctx.connected);
-        if reply.chars().count() != raw_chars {
-            crate::storage::logs::agent_log(session_id, &format!("step {step}: repeated lines collapsed ({raw_chars} -> {} chars)", reply.chars().count()));
+        let usage = resp.usage;
+        let used_native = !resp.tool_calls.is_empty();
+        let native_calls = resp.tool_calls;
+        let raw_chars = resp.text.chars().count();
+        let clean_text = collapse_repeats(&resp.text);
+        let (prose, calls) = if used_native {
+            (clean_text.trim().to_string(), parse_native_calls(&native_calls, ctx.connected))
+        } else {
+            parse_calls(&clean_text, ctx.connected)
+        };
+        if clean_text.chars().count() != raw_chars {
+            crate::storage::logs::agent_log(
+                session_id,
+                &format!("step {step}: repeated lines collapsed ({raw_chars} -> {} chars)", clean_text.chars().count()),
+            );
         }
         // The panel streamed the raw text; show the cleaned prose in its place.
         emit(app, AgentEvent::StepText { session_id: session_id.to_string(), step_id: step_id.clone(), text: prose.clone() });
         crate::storage::logs::agent_log(
             session_id,
             &format!(
-                "step {step}: reply {} chars, {} calls, finish {}, first token {:.1}s, total {:.1}s, convo ~{} tokens",
-                reply.chars().count(),
+                "step {step}: reply {} chars, {} calls (native={}, schema={}), finish {}, first token {:.1}s, total {:.1}s, convo ~{} tokens",
+                clean_text.chars().count(),
                 calls.len(),
+                used_native,
+                resp.native_tools_used,
                 usage.finish_reason.as_deref().unwrap_or("-"),
                 (first_token.load(std::sync::atomic::Ordering::Relaxed) as f64 - 1.0) / 1000.0,
                 asked_at.elapsed().as_secs_f64(),
                 size
             ),
         );
+
+        let stored_reply = if used_native {
+            format!("{}{}", clean_text.trim(), native_calls_as_blocks_vec(&native_calls))
+        } else {
+            clean_text.clone()
+        };
+
         {
             let conn = st.db.lock().unwrap();
+            let step_cost = crate::storage::ledger::estimate_cost_micros(&conn, &usage);
+            budget.tokens_used = budget.tokens_used.saturating_add(usage.input_tokens + usage.output_tokens);
+            budget.cost_micros = budget.cost_micros.saturating_add(step_cost);
             let _ = record_usage(&conn, &usage, false, crate::storage::ledger::Origin { source: crate::storage::ledger::source::AGENT, session_id: Some(session_id) });
-            // The reply is stored whole, tool blocks included (the panel hides them), so a later run
-            // sees its own calls next to their results and the reloaded history matches what the
-            // model was sent, which keeps the cached prefix.
-            // A reply without a call is answered with a reminder and retried; only the retry,
-            // which carries the call, is kept.
-            if !reply.trim().is_empty() && !calls.is_empty() {
-                append_message(&conn, session_id, "assistant", reply.trim())?;
+            update_checkpoint_progress(&conn, session_id, step + 1, budget.tokens_used, budget.cost_micros);
+            if !stored_reply.trim().is_empty() && !calls.is_empty() {
+                append_message(&conn, session_id, "assistant", stored_reply.trim())?;
             }
         }
-        // A run ends through Finish, so a reply that just talks ("我继续……") does not end it;
-        // the prompt sets the rule and this reminder points back to it. A reply that reads as the
-        // final answer, with no steps left and no goal to report on, ends it as Finish would.
+        emit(
+            app,
+            AgentEvent::Budget {
+                session_id: session_id.to_string(),
+                tokens_used: budget.tokens_used,
+                max_tokens: budget.max_tokens,
+                cost_micros: budget.cost_micros,
+                max_cost_micros: budget.max_cost_micros,
+                step: step + 1,
+                worktree_branch: ctx.worktree_branch.map(str::to_string),
+            },
+        );
+
         let answered = goal.is_none()
             && !open_steps
             && usage.finish_reason.as_deref() != Some("length")
@@ -1012,20 +1653,18 @@ async fn run_loop(
             }
             let why = if answered { "reply reads as the final answer".to_string() } else { format!("no tool call after {MAX_NUDGES} reminders") };
             crate::storage::logs::agent_log(session_id, &format!("step {step}: {why}, ending"));
-            return Ok(());
+            return Ok(RunExit::Completed);
         }
         if calls.is_empty() {
             nudges += 1;
-            // The text-only reply stays out of the context: a model that sees itself announce the
-            // same step again and again starts repeating it. One reminder at the end is enough.
             match convo.last_mut() {
-                Some(last) if last.role == "user" => {
+                Some(NativeMessage::Plain(last)) if last.role == "user" => {
                     if !last.content.ends_with(NUDGE) {
                         last.content.push_str("\n\n");
                         last.content.push_str(NUDGE);
                     }
                 }
-                _ => convo.push(ChatMessageInput { role: "user".into(), content: NUDGE.into(), image: None }),
+                _ => convo.push(NativeMessage::plain("user", NUDGE)),
             }
             continue;
         }
@@ -1042,17 +1681,43 @@ async fn run_loop(
         });
         let others = calls.iter().filter(|c| !matches!(c, Ok(ToolCall::Finish { .. }))).count();
         if let (Some(_), 0) = (&finish, others) {
-            // The user added something while this reply was being written: keep going.
             if steering_pending(ctx) {
-                convo.push(ChatMessageInput { role: "assistant".into(), content: reply, image: None });
+                if used_native {
+                    convo.push(NativeMessage::AssistantToolCalls { text: clean_text, calls: native_calls.clone() });
+                    let acks = native_calls
+                        .iter()
+                        .map(|c| NativeToolResult {
+                            call_id: c.id.clone(),
+                            name: c.name.clone(),
+                            content: "用户刚刚补充了新消息，请先处理补充要求再 Finish。".into(),
+                            is_error: false,
+                        })
+                        .collect();
+                    convo.push(NativeMessage::ToolResults(acks));
+                } else {
+                    convo.push(NativeMessage::plain("assistant", clean_text));
+                }
                 continue;
             }
         }
         if let (Some((summary, goal_met)), 0) = (&finish, others) {
-            // With a goal set, Finish has to say whether it was reached; otherwise keep going.
             if goal.is_some() && goal_met.is_none() {
-                convo.push(ChatMessageInput { role: "assistant".into(), content: reply, image: None });
-                convo.push(ChatMessageInput { role: "user".into(), content: GOAL_UNANSWERED.into(), image: None });
+                if used_native {
+                    convo.push(NativeMessage::AssistantToolCalls { text: clean_text, calls: native_calls.clone() });
+                    let acks = native_calls
+                        .iter()
+                        .map(|c| NativeToolResult {
+                            call_id: c.id.clone(),
+                            name: c.name.clone(),
+                            content: GOAL_UNANSWERED.into(),
+                            is_error: true,
+                        })
+                        .collect();
+                    convo.push(NativeMessage::ToolResults(acks));
+                } else {
+                    convo.push(NativeMessage::plain("assistant", clean_text));
+                    convo.push(NativeMessage::plain("user", GOAL_UNANSWERED));
+                }
                 continue;
             }
             let summary = summary.trim();
@@ -1063,18 +1728,28 @@ async fn run_loop(
                     AgentEvent::Delta { session_id: session_id.to_string(), step_id: format!("{step_id}-finish"), text: summary.to_string() },
                 );
             }
-            return Ok(());
+            return Ok(RunExit::Completed);
         }
-        let calls: Vec<_> = calls.into_iter().filter(|c| !matches!(c, Ok(ToolCall::Finish { .. }))).collect();
 
-        convo.push(ChatMessageInput { role: "assistant".into(), content: reply, image: None });
-        // Pure read-only batches (Read/List/Glob/Search/WebSearch/WebFetch/Info/Task/Life) run
-        // concurrently (with concurrency capped via Semaphore for heavy subagent/web calls).
-        let all_reads = calls.len() > 1 && calls.iter().all(|c| matches!(c, Ok(call) if call.class() == ToolClass::Read));
-        let cards: Vec<ToolCard> = if all_reads {
-            let mut out: Vec<Option<ToolCard>> = vec![None; calls.len()];
-            let mut pending: Vec<(usize, ToolCall)> = Vec::new();
-            for (idx, item) in calls.into_iter().enumerate() {
+        // Keep original indices so native tool_result call_ids match 1:1 even when Finish was mixed in.
+        let indexed_calls: Vec<(usize, Result<ToolCall, String>)> = calls
+            .into_iter()
+            .enumerate()
+            .filter(|(_, c)| !matches!(c, Ok(ToolCall::Finish { .. })))
+            .collect();
+
+        if used_native {
+            convo.push(NativeMessage::AssistantToolCalls { text: clean_text, calls: native_calls.clone() });
+        } else {
+            convo.push(NativeMessage::plain("assistant", clean_text));
+        }
+
+        let all_reads = indexed_calls.len() > 1
+            && indexed_calls.iter().all(|(_, c)| matches!(c, Ok(call) if call.class() == ToolClass::Read));
+        let ran_pairs: Vec<(usize, ToolCard)> = if all_reads {
+            let mut out: Vec<Option<(usize, ToolCard)>> = vec![None; indexed_calls.len()];
+            let mut pending: Vec<(usize, usize, ToolCall)> = Vec::new();
+            for (slot, (orig_idx, item)) in indexed_calls.into_iter().enumerate() {
                 let call = item.expect("all_reads verified Ok");
                 if let Some(answer) = guard.shortcut(ctx, &call) {
                     let card = ToolCard {
@@ -1089,13 +1764,13 @@ async fn run_loop(
                         output: Some(answer.unwrap_or_else(|e| e)),
                     };
                     emit(app, AgentEvent::Tool { session_id: session_id.to_string(), card: card.clone() });
-                    out[idx] = Some(card);
+                    out[slot] = Some((orig_idx, card));
                 } else {
-                    pending.push((idx, call));
+                    pending.push((slot, orig_idx, call));
                 }
             }
             let sem = std::sync::Arc::new(tokio::sync::Semaphore::new(3));
-            let ran = futures_util::future::join_all(pending.into_iter().map(|(idx, call)| {
+            let ran = futures_util::future::join_all(pending.into_iter().map(|(slot, orig_idx, call)| {
                 let sem = sem.clone();
                 async move {
                     let needs_permit = match &call {
@@ -1105,19 +1780,19 @@ async fn run_loop(
                     };
                     let _permit = if needs_permit { sem.acquire_owned().await.ok() } else { None };
                     let card = run_tool(ctx, call.clone()).await;
-                    (idx, call, card)
+                    (slot, orig_idx, call, card)
                 }
             }))
             .await;
-            for (idx, call, mut card) in ran {
+            for (slot, orig_idx, call, mut card) in ran {
                 guard.record(ctx, &call, &mut card);
-                out[idx] = Some(card);
+                out[slot] = Some((orig_idx, card));
             }
             out.into_iter().flatten().collect()
         } else {
-            let mut cards = Vec::new();
-            for call in calls {
-                cards.push(match call {
+            let mut pairs = Vec::new();
+            for (orig_idx, call) in indexed_calls {
+                let card = match call {
                     Ok(call) => match guard.shortcut(ctx, &call) {
                         Some(answer) => {
                             let card = ToolCard {
@@ -1151,19 +1826,51 @@ async fn run_loop(
                         output: Some(msg),
                         note: None,
                     },
-                });
+                };
+                pairs.push((orig_idx, card));
             }
-            cards
+            pairs
         };
-        let mut results = Vec::new();
-        for card in &cards {
+
+        for (_, card) in &ran_pairs {
             append_message(&st.db.lock().unwrap(), session_id, "tool", &serde_json::to_string(card).map_err(|e| e.to_string())?)?;
-            results.push(tool_result_text(card));
         }
-        if finish.is_some() {
-            results.push(FINISH_WITH_OTHERS.to_string());
+
+        if used_native {
+            let mut by_idx: std::collections::HashMap<usize, &ToolCard> = ran_pairs.iter().map(|(i, c)| (*i, c)).collect();
+            let native_results: Vec<NativeToolResult> = native_calls
+                .iter()
+                .enumerate()
+                .map(|(i, nc)| match by_idx.remove(&i) {
+                    Some(card) => NativeToolResult {
+                        call_id: nc.id.clone(),
+                        name: nc.name.clone(),
+                        content: tool_result_text(card),
+                        is_error: card.status == "error" || card.status == "denied",
+                    },
+                    None => NativeToolResult {
+                        call_id: nc.id.clone(),
+                        name: nc.name.clone(),
+                        content: FINISH_WITH_OTHERS.to_string(),
+                        is_error: false,
+                    },
+                })
+                .collect();
+            convo.push(NativeMessage::ToolResults(native_results));
+        } else {
+            let mut results: Vec<String> = ran_pairs.iter().map(|(_, c)| tool_result_text(c)).collect();
+            if finish.is_some() {
+                results.push(FINISH_WITH_OTHERS.to_string());
+            }
+            convo.push(NativeMessage::plain("user", results.join("\n\n")));
         }
-        convo.push(ChatMessageInput { role: "user".into(), content: results.join("\n\n"), image: None });
+
+        if let Some(reason) = budget.exceeded_reason() {
+            return Ok(RunExit::BudgetPaused(format!(
+                "{reason}。当前已完成第 {} 步并保存断点，调高预算或点击「继续」可接着完成。",
+                step + 1
+            )));
+        }
     }
     unreachable!("the agent loop only exits by returning")
 }
@@ -1274,36 +1981,45 @@ pub struct ContextUsage {
     pub messages: usize,
     /// Prompt size at which a conversation is folded into a summary on its own.
     pub compact_at_tokens: usize,
+    /// Layered prompt breakdown (`system` / `project` / `skills` / `session`) for Agent sessions.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub layer_tokens: Option<LayerTokens>,
 }
 
 pub fn context_usage(app: &AppHandle, session_id: Option<&str>, agent: bool) -> Result<ContextUsage, String> {
     let st = app.state::<AppState>();
     let workspace = PathBuf::from(st.runtime.lock().unwrap().config.agent_workspace.trim());
-    let (history, memories, connected) = {
+    let (history, memories, proj_instructions, connected) = {
         let conn = st.db.lock().unwrap();
         let history = match session_id {
             Some(sid) => get_session_messages(&conn, sid)?,
             None => Vec::new(),
         };
-        (history, crate::storage::projects::memories_for_session(&conn, session_id)?, Toolset::load(&conn)?.prompt())
+        let proj_instr = match session_id {
+            Some(sid) => crate::storage::projects::instructions_of(&conn, sid)?,
+            None => None,
+        };
+        (history, crate::storage::projects::memories_for_session(&conn, session_id)?, proj_instr, Toolset::load(&conn)?.prompt())
     };
-    let system = if agent {
+    let (system_tokens, layer_tokens) = if agent {
         let home = dirs::home_dir().map(|h| h.to_string_lossy().to_string()).unwrap_or_default();
         let (global_docs, project_docs, skills) =
             (global_instructions(), project_instructions(&workspace), discover_skills(&workspace));
-        build_agent_prompt(
-            &AgentContext {
-                workspace: &workspace.to_string_lossy(),
-                home: &home,
-                memories: &memories,
-                global_docs: global_docs.as_deref(),
-                project_docs: project_docs.as_deref(),
-                skills: &skills,
-                connected: &connected,
-            },
-        )
+        let layered = build_agent_prompt_layered(&AgentContext {
+            workspace: &workspace.to_string_lossy(),
+            home: &home,
+            memories: &memories,
+            global_docs: global_docs.as_deref(),
+            project_docs: project_docs.as_deref(),
+            project_instructions: proj_instructions.as_deref(),
+            worktree_note: None,
+            skills: &skills,
+            connected: &connected,
+        });
+        let lt = layered.layer_tokens();
+        (lt.system + lt.project + lt.skills + lt.session, Some(lt))
     } else {
-        crate::llm::prompts::build_chat_prompt(&memories, "", &connected)
+        (estimate_tokens(&crate::llm::prompts::build_chat_prompt(&memories, "", &connected)), None)
     };
     let convo = to_llm_messages(&history);
     let tool_tokens: usize = convo
@@ -1313,29 +2029,29 @@ pub fn context_usage(app: &AppHandle, session_id: Option<&str>, agent: bool) -> 
         .sum();
     let total: usize = convo.iter().map(|m| estimate_tokens(&m.content)).sum();
     Ok(ContextUsage {
-        system_tokens: estimate_tokens(&system),
+        system_tokens,
         conversation_tokens: total - tool_tokens,
         tool_tokens,
         messages: history.len(),
         compact_at_tokens: COMPACT_AT_TOKENS,
+        layer_tokens,
     })
 }
 
-/// Runs a read-only subagent on `prompt` in a fresh context and returns its summary. Its tool
-/// calls never enter the main conversation, which is the point: exploration that would fill
-/// the main context with file contents comes back as a short report.
+/// Runs a read-only subagent on `prompt` in a fresh context and returns its summary. Uses native
+/// tool calling pass-through when supported by the provider.
 async fn run_subagent(ctx: &RunCtx<'_>, prompt: &str) -> Result<String, String> {
     let st = ctx.app.state::<AppState>();
     let home = dirs::home_dir().map(|h| h.to_string_lossy().to_string()).unwrap_or_default();
-    // Only the connected tools that look things up without asking anyone.
     let lookups = ctx.connected.lookups();
-    let system = build_subagent_prompt(&ctx.workspace.to_string_lossy(), &home, &lookups.prompt());
-    let mut convo = vec![ChatMessageInput { role: "user".into(), content: prompt.to_string(), image: None }];
+    let system = LayeredPrompt::single(build_subagent_prompt(&ctx.workspace.to_string_lossy(), &home, &lookups.prompt()));
+    let system_chars = system.total_chars();
+    let mut convo = vec![NativeMessage::plain("user", prompt)];
     for step in 0..=SUBAGENT_MAX_STEPS {
         let last = step == SUBAGENT_MAX_STEPS;
         let tools = crate::engine::agent_tools::native_tool_schema(&lookups);
-        clear_old_tool_results(&mut convo, system.chars().count());
-        let (reply, usage) = crate::llm::provider::stream_completion_tools(
+        clear_old_native_tool_results(&mut convo, system_chars);
+        let resp = stream_completion_native(
             &st.http_client,
             ctx.cfg.provider,
             &ctx.cfg.base_url,
@@ -1348,8 +2064,13 @@ async fn run_subagent(ctx: &RunCtx<'_>, prompt: &str) -> Result<String, String> 
             |_| {},
         )
         .await?;
-        let _ = record_usage(&st.db.lock().unwrap(), &usage, false, crate::storage::ledger::Origin { source: crate::storage::ledger::source::AGENT, session_id: Some(ctx.session_id) });
-        let (prose, calls) = parse_calls(&reply, &lookups);
+        let _ = record_usage(&st.db.lock().unwrap(), &resp.usage, false, crate::storage::ledger::Origin { source: crate::storage::ledger::source::AGENT, session_id: Some(ctx.session_id) });
+        let used_native = !resp.tool_calls.is_empty();
+        let (prose, calls) = if used_native {
+            (resp.text.trim().to_string(), parse_native_calls(&resp.tool_calls, &lookups))
+        } else {
+            parse_calls(&resp.text, &lookups)
+        };
         if let Some(summary) = calls.iter().find_map(|c| match c {
             Ok(ToolCall::Finish { summary, .. }) => Some(summary.clone()),
             _ => None,
@@ -1359,7 +2080,11 @@ async fn run_subagent(ctx: &RunCtx<'_>, prompt: &str) -> Result<String, String> 
         if calls.is_empty() || last {
             return Ok(prose);
         }
-        convo.push(ChatMessageInput { role: "assistant".into(), content: reply, image: None });
+        if used_native {
+            convo.push(NativeMessage::AssistantToolCalls { text: resp.text, calls: resp.tool_calls.clone() });
+        } else {
+            convo.push(NativeMessage::plain("assistant", resp.text));
+        }
         let mut results = Vec::new();
         for call in calls {
             let text = match call {
@@ -1372,7 +2097,6 @@ async fn run_subagent(ctx: &RunCtx<'_>, prompt: &str) -> Result<String, String> 
                 }
                 Ok(ToolCall::Connected(call)) => {
                     let (name, summary) = (call.exposed.clone(), call.summary());
-                    // Still a lookup that runs without asking, as when the subagent got it.
                     let allowed = crate::engine::connectors::current(ctx.app, &call).and_then(|c| {
                         if c.read_only && !c.asks {
                             Ok(c)
@@ -1402,10 +2126,30 @@ async fn run_subagent(ctx: &RunCtx<'_>, prompt: &str) -> Result<String, String> 
             };
             results.push(text);
         }
-        if step + 1 == SUBAGENT_MAX_STEPS {
-            results.push(SUBAGENT_WRAP_UP.into());
+        if used_native {
+            let mut native_res: Vec<NativeToolResult> = resp
+                .tool_calls
+                .iter()
+                .enumerate()
+                .map(|(i, nc)| {
+                    let content = results.get(i).cloned().unwrap_or_default();
+                    let is_error = content.contains("· 失败");
+                    NativeToolResult { call_id: nc.id.clone(), name: nc.name.clone(), content, is_error }
+                })
+                .collect();
+            if step + 1 == SUBAGENT_MAX_STEPS {
+                if let Some(last_r) = native_res.last_mut() {
+                    last_r.content.push_str("\n\n");
+                    last_r.content.push_str(SUBAGENT_WRAP_UP);
+                }
+            }
+            convo.push(NativeMessage::ToolResults(native_res));
+        } else {
+            if step + 1 == SUBAGENT_MAX_STEPS {
+                results.push(SUBAGENT_WRAP_UP.into());
+            }
+            convo.push(NativeMessage::plain("user", results.join("\n\n")));
         }
-        convo.push(ChatMessageInput { role: "user".into(), content: results.join("\n\n"), image: None });
     }
     unreachable!("the last step always returns")
 }
@@ -1833,10 +2577,13 @@ pub(crate) fn ask_outcome(card: &mut ToolCard, answer: Option<String>) {
 /// Stops the agent working in `session_id`. Its pending approvals end with it: each question is
 /// withdrawn as the stopped run lets go of it. `false` when no agent was working there.
 pub fn stop_run(app: &AppHandle, session_id: &str) -> bool {
-    let run = app.state::<AppState>().runtime.lock().unwrap().agent_runs.remove(session_id);
+    let st = app.state::<AppState>();
+    let run = st.runtime.lock().unwrap().agent_runs.remove(session_id);
     let Some(run) = run else { return false };
     run.stop();
+    set_checkpoint_status(&st.db.lock().unwrap(), session_id, "interrupted");
     refresh_status(app, None);
+    let _ = crate::events::session_updated(app, session_id.to_string());
     true
 }
 
@@ -2010,5 +2757,44 @@ a
             mentioned_paths("看下 @src/a.ts 和 @\"my notes/b.md\"，邮箱 x@y.com 不算，@src/a.ts 重复"),
             vec!["src/a.ts".to_string(), "my notes/b.md".to_string()]
         );
+    }
+
+    #[test]
+    fn budget_directives_and_caps_work() {
+        assert_eq!(parse_budget_directive("/budget 50000 修一下测试"), ("修一下测试".into(), Some(50_000), None));
+        assert_eq!(parse_budget_directive("/budget 80k 重构模块"), ("重构模块".into(), Some(80_000), None));
+        assert_eq!(parse_budget_directive("/budget $0.25 调研一下"), ("调研一下".into(), None, Some(250_000)));
+        assert_eq!(parse_budget_directive("普通任务"), ("普通任务".into(), None, None));
+
+        let mut b = RunBudget { max_tokens: 10_000, max_cost_micros: 500_000, tokens_used: 9_000, cost_micros: 100_000, start_step: 0 };
+        assert!(b.exceeded_reason().is_none());
+        b.tokens_used = 10_000;
+        assert!(b.exceeded_reason().unwrap().contains("Token"));
+        b.tokens_used = 5_000;
+        b.cost_micros = 500_000;
+        assert!(b.exceeded_reason().unwrap().contains("花费"));
+    }
+
+    #[test]
+    fn checkpoints_survive_restart_and_mark_interrupted() {
+        let conn = Connection::open_in_memory().unwrap();
+        crate::storage::db::init_schema(&conn).unwrap();
+        let sid = create_session_with_message(&conn, "修复构建", "开发", "Glimpse Agent", ORIGIN_USER, "user", "修一下构建", 100).unwrap();
+        let budget = RunBudget { max_tokens: 80_000, max_cost_micros: 250_000, tokens_used: 12_000, cost_micros: 40_000, start_step: 3 };
+        upsert_checkpoint(&conn, &sid, "run-1", "修一下构建", AgentMode::Auto, Some("构建通过"), Path::new("D:/repo"), None, &budget, "running").unwrap();
+        // While running it does not appear in interrupted/budget_paused list.
+        assert!(list_checkpoints(&conn).unwrap().is_empty());
+        // Simulate process restart.
+        assert_eq!(mark_interrupted_checkpoints(&conn).unwrap(), 1);
+        let list = list_checkpoints(&conn).unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].session_id, sid);
+        assert_eq!(list[0].session_title, "修复构建");
+        assert_eq!(list[0].status, "interrupted");
+        assert_eq!(list[0].step, 3);
+        assert_eq!(list[0].tokens_used, 12_000);
+        assert_eq!(list[0].max_tokens, 80_000);
+        delete_checkpoint(&conn, &sid).unwrap();
+        assert!(list_checkpoints(&conn).unwrap().is_empty());
     }
 }

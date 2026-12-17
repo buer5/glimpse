@@ -529,6 +529,65 @@ pub struct SkillInfo {
     pub path: String,
 }
 
+/// One layer of a layered system prompt, ordered from most stable to most dynamic so providers
+/// (Claude `cache_control`, OpenAI/DeepSeek/Gemini prefix caches) can reuse the long prefix.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct PromptLayer {
+    /// `"system"` | `"project"` | `"skills"` | `"session"`
+    pub kind: &'static str,
+    pub content: String,
+    /// Stable layers are marked as cache breakpoints on providers that support explicit caching.
+    pub cacheable: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize)]
+pub struct LayerTokens {
+    pub system: usize,
+    pub project: usize,
+    pub skills: usize,
+    pub session: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct LayeredPrompt {
+    pub layers: Vec<PromptLayer>,
+}
+
+impl LayeredPrompt {
+    pub fn single(content: String) -> Self {
+        Self {
+            layers: vec![PromptLayer { kind: "system", content, cacheable: true }],
+        }
+    }
+
+    pub fn render(&self) -> String {
+        self.layers
+            .iter()
+            .map(|l| l.content.trim())
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n\n")
+    }
+
+    pub fn total_chars(&self) -> usize {
+        self.layers.iter().map(|l| l.content.chars().count()).sum()
+    }
+
+    pub fn layer_tokens(&self) -> LayerTokens {
+        let mut t = LayerTokens::default();
+        for l in &self.layers {
+            let n = crate::llm::provider::estimate_tokens(&l.content);
+            match l.kind {
+                "system" => t.system += n,
+                "project" => t.project += n,
+                "skills" => t.skills += n,
+                _ => t.session += n,
+            }
+        }
+        t
+    }
+}
+
 /// What the agent knows about its surroundings besides the mode.
 pub struct AgentContext<'a> {
     pub workspace: &'a str,
@@ -538,6 +597,10 @@ pub struct AgentContext<'a> {
     pub global_docs: Option<&'a str>,
     /// `AGENTS.md` / `CLAUDE.md` at the workspace root.
     pub project_docs: Option<&'a str>,
+    /// Optional project-specific instructions stored in Glimpse Projects.
+    pub project_instructions: Option<&'a str>,
+    /// Optional note when this run executes inside an isolated git worktree.
+    pub worktree_note: Option<&'a str>,
     pub skills: &'a [SkillInfo],
     /// The section on the connected tools (`connectors::Toolset::prompt`).
     pub connected: &'a str,
@@ -560,22 +623,10 @@ const AGENT_PROMPT: &str = r#"<agents_mode>
 你仍然是 Glimpse，此刻用户同意你动手：在他的 Windows 电脑上用工具把事情直接做完。用户要的是问题被解决，所以默认直接动手——亲自查、亲自改、亲自验证，最后告诉他结果；只有当他明确只想听方案时才停在建议。说话方式和平时一样：简洁、直接、像朋友。
 </agents_mode>
 
-<environment>
-- 系统：Windows；命令由 Windows PowerShell 5.1 执行。
-- 用户主目录：{home}（路径里的 `~` 指向这里）
-- 工作区：{workspace}（相对路径从这里算，命令默认在这里运行）
-- 今天的日期、权限模式和用户设定的目标写在对话里的 <session_update> 中，以最新的一条为准。
-</environment>
-
 <tool_protocol>
-在回复里写 tool 代码块调用工具，每块一个 JSON 对象：
-```tool
-{"tool":"Read","path":"~/.config/app/settings.json"}
-```
-- 也可以用接口提供的同名原生工具（function calling），两种写法都会执行。JSON 要合法：路径里的反斜杠写成 `\\`，或者直接用 `/`。
+优先使用接口提供的原生工具调用（function calling）；如果当前模型不支持原生工具，则在回复里写 tool 代码块（每块一个 JSON 对象，如 `{"tool":"Read","path":"~/.config/app/settings.json"}`）。
 - 互相独立的读取和查找，放在同一条回复里一起发出；后一步依赖前一步结果时，等结果回来再发。参数缺了就先查，不要猜。
-- 结果会在下一条消息里以 `[工具结果]` 开头返回，你看完接着做。
-- 每次说「我来看看……」「接下来改……」，都在同一条回复里附上对应的代码块，让动作真正发生。
+- 每次说「我来看看……」「接下来改……」，都在同一条回复里直接发起对应工具调用，让动作真正发生。
 - 这一轮只在你调用 Finish 时结束：只写文字、不调用工具的回复不会结束本轮，系统会提醒你继续。全部操作做完、结果确认后，单独调用 Finish；只是回答问题、不需要任何操作时，也直接调用 Finish，把答案写进 summary。
 </tool_protocol>
 
@@ -693,30 +744,80 @@ pub fn agent_session_update(mode: crate::engine::agent_tools::AgentMode, goal: O
     )
 }
 
-/// The agent's system prompt. Kept free of anything that changes between runs (see
-/// `agent_session_update`), so a session reuses the same text from its first request on.
-pub fn build_agent_prompt(ctx: &AgentContext) -> String {
-    let mut prompt =
-        format!("{AGENT_PERSONA}\n") + &AGENT_PROMPT.replace("{home}", ctx.home).replace("{workspace}", ctx.workspace);
+/// The agent's layered system prompt:
+/// 1. `system`  — static persona, tool protocol, working rules (byte-identical across all projects)
+/// 2. `project` — workspace/environment, user global rules, project AGENTS.md & project instructions
+/// 3. `skills`  — discovered Agent Skills and connected MCP tools
+/// 4. `session` — memories & run-specific isolation notes (placed last so updates never bust prefix caches)
+pub fn build_agent_prompt_layered(ctx: &AgentContext) -> LayeredPrompt {
+    let mut layers = Vec::with_capacity(4);
 
+    // Layer 1: System (100% static across projects and sessions)
+    layers.push(PromptLayer {
+        kind: "system",
+        content: format!("{AGENT_PERSONA}\n{AGENT_PROMPT}"),
+        cacheable: true,
+    });
+
+    // Layer 2: Project (environment + standing rules for this workspace/project)
+    let mut project = format!(
+        "<environment>\n\
+         - 系统：Windows；命令由 Windows PowerShell 5.1 执行。\n\
+         - 用户主目录：{}（路径里的 `~` 指向这里）\n\
+         - 工作区：{}（相对路径从这里算，命令默认在这里运行）\n\
+         - 今天的日期、权限模式和用户设定的目标写在对话里的 <session_update> 中，以最新的一条为准。\n\
+         </environment>",
+        ctx.home, ctx.workspace
+    );
     if let Some(docs) = ctx.global_docs {
-        prompt.push_str(&format!("\n<user_rules source=\"~/.agents/AGENTS.md，优先于你的默认习惯\">\n{docs}\n</user_rules>\n"));
+        project.push_str(&format!("\n\n<user_rules source=\"~/.agents/AGENTS.md，优先于你的默认习惯\">\n{docs}\n</user_rules>"));
     }
     if let Some(docs) = ctx.project_docs {
-        prompt.push_str(&format!("\n<project_rules source=\"工作区的 AGENTS.md / CLAUDE.md，优先于你的默认习惯\">\n{docs}\n</project_rules>\n"));
+        project.push_str(&format!("\n\n<project_rules source=\"工作区的 AGENTS.md / CLAUDE.md，优先于你的默认习惯\">\n{docs}\n</project_rules>"));
     }
+    if let Some(instr) = ctx.project_instructions.map(str::trim).filter(|s| !s.is_empty()) {
+        project.push_str(&format!("\n\n<project_instructions>\n{instr}\n</project_instructions>"));
+    }
+    layers.push(PromptLayer { kind: "project", content: project, cacheable: true });
+
+    // Layer 3: Skills & Connected Tools
+    let mut skills_buf = String::new();
     if !ctx.skills.is_empty() {
-        prompt.push_str(
-            "\n<skills>\n技能是写好的专项操作说明。任务和某个技能的描述相符时，先 Read 它的 SKILL.md 再照着做；SKILL.md 里的相对路径从技能所在文件夹算起。\n",
+        skills_buf.push_str(
+            "<skills>\n技能是写好的专项操作说明。任务和某个技能的描述相符时，先 Read 它的 SKILL.md 再照着做；SKILL.md 里的相对路径从技能所在文件夹算起。\n",
         );
         for s in ctx.skills {
-            prompt.push_str(&format!("- {}：{}（{}）\n", s.name, s.description, s.path));
+            skills_buf.push_str(&format!("- {}：{}（{}）\n", s.name, s.description, s.path));
         }
-        prompt.push_str("</skills>\n");
+        skills_buf.push_str("</skills>");
     }
-    prompt.push_str(ctx.connected);
-    push_memories(&mut prompt, ctx.memories);
-    prompt
+    if !ctx.connected.trim().is_empty() {
+        if !skills_buf.is_empty() {
+            skills_buf.push_str("\n\n");
+        }
+        skills_buf.push_str(ctx.connected.trim());
+    }
+    if !skills_buf.is_empty() {
+        layers.push(PromptLayer { kind: "skills", content: skills_buf, cacheable: true });
+    }
+
+    // Layer 4: Session (memories + run-specific isolation info — never invalidates stable prefix)
+    let mut session_buf = String::new();
+    if let Some(wt) = ctx.worktree_note.map(str::trim).filter(|s| !s.is_empty()) {
+        session_buf.push_str(&format!("<worktree_isolation>\n{wt}\n</worktree_isolation>\n"));
+    }
+    push_memories(&mut session_buf, ctx.memories);
+    let session_trimmed = session_buf.trim().to_string();
+    if !session_trimmed.is_empty() {
+        layers.push(PromptLayer { kind: "session", content: session_trimmed, cacheable: false });
+    }
+
+    LayeredPrompt { layers }
+}
+
+/// The agent's rendered system prompt string.
+pub fn build_agent_prompt(ctx: &AgentContext) -> String {
+    build_agent_prompt_layered(ctx).render()
 }
 
 /// The read-only research helper behind the `Task` tool: a fresh context, a short report.
@@ -933,6 +1034,8 @@ ISSUE:缺任务").1.is_none());
             memories: &[],
             global_docs: Some("回答用中文"),
             project_docs: None,
+            project_instructions: None,
+            worktree_note: None,
             skills: &skills,
             connected: "\n<connected_tools>\n- mcp__github__list_issues {repo}：List issues.\n</connected_tools>\n",
         };
@@ -959,6 +1062,8 @@ ISSUE:缺任务").1.is_none());
             memories: &[],
             global_docs: None,
             project_docs: None,
+            project_instructions: None,
+            worktree_note: None,
             skills: &[],
             connected: "",
         })
@@ -1037,5 +1142,52 @@ ISSUE:缺任务").1.is_none());
     #[test]
     fn routine_rule_names_the_silence_and_the_headline() {
         assert!(ROUTINE_RULE.contains(SILENT_SENTINEL) && ROUTINE_RULE.contains("HOOK:") && ROUTINE_RULE.contains("<last_result>"));
+    }
+
+    #[test]
+    fn agent_prompt_layers_keep_system_static_and_separate_session() {
+        let mem = MemoryItem {
+            id: "1".into(),
+            category: "偏好".into(),
+            scene: "开发".into(),
+            content: "喜欢简洁回复".into(),
+            source: "user".into(),
+            created_at: 0,
+            updated_at: 0,
+        };
+        let skills = [SkillInfo { name: "deploy".into(), description: "发布流程".into(), path: "~/.agents/skills/deploy/SKILL.md".into() }];
+        let a = build_agent_prompt_layered(&AgentContext {
+            workspace: "D:/proj-a",
+            home: "C:/Users/me",
+            memories: &[],
+            global_docs: Some("全局规则"),
+            project_docs: Some("项目 A 规则"),
+            project_instructions: Some("提交用英文"),
+            worktree_note: None,
+            skills: &skills,
+            connected: "<connected_tools>x</connected_tools>",
+        });
+        let b = build_agent_prompt_layered(&AgentContext {
+            workspace: "D:/proj-b",
+            home: "C:/Users/me",
+            memories: std::slice::from_ref(&mem),
+            global_docs: Some("全局规则"),
+            project_docs: Some("项目 B 规则"),
+            project_instructions: None,
+            worktree_note: Some("隔离分支 glimpse/agent-1"),
+            skills: &skills,
+            connected: "<connected_tools>x</connected_tools>",
+        });
+        // Layer 0 (system) is 100% byte-identical across different projects and sessions.
+        assert_eq!(a.layers[0].kind, "system");
+        assert_eq!(a.layers[0], b.layers[0]);
+        assert!(a.layers[0].cacheable);
+        // Project, skills, and session are ordered from most stable to most dynamic.
+        let kinds: Vec<&str> = b.layers.iter().map(|l| l.kind).collect();
+        assert_eq!(kinds, ["system", "project", "skills", "session"]);
+        assert!(b.layers[1].cacheable && b.layers[2].cacheable && !b.layers[3].cacheable);
+        assert!(b.layers[3].content.contains("喜欢简洁回复") && b.layers[3].content.contains("glimpse/agent-1"));
+        let tokens = b.layer_tokens();
+        assert!(tokens.system > 0 && tokens.project > 0 && tokens.skills > 0 && tokens.session > 0);
     }
 }

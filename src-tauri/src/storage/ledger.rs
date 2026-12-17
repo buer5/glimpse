@@ -244,6 +244,20 @@ pub struct Origin<'a> {
     pub session_id: Option<&'a str>,
 }
 
+/// Estimates the cost in micro-dollars of one model call using the user's or built-in pricing table.
+/// Returns `0` when the model has no configured price.
+pub fn estimate_cost_micros(conn: &Connection, usage: &StreamUsage) -> u64 {
+    let kinds = Kinds::of(usage);
+    if kinds.total() == 0 {
+        return 0;
+    }
+    let model = if usage.model.is_empty() { "unknown" } else { usage.model.as_str() };
+    effective_pricing(conn)
+        .ok()
+        .and_then(|table| price_for(&table, model).map(|p| p.cost_micros(&kinds)))
+        .unwrap_or(0)
+}
+
 /// Writes one call into the ledger.
 pub fn record(conn: &Connection, ts: i64, origin: Origin<'_>, usage: &StreamUsage) -> Result<(), String> {
     let kinds = Kinds::of(usage);

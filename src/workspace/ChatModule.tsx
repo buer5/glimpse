@@ -23,7 +23,7 @@ import {
   TrashIcon,
 } from "../shared/icons";
 import { api } from "../shared/ipc";
-import type { AgentMode, Bot, FileChange, MessageItem, Project, SessionItem, ThinkingLevel, ToolCard } from "../shared/types";
+import type { AgentCheckpoint, AgentMode, Bot, FileChange, MessageItem, Project, SessionItem, ThinkingLevel, ToolCard } from "../shared/types";
 import {
   AgentModeMenu,
   ApprovalBar,
@@ -56,6 +56,14 @@ interface AgentLive {
   text: Record<string, string>;
   done: boolean;
   error: string | null;
+  budget?: {
+    tokens_used: number;
+    max_tokens: number;
+    cost_micros: number;
+    max_cost_micros: number;
+    step: number;
+    worktree_branch: string | null;
+  };
 }
 
 const emptyAgentLive = (): AgentLive => ({
@@ -76,6 +84,7 @@ interface SlashItem {
 
 const SLASH_ITEMS: SlashItem[] = [
   { cmd: "/plan", hint: "切到 Plan 模式先出计划再执行", insert: "/plan " },
+  { cmd: "/budget", hint: "为本次运行设预算上限（如 /budget 50k 或 /budget $0.5）", insert: "/budget " },
   { cmd: "/project", hint: "把当前对话归入项目（/project - 移出）", insert: "/project " },
   { cmd: "/compact", hint: "立即压缩前文节省上下文", insert: "/compact", immediate: true },
   { cmd: "/detail", hint: "展开上一轮答复的详细版本", insert: "/detail", immediate: true },
@@ -464,6 +473,9 @@ function ChatPane({
   onPick,
   onOpenBot,
   seed,
+  checkpoint,
+  onResumeCheckpoint,
+  onDismissCheckpoint,
 }: {
   seed: { text: string; n: number } | null;
   sessionId: string | null;
@@ -488,6 +500,9 @@ function ChatPane({
   recent: SessionItem[];
   onPick: (sid: string) => void;
   onOpenBot: (botId: string) => void;
+  checkpoint?: AgentCheckpoint;
+  onResumeCheckpoint: (sid: string) => void;
+  onDismissCheckpoint: (sid: string) => void;
 }) {
   const [messages, setMessages] = useState<MessageItem[]>([]);
   const [draft, setDraft] = useState("");
@@ -1130,11 +1145,71 @@ function ChatPane({
         )}
 
         {agentRunning && (
-          <RunBar
-            cards={agentLive?.cards ?? []}
-            startedAt={agentLive?.startedAt ?? Date.now()}
-            waiting={Boolean(waiting)}
-          />
+          <>
+            <RunBar
+              cards={agentLive?.cards ?? []}
+              startedAt={agentLive?.startedAt ?? Date.now()}
+              waiting={Boolean(waiting)}
+            />
+            {agentLive?.budget && (
+              <div className="mb-1.5 px-3 py-1 rounded-md bg-[var(--bg-subtle)] text-[11px] font-mono-num text-[var(--text-muted)] flex items-center gap-2 flex-wrap">
+                <span>第 {agentLive.budget.step} 步</span>
+                <span>·</span>
+                <span>
+                  {Math.round(agentLive.budget.tokens_used / 1000)}k
+                  {agentLive.budget.max_tokens > 0 ? ` / ${Math.round(agentLive.budget.max_tokens / 1000)}k` : ""} tok
+                </span>
+                {(agentLive.budget.cost_micros > 0 || agentLive.budget.max_cost_micros > 0) && (
+                  <>
+                    <span>·</span>
+                    <span>
+                      ${(agentLive.budget.cost_micros / 1_000_000).toFixed(3)}
+                      {agentLive.budget.max_cost_micros > 0 ? ` / $${(agentLive.budget.max_cost_micros / 1_000_000).toFixed(2)}` : ""}
+                    </span>
+                  </>
+                )}
+                {agentLive.budget.worktree_branch && (
+                  <>
+                    <span>·</span>
+                    <span className="text-[var(--accent)]">隔离分支 {agentLive.budget.worktree_branch}</span>
+                  </>
+                )}
+              </div>
+            )}
+          </>
+        )}
+        {checkpoint && !agentRunning && (
+          <div className="mb-2 px-3 py-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] flex items-center gap-2.5 text-[12px]">
+            <div className="min-w-0 flex-1">
+              <div className="font-medium text-[var(--text-primary)]">
+                {checkpoint.status === "budget_paused" ? "任务已达预算上限并保存断点" : "上次任务未完成，已保存断点"}
+              </div>
+              <div className="text-[11px] font-mono-num text-[var(--text-muted)] truncate">
+                {[
+                  `第 ${checkpoint.step} 步`,
+                  checkpoint.tokens_used > 0 ? `${Math.round(checkpoint.tokens_used / 1000)}k tok` : "",
+                  checkpoint.cost_micros > 0 ? `$${(checkpoint.cost_micros / 1_000_000).toFixed(3)}` : "",
+                  checkpoint.worktree_branch ? `分支 ${checkpoint.worktree_branch}` : "",
+                ]
+                  .filter(Boolean)
+                  .join(" · ")}
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => onResumeCheckpoint(checkpoint.session_id)}
+              className="h-7 px-3 rounded-md bg-[var(--accent)] text-white text-[12px] font-medium hover:opacity-90 cursor-pointer shrink-0"
+            >
+              接着跑
+            </button>
+            <button
+              type="button"
+              onClick={() => onDismissCheckpoint(checkpoint.session_id)}
+              className="h-7 px-2.5 rounded-md border border-[var(--border-hairline)] text-[12px] text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer shrink-0"
+            >
+              放弃
+            </button>
+          </div>
         )}
         {latestTodoCard && <TodoDock card={latestTodoCard} />}
 
@@ -1435,6 +1510,7 @@ export function ChatModule({
   const [sessions, setSessions] = useState<SessionItem[]>([]);
   const [projects, setProjects] = useState<Project[]>([]);
   const [bots, setBots] = useState<Bot[]>([]);
+  const [checkpoints, setCheckpoints] = useState<AgentCheckpoint[]>([]);
   const [query, setQuery] = useState("");
   const [panes, setPanes] = useState<(string | null)[]>([null]);
   const [focus, setFocus] = useState(0);
@@ -1459,6 +1535,7 @@ export function ChatModule({
   useEffect(() => {
     api.listBots().then(setBots).catch(() => {});
     api.listProjects().then(setProjects).catch(() => {});
+    api.listAgentCheckpoints().then(setCheckpoints).catch(() => {});
     api
       .getState()
       .then((s) => {
@@ -1470,10 +1547,12 @@ export function ChatModule({
       api.onState((s) => {
         setRunningSessions(new Set(s.agent_running_sessions));
         setThinkingLevel(s.thinking_level);
+        api.listAgentCheckpoints().then(setCheckpoints).catch(() => {});
       }),
       api.onSessionUpdated(() => {
         loadSessions();
         api.listProjects().then(setProjects).catch(() => {});
+        api.listAgentCheckpoints().then(setCheckpoints).catch(() => {});
       }),
     ];
     return () => {
@@ -1532,6 +1611,18 @@ export function ChatModule({
             };
           } else if (ev.kind === "done") {
             next = { ...cur, done: true, error: ev.error };
+          } else if (ev.kind === "budget") {
+            next = {
+              ...cur,
+              budget: {
+                tokens_used: ev.tokens_used,
+                max_tokens: ev.max_tokens,
+                cost_micros: ev.cost_micros,
+                max_cost_micros: ev.max_cost_micros,
+                step: ev.step,
+                worktree_branch: ev.worktree_branch,
+              },
+            };
           } else {
             return prev;
           }
@@ -1656,6 +1747,19 @@ export function ChatModule({
               recent={recent}
               onPick={(nextSid) => openIn(i, nextSid)}
               onOpenBot={onOpenBot}
+              checkpoint={sid ? checkpoints.find((c) => c.session_id === sid) : undefined}
+              onResumeCheckpoint={(targetSid) => {
+                api
+                  .resumeAgentCheckpoint(targetSid)
+                  .then(() => api.listAgentCheckpoints().then(setCheckpoints))
+                  .catch(() => {});
+              }}
+              onDismissCheckpoint={(targetSid) => {
+                api
+                  .dismissAgentCheckpoint(targetSid)
+                  .then(() => api.listAgentCheckpoints().then(setCheckpoints))
+                  .catch(() => {});
+              }}
             />
           ))}
         </div>

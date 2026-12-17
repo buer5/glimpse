@@ -231,6 +231,37 @@ pub fn parse_calls(text: &str, connected: &crate::engine::connectors::Toolset) -
     (prose, calls.into_iter().map(|c| c.and_then(|v| parse_call_value(&v, connected))).collect())
 }
 
+/// Converts a structured native function call directly into the normalized `{"tool": ...}` JSON
+/// object without ever round-tripping through markdown ```tool text blocks.
+pub fn native_call_to_value(call: &crate::llm::provider::NativeToolCall, known: &[&str]) -> Result<Value, String> {
+    let raw = if call.arguments.trim().is_empty() { "{}" } else { call.arguments.trim() };
+    let parsed: Value = serde_json::from_str(raw)
+        .map_err(|e| format!("工具 {} 的原生参数不是合法 JSON（参数过长时可能被截断，请拆小再调用）：{e}", call.name))?;
+    let map = parsed
+        .as_object()
+        .cloned()
+        .ok_or_else(|| format!("工具 {} 的原生参数需要是 JSON 对象", call.name))?;
+    let obj = call_object(&call.name, map);
+    Ok(normalize_call(&obj, Some(known)).or_else(|| normalize_call(&obj, None)).unwrap_or(obj))
+}
+
+/// Parses structured native tool calls directly into `ToolCall`s, bypassing text-block parsing.
+pub fn parse_native_calls(
+    calls: &[crate::llm::provider::NativeToolCall],
+    connected: &crate::engine::connectors::Toolset,
+) -> Vec<Result<ToolCall, String>> {
+    let known: Vec<&str> = AGENT_TOOL_NAMES
+        .iter()
+        .chain(crate::engine::assistant::TOOL_NAMES.iter())
+        .copied()
+        .chain(connected.names())
+        .collect();
+    calls
+        .iter()
+        .map(|c| native_call_to_value(c, &known).and_then(|v| parse_call_value(&v, connected)))
+        .collect()
+}
+
 /// A call in the `{"tool": …, …args}` shape the parsers read. A connected tool keeps its
 /// arguments apart, under `arguments`: one of them may itself be called `tool`.
 pub fn call_object(name: &str, mut args: serde_json::Map<String, Value>) -> Value {

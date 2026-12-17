@@ -52,10 +52,12 @@ import type {
   ProjectMemory,
   PendingCard,
   ScanDecision,
+  AgentCheckpoint,
   AgentEvent,
   AgentMode,
   AgentRequest,
   AppMode,
+  LayerTokens,
   CalendarEvent,
   CalendarSettings,
   CaptureAttachedEvent,
@@ -477,8 +479,34 @@ export const api = {
   /** Stops the chat reply, and the agent working in `sessionId` when given; agents elsewhere go on. */
   stopChatStream: (sessionId?: string | null) =>
     isTauriRuntime() ? invoke<void>("stop_chat_stream", { sessionId: sessionId ?? null }) : Promise.resolve(),
-  sendAgentMessage: (sessionId: string | null, text: string, mode: AgentMode, goal: string | null) =>
-    invoke<string>("send_agent_message", { sessionId, text, mode, goal }),
+  sendAgentMessage: (
+    sessionId: string | null,
+    text: string,
+    mode: AgentMode,
+    goal: string | null,
+    maxTokens?: number | null,
+    maxCostUsd?: number | null
+  ) =>
+    invoke<string>("send_agent_message", {
+      sessionId,
+      text,
+      mode,
+      goal,
+      maxTokens: maxTokens ?? null,
+      maxCostUsd: maxCostUsd ?? null,
+    }),
+  listAgentCheckpoints: () =>
+    isTauriRuntime() ? invoke<AgentCheckpoint[]>("list_agent_checkpoints") : Promise.resolve<AgentCheckpoint[]>([]),
+  resumeAgentCheckpoint: (sessionId: string, extraTokens?: number | null, extraCostUsd?: number | null) =>
+    isTauriRuntime()
+      ? invoke<string>("resume_agent_checkpoint", {
+          sessionId,
+          extraTokens: extraTokens ?? null,
+          extraCostUsd: extraCostUsd ?? null,
+        })
+      : Promise.resolve(sessionId),
+  dismissAgentCheckpoint: (sessionId: string) =>
+    isTauriRuntime() ? invoke<void>("dismiss_agent_checkpoint", { sessionId }) : Promise.resolve(),
   steerAgent: (sessionId: string, text: string) => invoke<void>("steer_agent", { sessionId, text }),
   rewindSession: (sessionId: string) =>
     isTauriRuntime()
@@ -489,16 +517,21 @@ export const api = {
   sideQuestion: (sessionId: string | null, question: string) => invoke<string>("side_question", { sessionId, question }),
   contextUsage: (sessionId: string | null, agent: boolean) =>
     isTauriRuntime()
-      ? invoke<{ system_tokens: number; conversation_tokens: number; tool_tokens: number; messages: number; compact_at_tokens: number }>(
-          "context_usage",
-          { sessionId, agent }
-        )
+      ? invoke<{
+          system_tokens: number;
+          conversation_tokens: number;
+          tool_tokens: number;
+          messages: number;
+          compact_at_tokens: number;
+          layer_tokens?: LayerTokens;
+        }>("context_usage", { sessionId, agent })
       : Promise.resolve({
           system_tokens: agent ? 3600 : 2500,
           conversation_tokens: 1180,
           tool_tokens: 0,
           messages: 4,
           compact_at_tokens: 48000,
+          layer_tokens: agent ? { system: 1800, project: 900, skills: 500, session: 400 } : undefined,
         }),
   respondAgentTool: (id: string, approve: boolean) => invoke<void>("respond_agent_tool", { id, approve }),
   /** Answers a question (`Ask`) the assistant or the agent is waiting on. */

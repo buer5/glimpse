@@ -6,8 +6,11 @@
 use crate::engine::agent::{tool_result_text, Question, ToolCard};
 use crate::engine::assistant::{self, Call, Effect, Surface};
 use crate::engine::connectors::{self, ConnectedCall, Toolset};
-use crate::llm::prompts::{CHAT_COMPACT_PROMPT, PRIVACY_SENTINEL};
-use crate::llm::provider::{stream_completion_tools, ChatMessageInput, StreamUsage};
+use crate::llm::prompts::{LayeredPrompt, CHAT_COMPACT_PROMPT, PRIVACY_SENTINEL};
+use crate::llm::provider::{
+    native_calls_as_blocks_vec, stream_completion_native, ChatMessageInput, NativeMessage, NativeToolCall,
+    NativeToolResult, StreamUsage,
+};
 use crate::llm::vision_fallback::screen_completion;
 use crate::state::AppState;
 use crate::storage::config::AppConfig;
@@ -65,7 +68,9 @@ pub async fn run(
     mut on_delta: impl FnMut(&str),
 ) -> Result<TurnReply, String> {
     let st = turn.app.state::<AppState>();
-    let mut messages = compact_if_long(&turn, messages).await?;
+    let messages = compact_if_long(&turn, messages).await?;
+    let mut native_messages: Vec<NativeMessage> = messages.into_iter().map(NativeMessage::Plain).collect();
+    let layered_system = LayeredPrompt::single(turn.system.to_string());
     let own: Vec<Value> = assistant::schema(turn.surface)
         .into_iter()
         .filter(|t| turn.web || !matches!(t["function"]["name"].as_str(), Some("WebSearch" | "WebFetch")))
@@ -85,33 +90,43 @@ pub async fn run(
                 on_delta(&shown);
             }
         };
-        let has_screen = messages.iter().any(|m| m.image.is_some());
-        let (reply, spent) = match turn.screen_hwnd {
+        let has_screen = native_messages.iter().any(|m| matches!(m, NativeMessage::Plain(p) if p.image.is_some()));
+        let (reply_text, native_calls, spent) = match turn.screen_hwnd {
             Some(hwnd) if has_screen => {
-                screen_completion(&st, turn.cfg, turn.api_key, turn.model, turn.system, messages.clone(), hwnd, round == 0, tools, &mut emit)
-                    .await?
+                let plain: Vec<ChatMessageInput> = native_messages
+                    .iter()
+                    .filter_map(|m| match m {
+                        NativeMessage::Plain(p) => Some(p.clone()),
+                        _ => None,
+                    })
+                    .collect();
+                let (reply, spent) =
+                    screen_completion(&st, turn.cfg, turn.api_key, turn.model, turn.system, plain, hwnd, round == 0, tools, &mut emit)
+                        .await?;
+                (reply, Vec::new(), spent)
             }
             _ => {
-                stream_completion_tools(
+                let resp = stream_completion_native(
                     &st.http_client,
                     turn.cfg.provider,
                     &turn.cfg.base_url,
                     turn.api_key,
                     turn.model,
-                    turn.system,
-                    &messages,
+                    &layered_system,
+                    &native_messages,
                     turn.cfg.thinking_level,
                     tools,
                     &mut emit,
                 )
-                .await?
+                .await?;
+                (resp.text, resp.tool_calls, resp.usage)
             }
         };
         usage.input_tokens += spent.input_tokens;
         usage.output_tokens += spent.output_tokens;
         usage.cached_tokens += spent.cached_tokens;
         usage.finish_reason = spent.finish_reason;
-        if reply.contains(PRIVACY_SENTINEL) {
+        if reply_text.contains(PRIVACY_SENTINEL) {
             return Ok(TurnReply { text: String::new(), usage, agent_task: None, saved_rounds, privacy_blocked: true });
         }
         let tail = filter.flush();
@@ -119,24 +134,63 @@ pub async fn run(
             on_delta(&tail);
         }
 
-        let (prose, calls) = chat_calls(&reply, &turn.connected);
+        let used_native = !native_calls.is_empty();
+        let (prose, calls) = if used_native {
+            (reply_text.trim().to_string(), native_chat_calls(&native_calls, &turn.connected))
+        } else {
+            chat_calls(&reply_text, &turn.connected)
+        };
         if calls.is_empty() || !offer {
             return Ok(TurnReply { text: prose, usage, agent_task, saved_rounds, privacy_blocked: false });
         }
-        // The reply is kept as written, tool blocks included (the panel hides them), so a reload
-        // shows the model its own calls next to their results.
-        append_message(&st.db.lock().unwrap(), turn.session_id, "assistant", reply.trim())?;
+        // Store history cleanly so reloaded sessions preserve what tools ran.
+        let stored_reply = if used_native {
+            format!("{}{}", reply_text.trim(), native_calls_as_blocks_vec(&native_calls))
+        } else {
+            reply_text.trim().to_string()
+        };
+        append_message(&st.db.lock().unwrap(), turn.session_id, "assistant", stored_reply.trim())?;
         saved_rounds = true;
-        messages.push(ChatMessageInput { role: "assistant".into(), content: reply.trim().to_string(), image: None });
+        if used_native {
+            native_messages.push(NativeMessage::AssistantToolCalls {
+                text: reply_text.trim().to_string(),
+                calls: native_calls.clone(),
+            });
+        } else {
+            native_messages.push(NativeMessage::plain("assistant", reply_text.trim()));
+        }
         let (cards, task) = run_calls(&turn, calls).await?;
         if task.is_some() {
             agent_task = task;
         }
-        let mut results: Vec<String> = cards.iter().map(tool_result_text).collect();
-        if round + 1 >= MAX_TOOL_ROUNDS {
-            results.push(ANSWER_NOW.into());
+        if used_native {
+            let mut results: Vec<NativeToolResult> = cards
+                .iter()
+                .enumerate()
+                .map(|(i, card)| {
+                    let call = native_calls.get(i);
+                    NativeToolResult {
+                        call_id: call.map(|c| c.id.clone()).unwrap_or_else(|| format!("call_{i}")),
+                        name: call.map(|c| c.name.clone()).unwrap_or_else(|| card.tool.clone()),
+                        content: tool_result_text(card),
+                        is_error: card.status == "error" || card.status == "denied",
+                    }
+                })
+                .collect();
+            if round + 1 >= MAX_TOOL_ROUNDS {
+                if let Some(last) = results.last_mut() {
+                    last.content.push_str("\n\n");
+                    last.content.push_str(ANSWER_NOW);
+                }
+            }
+            native_messages.push(NativeMessage::ToolResults(results));
+        } else {
+            let mut results: Vec<String> = cards.iter().map(tool_result_text).collect();
+            if round + 1 >= MAX_TOOL_ROUNDS {
+                results.push(ANSWER_NOW.into());
+            }
+            native_messages.push(NativeMessage::plain("user", results.join("\n\n")));
         }
-        messages.push(ChatMessageInput { role: "user".into(), content: results.join("\n\n"), image: None });
     }
     unreachable!("the chat loop only exits by returning")
 }
@@ -182,6 +236,33 @@ impl ChatCall {
             ChatCall::Connected(call) => call.read_only && !call.asks,
         }
     }
+}
+
+/// Parses structured native tool calls for chat turns without markdown block round-tripping.
+pub fn native_chat_calls(calls: &[NativeToolCall], connected: &Toolset) -> Vec<Result<ChatCall, String>> {
+    let known: Vec<&str> = assistant::TOOL_NAMES.iter().copied().chain(connected.names()).collect();
+    calls
+        .iter()
+        .map(|c| {
+            crate::engine::agent_tools::native_call_to_value(c, &known).and_then(|v| {
+                if let Some(call) = connected.parse(&v) {
+                    return Ok(ChatCall::Connected(call));
+                }
+                let name = v["tool"].as_str().unwrap_or("?");
+                match assistant::parse(&v) {
+                    Some(call) => call.map(ChatCall::Assistant),
+                    None if connectors::is_connected(name) => Err(format!(
+                        "外部工具 {name} 现在用不了：它所在的服务没有接入或已停用，或者这个工具被关掉了。"
+                    )),
+                    None => Err(format!(
+                        "这里没有 {name} 这个工具，可用：{}{}",
+                        assistant::TOOL_NAMES.join(" / "),
+                        if connected.is_empty() { "" } else { "，以及 <connected_tools> 里的外部工具" }
+                    )),
+                }
+            })
+        })
+        .collect()
 }
 
 /// A reply's prose and the calls it makes.

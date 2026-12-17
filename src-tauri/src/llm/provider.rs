@@ -17,6 +17,71 @@ pub struct ChatMessageInput {
     pub image: Option<ImageInput>,
 }
 
+/// One structured tool call returned directly by a provider's native function-calling API.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NativeToolCall {
+    pub id: String,
+    pub name: String,
+    /// Raw JSON object string of arguments.
+    pub arguments: String,
+}
+
+/// Result of one native tool call, fed back directly in the provider's native tool-result shape.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NativeToolResult {
+    pub call_id: String,
+    pub name: String,
+    pub content: String,
+    pub is_error: bool,
+}
+
+/// Conversation turn for native-tool-aware loops (`agent`, `chat_turn`).
+#[derive(Debug, Clone)]
+pub enum NativeMessage {
+    Plain(ChatMessageInput),
+    AssistantToolCalls {
+        text: String,
+        calls: Vec<NativeToolCall>,
+    },
+    ToolResults(Vec<NativeToolResult>),
+}
+
+impl NativeMessage {
+    pub fn plain(role: impl Into<String>, content: impl Into<String>) -> Self {
+        Self::Plain(ChatMessageInput { role: role.into(), content: content.into(), image: None })
+    }
+
+    pub fn estimated_chars(&self) -> usize {
+        match self {
+            Self::Plain(m) => m.content.chars().count(),
+            Self::AssistantToolCalls { text, calls } => {
+                text.chars().count() + calls.iter().map(|c| c.name.len() + c.arguments.chars().count()).sum::<usize>()
+            }
+            Self::ToolResults(results) => results.iter().map(|r| r.content.chars().count() + r.name.len()).sum(),
+        }
+    }
+
+    pub fn estimated_tokens(&self) -> usize {
+        match self {
+            Self::Plain(m) => estimate_tokens(&m.content),
+            Self::AssistantToolCalls { text, calls } => {
+                estimate_tokens(text) + calls.iter().map(|c| estimate_tokens(&c.name) + estimate_tokens(&c.arguments)).sum::<usize>()
+            }
+            Self::ToolResults(results) => results.iter().map(|r| estimate_tokens(&r.content)).sum(),
+        }
+    }
+}
+
+/// Output of `stream_completion_native`: streamed answer text plus any structured native tool calls.
+#[derive(Debug, Clone)]
+pub struct StreamResponse {
+    pub text: String,
+    pub tool_calls: Vec<NativeToolCall>,
+    pub usage: StreamUsage,
+    /// True when the provider accepted the native `tools` declaration without 400/422 fallback.
+    pub native_tools_used: bool,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StreamUsage {
     pub input_tokens: u64,
@@ -70,8 +135,8 @@ fn sse_error(line: &str) -> Option<String> {
 }
 
 /// Native tool calls (`delta.tool_calls`) and the finish reason of one OpenAI-style chunk.
-/// Some gateways turn a model's call into this form even when no tools were declared.
-fn openai_extras(line: &str) -> Option<(Vec<(u64, Option<String>, Option<String>)>, Option<String>)> {
+/// Returns `(index, optional_id, optional_name, optional_args_delta)` plus optional `finish_reason`.
+fn openai_extras(line: &str) -> Option<(Vec<(u64, Option<String>, Option<String>, Option<String>)>, Option<String>)> {
     let data = line.trim().strip_prefix("data:")?.trim();
     let val: Value = serde_json::from_str(data).ok()?;
     let choice = &val["choices"][0];
@@ -82,6 +147,7 @@ fn openai_extras(line: &str) -> Option<(Vec<(u64, Option<String>, Option<String>
                 .map(|c| {
                     (
                         c["index"].as_u64().unwrap_or(0),
+                        c["id"].as_str().filter(|s| !s.is_empty()).map(str::to_string),
                         c["function"]["name"].as_str().map(str::to_string),
                         c["function"]["arguments"].as_str().map(str::to_string),
                     )
@@ -95,7 +161,7 @@ fn openai_extras(line: &str) -> Option<(Vec<(u64, Option<String>, Option<String>
 /// One Claude stream event that concerns native tool use or the stop reason.
 #[derive(Debug, PartialEq)]
 enum ClaudeExtra {
-    ToolStart { index: u64, name: String },
+    ToolStart { index: u64, id: String, name: String },
     ToolArgs { index: u64, partial_json: String },
     Stop(String),
 }
@@ -105,9 +171,11 @@ fn claude_extras(line: &str) -> Option<ClaudeExtra> {
     let val: Value = serde_json::from_str(data).ok()?;
     let index = val["index"].as_u64().unwrap_or(0);
     match val["type"].as_str()? {
-        "content_block_start" if val["content_block"]["type"] == "tool_use" => {
-            Some(ClaudeExtra::ToolStart { index, name: val["content_block"]["name"].as_str()?.to_string() })
-        }
+        "content_block_start" if val["content_block"]["type"] == "tool_use" => Some(ClaudeExtra::ToolStart {
+            index,
+            id: val["content_block"]["id"].as_str().unwrap_or("").to_string(),
+            name: val["content_block"]["name"].as_str()?.to_string(),
+        }),
         "content_block_delta" if val["delta"]["type"] == "input_json_delta" => {
             Some(ClaudeExtra::ToolArgs { index, partial_json: val["delta"]["partial_json"].as_str()?.to_string() })
         }
@@ -191,21 +259,240 @@ pub fn context_overflow(error: &str) -> bool {
     .any(|k| e.contains(k))
 }
 
-/// Native calls rewritten as ```tool blocks, the protocol the agent loop parses.
-fn native_calls_as_blocks(calls: &std::collections::BTreeMap<u64, (String, String)>) -> String {
+/// Native calls rewritten as ```tool blocks for legacy text-only callers or 400/422 fallback.
+pub(crate) fn native_calls_as_blocks_vec(calls: &[NativeToolCall]) -> String {
     calls
-        .values()
-        .filter(|(name, _)| !name.is_empty())
-        .map(|(name, args)| {
+        .iter()
+        .filter(|c| !c.name.is_empty())
+        .map(|c| {
+            let args = c.arguments.as_str();
             let body = match serde_json::from_str::<Value>(if args.trim().is_empty() { "{}" } else { args }) {
-                Ok(Value::Object(args)) => crate::engine::agent_tools::call_object(name, args).to_string(),
-                // Cut off where the reply hit its length limit: left broken, so the call is
-                // reported back to the model instead of running with no arguments.
-                _ => format!("{{\"tool\": {}, \"arguments\": {args}", Value::String(name.clone())),
+                Ok(Value::Object(map)) => crate::engine::agent_tools::call_object(&c.name, map).to_string(),
+                _ => format!("{{\"tool\": {}, \"arguments\": {args}", Value::String(c.name.clone())),
             };
             format!("\n```tool\n{body}\n```")
         })
         .collect()
+}
+
+#[cfg(test)]
+fn native_calls_as_blocks(calls: &std::collections::BTreeMap<u64, (String, String)>) -> String {
+    let vec: Vec<NativeToolCall> = calls
+        .iter()
+        .map(|(idx, (name, arguments))| NativeToolCall {
+            id: format!("call_{idx}"),
+            name: name.clone(),
+            arguments: arguments.clone(),
+        })
+        .collect();
+    native_calls_as_blocks_vec(&vec)
+}
+
+/// Serializes layered system prompt blocks for Anthropic Claude, attaching explicit ephemeral cache
+/// breakpoints to the static `system` layer and the last `cacheable` layer (`skills`/`project`).
+fn claude_system_blocks(layers: &[crate::llm::prompts::PromptLayer]) -> Value {
+    let non_empty: Vec<&crate::llm::prompts::PromptLayer> = layers.iter().filter(|l| !l.content.trim().is_empty()).collect();
+    let last_cacheable = non_empty.iter().rposition(|l| l.cacheable);
+    let blocks: Vec<Value> = non_empty
+        .iter()
+        .enumerate()
+        .map(|(i, l)| {
+            let mut block = json!({ "type": "text", "text": l.content });
+            if (l.kind == "system" && l.cacheable) || last_cacheable == Some(i) {
+                block["cache_control"] = json!({ "type": "ephemeral" });
+            }
+            block
+        })
+        .collect();
+    Value::Array(blocks)
+}
+
+fn serialize_openai_messages(system_prompt: &str, messages: &[NativeMessage], native_tools: bool) -> Vec<Value> {
+    let mut msg_list = vec![json!({ "role": "system", "content": system_prompt })];
+    for m in messages {
+        match m {
+            NativeMessage::Plain(p) => {
+                if let Some(img) = &p.image {
+                    msg_list.push(json!({
+                        "role": p.role,
+                        "content": [
+                            { "type": "text", "text": p.content },
+                            {
+                                "type": "image_url",
+                                "image_url": {
+                                    "url": format!("data:{};base64,{}", img.mime_type, img.base64_data),
+                                    "detail": "auto"
+                                }
+                            }
+                        ]
+                    }));
+                } else {
+                    msg_list.push(json!({ "role": p.role, "content": p.content }));
+                }
+            }
+            NativeMessage::AssistantToolCalls { text, calls } if native_tools && !calls.is_empty() => {
+                let tc: Vec<Value> = calls
+                    .iter()
+                    .map(|c| {
+                        json!({
+                            "id": c.id,
+                            "type": "function",
+                            "function": {
+                                "name": c.name,
+                                "arguments": if c.arguments.trim().is_empty() { "{}" } else { c.arguments.as_str() }
+                            }
+                        })
+                    })
+                    .collect();
+                let content = if text.trim().is_empty() { Value::Null } else { Value::String(text.clone()) };
+                msg_list.push(json!({ "role": "assistant", "content": content, "tool_calls": tc }));
+            }
+            NativeMessage::AssistantToolCalls { text, calls } => {
+                let combined = format!("{}{}", text.trim(), native_calls_as_blocks_vec(calls));
+                msg_list.push(json!({ "role": "assistant", "content": combined.trim() }));
+            }
+            NativeMessage::ToolResults(results) if native_tools => {
+                for r in results {
+                    msg_list.push(json!({
+                        "role": "tool",
+                        "tool_call_id": r.call_id,
+                        "content": r.content
+                    }));
+                }
+            }
+            NativeMessage::ToolResults(results) => {
+                let joined = results.iter().map(|r| r.content.as_str()).collect::<Vec<_>>().join("\n\n");
+                msg_list.push(json!({ "role": "user", "content": joined }));
+            }
+        }
+    }
+    msg_list
+}
+
+fn serialize_claude_messages(messages: &[NativeMessage], native_tools: bool) -> Vec<Value> {
+    let mut out = Vec::new();
+    for m in messages {
+        match m {
+            NativeMessage::Plain(p) => {
+                if let Some(img) = &p.image {
+                    out.push(json!({
+                        "role": p.role,
+                        "content": [
+                            {
+                                "type": "image",
+                                "source": {
+                                    "type": "base64",
+                                    "media_type": img.mime_type,
+                                    "data": img.base64_data
+                                }
+                            },
+                            { "type": "text", "text": p.content }
+                        ]
+                    }));
+                } else {
+                    out.push(json!({ "role": p.role, "content": p.content }));
+                }
+            }
+            NativeMessage::AssistantToolCalls { text, calls } if native_tools && !calls.is_empty() => {
+                let mut blocks = Vec::new();
+                if !text.trim().is_empty() {
+                    blocks.push(json!({ "type": "text", "text": text }));
+                }
+                for c in calls {
+                    let input = serde_json::from_str::<Value>(if c.arguments.trim().is_empty() { "{}" } else { &c.arguments })
+                        .ok()
+                        .filter(|v| v.is_object())
+                        .unwrap_or_else(|| json!({}));
+                    blocks.push(json!({ "type": "tool_use", "id": c.id, "name": c.name, "input": input }));
+                }
+                out.push(json!({ "role": "assistant", "content": blocks }));
+            }
+            NativeMessage::AssistantToolCalls { text, calls } => {
+                let combined = format!("{}{}", text.trim(), native_calls_as_blocks_vec(calls));
+                out.push(json!({ "role": "assistant", "content": combined.trim() }));
+            }
+            NativeMessage::ToolResults(results) if native_tools => {
+                let blocks: Vec<Value> = results
+                    .iter()
+                    .map(|r| {
+                        let mut b = json!({
+                            "type": "tool_result",
+                            "tool_use_id": r.call_id,
+                            "content": r.content
+                        });
+                        if r.is_error {
+                            b["is_error"] = json!(true);
+                        }
+                        b
+                    })
+                    .collect();
+                out.push(json!({ "role": "user", "content": blocks }));
+            }
+            NativeMessage::ToolResults(results) => {
+                let joined = results.iter().map(|r| r.content.as_str()).collect::<Vec<_>>().join("\n\n");
+                out.push(json!({ "role": "user", "content": joined }));
+            }
+        }
+    }
+    out
+}
+
+fn serialize_gemini_messages(messages: &[NativeMessage], native_tools: bool) -> Vec<Value> {
+    let mut out = Vec::new();
+    for m in messages {
+        match m {
+            NativeMessage::Plain(p) => {
+                let role = if p.role == "assistant" { "model" } else { "user" };
+                let mut parts = vec![json!({ "text": p.content })];
+                if let Some(img) = &p.image {
+                    parts.push(json!({
+                        "inline_data": {
+                            "mime_type": img.mime_type,
+                            "data": img.base64_data
+                        }
+                    }));
+                }
+                out.push(json!({ "role": role, "parts": parts }));
+            }
+            NativeMessage::AssistantToolCalls { text, calls } if native_tools && !calls.is_empty() => {
+                let mut parts = Vec::new();
+                if !text.trim().is_empty() {
+                    parts.push(json!({ "text": text }));
+                }
+                for c in calls {
+                    let args = serde_json::from_str::<Value>(if c.arguments.trim().is_empty() { "{}" } else { &c.arguments })
+                        .ok()
+                        .filter(|v| v.is_object())
+                        .unwrap_or_else(|| json!({}));
+                    parts.push(json!({ "functionCall": { "name": c.name, "args": args } }));
+                }
+                out.push(json!({ "role": "model", "parts": parts }));
+            }
+            NativeMessage::AssistantToolCalls { text, calls } => {
+                let combined = format!("{}{}", text.trim(), native_calls_as_blocks_vec(calls));
+                out.push(json!({ "role": "model", "parts": [{ "text": combined.trim() }] }));
+            }
+            NativeMessage::ToolResults(results) if native_tools => {
+                let parts: Vec<Value> = results
+                    .iter()
+                    .map(|r| {
+                        json!({
+                            "functionResponse": {
+                                "name": r.name,
+                                "response": { "output": r.content, "is_error": r.is_error }
+                            }
+                        })
+                    })
+                    .collect();
+                out.push(json!({ "role": "user", "parts": parts }));
+            }
+            NativeMessage::ToolResults(results) => {
+                let joined = results.iter().map(|r| r.content.as_str()).collect::<Vec<_>>().join("\n\n");
+                out.push(json!({ "role": "user", "parts": [{ "text": joined }] }));
+            }
+        }
+    }
+    out
 }
 
 pub fn parse_openai_sse_line(line: &str) -> Option<(Option<String>, Option<StreamUsage>, bool)> {
@@ -383,9 +670,8 @@ where
 }
 
 /// Like `stream_completion_thinking`, declaring `tools` (OpenAI function schema, converted for
-/// Claude and Gemini). Native calls come back as ```tool blocks at the end of the text, so callers
-/// parse one protocol whichever way the model called. A gateway that refuses the tool
-/// declaration gets the same request without it.
+/// Claude and Gemini). Legacy wrapper: returns native calls appended as ```tool blocks for callers
+/// that only read a plain string. Tool-using loops should prefer `stream_completion_native`.
 #[allow(clippy::too_many_arguments)]
 pub async fn stream_completion_tools<F>(
     client: &Client,
@@ -397,203 +683,189 @@ pub async fn stream_completion_tools<F>(
     messages: &[ChatMessageInput],
     thinking: Option<ThinkingLevel>,
     tools: Option<&Value>,
-    mut on_delta: F,
+    on_delta: F,
 ) -> Result<(String, StreamUsage), String>
 where
     F: FnMut(&str),
 {
+    let layered = crate::llm::prompts::LayeredPrompt::single(system_prompt.to_string());
+    let native_msgs: Vec<NativeMessage> = messages.iter().cloned().map(NativeMessage::Plain).collect();
+    let mut resp = stream_completion_native(
+        client,
+        provider,
+        base_url,
+        api_key,
+        model,
+        &layered,
+        &native_msgs,
+        thinking,
+        tools,
+        on_delta,
+    )
+    .await?;
+    if !resp.tool_calls.is_empty() {
+        resp.text.push_str(&native_calls_as_blocks_vec(&resp.tool_calls));
+    }
+    Ok((resp.text, resp.usage))
+}
+
+/// First-class native tool calling + layered prompt streaming:
+/// - Passes `LayeredPrompt` with explicit cache breakpoints on Claude and stable layer order on OpenAI/Gemini.
+/// - Sends `NativeMessage::AssistantToolCalls` and `NativeMessage::ToolResults` in each provider's native format.
+/// - Returns structured `StreamResponse.tool_calls` directly without converting to ```tool text blocks.
+/// - Automatically falls back to text mode if a third-party gateway returns 400/422 on `tools`.
+#[allow(clippy::too_many_arguments)]
+pub async fn stream_completion_native<F>(
+    client: &Client,
+    provider: ProviderKind,
+    base_url: &str,
+    api_key: &str,
+    model: &str,
+    system_prompt: &crate::llm::prompts::LayeredPrompt,
+    messages: &[NativeMessage],
+    thinking: Option<ThinkingLevel>,
+    tools: Option<&Value>,
+    mut on_delta: F,
+) -> Result<StreamResponse, String>
+where
+    F: FnMut(&str),
+{
     let mut tools = tools.filter(|t| t.as_array().is_some_and(|a| !a.is_empty()));
+    let rendered_system = system_prompt.render();
     let mut attempt: u8 = 0;
     let resp = loop {
-    let send_res: Result<reqwest::Response, String> = match provider {
-        ProviderKind::OpenAiCompatible => {
-            let base = base_url.trim_end_matches('/');
-            let url = if base.ends_with("/chat/completions") {
-                base.to_string()
-            } else {
-                format!("{base}/chat/completions")
-            };
-
-            let mut msg_list = vec![json!({ "role": "system", "content": system_prompt })];
-            for m in messages {
-                if let Some(img) = &m.image {
-                    msg_list.push(json!({
-                        "role": m.role,
-                        "content": [
-                            { "type": "text", "text": m.content },
-                            {
-                                "type": "image_url",
-                                "image_url": {
-                                    "url": format!("data:{};base64,{}", img.mime_type, img.base64_data),
-                                    "detail": "auto"
-                                }
-                            }
-                        ]
-                    }));
+        let native_tools = tools.is_some();
+        let send_res: Result<reqwest::Response, String> = match provider {
+            ProviderKind::OpenAiCompatible => {
+                let base = base_url.trim_end_matches('/');
+                let url = if base.ends_with("/chat/completions") {
+                    base.to_string()
                 } else {
-                    msg_list.push(json!({ "role": m.role, "content": m.content }));
+                    format!("{base}/chat/completions")
+                };
+
+                let msg_list = serialize_openai_messages(&rendered_system, messages, native_tools);
+                let mut body = json!({
+                    "model": model,
+                    "messages": msg_list,
+                    "stream": true,
+                    "stream_options": { "include_usage": true }
+                });
+                match thinking {
+                    Some(level) => body["reasoning_effort"] = json!(level.effort()),
+                    None => body["temperature"] = json!(0.4),
                 }
-            }
+                if let Some(t) = tools {
+                    body["tools"] = t.clone();
+                }
 
-            let mut body = json!({
-                "model": model,
-                "messages": msg_list,
-                "stream": true,
-                "stream_options": { "include_usage": true }
-            });
-            match thinking {
-                Some(level) => body["reasoning_effort"] = json!(level.effort()),
-                // Reasoning models reject a custom temperature; only set it when not asking for thinking.
-                None => body["temperature"] = json!(0.4),
+                client
+                    .post(&url)
+                    .bearer_auth(api_key)
+                    .json(&body)
+                    .send()
+                    .await
+                    .map_err(|e| format!("请求失败: {e}"))
             }
-            if let Some(t) = tools {
-                body["tools"] = t.clone();
-            }
+            ProviderKind::Gemini => {
+                let base = if base_url.trim().is_empty() || base_url.contains("api.openai.com") {
+                    "https://generativelanguage.googleapis.com"
+                } else {
+                    base_url.trim_end_matches('/')
+                };
+                let url = format!("{base}/v1beta/models/{model}:streamGenerateContent?alt=sse&key={api_key}");
 
-            client
-                .post(&url)
-                .bearer_auth(api_key)
-                .json(&body)
-                .send()
-                .await
-                .map_err(|e| format!("请求失败: {e}"))
+                let contents = serialize_gemini_messages(messages, native_tools);
+                let sys_parts: Vec<Value> = system_prompt
+                    .layers
+                    .iter()
+                    .filter(|l| !l.content.trim().is_empty())
+                    .map(|l| json!({ "text": l.content }))
+                    .collect();
+                let mut body = json!({
+                    "system_instruction": { "parts": if sys_parts.is_empty() { vec![json!({ "text": rendered_system })] } else { sys_parts } },
+                    "contents": contents,
+                    "generationConfig": { "temperature": 0.4 }
+                });
+                if let Some(level) = thinking {
+                    body["generationConfig"]["thinkingConfig"] = json!({ "thinkingBudget": level.gemini_budget() });
+                }
+                if let Some(t) = tools {
+                    body["tools"] = gemini_tools(t);
+                }
+
+                client
+                    .post(&url)
+                    .json(&body)
+                    .send()
+                    .await
+                    .map_err(|e| format!("Gemini 请求失败: {e}"))
+            }
+            ProviderKind::Claude => {
+                let base = if base_url.trim().is_empty() || base_url.contains("api.openai.com") {
+                    "https://api.anthropic.com"
+                } else {
+                    base_url.trim_end_matches('/')
+                };
+                let url = if base.ends_with("/v1/messages") {
+                    base.to_string()
+                } else {
+                    format!("{base}/v1/messages")
+                };
+
+                let msg_list = serialize_claude_messages(messages, native_tools);
+                let sys_blocks = claude_system_blocks(&system_prompt.layers);
+                let mut body = json!({
+                    "model": model,
+                    "max_tokens": 4096,
+                    "system": sys_blocks,
+                    "messages": msg_list,
+                    "stream": true,
+                    "cache_control": { "type": "ephemeral" }
+                });
+                if let Some(level) = thinking {
+                    body["max_tokens"] = json!(16000);
+                    body["output_config"] = json!({ "effort": level.effort() });
+                }
+                if let Some(t) = tools {
+                    body["tools"] = claude_tools(t);
+                }
+
+                client
+                    .post(&url)
+                    .header("x-api-key", api_key)
+                    .header("anthropic-version", "2023-06-01")
+                    .json(&body)
+                    .send()
+                    .await
+                    .map_err(|e| format!("Claude 请求失败: {e}"))
+            }
+        };
+
+        match send_res {
+            Ok(resp) => {
+                if tools.is_some() && matches!(resp.status().as_u16(), 400 | 422) {
+                    tools = None;
+                    continue;
+                }
+                if matches!(resp.status().as_u16(), 429 | 502 | 503 | 504) && attempt < 2 {
+                    attempt += 1;
+                    let wait_ms = if attempt == 1 { 800 } else { 2000 };
+                    tokio::time::sleep(std::time::Duration::from_millis(wait_ms)).await;
+                    continue;
+                }
+                break resp;
+            }
+            Err(e) => {
+                if attempt < 2 {
+                    attempt += 1;
+                    let wait_ms = if attempt == 1 { 800 } else { 2000 };
+                    tokio::time::sleep(std::time::Duration::from_millis(wait_ms)).await;
+                    continue;
+                }
+                return Err(e);
+            }
         }
-        ProviderKind::Gemini => {
-            let base = if base_url.trim().is_empty() || base_url.contains("api.openai.com") {
-                "https://generativelanguage.googleapis.com"
-            } else {
-                base_url.trim_end_matches('/')
-            };
-            let url = format!(
-                "{base}/v1beta/models/{model}:streamGenerateContent?alt=sse&key={api_key}"
-            );
-
-            let contents: Vec<Value> = messages
-                .iter()
-                .map(|m| {
-                    let role = if m.role == "assistant" { "model" } else { "user" };
-                    let mut parts = vec![json!({ "text": m.content })];
-                    if let Some(img) = &m.image {
-                        parts.push(json!({
-                            "inline_data": {
-                                "mime_type": img.mime_type,
-                                "data": img.base64_data
-                            }
-                        }));
-                    }
-                    json!({ "role": role, "parts": parts })
-                })
-                .collect();
-
-            let mut body = json!({
-                "system_instruction": { "parts": [{ "text": system_prompt }] },
-                "contents": contents,
-                "generationConfig": { "temperature": 0.4 }
-            });
-            if let Some(level) = thinking {
-                body["generationConfig"]["thinkingConfig"] = json!({ "thinkingBudget": level.gemini_budget() });
-            }
-            if let Some(t) = tools {
-                body["tools"] = gemini_tools(t);
-            }
-
-            client
-                .post(&url)
-                .json(&body)
-                .send()
-                .await
-                .map_err(|e| format!("Gemini 请求失败: {e}"))
-        }
-        ProviderKind::Claude => {
-            let base = if base_url.trim().is_empty() || base_url.contains("api.openai.com") {
-                "https://api.anthropic.com"
-            } else {
-                base_url.trim_end_matches('/')
-            };
-            let url = if base.ends_with("/v1/messages") {
-                base.to_string()
-            } else {
-                format!("{base}/v1/messages")
-            };
-
-            let msg_list: Vec<Value> = messages
-                .iter()
-                .map(|m| {
-                    if let Some(img) = &m.image {
-                        json!({
-                            "role": m.role,
-                            "content": [
-                                {
-                                    "type": "image",
-                                    "source": {
-                                        "type": "base64",
-                                        "media_type": img.mime_type,
-                                        "data": img.base64_data
-                                    }
-                                },
-                                { "type": "text", "text": m.content }
-                            ]
-                        })
-                    } else {
-                        json!({ "role": m.role, "content": m.content })
-                    }
-                })
-                .collect();
-
-            let mut body = json!({
-                "model": model,
-                // Room for an answer plus the JSON of the tool calls before it.
-                "max_tokens": 4096,
-                "system": system_prompt,
-                "messages": msg_list,
-                "stream": true,
-                // Caches the longest stable prefix (system prompt + earlier turns) automatically.
-                "cache_control": { "type": "ephemeral" }
-            });
-            if let Some(level) = thinking {
-                // Thinking tokens count against max_tokens, so leave room for the answer.
-                body["max_tokens"] = json!(16000);
-                body["output_config"] = json!({ "effort": level.effort() });
-            }
-            if let Some(t) = tools {
-                body["tools"] = claude_tools(t);
-            }
-
-            client
-                .post(&url)
-                .header("x-api-key", api_key)
-                .header("anthropic-version", "2023-06-01")
-                .json(&body)
-                .send()
-                .await
-                .map_err(|e| format!("Claude 请求失败: {e}"))
-        }
-    };
-
-    match send_res {
-        Ok(resp) => {
-            if tools.is_some() && matches!(resp.status().as_u16(), 400 | 422) {
-                tools = None;
-                continue;
-            }
-            if matches!(resp.status().as_u16(), 429 | 502 | 503 | 504) && attempt < 2 {
-                attempt += 1;
-                let wait_ms = if attempt == 1 { 800 } else { 2000 };
-                tokio::time::sleep(std::time::Duration::from_millis(wait_ms)).await;
-                continue;
-            }
-            break resp;
-        }
-        Err(e) => {
-            if attempt < 2 {
-                attempt += 1;
-                let wait_ms = if attempt == 1 { 800 } else { 2000 };
-                tokio::time::sleep(std::time::Duration::from_millis(wait_ms)).await;
-                continue;
-            }
-            return Err(e);
-        }
-    }
     };
 
     if !resp.status().is_success() {
@@ -605,10 +877,10 @@ where
 
     let mut full_text = String::new();
     let mut total_usage = StreamUsage::default();
-    // Raw bytes until a whole line is in: a network chunk can end inside a character.
     let mut buffer: Vec<u8> = Vec::new();
     let mut byte_stream = resp.bytes_stream();
-    let mut native_calls: std::collections::BTreeMap<u64, (String, String)> = std::collections::BTreeMap::new();
+    // index -> (id, name, arguments)
+    let mut native_calls: std::collections::BTreeMap<u64, (String, String, String)> = std::collections::BTreeMap::new();
 
     loop {
         let next = tokio::time::timeout(STREAM_STALL, byte_stream.next())
@@ -631,13 +903,18 @@ where
             match provider {
                 ProviderKind::OpenAiCompatible => {
                     if let Some((calls, finish)) = openai_extras(&line) {
-                        for (idx, name, args) in calls {
+                        for (idx, id, name, args) in calls {
                             let entry = native_calls.entry(idx).or_default();
+                            if let Some(cid) = id {
+                                if entry.0.is_empty() {
+                                    entry.0 = cid;
+                                }
+                            }
                             if let Some(n) = name {
-                                entry.0.push_str(&n);
+                                entry.1.push_str(&n);
                             }
                             if let Some(a) = args {
-                                entry.1.push_str(&a);
+                                entry.2.push_str(&a);
                             }
                         }
                         if finish.is_some() {
@@ -667,7 +944,8 @@ where
                             on_delta(&text);
                         }
                         for (name, args) in calls {
-                            native_calls.insert(native_calls.len() as u64, (name, args));
+                            let idx = native_calls.len() as u64;
+                            native_calls.insert(idx, (format!("gemini_call_{idx}"), name, args));
                         }
                         if finish.is_some() {
                             total_usage.finish_reason = finish;
@@ -684,11 +962,11 @@ where
                 }
                 ProviderKind::Claude => {
                     match claude_extras(&line) {
-                        Some(ClaudeExtra::ToolStart { index, name }) => {
-                            native_calls.insert(index, (name, String::new()));
+                        Some(ClaudeExtra::ToolStart { index, id, name }) => {
+                            native_calls.insert(index, (id, name, String::new()));
                         }
                         Some(ClaudeExtra::ToolArgs { index, partial_json }) => {
-                            native_calls.entry(index).or_default().1.push_str(&partial_json);
+                            native_calls.entry(index).or_default().2.push_str(&partial_json);
                         }
                         Some(ClaudeExtra::Stop(reason)) => total_usage.finish_reason = Some(reason),
                         None => {}
@@ -717,10 +995,23 @@ where
         }
     }
 
-    full_text.push_str(&native_calls_as_blocks(&native_calls));
+    let tool_calls: Vec<NativeToolCall> = native_calls
+        .into_iter()
+        .filter(|(_, (_, name, _))| !name.is_empty())
+        .map(|(idx, (id, name, arguments))| NativeToolCall {
+            id: if id.is_empty() { format!("call_{idx}") } else { id },
+            name,
+            arguments,
+        })
+        .collect();
     total_usage.model = model.to_string();
     total_usage.provider = format!("{provider:?}");
-    Ok((full_text, total_usage))
+    Ok(StreamResponse {
+        text: full_text,
+        tool_calls,
+        usage: total_usage,
+        native_tools_used: tools.is_some(),
+    })
 }
 
 #[cfg(test)]
@@ -754,7 +1045,7 @@ mod tests {
         let start = r#"data: {"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"toolu_1","name":"Agenda","input":{}}}"#;
         let args = r#"data: {"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"{\"days\": 2}"}}"#;
         let stop = r#"data: {"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":9}}"#;
-        assert_eq!(claude_extras(start), Some(ClaudeExtra::ToolStart { index: 1, name: "Agenda".into() }));
+        assert_eq!(claude_extras(start), Some(ClaudeExtra::ToolStart { index: 1, id: "toolu_1".into(), name: "Agenda".into() }));
         assert_eq!(claude_extras(args), Some(ClaudeExtra::ToolArgs { index: 1, partial_json: "{\"days\": 2}".into() }));
         assert_eq!(claude_extras(stop), Some(ClaudeExtra::Stop("tool_use".into())));
         let text = r#"data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"hi"}}"#;
@@ -821,5 +1112,46 @@ mod tests {
         assert_eq!(parse_claude_sse_line(start).unwrap().1.unwrap().input_tokens, 88);
         assert_eq!(parse_claude_sse_line(delta).unwrap().0.as_deref(), Some("hi"));
         assert!(parse_claude_sse_line(stop).unwrap().2);
+    }
+
+    #[test]
+    fn native_tool_messages_and_layered_cache_control_serialize_cleanly() {
+        let call = NativeToolCall { id: "call_abc".into(), name: "Read".into(), arguments: r#"{"path":"src/main.rs"}"#.into() };
+        let res = NativeToolResult { call_id: "call_abc".into(), name: "Read".into(), content: "fn main() {}".into(), is_error: false };
+        let msgs = vec![
+            NativeMessage::plain("user", "读一下 main.rs"),
+            NativeMessage::AssistantToolCalls { text: "".into(), calls: vec![call.clone()] },
+            NativeMessage::ToolResults(vec![res.clone()]),
+        ];
+
+        let oa = serialize_openai_messages("sys", &msgs, true);
+        assert_eq!(oa[2]["role"], "assistant");
+        assert_eq!(oa[2]["tool_calls"][0]["id"], "call_abc");
+        assert_eq!(oa[2]["tool_calls"][0]["function"]["name"], "Read");
+        assert_eq!(oa[3]["role"], "tool");
+        assert_eq!(oa[3]["tool_call_id"], "call_abc");
+
+        let cl = serialize_claude_messages(&msgs, true);
+        assert_eq!(cl[1]["content"][0]["type"], "tool_use");
+        assert_eq!(cl[1]["content"][0]["id"], "call_abc");
+        assert_eq!(cl[2]["content"][0]["type"], "tool_result");
+        assert_eq!(cl[2]["content"][0]["tool_use_id"], "call_abc");
+
+        let gm = serialize_gemini_messages(&msgs, true);
+        assert_eq!(gm[1]["parts"][0]["functionCall"]["name"], "Read");
+        assert_eq!(gm[2]["parts"][0]["functionResponse"]["name"], "Read");
+
+        let layers = vec![
+            crate::llm::prompts::PromptLayer { kind: "system", content: "S".into(), cacheable: true },
+            crate::llm::prompts::PromptLayer { kind: "project", content: "P".into(), cacheable: true },
+            crate::llm::prompts::PromptLayer { kind: "skills", content: "K".into(), cacheable: true },
+            crate::llm::prompts::PromptLayer { kind: "session", content: "M".into(), cacheable: false },
+        ];
+        let sys = claude_system_blocks(&layers);
+        assert_eq!(sys.as_array().unwrap().len(), 4);
+        assert!(sys[0]["cache_control"].is_object());
+        assert!(sys[1].get("cache_control").is_none());
+        assert!(sys[2]["cache_control"].is_object());
+        assert!(sys[3].get("cache_control").is_none());
     }
 }

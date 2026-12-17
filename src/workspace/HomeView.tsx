@@ -6,7 +6,7 @@ import { CheckIcon } from "../shared/icons";
 import { api } from "../shared/ipc";
 import { todayKey } from "../shared/lifeParser";
 import { eventLead, useCalendarEvents } from "../shared/schedule";
-import type { Bot, BotThread, LifeNote, PendingCard, SessionItem, Team } from "../shared/types";
+import type { AgentCheckpoint, Bot, BotThread, LifeNote, PendingCard, SessionItem, Team } from "../shared/types";
 import { TEAM_STATUS_LABEL } from "./TeamView";
 
 export type HomeTarget = "chat" | "schedule" | "life" | "bots";
@@ -69,6 +69,7 @@ export function HomeView({
   const [pending, setPending] = useState<PendingCard[]>([]);
   const [sessions, setSessions] = useState<SessionItem[]>([]);
   const [teams, setTeams] = useState<Team[]>([]);
+  const [checkpoints, setCheckpoints] = useState<AgentCheckpoint[]>([]);
 
   const load = useCallback(() => {
     api.getLifeOverview().then((o) => setTodos(o.notes)).catch(() => {});
@@ -77,6 +78,7 @@ export function HomeView({
     api.listPendingCards().then(setPending).catch(() => {});
     api.listSessions().then(setSessions).catch(() => {});
     api.listTeams().then(setTeams).catch(() => {});
+    api.listAgentCheckpoints().then(setCheckpoints).catch(() => {});
   }, []);
   useEffect(() => {
     load();
@@ -109,6 +111,20 @@ export function HomeView({
     api.toggleLifeNote(id).then(setTodos).catch(() => {});
   };
 
+  const resumeCp = (sessionId: string) => {
+    api
+      .resumeAgentCheckpoint(sessionId)
+      .then(() => {
+        load();
+        openSession(sessionId);
+      })
+      .catch(() => {});
+  };
+
+  const dismissCp = (sessionId: string) => {
+    api.dismissAgentCheckpoint(sessionId).then(load).catch(() => {});
+  };
+
   return (
     <div className="h-full overflow-y-auto glass-scroll">
       <div className="max-w-[1040px] mx-auto px-10 py-9">
@@ -120,6 +136,7 @@ export function HomeView({
               `${events.length} 个日程`,
               `${open.length} 件待办`,
               pending.length ? `${pending.length} 件等你确认` : "",
+              checkpoints.length ? `${checkpoints.length} 个断点可续跑` : "",
             ]
               .filter(Boolean)
               .join(" · ")}
@@ -127,6 +144,51 @@ export function HomeView({
         </header>
 
         <div className="grid grid-cols-2 gap-x-10 gap-y-8">
+          {checkpoints.length > 0 && (
+            <div className="col-span-2">
+              <Section title="未完成任务 · 断点续跑">
+                <div className="divide-y divide-[var(--border-hairline)]">
+                  {checkpoints.map((cp) => {
+                    const meta = [
+                      cp.status === "budget_paused" ? "预算暂停" : "已中断",
+                      `第 ${cp.step} 步`,
+                      cp.tokens_used > 0 ? `${Math.round(cp.tokens_used / 1000)}k tok` : "",
+                      cp.cost_micros > 0 ? `$${(cp.cost_micros / 1_000_000).toFixed(3)}` : "",
+                      cp.worktree_branch ? cp.worktree_branch : "",
+                    ]
+                      .filter(Boolean)
+                      .join(" · ");
+                    return (
+                      <div key={cp.session_id} className="py-2 flex items-center gap-3">
+                        <button
+                          type="button"
+                          onClick={() => openSession(cp.session_id)}
+                          className="min-w-0 flex-1 text-left hover:text-[var(--accent)] cursor-pointer"
+                        >
+                          <div className="text-[13px] truncate">{cp.session_title}</div>
+                          <div className="text-[11px] font-mono-num text-[var(--text-muted)] truncate">{meta}</div>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => resumeCp(cp.session_id)}
+                          className="h-7 px-3 rounded-md bg-[var(--accent)] text-white text-[12px] font-medium hover:opacity-90 cursor-pointer"
+                        >
+                          接着跑
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => dismissCp(cp.session_id)}
+                          className="h-7 px-2.5 rounded-md border border-[var(--border-hairline)] text-[12px] text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+                        >
+                          放弃
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              </Section>
+            </div>
+          )}
           <Section title="今天的日程" more="日程" onMore={() => onGo("schedule")}>
             {events.length === 0 ? (
               <Empty>今天没有安排</Empty>

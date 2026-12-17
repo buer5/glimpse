@@ -128,7 +128,7 @@ pub struct RuntimeState {
     pub agent_checkpoints: HashMap<String, Vec<crate::engine::agent::RunCheckpoint>>,
     /// Per session (chat ones keyed `chat:<id>`): the system prompt in use and a fingerprint of
     /// the inputs it was built from (memories aside). Reusing it keeps the cached prefix valid.
-    pub agent_heads: HashMap<String, (u64, String)>,
+    pub agent_heads: HashMap<String, (u64, crate::llm::prompts::LayeredPrompt)>,
     /// Messages the user sent while the agent was working, picked up at its next step.
     pub agent_steer: Vec<(String, String)>,
 }
@@ -137,7 +137,7 @@ pub struct RuntimeState {
 const HEADS_KEPT: usize = 64;
 
 impl RuntimeState {
-    pub fn remember_head(&mut self, key: String, fingerprint: u64, head: String) {
+    pub fn remember_head(&mut self, key: String, fingerprint: u64, head: crate::llm::prompts::LayeredPrompt) {
         if self.agent_heads.len() >= HEADS_KEPT && !self.agent_heads.contains_key(&key) {
             self.agent_heads.clear();
         }

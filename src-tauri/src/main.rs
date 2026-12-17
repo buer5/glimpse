@@ -271,6 +271,10 @@ fn main() {
     });
     let silent_startup = std::env::args().any(|a| a == "--silent");
     let app_state = AppState::new(silent_startup).expect("Failed to initialize Glimpse AppState");
+    // Mark any Agent runs that were mid-flight when Glimpse last exited as resumable checkpoints.
+    if let Err(e) = engine::agent::mark_interrupted_checkpoints(&app_state.db.lock().unwrap()) {
+        storage::logs::append("app", &format!("agent checkpoints: {e}"));
+    }
 
     tauri::Builder::default()
         .manage(app_state)
@@ -570,6 +574,9 @@ fn main() {
             commands::switch_model_profile,
             commands::delete_model_profile,
             commands::steer_agent,
+            commands::list_agent_checkpoints,
+            commands::resume_agent_checkpoint,
+            commands::dismiss_agent_checkpoint,
             commands::side_question,
             commands::context_usage,
             commands::respond_agent_tool,

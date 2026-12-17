@@ -238,6 +238,13 @@ pub fn workspace_of(conn: &Connection, session_id: &str) -> Result<Option<String
     Ok(of_session(conn, session_id)?.and_then(|p| p.workspace))
 }
 
+/// The project's standing instructions for this conversation, placed in the cacheable `project` prompt layer.
+pub fn instructions_of(conn: &Connection, session_id: &str) -> Result<Option<String>, String> {
+    Ok(of_session(conn, session_id)?
+        .map(|p| p.instructions)
+        .filter(|s| !s.trim().is_empty()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

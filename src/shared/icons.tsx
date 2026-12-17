@@ -69,6 +69,7 @@ import {
   Rocket,
   ScanEye,
   Search,
+  Server,
   Settings,
   ShieldCheck,
   SlidersHorizontal,
@@ -109,6 +110,7 @@ export const ChatIcon = icon(MessageCircle);
 export const HistoryIcon = icon(History);
 export const BookIcon = icon(BookOpen);
 export const SettingsIcon = icon(Settings);
+export const ServerIcon = icon(Server);
 export const SearchIcon = icon(Search);
 export const PlusIcon = icon(Plus);
 export const TrashIcon = icon(Trash2);

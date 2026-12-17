@@ -83,6 +83,7 @@ import type {
   MemoryItem,
   MessageItem,
   ModelTier,
+  NodeView,
   OwnEvent,
   PanelTab,
   ReminderItem,
@@ -90,6 +91,7 @@ import type {
   Routine,
   RoutineFields,
   SaveConfigInput,
+  SaveNodeConfigInput,
   SendChatInput,
   SessionItem,
   SessionOrigin,
@@ -614,6 +616,50 @@ export const api = {
   },
   /** Restarts Glimpse with the backup put back. */
   restoreBackup: (name: string) => (isTauriRuntime() ? invoke<void>("restore_backup", { name }) : Promise.resolve()),
+  nodeView: (): Promise<NodeView> =>
+    isTauriRuntime()
+      ? invoke<NodeView>("node_view")
+      : Promise.resolve<NodeView>({
+          enabled: false,
+          url: "",
+          has_token: false,
+          token_masked: null,
+          auto_sync_backup: true,
+          auto_sync_routines: true,
+          last_backup_synced: null,
+          last_sync_at: null,
+          online: false,
+          error: null,
+          status: null,
+          tasks: [],
+          backups: [],
+        }),
+  nodeSaveConfig: (input: SaveNodeConfigInput): Promise<NodeView> =>
+    isTauriRuntime()
+      ? invoke<NodeView>("node_save_config", { input })
+      : Promise.resolve<NodeView>({
+          enabled: input.enabled,
+          url: input.url,
+          has_token: Boolean(input.token),
+          token_masked: input.token ? "••••" : null,
+          auto_sync_backup: input.auto_sync_backup,
+          auto_sync_routines: input.auto_sync_routines,
+          last_backup_synced: null,
+          last_sync_at: null,
+          online: false,
+          error: "预览模式无法连接远端节点",
+          status: null,
+          tasks: [],
+          backups: [],
+        }),
+  nodeDispatchTask: (prompt: string, botId?: string | null): Promise<string> =>
+    isTauriRuntime() ? invoke<string>("node_dispatch_task", { prompt, botId: botId ?? null }) : Promise.resolve("node-task-1"),
+  nodeSyncResults: (): Promise<number> =>
+    isTauriRuntime() ? invoke<number>("node_sync_results") : Promise.resolve(0),
+  nodeSyncRoutines: (): Promise<number> =>
+    isTauriRuntime() ? invoke<number>("node_sync_routines") : Promise.resolve(0),
+  nodeSyncBackup: (): Promise<string> =>
+    isTauriRuntime() ? invoke<string>("node_sync_backup") : Promise.resolve("preview.glimpse-bak.gz"),
   /** Opens the small window on a conversation. */
   openSessionInPanel: (sessionId: string) =>
     isTauriRuntime() ? invoke<void>("open_session_in_panel", { sessionId }) : Promise.resolve(),

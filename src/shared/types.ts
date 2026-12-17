@@ -1065,3 +1065,63 @@ export interface ProjectMemory {
   content: string;
   created_at: number;
 }
+
+export interface RemoteNodeStatus {
+  version: string;
+  hostname: string;
+  platform: string;
+  uptime_secs: number;
+  running_tasks: number;
+  pending_sync_tasks: number;
+  total_tasks: number;
+  active_routines: number;
+  active_watches: number;
+  backup_count: number;
+  backup_total_bytes: number;
+  last_backup_at: number | null;
+}
+
+export interface RemoteNodeTask {
+  id: string;
+  kind: "dispatch" | "routine" | string;
+  title: string;
+  prompt: string;
+  bot_handle: string | null;
+  status: "queued" | "running" | "done" | "failed" | string;
+  output: string | null;
+  error: string | null;
+  synced: boolean;
+  created_at: number;
+  finished_at: number | null;
+}
+
+export interface RemoteNodeBackup {
+  name: string;
+  bytes: number;
+  uploaded_at: number;
+}
+
+export interface NodeView {
+  enabled: boolean;
+  url: string;
+  has_token: boolean;
+  token_masked: string | null;
+  auto_sync_backup: boolean;
+  auto_sync_routines: boolean;
+  last_backup_synced: string | null;
+  last_sync_at: number | null;
+  online: boolean;
+  error: string | null;
+  status: RemoteNodeStatus | null;
+  tasks: RemoteNodeTask[];
+  backups: RemoteNodeBackup[];
+}
+
+export interface SaveNodeConfigInput {
+  enabled: boolean;
+  url: string;
+  token?: string | null;
+  clear_token?: boolean;
+  auto_sync_backup: boolean;
+  auto_sync_routines: boolean;
+}

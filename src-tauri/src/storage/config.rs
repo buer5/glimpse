@@ -209,6 +209,39 @@ impl Default for VoiceConfig {
     }
 }
 
+/// Configuration for the optional 24/7 lightweight Linux node (LAN / Tailscale only).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct NodeConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub url: String,
+    #[serde(default)]
+    pub token_encrypted: Option<String>,
+    #[serde(default = "default_true")]
+    pub auto_sync_backup: bool,
+    #[serde(default = "default_true")]
+    pub auto_sync_routines: bool,
+    #[serde(default)]
+    pub last_backup_synced: Option<String>,
+    #[serde(default)]
+    pub last_sync_at: Option<i64>,
+}
+
+impl Default for NodeConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            url: String::new(),
+            token_encrypted: None,
+            auto_sync_backup: true,
+            auto_sync_routines: true,
+            last_backup_synced: None,
+            last_sync_at: None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppConfig {
     pub mode: AppMode,
@@ -298,6 +331,9 @@ pub struct AppConfig {
     /// Calendar events are announced this many minutes before they start; negative turns it off.
     #[serde(default = "default_calendar_alert_minutes")]
     pub calendar_alert_minutes: i64,
+    /// Optional always-on 24/7 Linux node over LAN or Tailscale.
+    #[serde(default)]
+    pub node: NodeConfig,
 }
 
 /// The retention choices the settings page offers; 0 keeps every conversation.
@@ -395,6 +431,7 @@ impl Default for AppConfig {
             voice: VoiceConfig::default(),
             history_retention_days: default_history_retention_days(),
             calendar_alert_minutes: default_calendar_alert_minutes(),
+            node: NodeConfig::default(),
         }
     }
 }

@@ -1,0 +1,18 @@
+[Unit]
+Description=Glimpse 24/7 Lightweight Always-On Node (LAN / Tailscale)
+After=network-online.target tailscaled.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+# Bind to your Tailscale IP (100.x.x.x) or private LAN IP (192.168.x.x / 10.x.x.x).
+# Public IPs and 0.0.0.0 are rejected by design.
+Environment=GLIMPSE_NODE_BIND=127.0.0.1:7427
+# Optional: set a fixed token, or let glimpse-node generate one in ~/.glimpse-node/node.json
+# Environment=GLIMPSE_NODE_TOKEN=your-secret-token
+ExecStart=/usr/local/bin/glimpse-node
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { entryText, HostProvider, type Host } from "../shared/host";
 import { api } from "../shared/ipc";
 import { MorphOrb } from "../shared/AgentCloud";
-import { AgentIcon, BrainIcon, ChartIcon, ChatIcon, FolderIcon, HomeIcon, ListIcon, PlugIcon, PlusIcon, SearchIcon, SettingsIcon, TodayIcon } from "../shared/icons";
+import { AgentIcon, BrainIcon, ChartIcon, ChatIcon, FolderIcon, HomeIcon, ListIcon, PlugIcon, PlusIcon, SearchIcon, ServerIcon, SettingsIcon, TodayIcon } from "../shared/icons";
 import type { BrowserState, ScheduleView } from "../shared/types";
 import { KnowledgeGroup } from "../panel/tabs/ConnectionsSettings";
 import { LifeTab } from "../panel/tabs/LifeTab";
@@ -16,6 +16,7 @@ import { CommandPalette, type Command } from "./CommandPalette";
 import { HomeView } from "./HomeView";
 import { KnowledgeDebugView } from "./KnowledgeDebugView";
 import { McpDebugView } from "./McpDebugView";
+import { NodeView } from "./NodeView";
 import { ProjectsView } from "./ProjectsView";
 import { TokenView } from "./TokenView";
 
@@ -49,6 +50,7 @@ const MODULES = [
   { id: "memory", label: "记忆", Icon: BrainIcon },
   { id: "projects", label: "项目", Icon: FolderIcon },
   { id: "bots", label: "Bots", Icon: AgentIcon },
+  { id: "node", label: "节点", Icon: ServerIcon },
   { id: "token", label: "Token", Icon: ChartIcon },
 ] as const;
 
@@ -274,7 +276,7 @@ export function WorkspaceApp() {
         </aside>
         <main
           className={`flex-1 min-w-0 glass-scroll ${
-            active === "chat" || active === "bots" || active === "home" || active === "projects" || active === "settings"
+            active === "chat" || active === "bots" || active === "home" || active === "projects" || active === "node" || active === "settings"
               ? "overflow-hidden"
               : "overflow-y-auto"
           }`}
@@ -357,6 +359,7 @@ export function WorkspaceApp() {
           )}
           {active === "projects" && <ProjectsView request={projectRequest} onStartTeam={(pid) => openTeam("", pid)} />}
           {active === "bots" && <BotsView request={botRequest} />}
+          {active === "node" && <NodeView onOpenChat={() => setActive("chat")} />}
           {active === "token" && <TokenView />}
           {active === "settings" && <SettingsTab layout="studio" sectionRequest={settingsRequest} />}
         </main>

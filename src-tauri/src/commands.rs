@@ -1418,8 +1418,48 @@ pub fn list_backups() -> Result<Vec<crate::storage::backup::Backup>, String> {
 }
 
 #[tauri::command]
-pub fn create_backup(state: State<'_, AppState>) -> Result<String, String> {
-    crate::storage::backup::create(&state.db.lock().unwrap(), crate::storage::backup::reason::MANUAL)
+pub fn create_backup(app: AppHandle, state: State<'_, AppState>) -> Result<String, String> {
+    let name = crate::storage::backup::create(&state.db.lock().unwrap(), crate::storage::backup::reason::MANUAL)?;
+    crate::engine::node::spawn_backup_sync_if_enabled(app);
+    Ok(name)
+}
+
+#[tauri::command]
+pub async fn node_view(app: AppHandle) -> crate::engine::node::NodeView {
+    crate::engine::node::view(&app).await
+}
+
+#[tauri::command]
+pub async fn node_save_config(
+    app: AppHandle,
+    input: crate::engine::node::SaveNodeConfigInput,
+) -> Result<crate::engine::node::NodeView, String> {
+    crate::engine::node::save_config(&app, input)?;
+    Ok(crate::engine::node::view(&app).await)
+}
+
+#[tauri::command]
+pub async fn node_dispatch_task(
+    app: AppHandle,
+    prompt: String,
+    bot_id: Option<String>,
+) -> Result<String, String> {
+    crate::engine::node::dispatch_task(&app, prompt, bot_id).await
+}
+
+#[tauri::command]
+pub async fn node_sync_results(app: AppHandle) -> Result<usize, String> {
+    crate::engine::node::sync_results(&app).await
+}
+
+#[tauri::command]
+pub async fn node_sync_routines(app: AppHandle) -> Result<usize, String> {
+    crate::engine::node::sync_routines(&app).await
+}
+
+#[tauri::command]
+pub async fn node_sync_backup(app: AppHandle) -> Result<String, String> {
+    crate::engine::node::sync_latest_backup(&app, true).await
 }
 
 /// Puts a backup back: marks it, then restarts so it is copied in before the database opens.

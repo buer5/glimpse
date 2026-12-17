@@ -265,6 +265,7 @@ pub fn finish_stream(stream_gen: u64) {
 
 pub fn stop() {
     GENERATION.fetch_add(1, Ordering::AcqRel);
+    crate::engine::aec::clear_reference();
     if SPEAKING.swap(false, Ordering::AcqRel) {
         mark_speak_ended();
     }
@@ -556,7 +557,7 @@ fn play_pcm_blocking(pcm: &[i16], sample_rate: u32, channels: u16, gen: u64) -> 
     }
 
     let mut bytes: Vec<u8> = Vec::with_capacity(pcm.len() * 2);
-    for s in pcm {
+    for &s in &pcm {
         bytes.extend_from_slice(&s.to_le_bytes());
     }
     let mut hdr = Box::new(WAVEHDR {
@@ -581,18 +582,48 @@ fn play_pcm_blocking(pcm: &[i16], sample_rate: u32, channels: u16, gen: u64) -> 
         }
     }
 
+    let play_started = Instant::now();
+    let ch_count = channels.max(1) as usize;
+    // Prime the AEC far-end reference buffer with the first ~80ms so the adaptive filter
+    // has reference samples ready as soon as the acoustic wave hits the microphone.
+    let initial_samples = ((sample_rate as usize * 80) / 1000 * ch_count).min(pcm.len());
+    if initial_samples > 0 {
+        crate::engine::aec::push_reference_pcm_i16(&pcm[..initial_samples], sample_rate, channels);
+    }
+    let mut fed_samples = initial_samples;
+
     loop {
         if GENERATION.load(Ordering::Acquire) != gen {
             unsafe {
                 let _ = waveOutReset(hwo);
             }
+            crate::engine::aec::clear_reference();
             break;
         }
+        let target_samples = (((play_started.elapsed().as_secs_f64() + 0.08) * sample_rate as f64)
+            as usize
+            * ch_count)
+            .min(pcm.len());
+        if target_samples > fed_samples {
+            crate::engine::aec::push_reference_pcm_i16(
+                &pcm[fed_samples..target_samples],
+                sample_rate,
+                channels,
+            );
+            fed_samples = target_samples;
+        }
         if (hdr.dwFlags & WHDR_DONE) != 0 {
+            if fed_samples < pcm.len() {
+                crate::engine::aec::push_reference_pcm_i16(
+                    &pcm[fed_samples..],
+                    sample_rate,
+                    channels,
+                );
+            }
             break;
         }
         unsafe {
-            let _ = WaitForSingleObject(event, 50);
+            let _ = WaitForSingleObject(event, 30);
         }
     }
 

@@ -205,6 +205,12 @@ fn emit_duplex(app: &AppHandle, phase: &str) {
     );
 }
 
+/// Immediately cancels any in-flight spoken voice reply and stops TTS audio playback.
+pub fn interrupt_reply() {
+    REPLY_SEQ.fetch_add(1, Ordering::AcqRel);
+    crate::win::tts::stop();
+}
+
 pub fn set_duplex_mode(app: &AppHandle, active: bool) -> bool {
     let prev = DUPLEX_ACTIVE.swap(active, Ordering::AcqRel);
     if active {
@@ -216,7 +222,7 @@ pub fn set_duplex_mode(app: &AppHandle, active: bool) -> bool {
             send(app, Cmd::StartFollowUp { timeout_secs: 18 });
         }
     } else {
-        crate::win::tts::stop();
+        interrupt_reply();
         if SESSION_ACTIVE.load(Ordering::Relaxed) {
             send(app, Cmd::Cancel);
         }
@@ -310,6 +316,9 @@ pub fn start(app: &AppHandle, target: Target) {
     if SESSION_ACTIVE.load(Ordering::Relaxed) {
         send(app, Cmd::Finish);
     } else {
+        if target == Target::Assistant {
+            interrupt_reply();
+        }
         send(app, Cmd::Start { target, trigger: Trigger::Button });
     }
 }
@@ -334,7 +343,7 @@ pub fn hotkey_down(app: &AppHandle) {
     if SESSION_ACTIVE.load(Ordering::Relaxed) {
         send(app, Cmd::Finish);
     } else {
-        crate::win::tts::stop();
+        interrupt_reply();
         send(app, Cmd::Start { target: Target::Assistant, trigger: Trigger::Hotkey });
     }
 }
@@ -552,6 +561,7 @@ fn mic_thread(app: AppHandle, rx: Receiver<Cmd>, stop: Arc<AtomicBool>, mut read
     let mut barge_vad_pending: Vec<f32> = Vec::new();
     let mut barge_dc = DcBlocker::new();
     let mut barge_echo_floor: f32 = 0.012;
+    let mut aec = crate::engine::aec::AecProcessor::new();
 
     loop {
         if stop.load(Ordering::Relaxed) {
@@ -662,33 +672,44 @@ fn mic_thread(app: AppHandle, rx: Receiver<Cmd>, stop: Arc<AtomicBool>, mut read
         if let Some(s) = session.as_mut() {
             kws_dirty = true;
             idle_since = Instant::now();
-            let level = rms(&samples);
+            let aec_on = app.state::<AppState>().runtime.lock().unwrap().config.voice.aec_enabled;
+            let (frame_samples, echo_only) = if aec_on && crate::engine::aec::has_active_reference() {
+                let out = aec.process_with_global_ref(&samples);
+                (out.cleaned, out.echo_only)
+            } else {
+                (samples, false)
+            };
+            let level = rms(&frame_samples);
             s.peak = s.peak.max(level);
             if last_level_emit.elapsed() >= Duration::from_millis(60) {
                 last_level_emit = Instant::now();
                 let mut ev = event("listening", s.target, "");
-                ev.level = (level * 9.0).sqrt().min(1.0);
+                ev.level = if echo_only { 0.0 } else { (level * 9.0).sqrt().min(1.0) };
                 ev.hold = s.hold;
                 ev.meta = s.meta.clone();
                 emit(&app, ev);
             }
             let offset = s.audio.len();
-            s.audio.extend_from_slice(&samples);
+            s.audio.extend_from_slice(&frame_samples);
             let guarded = s.chime_played && s.started.elapsed() < CHIME_GUARD;
-            let vad_speaking = match vad.as_mut() {
-                Some(v) => {
-                    let vad_samples = s.vad_dc.process(&samples);
-                    s.vad_pending.extend_from_slice(&vad_samples);
-                    let mut any = false;
-                    while s.vad_pending.len() >= crate::engine::voice_sherpa::VAD_WINDOW {
-                        let w: Vec<f32> = s.vad_pending.drain(..crate::engine::voice_sherpa::VAD_WINDOW).collect();
-                        any |= v.speaking(&w);
+            let vad_speaking = if echo_only {
+                false
+            } else {
+                match vad.as_mut() {
+                    Some(v) => {
+                        let vad_samples = s.vad_dc.process(&frame_samples);
+                        s.vad_pending.extend_from_slice(&vad_samples);
+                        let mut any = false;
+                        while s.vad_pending.len() >= crate::engine::voice_sherpa::VAD_WINDOW {
+                            let w: Vec<f32> = s.vad_pending.drain(..crate::engine::voice_sherpa::VAD_WINDOW).collect();
+                            any |= v.speaking(&w);
+                        }
+                        any
                     }
-                    any
+                    None => level > (s.noise * 3.0).max(0.012),
                 }
-                None => level > (s.noise * 3.0).max(0.012),
             };
-            let loud = energy_speech(level, s.noise);
+            let loud = !echo_only && energy_speech(level, s.noise);
             if !guarded {
                 if vad.is_some() && vad_speaking {
                     s.vad_seen = true;
@@ -770,30 +791,58 @@ fn mic_thread(app: AppHandle, rx: Receiver<Cmd>, stop: Arc<AtomicBool>, mut read
             continue;
         }
 
-        // Standby: keep a little audio for the next hotkey press and listen for the wake word.
-        for &x in &samples {
-            if preroll.len() == PREROLL {
-                preroll.pop_front();
+        // Standby: run acoustic echo cancellation whenever TTS playback or its reverb tail is active,
+        // keeping only clean near-end audio in preroll so speaker output is never mistaken for user speech.
+        let (barge_enabled, aec_enabled) = {
+            let st = app.state::<AppState>();
+            let rt = st.runtime.lock().unwrap();
+            let barge = rt.config.voice.barge_in_enabled
+                && rt.config.mode != AppMode::PrivacyClosed
+                && !(rt.config.voice.auto_pause_in_meeting && rt.auto_privacy_closed);
+            (barge, rt.config.voice.aec_enabled)
+        };
+        let ref_active = aec_enabled && crate::engine::aec::has_active_reference();
+        let (clean_samples, echo_only) = if ref_active {
+            let out = aec.process_with_global_ref(&samples);
+            (out.cleaned, out.echo_only)
+        } else {
+            (samples, false)
+        };
+
+        if !echo_only {
+            for &x in &clean_samples {
+                if preroll.len() == PREROLL {
+                    preroll.pop_front();
+                }
+                preroll.push_back(x);
             }
-            preroll.push_back(x);
+        } else if crate::win::tts::is_speaking() {
+            // Drop pure speaker echo from preroll so interrupting syllables start clean.
+            preroll.clear();
         }
 
-        // Barge-In: if TTS is speaking and user speaks loudly/sustained above speaker echo, stop TTS and listen immediately.
+        // Barge-In: if TTS is speaking and user speaks above cancelled echo, immediately cancel
+        // the active stream + TTS playback and start listening with the clean interrupting audio.
         if crate::win::tts::is_speaking() {
             idle_since = Instant::now();
-            let barge_enabled = {
-                let st = app.state::<AppState>();
-                let rt = st.runtime.lock().unwrap();
-                rt.config.voice.barge_in_enabled
-                    && rt.config.mode != AppMode::PrivacyClosed
-                    && !(rt.config.voice.auto_pause_in_meeting && rt.auto_privacy_closed)
+            if echo_only {
+                barge_hits = 0;
+                barge_vad_pending.clear();
+                barge_dc.reset();
+                kws_dirty = true;
+                continue;
+            }
+            let frame_rms = rms(&clean_samples);
+            let (barge_thresh, required_hits) = if ref_active {
+                // With AEC active, speaker echo is already subtracted; near-end voice triggers cleanly.
+                (0.016_f32, 3usize)
+            } else {
+                ((barge_echo_floor * 1.85).clamp(0.030, 0.14), 4usize)
             };
-            let frame_rms = rms(&samples);
-            let barge_thresh = (barge_echo_floor * 1.85).clamp(0.030, 0.14);
             if barge_enabled && frame_rms > barge_thresh {
                 let vad_hit = match vad.as_mut() {
                     Some(v) => {
-                        let clean = barge_dc.process(&samples);
+                        let clean = barge_dc.process(&clean_samples);
                         barge_vad_pending.extend_from_slice(&clean);
                         let mut any = false;
                         while barge_vad_pending.len() >= crate::engine::voice_sherpa::VAD_WINDOW {
@@ -806,12 +855,13 @@ fn mic_thread(app: AppHandle, rx: Receiver<Cmd>, stop: Arc<AtomicBool>, mut read
                 };
                 if vad_hit {
                     barge_hits += 1;
-                    if barge_hits >= 4 {
+                    if barge_hits >= required_hits {
                         barge_hits = 0;
                         barge_vad_pending.clear();
                         barge_dc.reset();
                         barge_echo_floor = 0.012;
-                        crate::win::tts::stop();
+                        interrupt_reply();
+                        aec.reset();
                         kws_dirty = true;
                         if is_duplex_active() {
                             emit_duplex(&app, "interrupted");
@@ -844,6 +894,11 @@ fn mic_thread(app: AppHandle, rx: Receiver<Cmd>, stop: Arc<AtomicBool>, mut read
         barge_hits = 0;
         barge_echo_floor = 0.012;
 
+        if echo_only {
+            kws_dirty = true;
+            continue;
+        }
+
         let Some(spotter) = kws.as_mut() else { continue };
         if standby_paused(&app) {
             kws_dirty = true;
@@ -854,7 +909,7 @@ fn mic_thread(app: AppHandle, rx: Receiver<Cmd>, stop: Arc<AtomicBool>, mut read
             kws_agc.reset();
             kws_dirty = false;
         }
-        let boosted = kws_agc.process(&samples);
+        let boosted = kws_agc.process(&clean_samples);
         if let Some(word) = spotter.feed(&boosted) {
             crate::engine::voice::log_voice(&format!("wake word: {word}"));
             let keep = preroll.len().min(RATE * 9 / 20);
@@ -1877,10 +1932,17 @@ fn deliver(app: &AppHandle, target: Target, text: String) {
             &brief_msgs,
             Some(crate::llm::provider::ThinkingLevel::Low),
             move |delta| {
+                // Stop speaking and streaming immediately if the user interrupted this turn.
+                if REPLY_SEQ.load(Ordering::Acquire) != reply_seq {
+                    return;
+                }
                 if let Some(gen) = stream_gen {
                     let mut buf = tts_buf_cb.lock().unwrap();
                     buf.push_str(delta);
                     for sentence in crate::engine::voice_text::drain_complete_sentences(&mut buf, 4) {
+                        if REPLY_SEQ.load(Ordering::Acquire) != reply_seq {
+                            return;
+                        }
                         let clean = sentence
                             .replace(crate::storage::history::VOICE_BRIEF_START, "")
                             .replace(crate::storage::history::VOICE_BRIEF_END, "")
@@ -1907,6 +1969,33 @@ fn deliver(app: &AppHandle, target: Target, text: String) {
 
         match res {
             Ok((reply, usage)) => {
+                if REPLY_SEQ.load(Ordering::Acquire) != reply_seq {
+                    if let Some(gen) = stream_gen {
+                        crate::win::tts::finish_stream(gen);
+                    }
+                    let conn = st.db.lock().unwrap();
+                    let _ = crate::llm::quota::record_usage(
+                        &conn,
+                        &usage,
+                        false,
+                        crate::storage::ledger::Origin {
+                            source: crate::storage::ledger::source::VOICE,
+                            session_id: Some(&sid_brief),
+                        },
+                    );
+                    let _ = app_brief.emit(
+                        "glimpse://voice-brief",
+                        VoiceBriefEvent {
+                            session_id: sid_brief,
+                            delta: String::new(),
+                            done: true,
+                            error: None,
+                            spoken_by_backend: use_streaming_tts,
+                            should_speak: false,
+                        },
+                    );
+                    return;
+                }
                 if let Some(gen) = stream_gen {
                     let rem = tts_buf
                         .lock()

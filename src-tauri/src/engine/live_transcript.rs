@@ -190,6 +190,7 @@ fn stop_inner(app: &AppHandle, resync_kws: bool) {
     if resync_kws {
         crate::engine::voice_live::sync(app);
     }
+    crate::engine::aec::clear_reference();
 }
 
 struct DcFilter {
@@ -214,6 +215,266 @@ impl DcFilter {
     }
 }
 
+const MAX_SPEAKERS: usize = 8;
+const SPEAKER_MATCH_THRESHOLD: f32 = 0.72;
+const SPEAKER_STICKY_BONUS: f32 = 0.05;
+const SPEAKER_STICKY_WINDOW: Duration = Duration::from_millis(2500);
+
+#[derive(Debug, Clone)]
+struct SpeakerCluster {
+    label: String,
+    centroid: [f32; 8],
+    count: usize,
+}
+
+/// Lightweight acoustic speaker diarizer for 16 kHz mono speech segments.
+/// Extracts pitch (F0 via autocorrelation), vocal-tract tilt, ZCR, and 4 formant-band
+/// Goertzel energies into an L2-normalized 8-D voiceprint and clusters turns online.
+pub struct SpeakerTracker {
+    clusters: Vec<SpeakerCluster>,
+    last_idx: Option<usize>,
+    last_time: Option<Instant>,
+}
+
+impl SpeakerTracker {
+    pub fn new() -> Self {
+        Self {
+            clusters: Vec::new(),
+            last_idx: None,
+            last_time: None,
+        }
+    }
+
+    pub fn identify(&mut self, samples: &[f32]) -> String {
+        self.identify_at(samples, Instant::now())
+    }
+
+    fn identify_at(&mut self, samples: &[f32], now: Instant) -> String {
+        let Some(feat) = extract_voiceprint(samples) else {
+            return self
+                .last_idx
+                .and_then(|i| self.clusters.get(i))
+                .map(|c| c.label.clone())
+                .unwrap_or_else(|| "说话人 1".to_string());
+        };
+
+        let sticky_ok = self
+            .last_time
+            .map(|t| now.saturating_duration_since(t) <= SPEAKER_STICKY_WINDOW)
+            .unwrap_or(false);
+
+        let mut best_idx: Option<usize> = None;
+        let mut best_score = -1.0_f32;
+        for (i, cluster) in self.clusters.iter().enumerate() {
+            let mut sim = dot8(&feat, &cluster.centroid);
+            if sticky_ok && self.last_idx == Some(i) {
+                sim += SPEAKER_STICKY_BONUS;
+            }
+            if sim > best_score {
+                best_score = sim;
+                best_idx = Some(i);
+            }
+        }
+
+        let assigned = match best_idx {
+            Some(i) if best_score >= SPEAKER_MATCH_THRESHOLD || self.clusters.len() >= MAX_SPEAKERS => {
+                let c = &mut self.clusters[i];
+                let alpha = (1.0 / (c.count as f32 + 1.0)).clamp(0.15, 0.35);
+                for k in 0..8 {
+                    c.centroid[k] = c.centroid[k] * (1.0 - alpha) + feat[k] * alpha;
+                }
+                normalize8(&mut c.centroid);
+                c.count += 1;
+                i
+            }
+            _ => {
+                let id = self.clusters.len() + 1;
+                self.clusters.push(SpeakerCluster {
+                    label: format!("说话人 {id}"),
+                    centroid: feat,
+                    count: 1,
+                });
+                self.clusters.len() - 1
+            }
+        };
+
+        self.last_idx = Some(assigned);
+        self.last_time = Some(now);
+        self.clusters[assigned].label.clone()
+    }
+}
+
+fn dot8(a: &[f32; 8], b: &[f32; 8]) -> f32 {
+    let mut s = 0.0_f32;
+    for i in 0..8 {
+        s += a[i] * b[i];
+    }
+    s
+}
+
+fn normalize8(v: &mut [f32; 8]) {
+    let norm = dot8(v, v).sqrt();
+    if norm > 1e-6 {
+        for x in v.iter_mut() {
+            *x /= norm;
+        }
+    }
+}
+
+fn goertzel_power(frame: &[f32], target_hz: f32) -> f32 {
+    let omega = 2.0 * std::f32::consts::PI * target_hz / RATE as f32;
+    let coeff = 2.0 * omega.cos();
+    let mut s1 = 0.0_f32;
+    let mut s2 = 0.0_f32;
+    for &x in frame {
+        let s0 = x + coeff * s1 - s2;
+        s2 = s1;
+        s1 = s0;
+    }
+    (s1 * s1 + s2 * s2 - coeff * s1 * s2).max(0.0) / (frame.len().max(1) as f32)
+}
+
+fn estimate_frame_pitch_hz(frame: &[f32]) -> Option<f32> {
+    let n = frame.len();
+    if n < 240 {
+        return None;
+    }
+    let energy: f32 = frame.iter().map(|v| v * v).sum();
+    if energy < 1e-4 {
+        return None;
+    }
+    // Lag 45 (~355 Hz) to 210 (~76 Hz) covers adult human speech fundamentals.
+    let min_lag = 45usize;
+    let max_lag = 210.min(n - 1);
+    let mut corrs = Vec::with_capacity(max_lag - min_lag + 1);
+    let mut best_corr = 0.0_f32;
+    let mut best_lag = 0usize;
+    for lag in min_lag..=max_lag {
+        let mut num = 0.0_f32;
+        let mut e0 = 0.0_f32;
+        let mut e1 = 0.0_f32;
+        let len = n - lag;
+        for i in 0..len {
+            let a = frame[i];
+            let b = frame[i + lag];
+            num += a * b;
+            e0 += a * a;
+            e1 += b * b;
+        }
+        let denom = (e0 * e1).sqrt();
+        let corr = if denom > 1e-6 { num / denom } else { 0.0 };
+        if corr > best_corr {
+            best_corr = corr;
+            best_lag = lag;
+        }
+        corrs.push((lag, corr));
+    }
+    if best_corr < 0.42 || best_lag == 0 {
+        return None;
+    }
+    // Prefer the shortest lag (fundamental F0) that forms a strong local peak (>= 88% of global max)
+    // to prevent subharmonic octave-halving errors (picking 2*T instead of T).
+    let peak_floor = (best_corr * 0.88).max(0.42);
+    for idx in 1..corrs.len().saturating_sub(1) {
+        let (lag, c) = corrs[idx];
+        if c >= peak_floor && c >= corrs[idx - 1].1 && c >= corrs[idx + 1].1 {
+            return Some(RATE as f32 / lag as f32);
+        }
+    }
+    Some(RATE as f32 / best_lag as f32)
+}
+
+fn extract_voiceprint(samples: &[f32]) -> Option<[f32; 8]> {
+    const WIN: usize = 480; // 30ms
+    const HOP: usize = 240; // 15ms
+    if samples.len() < WIN {
+        return None;
+    }
+
+    let mut pitches = Vec::new();
+    let mut zcr_sum = 0.0_f32;
+    let mut r1_sum = 0.0_f32;
+    let mut bands = [0.0_f32; 4];
+    let mut voiced_frames = 0usize;
+
+    let mut start = 0usize;
+    while start + WIN <= samples.len() {
+        let frame = &samples[start..start + WIN];
+        let rms = (frame.iter().map(|v| v * v).sum::<f32>() / WIN as f32).sqrt();
+        if rms > 0.012 {
+            voiced_frames += 1;
+            if let Some(f0) = estimate_frame_pitch_hz(frame) {
+                pitches.push(f0);
+            }
+            let mut zc = 0usize;
+            let mut r0 = 1e-8_f32;
+            let mut r1 = 0.0_f32;
+            for i in 1..WIN {
+                if (frame[i] >= 0.0) != (frame[i - 1] >= 0.0) {
+                    zc += 1;
+                }
+                r0 += frame[i] * frame[i];
+                r1 += frame[i] * frame[i - 1];
+            }
+            zcr_sum += zc as f32 / WIN as f32;
+            r1_sum += (r1 / r0).clamp(-1.0, 1.0);
+
+            // 4 representative vocal formant bands
+            bands[0] += goertzel_power(frame, 220.0) + goertzel_power(frame, 340.0);
+            bands[1] += goertzel_power(frame, 550.0) + goertzel_power(frame, 850.0);
+            bands[2] += goertzel_power(frame, 1300.0) + goertzel_power(frame, 1950.0);
+            bands[3] += goertzel_power(frame, 2800.0) + goertzel_power(frame, 3800.0);
+        }
+        start += HOP;
+    }
+
+    if voiced_frames < 3 {
+        return None;
+    }
+
+    let f0_median = if !pitches.is_empty() {
+        pitches.sort_by(|a, b| a.total_cmp(b));
+        pitches[pitches.len() / 2]
+    } else {
+        160.0
+    };
+    let f0_centered = ((f0_median - 175.0) / 100.0).clamp(-1.5, 1.5);
+    let f0_spread = if pitches.len() >= 4 {
+        let p25 = pitches[pitches.len() / 4];
+        let p75 = pitches[(pitches.len() * 3) / 4];
+        ((p75 - p25) / 120.0 - 0.25).clamp(-1.0, 1.0)
+    } else {
+        0.0
+    };
+
+    let vf = voiced_frames as f32;
+    let zcr_centered = (((zcr_sum / vf) - 0.12) * 5.0).clamp(-1.5, 1.5);
+    let tilt_centered = (((r1_sum / vf) - 0.65) * 2.5).clamp(-1.5, 1.5);
+
+    let total_band = (bands.iter().sum::<f32>()).max(1e-8);
+    let log_bands = [
+        ((bands[0] / total_band) * 4.0).ln_1p(),
+        ((bands[1] / total_band) * 4.0).ln_1p(),
+        ((bands[2] / total_band) * 4.0).ln_1p(),
+        ((bands[3] / total_band) * 4.0).ln_1p(),
+    ];
+    let band_mean = (log_bands[0] + log_bands[1] + log_bands[2] + log_bands[3]) * 0.25;
+
+    // Zero-centered voiceprint: distinct voices span different directions in [-1, 1]^8.
+    let mut feat = [
+        f0_centered * 2.2,
+        f0_spread * 0.6,
+        zcr_centered * 1.1,
+        tilt_centered * 1.0,
+        (log_bands[0] - band_mean) * 1.8,
+        (log_bands[1] - band_mean) * 1.8,
+        (log_bands[2] - band_mean) * 1.8,
+        (log_bands[3] - band_mean) * 1.8,
+    ];
+    normalize8(&mut feat);
+    Some(feat)
+}
+
 struct Segmenter {
     dc: DcFilter,
     vad: Option<crate::engine::voice_sherpa::Vad>,
@@ -224,11 +485,12 @@ struct Segmenter {
     speech_started: Instant,
     last_voice: Instant,
     speaker: &'static str,
+    diarizer: Option<SpeakerTracker>,
     source_mode: String,
 }
 
 impl Segmenter {
-    fn new(model_dir: &PathBuf, speaker: &'static str, source_mode: String) -> Self {
+    fn new(model_dir: &PathBuf, speaker: &'static str, diarize: bool, source_mode: String) -> Self {
         let silero = crate::engine::voice_live::silero_path(model_dir);
         let vad = if silero.is_file() {
             crate::engine::voice_sherpa::Vad::new(model_dir, &silero).ok()
@@ -246,6 +508,7 @@ impl Segmenter {
             speech_started: now,
             last_voice: now,
             speaker,
+            diarizer: diarize.then(SpeakerTracker::new),
             source_mode,
         }
     }
@@ -310,11 +573,15 @@ impl Segmenter {
                         text = clean_filler_words(&text);
                     }
                     if !text.is_empty() {
+                        let speaker_label = match self.diarizer.as_mut() {
+                            Some(tracker) => tracker.identify(&raw_audio),
+                            None => self.speaker.to_string(),
+                        };
                         let action_item = extract_transcript_action_item(&text);
                         let ev = LiveTranscriptEvent {
                             id: uuid::Uuid::new_v4().to_string(),
                             time: chrono::Local::now().format("%H:%M:%S").to_string(),
-                            speaker: self.speaker.to_string(),
+                            speaker: speaker_label,
                             text,
                             action_item,
                             source_mode: self.source_mode.clone(),
@@ -388,7 +655,9 @@ fn mic_worker(
     }
 
     let mut next = 0usize;
-    let mut seg = Segmenter::new(&model_dir, "我", source_mode);
+    let use_aec = source_mode == "both";
+    let mut aec = crate::engine::aec::AecProcessor::new();
+    let mut seg = Segmenter::new(&model_dir, "我", false, source_mode);
 
     while !stop.load(Ordering::Acquire) {
         let hdr = hdrs[next].as_mut();
@@ -406,6 +675,20 @@ fn mic_worker(
             let _ = waveInAddBuffer(hwi, hdr, std::mem::size_of::<WAVEHDR>() as u32);
         }
         next = (next + 1) % BUFS;
+        if use_aec && crate::engine::aec::has_active_reference() {
+            let aec_enabled = app.state::<AppState>().runtime.lock().unwrap().config.voice.aec_enabled;
+            if aec_enabled {
+                let out = aec.process_with_global_ref(&samples);
+                if out.echo_only {
+                    // Feed silence so speaker loopback leaking into the mic never duplicates remote speech onto "我".
+                    let silence = vec![0.0_f32; out.cleaned.len()];
+                    seg.push(&app, &rec, &silence);
+                } else {
+                    seg.push(&app, &rec, &out.cleaned);
+                }
+                continue;
+            }
+        }
         seg.push(&app, &rec, &samples);
     }
 
@@ -501,7 +784,8 @@ fn system_loopback_worker(
         }
     };
 
-    let mut seg = Segmenter::new(&model_dir, "系统音频", source_mode);
+    let feed_aec_ref = source_mode == "both";
+    let mut seg = Segmenter::new(&model_dir, "说话人 1", true, source_mode);
     while !stop.load(Ordering::Acquire) {
         let mut any_packet = false;
         loop {
@@ -532,6 +816,9 @@ fn system_loopback_worker(
                     s.iter().map(|&v| v as f32 / 32768.0).collect()
                 };
                 let mono_16k = resample_to_16k_mono(&floats, src_rate, channels);
+                if feed_aec_ref && !is_silent {
+                    crate::engine::aec::push_reference_16k(&mono_16k);
+                }
                 seg.push(&app, &rec, &mono_16k);
             }
             let _ = unsafe { capture.ReleaseBuffer(frames) };
@@ -564,5 +851,48 @@ mod tests {
         assert_eq!(out.len(), 160);
         let peak = out.iter().fold(0.0_f32, |m, v| m.max(v.abs()));
         assert!(peak > 0.3 && peak <= 0.41, "unexpected peak={peak}");
+    }
+
+    fn synth_voice(f0: f32, formant_hz: f32, seconds: f32) -> Vec<f32> {
+        let len = (RATE as f32 * seconds) as usize;
+        (0..len)
+            .map(|i| {
+                let t = i as f32 / RATE as f32;
+                0.30 * (2.0 * std::f32::consts::PI * f0 * t).sin()
+                    + 0.16 * (2.0 * std::f32::consts::PI * (f0 * 2.0) * t).sin()
+                    + 0.12 * (2.0 * std::f32::consts::PI * formant_hz * t).sin()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn diarization_separates_two_distinct_voices() {
+        let mut tracker = SpeakerTracker::new();
+        let t0 = Instant::now();
+        let speaker_a1 = synth_voice(112.0, 520.0, 0.8);
+        let speaker_b1 = synth_voice(255.0, 2400.0, 0.8);
+        let speaker_a2 = synth_voice(118.0, 560.0, 0.8);
+        let speaker_b2 = synth_voice(248.0, 2500.0, 0.8);
+
+        let l1 = tracker.identify_at(&speaker_a1, t0);
+        let l2 = tracker.identify_at(&speaker_b1, t0 + Duration::from_secs(4));
+        let l3 = tracker.identify_at(&speaker_a2, t0 + Duration::from_secs(8));
+        let l4 = tracker.identify_at(&speaker_b2, t0 + Duration::from_secs(12));
+
+        assert_eq!(l1, "说话人 1");
+        assert_eq!(l2, "说话人 2");
+        assert_eq!(l3, "说话人 1");
+        assert_eq!(l4, "说话人 2");
+    }
+
+    #[test]
+    fn diarization_keeps_same_speaker_consistent() {
+        let mut tracker = SpeakerTracker::new();
+        let t0 = Instant::now();
+        let turn1 = synth_voice(140.0, 700.0, 0.8);
+        let turn2 = synth_voice(145.0, 740.0, 0.8);
+
+        assert_eq!(tracker.identify_at(&turn1, t0), "说话人 1");
+        assert_eq!(tracker.identify_at(&turn2, t0 + Duration::from_secs(5)), "说话人 1");
     }
 }

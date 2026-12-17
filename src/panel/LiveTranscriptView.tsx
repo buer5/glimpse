@@ -21,7 +21,28 @@ export function LiveTranscriptView({ onClose }: { onClose: () => void }) {
   const [elapsed, setElapsed] = useState(tauri ? 0 : 42);
   const [starred, setStarred] = useState<number[]>(tauri ? [] : [1, 3]);
   const [minutes, setMinutes] = useState<"idle" | "saving">("idle");
+  const [speakerNames, setSpeakerNames] = useState<Record<string, string>>({});
+  const [editingSpeaker, setEditingSpeaker] = useState<string | null>(null);
+  const [speakerDraft, setSpeakerDraft] = useState("");
   const [copied, markCopied] = useCopyFeedback();
+
+  const displaySpeaker = (raw: string) => speakerNames[raw]?.trim() || raw;
+
+  const commitSpeakerRename = () => {
+    if (!editingSpeaker) return;
+    const next = speakerDraft.trim();
+    setSpeakerNames((cur) => {
+      const updated = { ...cur };
+      if (!next || next === editingSpeaker) {
+        delete updated[editingSpeaker];
+      } else {
+        updated[editingSpeaker] = next;
+      }
+      return updated;
+    });
+    setEditingSpeaker(null);
+    setSpeakerDraft("");
+  };
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -82,11 +103,19 @@ export function LiveTranscriptView({ onClose }: { onClose: () => void }) {
       }));
     return base.filter((item) => {
       if (source === "starred") return starred.includes(item.origIdx);
-      if (source === "system") return item.speaker === "系统音频";
+      if (source === "system") return item.speaker !== "我";
       if (source === "mic") return item.speaker === "我";
       return true;
     });
   }, [tauri, liveLines, shownCount, source, starred]);
+
+  const distinctSpeakers = useMemo(() => {
+    const seen: string[] = [];
+    for (const l of lines) {
+      if (!seen.includes(l.speaker)) seen.push(l.speaker);
+    }
+    return seen;
+  }, [lines]);
 
   const actionItems = useMemo(() => {
     if (tauri) {
@@ -115,20 +144,27 @@ export function LiveTranscriptView({ onClose }: { onClose: () => void }) {
   };
 
   const handleSendSummary = () => {
-    const transcriptText = lines.map((l) => `[${l.time}] ${l.speaker}：${l.text}`).join("\n");
+    const transcriptText = lines.map((l) => `[${l.time}] ${displaySpeaker(l.speaker)}：${l.text}`).join("\n");
     onClose();
     setTab("chat");
     void sendMessage(`请根据以下双路实时转录内容提炼会议纪要与下一步行动项：\n${transcriptText}`, false);
   };
 
   const handleSaveMinutes = () => {
-    const transcriptText = lines.map((l) => `[${l.time}] ${l.speaker}：${l.text}`).join("\n");
+    const transcriptText = lines.map((l) => `[${l.time}] ${displaySpeaker(l.speaker)}：${l.text}`).join("\n");
     setMinutes("saving");
     api
       .saveMeetingMinutes(transcriptText)
-      .then((title) => {
+      .then((res) => {
         onClose();
-        addNotice(`「${title}」已存进 日程 → 成品。`);
+        const parts = [`「${res.title}」已存进 日程 → 成品`];
+        if (res.speakers.length > 0) {
+          parts.push(`识别 ${res.speakers.length} 位说话人`);
+        }
+        if (res.todos_added.length > 0) {
+          parts.push(`已自动拆出 ${res.todos_added.length} 条待办写入待办清单`);
+        }
+        addNotice(`${parts.join(" · ")}。`);
       })
       .catch((e) => {
         setMinutes("idle");
@@ -137,7 +173,7 @@ export function LiveTranscriptView({ onClose }: { onClose: () => void }) {
   };
 
   const handleCopyAll = () => {
-    const text = lines.map((l) => `[${l.time}] ${l.speaker}：${l.text}`).join("\n");
+    const text = lines.map((l) => `[${l.time}] ${displaySpeaker(l.speaker)}：${l.text}`).join("\n");
     navigator.clipboard?.writeText(text).catch(() => {});
     markCopied(true);
   };
@@ -150,6 +186,7 @@ export function LiveTranscriptView({ onClose }: { onClose: () => void }) {
           <span className="text-[13px] font-semibold tracking-tight truncate">实时转录</span>
           <span className="font-mono-num text-[11px] text-[var(--text-muted)]">
             {mm}:{ss} · {recording ? "采集中" : "已暂停"}
+            {distinctSpeakers.length > 0 ? ` · ${distinctSpeakers.length} 位说话人` : ""}
           </span>
         </div>
         <div className="flex items-center gap-1 shrink-0">
@@ -220,12 +257,13 @@ export function LiveTranscriptView({ onClose }: { onClose: () => void }) {
         )}
         {lines.map((line) => {
           const isStar = starred.includes(line.origIdx);
+          const isEditingThis = editingSpeaker === line.speaker;
+          const label = displaySpeaker(line.speaker);
           return (
-            <button
+            <div
               key={`${line.time}-${line.origIdx}`}
-              type="button"
               onClick={() => toggleStar(line.origIdx)}
-              title="点击标星重点句子"
+              title="点击标星重点句子；点击说话人名称可重命名"
               className={`w-full text-left p-2.5 rounded-[8px] border transition-colors cursor-pointer ${
                 isStar
                   ? "border-[var(--accent)] bg-[var(--accent-soft)]"
@@ -233,16 +271,47 @@ export function LiveTranscriptView({ onClose }: { onClose: () => void }) {
               }`}
             >
               <div className="flex items-center justify-between gap-2 text-[10.5px] text-[var(--text-muted)]">
-                <span className={line.speaker === "我" ? "text-[var(--accent)] font-medium" : "font-medium"}>
-                  {line.speaker}
-                </span>
+                {isEditingThis ? (
+                  <input
+                    type="text"
+                    value={speakerDraft}
+                    autoFocus
+                    onClick={(e) => e.stopPropagation()}
+                    onChange={(e) => setSpeakerDraft(e.target.value)}
+                    onBlur={commitSpeakerRename}
+                    onKeyDown={(e) => {
+                      e.stopPropagation();
+                      if (e.key === "Enter") commitSpeakerRename();
+                      if (e.key === "Escape") {
+                        setEditingSpeaker(null);
+                        setSpeakerDraft("");
+                      }
+                    }}
+                    className="h-5 px-1.5 w-28 rounded border border-[var(--accent)] bg-[var(--bg-canvas)] text-[11px] text-[var(--text-primary)] outline-none"
+                  />
+                ) : (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setEditingSpeaker(line.speaker);
+                      setSpeakerDraft(label);
+                    }}
+                    title="点击重命名该说话人"
+                    className={`hover:underline cursor-pointer ${
+                      line.speaker === "我" ? "text-[var(--accent)] font-medium" : "text-[var(--text-secondary)] font-medium"
+                    }`}
+                  >
+                    {label}
+                  </button>
+                )}
                 <span className="font-mono-num">
                   {line.time}
                   {isStar ? " · 已标星" : ""}
                 </span>
               </div>
               <div className="mt-1 text-[12px] leading-relaxed text-[var(--text-primary)]">{line.text}</div>
-            </button>
+            </div>
           );
         })}
 

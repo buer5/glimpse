@@ -1495,18 +1495,149 @@ pub fn open_panel_settings(app: AppHandle) {
     crate::state::open_panel_window(&app, Some("settings"));
 }
 
-/// Turns a meeting transcript into minutes (summary, decisions, action items, open questions)
-/// and keeps them with the made things. Returns the title.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct MeetingMinutesResult {
+    pub title: String,
+    pub speakers: Vec<String>,
+    pub todos_added: Vec<String>,
+}
+
+/// Extracts distinct speaker labels in appearance order from timestamped transcript lines
+/// such as `[14:02:11] 说话人 1: ...` or `[14:02:11] 张三：...`.
+pub(crate) fn extract_transcript_speakers(transcript: &str) -> Vec<String> {
+    let mut speakers: Vec<String> = Vec::new();
+    for raw_line in transcript.lines() {
+        let mut line = raw_line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix('[') {
+            if let Some((_, after)) = rest.split_once(']') {
+                line = after.trim();
+            }
+        }
+        let colon_pos = line
+            .find('：')
+            .into_iter()
+            .chain(line.find(':'))
+            .min();
+        if let Some(pos) = colon_pos {
+            let speaker = line[..pos].trim();
+            let char_count = speaker.chars().count();
+            if !speaker.is_empty() && char_count <= 16 && !speakers.iter().any(|s| s == speaker) {
+                speakers.push(speaker.to_string());
+            }
+        }
+    }
+    speakers
+}
+
+fn find_iso_date(text: &str) -> Option<String> {
+    let bytes = text.as_bytes();
+    if bytes.len() < 10 {
+        return None;
+    }
+    for i in 0..=bytes.len() - 10 {
+        let s = &bytes[i..i + 10];
+        if s[0].is_ascii_digit()
+            && s[1].is_ascii_digit()
+            && s[2].is_ascii_digit()
+            && s[3].is_ascii_digit()
+            && s[4] == b'-'
+            && s[5].is_ascii_digit()
+            && s[6].is_ascii_digit()
+            && s[7] == b'-'
+            && s[8].is_ascii_digit()
+            && s[9].is_ascii_digit()
+        {
+            if let Ok(candidate) = std::str::from_utf8(s) {
+                if chrono::NaiveDate::parse_from_str(candidate, "%Y-%m-%d").is_ok() {
+                    return Some(candidate.to_string());
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Parses unchecked action-item lines (`- [ ] ...`) from generated meeting minutes Markdown,
+/// returning `(content, optional YYYY-MM-DD due_date)` pairs.
+pub(crate) fn extract_minutes_todos(markdown: &str) -> Vec<(String, Option<String>)> {
+    let mut in_todo_section = false;
+    let mut section_todos: Vec<(String, Option<String>)> = Vec::new();
+    let mut fallback_todos: Vec<(String, Option<String>)> = Vec::new();
+
+    for raw in markdown.lines() {
+        let line = raw.trim();
+        if line.starts_with("##") {
+            let heading = line.trim_start_matches('#').trim();
+            in_todo_section = heading.contains("待办") || heading.to_ascii_lowercase().contains("todo") || heading.to_ascii_lowercase().contains("action");
+            continue;
+        }
+        let body = line
+            .strip_prefix("- [ ] ")
+            .or_else(|| line.strip_prefix("* [ ] "))
+            .or_else(|| line.strip_prefix("- [ ]"))
+            .or_else(|| line.strip_prefix("* [ ]"))
+            .or_else(|| {
+                if in_todo_section {
+                    line.strip_prefix("- ").or_else(|| line.strip_prefix("* "))
+                } else {
+                    None
+                }
+            });
+        let Some(item) = body else {
+            continue;
+        };
+        let clean = item.trim().trim_matches('`').trim();
+        if clean.is_empty()
+            || matches!(clean, "无" | "暂无" | "无待办" | "None" | "none" | "-")
+            || clean.chars().count() < 2
+        {
+            continue;
+        }
+        let due = find_iso_date(clean);
+        if in_todo_section {
+            section_todos.push((clean.to_string(), due));
+        } else {
+            fallback_todos.push((clean.to_string(), due));
+        }
+    }
+
+    if !section_todos.is_empty() {
+        section_todos
+    } else {
+        fallback_todos
+    }
+}
+
+/// Turns a meeting transcript into speaker-attributed minutes (summary, speaker points,
+/// decisions, action items, open questions), saves them as an artifact, and automatically
+/// extracts action items into the todo list.
 #[tauri::command]
-pub async fn save_meeting_minutes(app: AppHandle, state: State<'_, AppState>, transcript: String) -> Result<String, String> {
+pub async fn save_meeting_minutes(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    transcript: String,
+) -> Result<MeetingMinutesResult, String> {
     const TRANSCRIPT_CHARS: usize = 30_000;
     let chars: Vec<char> = transcript.trim().chars().collect();
     if chars.is_empty() {
         return Err("还没有转录内容".into());
     }
     let tail: String = chars[chars.len().saturating_sub(TRANSCRIPT_CHARS)..].iter().collect();
+    let speakers = extract_transcript_speakers(&tail);
     let (cfg, model, api_key) = resolve_model_and_key(&state)?;
-    let system = "你把会议转录整理成纪要。用 Markdown，依次写四个小节：## 摘要（三到五句）、## 已拍板、## 待办（每条写成「- [ ] 谁：做什么（何时）」，不知道的部分省略）、## 未决问题。去掉口水词和重复，只写转录里出现过的内容，某一节没有内容就写「无」。只输出纪要本身。";
+    let today = chrono::Local::now().format("%Y-%m-%d").to_string();
+    let system = format!(
+        "你把会议转录整理成纪要（今天是 {today}）。用 Markdown，依次写五个小节：\n\
+         ## 摘要（三到五句）\n\
+         ## 发言要点（按说话人分组列出各人核心观点，忠实沿用转录中的说话人名称）\n\
+         ## 已拍板\n\
+         ## 待办（每条严格写成「- [ ] 负责人：具体事项（YYYY-MM-DD）」，未知截止日期则省略括号；如无明确待办则写「无」）\n\
+         ## 未决问题\n\
+         去掉口水词和重复，只写转录里出现过的内容，某一节没有内容就写「无」。只输出纪要本身。"
+    );
     let msg = ChatMessageInput { role: "user".into(), content: tail, image: None };
     let (body, usage) = crate::llm::provider::stream_completion(
         &state.http_client,
@@ -1514,20 +1645,51 @@ pub async fn save_meeting_minutes(app: AppHandle, state: State<'_, AppState>, tr
         &cfg.base_url,
         &api_key,
         &model,
-        system,
+        &system,
         &[msg],
         |_| {},
     )
     .await?;
     let title = format!("会议纪要 · {}", chrono::Local::now().format("%m-%d %H:%M"));
+    let extracted_todos = extract_minutes_todos(&body);
+    let mut todos_added = Vec::new();
     {
         let conn = state.db.lock().unwrap();
         let origin = crate::storage::ledger::Origin { source: crate::storage::ledger::source::VOICE, session_id: None };
         record_usage(&conn, &usage, false, origin)?;
         crate::storage::artifacts::add(&conn, &title, body.trim(), None, None, Utc::now().timestamp())?;
+
+        if !extracted_todos.is_empty() {
+            let existing: std::collections::HashSet<String> = crate::storage::life::list_notes(&conn)
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|n| !n.done)
+                .map(|n| n.content.trim().to_string())
+                .collect();
+            for (todo_text, due_date) in extracted_todos {
+                let labeled = format!("[会议] {todo_text}");
+                if existing.contains(&labeled) || existing.contains(&todo_text) {
+                    continue;
+                }
+                let fields = crate::storage::life::TodoFields {
+                    content: Some(labeled),
+                    due_date,
+                    due_time: None,
+                    priority: Some(1),
+                    list_name: Some("会议".to_string()),
+                };
+                if crate::storage::life::add_todo(&conn, &fields).is_ok() {
+                    todos_added.push(todo_text);
+                }
+            }
+        }
     }
     let _ = crate::events::life_updated(&app);
-    Ok(title)
+    Ok(MeetingMinutesResult {
+        title,
+        speakers,
+        todos_added,
+    })
 }
 
 /// The colleagues, built-in ones first.
@@ -3153,7 +3315,7 @@ pub fn voice_is_speaking() -> bool {
 
 #[tauri::command]
 pub fn voice_stop_speaking() {
-    crate::win::tts::stop();
+    crate::engine::voice_live::interrupt_reply();
 }
 
 #[tauri::command]
@@ -3240,4 +3402,36 @@ pub fn set_orb_anchor(
 #[tauri::command]
 pub fn voice_rewrite_apply(text: String) -> Result<(), String> {
     crate::win::audio_tools::paste_text_into_active_window(&text)
+}
+
+#[cfg(test)]
+mod voice_minutes_tests {
+    use super::*;
+
+    #[test]
+    fn extracts_distinct_speakers_in_order() {
+        let transcript = "[10:00:01] 我: 大家好，今天核对发布计划\n\
+                          [10:00:08] 说话人 1: 后端接口已经自测完毕\n\
+                          [10:00:15] 说话人 2：设计稿下午三点前发出来\n\
+                          [10:00:22] 说话人 1: 收到，那晚上联调";
+        let speakers = extract_transcript_speakers(transcript);
+        assert_eq!(speakers, vec!["我", "说话人 1", "说话人 2"]);
+    }
+
+    #[test]
+    fn extracts_todos_and_due_dates_from_minutes() {
+        let md = "## 摘要\n讨论了发布安排。\n\
+                  ## 发言要点\n- 说话人 1：后端完成\n\
+                  ## 待办\n\
+                  - [ ] 张三：提交接口文档（2026-04-25）\n\
+                  - [ ] 李四：整理测试清单\n\
+                  - [ ] 无\n\
+                  ## 未决问题\n无";
+        let todos = extract_minutes_todos(md);
+        assert_eq!(todos.len(), 2);
+        assert_eq!(todos[0].0, "张三：提交接口文档（2026-04-25）");
+        assert_eq!(todos[0].1.as_deref(), Some("2026-04-25"));
+        assert_eq!(todos[1].0, "李四：整理测试清单");
+        assert_eq!(todos[1].1, None);
+    }
 }

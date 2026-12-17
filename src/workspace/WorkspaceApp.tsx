@@ -2,8 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { entryText, HostProvider, type Host } from "../shared/host";
 import { api } from "../shared/ipc";
 import { MorphOrb } from "../shared/AgentCloud";
-import { AgentIcon, BrainIcon, ChartIcon, ChatIcon, FolderIcon, HomeIcon, ListIcon, PlugIcon, PlusIcon, SearchIcon, ServerIcon, SettingsIcon, TodayIcon } from "../shared/icons";
-import type { BrowserState, ScheduleView } from "../shared/types";
+import { AgentIcon, BrainIcon, ChartIcon, ChatIcon, CloseIcon, FolderIcon, HomeIcon, ListIcon, MicIcon, PlugIcon, PlusIcon, SearchIcon, ServerIcon, SettingsIcon, TodayIcon } from "../shared/icons";
+import type { BrowserState, ScheduleView, VoiceDuplexEvent } from "../shared/types";
 import { KnowledgeGroup } from "../panel/tabs/ConnectionsSettings";
 import { LifeTab } from "../panel/tabs/LifeTab";
 import { MemoryTab } from "../panel/tabs/MemoryTab";
@@ -96,6 +96,25 @@ export function WorkspaceApp() {
   const [scheduleView, setScheduleView] = useState<ScheduleView>("events");
   const [memorySub, setMemorySub] = useState<"base" | "kb-debug" | "mcp-debug">("base");
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const [duplex, setDuplex] = useState<VoiceDuplexEvent>({ active: false, phase: "idle", turns: 0 });
+  const [duplexSecs, setDuplexSecs] = useState(0);
+  useEffect(() => {
+    const un = api.onVoiceDuplex((ev) => setDuplex(ev));
+    return () => {
+      un.then((fn) => fn());
+    };
+  }, []);
+  useEffect(() => {
+    if (!duplex.active) {
+      setDuplexSecs(0);
+      return;
+    }
+    const id = window.setInterval(() => setDuplexSecs((s) => s + 1), 1000);
+    return () => window.clearInterval(id);
+  }, [duplex.active]);
+  const toggleDuplex = useCallback(() => {
+    void api.setVoiceDuplex(!duplex.active).catch(() => {});
+  }, [duplex.active]);
   // The built-in browser: opening something in it brings up the chat page with the panel.
   const [browser, setBrowser] = useState<BrowserState | null>(null);
   const [browsing, setBrowsing] = useState(false);
@@ -172,6 +191,7 @@ export function WorkspaceApp() {
       },
       { id: "new-team", group: "操作", label: "新团队任务", keywords: "agent team 团队", icon: <AgentIcon className="w-4 h-4" />, run: () => openTeam("") },
       { id: "new-project", group: "操作", label: "新建项目", keywords: "project", icon: <FolderIcon className="w-4 h-4" />, run: () => openProject("") },
+      { id: "toggle-duplex", group: "操作", label: duplex.active ? "结束实时语音对话" : "开启实时语音对话", keywords: "voice duplex 语音 对讲 实时 打断", icon: <MicIcon className="w-4 h-4" />, run: toggleDuplex },
       ...MODULES.map(({ id, label, Icon }) => ({
         id: `go:${id}`,
         group: "前往",
@@ -211,7 +231,7 @@ export function WorkspaceApp() {
         run: () => openSettings(),
       },
     ],
-    [openTeam, openProject, openSettings]
+    [openTeam, openProject, openSettings, duplex.active, toggleDuplex]
   );
 
   // A conversation handed over by the small window's 展开到大窗口.
@@ -260,27 +280,80 @@ export function WorkspaceApp() {
               </button>
             ))}
           </nav>
-          <button
-            type="button"
-            title="设置"
-            onClick={() => openSettings()}
-            className={`mt-auto w-[56px] py-1.5 rounded-lg flex flex-col items-center gap-1 cursor-pointer ${
-              active === "settings"
-                ? "bg-[var(--bg-subtle)] text-[var(--text-primary)]"
-                : "text-[var(--text-muted)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]"
+          <div className="mt-auto flex flex-col items-center gap-1">
+            <button
+              type="button"
+              title={duplex.active ? "结束实时语音对话" : "开启实时语音对话（支持回声消除与随时打断）"}
+              onClick={toggleDuplex}
+              className={`w-[56px] py-1.5 rounded-lg flex flex-col items-center gap-1 cursor-pointer ${
+                duplex.active
+                  ? "bg-[var(--accent-soft)] text-[var(--accent)]"
+                  : "text-[var(--text-muted)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]"
+              }`}
+            >
+              <MicIcon className="w-[18px] h-[18px]" />
+              <span className={`text-[10.5px] ${duplex.active ? "font-medium" : ""}`}>语音</span>
+            </button>
+            <button
+              type="button"
+              title="设置"
+              onClick={() => openSettings()}
+              className={`w-[56px] py-1.5 rounded-lg flex flex-col items-center gap-1 cursor-pointer ${
+                active === "settings"
+                  ? "bg-[var(--bg-subtle)] text-[var(--text-primary)]"
+                  : "text-[var(--text-muted)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]"
+              }`}
+            >
+              <SettingsIcon className="w-[18px] h-[18px]" />
+              <span className={`text-[10.5px] ${active === "settings" ? "font-medium" : ""}`}>设置</span>
+            </button>
+          </div>
+        </aside>
+        <div className="flex-1 min-w-0 flex flex-col">
+          {duplex.active && (
+            <div className="shrink-0 h-10 px-4 border-b border-[var(--border-hairline)] bg-[var(--bg-surface)] flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5 min-w-0 text-[12px]">
+                <MicIcon className="w-3.5 h-3.5 text-[var(--accent)] shrink-0" />
+                <span className="font-medium text-[var(--text-primary)] truncate">
+                  {duplex.phase === "speaking"
+                    ? "正在流式朗读 · 可直接说话打断"
+                    : duplex.phase === "interrupted"
+                      ? "已打断 · 切回聆听"
+                      : "实时语音对话 · 免唤醒聆听中"}
+                </span>
+                <span className="font-mono-num text-[11px] text-[var(--text-muted)] shrink-0">
+                  {String(Math.floor(duplexSecs / 60)).padStart(2, "0")}:{String(duplexSecs % 60).padStart(2, "0")} · 第 {duplex.turns} 轮
+                </span>
+              </div>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    api.voiceStopSpeaking().catch(() => {});
+                    api.voiceStart("assistant").catch(() => {});
+                  }}
+                  className="h-6 px-2.5 rounded-[6px] border border-[var(--border-hairline)] bg-[var(--bg-subtle)] text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
+                >
+                  打断
+                </button>
+                <button
+                  type="button"
+                  title="结束实时语音对话"
+                  onClick={() => api.setVoiceDuplex(false).catch(() => {})}
+                  className="h-6 w-6 rounded-[6px] flex items-center justify-center text-[var(--text-muted)] hover:bg-[var(--bg-subtle)] hover:text-[var(--danger)] cursor-pointer"
+                >
+                  <CloseIcon className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+          )}
+          <main
+            className={`flex-1 min-w-0 min-h-0 glass-scroll ${
+              active === "chat" || active === "bots" || active === "home" || active === "projects" || active === "node" || active === "settings"
+                ? "overflow-hidden"
+                : "overflow-y-auto"
             }`}
           >
-            <SettingsIcon className="w-[18px] h-[18px]" />
-            <span className={`text-[10.5px] ${active === "settings" ? "font-medium" : ""}`}>设置</span>
-          </button>
-        </aside>
-        <main
-          className={`flex-1 min-w-0 glass-scroll ${
-            active === "chat" || active === "bots" || active === "home" || active === "projects" || active === "node" || active === "settings"
-              ? "overflow-hidden"
-              : "overflow-y-auto"
-          }`}
-        >
           {active === "home" && <HomeView onGo={setActive} onOpenBot={openBot} onOpenTeam={openTeam} />}
           {active === "chat" && (
             <ChatModule
@@ -362,7 +435,8 @@ export function WorkspaceApp() {
           {active === "node" && <NodeView onOpenChat={() => setActive("chat")} />}
           {active === "token" && <TokenView />}
           {active === "settings" && <SettingsTab layout="studio" sectionRequest={settingsRequest} />}
-        </main>
+          </main>
+        </div>
         {paletteOpen && (
           <CommandPalette
             base={commands}

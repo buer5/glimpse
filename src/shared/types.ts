@@ -29,6 +29,7 @@ export interface VoiceConfigPayload {
   active_tts_id?: string;
   follow_up_secs?: number;
   barge_in_enabled?: boolean;
+  aec_enabled?: boolean;
   silent_subtitle?: boolean;
   screen_vision_auto?: boolean;
   sentence_streaming_tts?: boolean;
@@ -1124,4 +1125,10 @@ export interface SaveNodeConfigInput {
   clear_token?: boolean;
   auto_sync_backup: boolean;
   auto_sync_routines: boolean;
+}
+
+export interface MeetingMinutesResult {
+  title: string;
+  speakers: string[];
+  todos_added: string[];
 }

@@ -80,6 +80,7 @@ import type {
   McpServerView,
   McpTestResult,
   McpToolRule,
+  MeetingMinutesResult,
   MemoryItem,
   MessageItem,
   ModelTier,
@@ -604,9 +605,11 @@ export const api = {
     const picked = await openDialog({ directory: true, multiple: false, defaultPath, title });
     return typeof picked === "string" ? picked : null;
   },
-  /** Minutes from a meeting transcript, kept with the made things; returns their title. */
-  saveMeetingMinutes: (transcript: string) =>
-    isTauriRuntime() ? invoke<string>("save_meeting_minutes", { transcript }) : Promise.resolve("会议纪要 · 预览"),
+  /** Minutes from a meeting transcript, kept with the made things, with extracted speakers and todos. */
+  saveMeetingMinutes: (transcript: string): Promise<MeetingMinutesResult> =>
+    isTauriRuntime()
+      ? invoke<MeetingMinutesResult>("save_meeting_minutes", { transcript })
+      : Promise.resolve({ title: "会议纪要 · 预览", speakers: ["我", "说话人 1"], todos_added: ["示例待办"] }),
   listBackups: () => (isTauriRuntime() ? invoke<Backup[]>("list_backups") : Promise.resolve([...previewBackups])),
   createBackup: async () => {
     if (isTauriRuntime()) return invoke<string>("create_backup");

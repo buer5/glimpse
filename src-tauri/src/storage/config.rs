@@ -72,6 +72,9 @@ pub struct VoiceConfig {
     /// Allow speaking directly to interrupt active TTS playback.
     #[serde(default = "default_true")]
     pub barge_in_enabled: bool,
+    /// Cancel speaker playback echo from microphone input during voice duplex and live meetings.
+    #[serde(default = "default_true")]
+    pub aec_enabled: bool,
     /// Show voice island subtitles silently without playing TTS audio.
     #[serde(default)]
     pub silent_subtitle: bool,
@@ -193,6 +196,7 @@ impl Default for VoiceConfig {
             active_tts_id: default_active_tts_id(),
             follow_up_secs: default_follow_up_secs(),
             barge_in_enabled: true,
+            aec_enabled: true,
             silent_subtitle: false,
             screen_vision_auto: true,
             sentence_streaming_tts: true,

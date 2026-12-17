@@ -302,6 +302,7 @@ function VoiceSettings({
   const effectiveKokoro = tauri ? cfg.kokoro_speaker || "zf_xiaobei" : v180.kokoroSpeaker;
   const effectiveFollowUp = tauri ? cfg.follow_up_secs ?? 6 : v180.followUpSecs;
   const effectiveBargeIn = tauri ? cfg.barge_in_enabled ?? true : v180.bargeInEnabled;
+  const effectiveAec = cfg.aec_enabled ?? true;
   const effectiveSilent = tauri ? cfg.silent_subtitle ?? false : v180.silentSubtitle;
   const effectiveVision = tauri ? cfg.screen_vision_auto ?? true : v180.screenVisionAuto;
   const effectiveMic = tauri ? cfg.mic_device || "系统默认麦克风" : v180.micDevice;
@@ -657,6 +658,12 @@ function VoiceSettings({
           desc="播报回复时直接开口，立即停播并接收新指令"
           checked={effectiveBargeIn}
           onChange={(v) => (tauri ? save({ barge_in_enabled: v }) : patchV180State({ bargeInEnabled: v }))}
+        />
+        <FluentToggle
+          label="回声消除 (AEC)"
+          desc="外放朗读或双路会议转写时滤除扬声器回声，避免把自己的声音当成输入"
+          checked={effectiveAec}
+          onChange={(v) => save({ aec_enabled: v })}
         />
         <FluentToggle
           label="视觉意图自动看屏"

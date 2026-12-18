@@ -130,6 +130,7 @@ pub fn init_schema(conn: &Connection) -> Result<(), String> {
     crate::storage::artifacts::init_schema(conn)?;
     crate::storage::activity::init_schema(conn)?;
     crate::storage::bots::init_schema(conn)?;
+    crate::storage::skills::init_schema(conn)?;
     crate::storage::projects::init_schema(conn)?;
     crate::storage::team::init_schema(conn)?;
     crate::engine::agent::init_checkpoint_schema(conn)?;

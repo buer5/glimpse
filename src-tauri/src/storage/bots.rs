@@ -194,6 +194,7 @@ pub fn delete(conn: &Connection, id: &str) -> Result<(), String> {
     let result = (|| {
         conn.execute("UPDATE sessions SET bot_id = NULL WHERE bot_id = ?1", [id])?;
         conn.execute("UPDATE routines SET bot_id = NULL WHERE bot_id = ?1", [id])?;
+        let _ = conn.execute("DELETE FROM bot_skills WHERE bot_id = ?1", [id]);
         conn.execute("DELETE FROM bots WHERE id = ?1", [id])
     })();
     match result {

@@ -602,6 +602,8 @@ pub struct AgentContext<'a> {
     /// Optional note when this run executes inside an isolated git worktree.
     pub worktree_note: Option<&'a str>,
     pub skills: &'a [SkillInfo],
+    /// Installed reusable Skill Packs (`storage::skills::format_prompt_block`).
+    pub skill_packs_prompt: &'a str,
     /// The section on the connected tools (`connectors::Toolset::prompt`).
     pub connected: &'a str,
 }
@@ -790,6 +792,12 @@ pub fn build_agent_prompt_layered(ctx: &AgentContext) -> LayeredPrompt {
             skills_buf.push_str(&format!("- {}：{}（{}）\n", s.name, s.description, s.path));
         }
         skills_buf.push_str("</skills>");
+    }
+    if !ctx.skill_packs_prompt.trim().is_empty() {
+        if !skills_buf.is_empty() {
+            skills_buf.push_str("\n\n");
+        }
+        skills_buf.push_str(ctx.skill_packs_prompt.trim());
     }
     if !ctx.connected.trim().is_empty() {
         if !skills_buf.is_empty() {
@@ -1037,6 +1045,7 @@ ISSUE:缺任务").1.is_none());
             project_instructions: None,
             worktree_note: None,
             skills: &skills,
+            skill_packs_prompt: "",
             connected: "\n<connected_tools>\n- mcp__github__list_issues {repo}：List issues.\n</connected_tools>\n",
         };
         let p = build_agent_prompt(&ctx);
@@ -1065,6 +1074,7 @@ ISSUE:缺任务").1.is_none());
             project_instructions: None,
             worktree_note: None,
             skills: &[],
+            skill_packs_prompt: "",
             connected: "",
         })
         .chars()
@@ -1165,6 +1175,7 @@ ISSUE:缺任务").1.is_none());
             project_instructions: Some("提交用英文"),
             worktree_note: None,
             skills: &skills,
+            skill_packs_prompt: "",
             connected: "<connected_tools>x</connected_tools>",
         });
         let b = build_agent_prompt_layered(&AgentContext {
@@ -1176,6 +1187,7 @@ ISSUE:缺任务").1.is_none());
             project_instructions: None,
             worktree_note: Some("隔离分支 glimpse/agent-1"),
             skills: &skills,
+            skill_packs_prompt: "",
             connected: "<connected_tools>x</connected_tools>",
         });
         // Layer 0 (system) is 100% byte-identical across different projects and sessions.

@@ -177,6 +177,56 @@ export interface McpTestResult {
   error: string | null;
 }
 
+export interface McpCallLog {
+  id: string;
+  server: string;
+  tool: string;
+  args_preview: string;
+  ok: boolean;
+  elapsed_ms: number;
+  output_preview: string;
+  error: string | null;
+  source: string;
+  created_at: number;
+}
+
+export interface McpCatalogEntry {
+  id: string;
+  name: string;
+  category: string;
+  description: string;
+  command: string;
+  args: string[];
+  arg_hint: string | null;
+  env_keys: string[];
+}
+
+export interface SkillPack {
+  id: string;
+  slug: string;
+  name: string;
+  description: string;
+  prompt: string;
+  tools: string[];
+  template: string;
+  installed_agent: boolean;
+  bot_ids: string[];
+  builtin: boolean;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface SkillPackInput {
+  id?: string | null;
+  slug: string;
+  name: string;
+  description: string;
+  prompt: string;
+  tools: string[];
+  template: string;
+  installed_agent: boolean;
+}
+
 export interface DroppedPayload {
   /** Content of the text files among `files`. */
   text: string;
@@ -983,6 +1033,8 @@ export interface Team {
 }
 
 export interface TemplateImportReport {
+  skills_imported: number;
+  skills_skipped: number;
   bots_imported: number;
   bots_skipped: number;
   projects_imported: number;

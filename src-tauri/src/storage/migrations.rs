@@ -77,6 +77,10 @@ const STEPS: &[(&str, Step)] = &[
     ("teams.project_id", |c| add_columns(c, "teams", &[("project_id", "TEXT")])),
     ("routines.watch_url", |c| add_columns(c, "routines", &[("watch_url", "TEXT"), ("watch_hash", "TEXT")])),
     ("agent_checkpoints", |c| crate::engine::agent::init_checkpoint_schema_sql(c)),
+    ("skills and mcp_call_logs", |c| {
+        crate::storage::skills::init_schema_sql(c)?;
+        crate::engine::connectors::init_call_logs_sql(c)
+    }),
 ];
 
 pub const LATEST: u32 = STEPS.len() as u32;

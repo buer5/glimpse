@@ -884,6 +884,12 @@ fn launch_agent(
         let mut update = agent_session_update(run_mode, goal.as_deref());
         if let Some(bot) = &bot {
             update = format!("{update}\n{}", crate::storage::bots::role_text(bot, &crate::storage::bots::list(&conn)?));
+            if let Ok(bot_skills) = crate::storage::skills::list_for_bot(&conn, &bot.id) {
+                let block = crate::storage::skills::format_prompt_block(&bot_skills, &format!("bot:@{}", bot.handle));
+                if !block.is_empty() {
+                    update = format!("{update}\n{block}");
+                }
+            }
         }
         let last_update = get_session_messages(&conn, &sid)?.into_iter().rev().find(|m| m.role == "context");
         if last_update.is_none_or(|m| m.content != update) {
@@ -1415,6 +1421,13 @@ fn session_head(ctx: &RunCtx<'_>, memories: &[crate::storage::memory::MemoryItem
     let home = dirs::home_dir().map(|h| h.to_string_lossy().to_string()).unwrap_or_default();
     let (global_docs, project_docs, skills) =
         (global_instructions(), project_instructions(ctx.workspace), discover_skills(ctx.workspace));
+    let skill_packs_prompt = {
+        let st = ctx.app.state::<AppState>();
+        let conn = st.db.lock().unwrap();
+        crate::storage::skills::list_for_agent(&conn)
+            .map(|list| crate::storage::skills::format_prompt_block(&list, "agent"))
+            .unwrap_or_default()
+    };
     let connected = ctx.connected.prompt();
     let build = |memories| {
         build_agent_prompt_layered(&AgentContext {
@@ -1426,6 +1439,7 @@ fn session_head(ctx: &RunCtx<'_>, memories: &[crate::storage::memory::MemoryItem
             project_instructions: ctx.project_instructions,
             worktree_note: ctx.worktree_note,
             skills: &skills,
+            skill_packs_prompt: &skill_packs_prompt,
             connected: &connected,
         })
     };
@@ -2005,6 +2019,12 @@ pub fn context_usage(app: &AppHandle, session_id: Option<&str>, agent: bool) -> 
         let home = dirs::home_dir().map(|h| h.to_string_lossy().to_string()).unwrap_or_default();
         let (global_docs, project_docs, skills) =
             (global_instructions(), project_instructions(&workspace), discover_skills(&workspace));
+        let skill_packs_prompt = {
+            let conn = st.db.lock().unwrap();
+            crate::storage::skills::list_for_agent(&conn)
+                .map(|list| crate::storage::skills::format_prompt_block(&list, "agent"))
+                .unwrap_or_default()
+        };
         let layered = build_agent_prompt_layered(&AgentContext {
             workspace: &workspace.to_string_lossy(),
             home: &home,
@@ -2014,6 +2034,7 @@ pub fn context_usage(app: &AppHandle, session_id: Option<&str>, agent: bool) -> 
             project_instructions: proj_instructions.as_deref(),
             worktree_note: None,
             skills: &skills,
+            skill_packs_prompt: &skill_packs_prompt,
             connected: &connected,
         });
         let lt = layered.layer_tokens();

@@ -3,8 +3,9 @@ import { CloseIcon, DownloadIcon, UploadIcon } from "../shared/icons";
 import { api } from "../shared/ipc";
 import type { TemplateImportReport } from "../shared/types";
 
-/** Modal for exporting/importing portable JSON template packs (Bots, Projects, Routines). */
+/** Modal for exporting/importing portable JSON template packs (Skills, Bots, Projects, Routines). */
 export function TemplatePackDialog({ onClose, onImported }: { onClose: () => void; onImported: () => void }) {
+  const [includeSkills, setIncludeSkills] = useState(true);
   const [includeBots, setIncludeBots] = useState(true);
   const [includeProjects, setIncludeProjects] = useState(true);
   const [includeRoutines, setIncludeRoutines] = useState(true);
@@ -22,13 +23,18 @@ export function TemplatePackDialog({ onClose, onImported }: { onClose: () => voi
   }, [onClose]);
 
   const doExport = async () => {
-    if (!includeBots && !includeProjects && !includeRoutines) return;
+    if (!includeSkills && !includeBots && !includeProjects && !includeRoutines) return;
     setBusy(true);
     setError("");
     setNotice("");
     setReport(null);
     try {
-      const saved = await api.exportTemplatePack({ bots: includeBots, projects: includeProjects, routines: includeRoutines });
+      const saved = await api.exportTemplatePack({
+        skills: includeSkills,
+        bots: includeBots,
+        projects: includeProjects,
+        routines: includeRoutines,
+      });
       if (saved) setNotice(`已导出模板包：${saved}`);
     } catch (e) {
       setError(String(e));
@@ -55,7 +61,7 @@ export function TemplatePackDialog({ onClose, onImported }: { onClose: () => voi
     }
   };
 
-  const anySelected = includeBots || includeProjects || includeRoutines;
+  const anySelected = includeSkills || includeBots || includeProjects || includeRoutines;
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/35 px-4" onMouseDown={onClose}>
@@ -81,8 +87,9 @@ export function TemplatePackDialog({ onClose, onImported }: { onClose: () => voi
             </p>
             <div className="space-y-1.5 pt-1">
               {[
-                { label: "Bot 同事（称呼、职责、模型档位、权限与外观）", checked: includeBots, set: setIncludeBots },
-                { label: "项目配置（名称、说明与项目记忆，不含本机路径）", checked: includeProjects, set: setIncludeProjects },
+                { label: "技能包（流程提示词、推荐工具与输出模板）", checked: includeSkills, set: setIncludeSkills },
+                { label: "Bot 同事（称呼、职责、模型档位、权限、外观与已装技能）", checked: includeBots, set: setIncludeBots },
+                { label: "项目模板（名称、说明与项目记忆，不含本机路径）", checked: includeProjects, set: setIncludeProjects },
                 { label: "例行任务规则（不含本地文件夹监听任务）", checked: includeRoutines, set: setIncludeRoutines },
               ].map((item) => (
                 <label key={item.label} className="flex items-center gap-2 cursor-pointer select-none">
@@ -131,6 +138,9 @@ export function TemplatePackDialog({ onClose, onImported }: { onClose: () => voi
           {report && (
             <div className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-3.5 py-2.5 text-[12px] space-y-1 font-mono-num">
               <div className="font-sans font-medium text-[var(--text-primary)]">导入完成</div>
+              <div className="text-[var(--text-secondary)]">
+                技能包：导入 {report.skills_imported} · 跳过 {report.skills_skipped}
+              </div>
               <div className="text-[var(--text-secondary)]">
                 Bot：导入 {report.bots_imported} · 跳过 {report.bots_skipped}
               </div>

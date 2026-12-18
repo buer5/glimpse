@@ -6,12 +6,28 @@ use crate::engine::routines::{self, RoutineFields};
 use crate::storage::bots::{self, Bot};
 use crate::storage::logs::redact_secrets;
 use crate::storage::projects::{self, ProjectFields};
+use crate::storage::skills::{self, SkillPackInput};
 use chrono::Local;
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 
 pub const PACK_KIND: &str = "glimpse-template-pack";
-pub const PACK_VERSION: u32 = 1;
+pub const PACK_VERSION: u32 = 2;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SkillTemplate {
+    pub slug: String,
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    pub prompt: String,
+    #[serde(default)]
+    pub tools: Vec<String>,
+    #[serde(default)]
+    pub template: String,
+    #[serde(default = "default_true")]
+    pub installed_agent: bool,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BotTemplate {
@@ -22,6 +38,9 @@ pub struct BotTemplate {
     pub mode: AgentMode,
     #[serde(default)]
     pub look: String,
+    /// Slugs of skill packs installed on this Bot.
+    #[serde(default)]
+    pub skills: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -56,6 +75,8 @@ pub struct TemplatePack {
     pub version: u32,
     pub exported_at: String,
     #[serde(default)]
+    pub skills: Vec<SkillTemplate>,
+    #[serde(default)]
     pub bots: Vec<BotTemplate>,
     #[serde(default)]
     pub projects: Vec<ProjectTemplate>,
@@ -65,6 +86,8 @@ pub struct TemplatePack {
 
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct ImportReport {
+    pub skills_imported: usize,
+    pub skills_skipped: usize,
     pub bots_imported: usize,
     pub bots_skipped: usize,
     pub projects_imported: usize,
@@ -73,27 +96,49 @@ pub struct ImportReport {
     pub routines_skipped: usize,
 }
 
-/// Exports selected Bots, Projects (with memories, omitting local workspace paths), and Routines
-/// (omitting local watched folder paths) as a clean portable pack. Secret-like tokens are redacted.
+/// Exports selected Skill Packs, Bots (with installed skill slugs), Projects (with memories,
+/// omitting local workspace paths), and Routines (omitting local watched folder paths) as a clean
+/// portable pack. Secret-like tokens are redacted.
 pub fn export_pack(
     conn: &Connection,
+    include_skills: bool,
     include_bots: bool,
     include_projects: bool,
     include_routines: bool,
 ) -> Result<TemplatePack, String> {
+    let skills_out = if include_skills {
+        skills::list(conn)?
+            .into_iter()
+            .map(|s| SkillTemplate {
+                slug: s.slug,
+                name: s.name,
+                description: redact_secrets(&s.description),
+                prompt: redact_secrets(&s.prompt),
+                tools: s.tools,
+                template: redact_secrets(&s.template),
+                installed_agent: s.installed_agent,
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+
     let all_bots = bots::list(conn)?;
     let bots_out = if include_bots {
-        all_bots
-            .iter()
-            .map(|b| BotTemplate {
+        let mut out = Vec::with_capacity(all_bots.len());
+        for b in &all_bots {
+            let bot_skills = skills::slugs_for_bot(conn, &b.id).unwrap_or_default();
+            out.push(BotTemplate {
                 handle: b.handle.clone(),
                 name: b.name.clone(),
                 rules: redact_secrets(&b.rules),
                 tier: b.tier.clone(),
                 mode: b.mode,
                 look: b.look.clone(),
-            })
-            .collect()
+                skills: bot_skills,
+            });
+        }
+        out
     } else {
         Vec::new()
     };
@@ -145,20 +190,70 @@ pub fn export_pack(
         kind: PACK_KIND.into(),
         version: PACK_VERSION,
         exported_at: Local::now().format("%Y-%m-%d %H:%M").to_string(),
+        skills: skills_out,
         bots: bots_out,
         projects: projects_out,
         routines: routines_out,
     })
 }
 
-/// Imports a `TemplatePack` JSON string. Existing items with the same handle/name are skipped so
-/// nothing is overwritten; local paths are never imported and secret-like strings are redacted.
+/// Exports a single Skill Pack as a portable `TemplatePack`.
+pub fn export_single_skill(conn: &Connection, skill_id: &str) -> Result<TemplatePack, String> {
+    let s = skills::get(conn, skill_id)?;
+    Ok(TemplatePack {
+        kind: PACK_KIND.into(),
+        version: PACK_VERSION,
+        exported_at: Local::now().format("%Y-%m-%d %H:%M").to_string(),
+        skills: vec![SkillTemplate {
+            slug: s.slug,
+            name: s.name,
+            description: redact_secrets(&s.description),
+            prompt: redact_secrets(&s.prompt),
+            tools: s.tools,
+            template: redact_secrets(&s.template),
+            installed_agent: s.installed_agent,
+        }],
+        bots: Vec::new(),
+        projects: Vec::new(),
+        routines: Vec::new(),
+    })
+}
+
+/// Imports a `TemplatePack` JSON string (v1 or v2). Existing items with the same slug/handle/name
+/// are skipped so nothing is overwritten; local paths are never imported and secret-like strings
+/// are redacted.
 pub fn import_pack(conn: &Connection, raw_json: &str, now_ts: i64) -> Result<ImportReport, String> {
     let pack: TemplatePack = serde_json::from_str(raw_json).map_err(|e| format!("模板包格式不正确：{e}"))?;
-    if pack.kind != PACK_KIND || pack.version != PACK_VERSION {
+    if pack.kind != PACK_KIND || (pack.version != 1 && pack.version != PACK_VERSION) {
         return Err(format!("不支持的模板包类型或版本：{} v{}", pack.kind, pack.version));
     }
     let mut report = ImportReport::default();
+
+    // 0. Skill Packs (imported first so Bots can link to them by slug)
+    let existing_skills = skills::list(conn)?;
+    for s in &pack.skills {
+        let slug = s.slug.trim();
+        if slug.is_empty() || existing_skills.iter().any(|e| e.slug.eq_ignore_ascii_case(slug)) {
+            report.skills_skipped += 1;
+            continue;
+        }
+        let input = SkillPackInput {
+            id: None,
+            slug: slug.to_string(),
+            name: s.name.clone(),
+            description: redact_secrets(&s.description),
+            prompt: redact_secrets(&s.prompt),
+            tools: s.tools.clone(),
+            template: redact_secrets(&s.template),
+            installed_agent: s.installed_agent,
+        };
+        if skills::save(conn, &input, now_ts).is_ok() {
+            report.skills_imported += 1;
+        } else {
+            report.skills_skipped += 1;
+        }
+    }
+    let all_skills = skills::list(conn)?;
 
     // 1. Bots
     let existing_bots = bots::list(conn)?;
@@ -179,7 +274,12 @@ pub fn import_pack(conn: &Connection, raw_json: &str, now_ts: i64) -> Result<Imp
             look: b.look.clone(),
             builtin: false,
         };
-        if bots::save(conn, &candidate, now_ts).is_ok() {
+        if let Ok(saved_bot) = bots::save(conn, &candidate, now_ts) {
+            for skill_slug in &b.skills {
+                if let Some(sk) = all_skills.iter().find(|sk| sk.slug.eq_ignore_ascii_case(skill_slug.trim())) {
+                    let _ = skills::set_bot_installed(conn, &saved_bot.id, &sk.id, true);
+                }
+            }
             report.bots_imported += 1;
         } else {
             report.bots_skipped += 1;
@@ -312,14 +412,34 @@ mod tests {
         )
         .unwrap();
 
-        let pack = export_pack(&src, true, true, true).unwrap();
+        let writer_saved = bots::find(&src, "Writer").unwrap().unwrap();
+        let custom_skill = skills::save(
+            &src,
+            &SkillPackInput {
+                id: None,
+                slug: "blog-polish".into(),
+                name: "博客润色".into(),
+                description: "精炼技术文章结构与措辞".into(),
+                prompt: "先检查标题与开头结论，去掉冗余铺垫".into(),
+                tools: vec!["Read".into(), "Edit".into()],
+                template: "## 润色建议\n- ...".into(),
+                installed_agent: true,
+            },
+            10,
+        )
+        .unwrap();
+        skills::set_bot_installed(&src, &writer_saved.id, &custom_skill.id, true).unwrap();
+
+        let pack = export_pack(&src, true, true, true, true).unwrap();
         let json = serde_json::to_string_pretty(&pack).unwrap();
         assert!(!json.contains("sk-1234567890abcdefghij"));
         assert!(!json.contains(&local_ws));
 
-        // Import into a fresh database: builtin bots are skipped, custom bot/project/routine imported.
+        // Import into a fresh database: builtin skills/bots are skipped, custom skill/bot/project/routine imported.
         let dst = db();
         let report = import_pack(&dst, &json, 20).unwrap();
+        assert_eq!(report.skills_imported, 1);
+        assert!(report.skills_skipped >= 4);
         assert_eq!(report.bots_imported, 1);
         assert!(report.bots_skipped >= 4);
         assert_eq!(report.projects_imported, 1);
@@ -331,9 +451,14 @@ mod tests {
         let imported_routine = routines::list(&dst).unwrap().into_iter().find(|r| r.name == "每日选题").unwrap();
         let writer = bots::find(&dst, "Writer").unwrap().unwrap();
         assert_eq!(imported_routine.bot_id.as_deref(), Some(writer.id.as_str()));
+        let writer_skills = skills::slugs_for_bot(&dst, &writer.id).unwrap();
+        assert_eq!(writer_skills, vec!["blog-polish"]);
 
         // Re-importing the same pack skips everything cleanly.
         let second = import_pack(&dst, &json, 30).unwrap();
-        assert_eq!((second.bots_imported, second.projects_imported, second.routines_imported), (0, 0, 0));
+        assert_eq!(
+            (second.skills_imported, second.bots_imported, second.projects_imported, second.routines_imported),
+            (0, 0, 0, 0)
+        );
     }
 }

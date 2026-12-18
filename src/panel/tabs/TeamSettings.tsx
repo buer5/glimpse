@@ -4,7 +4,7 @@ import { COLOR_BY_ID } from "../../shared/bloub/skins";
 import { CustomSelect } from "../../shared/CustomSelect";
 import { EditIcon, PlusIcon, TrashIcon } from "../../shared/icons";
 import { api } from "../../shared/ipc";
-import type { AgentMode, Bot } from "../../shared/types";
+import type { AgentMode, Bot, SkillPack } from "../../shared/types";
 import { Group } from "./settingsUi";
 
 export const BOT_MODE_LABEL: Record<AgentMode, string> = {
@@ -59,8 +59,29 @@ function LookPicker({ bot, onPick }: { bot: Bot; onPick: (look: string) => void 
 
 export function BotForm({ bot, onDone }: { bot: Bot; onDone: (saved: boolean) => void }) {
   const [draft, setDraft] = useState(bot);
+  const [skills, setSkills] = useState<SkillPack[]>([]);
+  const [selectedSkills, setSelectedSkills] = useState<string[]>([]);
   const [err, setErr] = useState("");
   const set = (patch: Partial<Bot>) => setDraft((d) => ({ ...d, ...patch }));
+
+  useEffect(() => {
+    api
+      .listSkills()
+      .then((list) => {
+        setSkills(list);
+        if (bot.id) {
+          setSelectedSkills(list.filter((s) => s.bot_ids.includes(bot.id)).map((s) => s.id));
+        } else {
+          setSelectedSkills([]);
+        }
+      })
+      .catch(() => {});
+  }, [bot.id]);
+
+  const toggleSkill = (id: string) => {
+    setSelectedSkills((cur) => (cur.includes(id) ? cur.filter((x) => x !== id) : [...cur, id]));
+  };
+
   return (
     <form
       className="ui-block space-y-1.5"
@@ -68,7 +89,12 @@ export function BotForm({ bot, onDone }: { bot: Bot; onDone: (saved: boolean) =>
         e.preventDefault();
         api
           .saveBot(draft)
-          .then(() => onDone(true))
+          .then(async (saved) => {
+            if (skills.length > 0) {
+              await api.setBotSkills(saved.id, selectedSkills);
+            }
+            onDone(true);
+          })
           .catch((e) => setErr(String(e)));
       }}
     >
@@ -108,6 +134,31 @@ export function BotForm({ bot, onDone }: { bot: Bot; onDone: (saved: boolean) =>
         placeholder="负责什么、怎么做、做完交给谁"
         className="ui-input !h-auto py-1.5 leading-relaxed resize-none block"
       />
+      {skills.length > 0 && (
+        <div className="pt-1 space-y-1">
+          <div className="text-[11px] text-[var(--text-muted)]">已安装技能包（{selectedSkills.length}）</div>
+          <div className="flex flex-wrap gap-1.5">
+            {skills.map((sk) => {
+              const on = selectedSkills.includes(sk.id);
+              return (
+                <button
+                  key={sk.id}
+                  type="button"
+                  onClick={() => toggleSkill(sk.id)}
+                  title={sk.description || sk.slug}
+                  className={`h-6 px-2 rounded-md border text-[11.5px] cursor-pointer transition-colors ${
+                    on
+                      ? "border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)] font-medium"
+                      : "border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)]"
+                  }`}
+                >
+                  {sk.name}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
       <div className="flex items-center justify-end gap-1.5">
         <span className="flex-1 min-w-0 text-[11px] text-[var(--danger)]">{err}</span>
         <button type="button" onClick={() => onDone(false)} className="h-7 px-2.5 win-btn text-[12px] text-[var(--text-primary)] cursor-pointer">

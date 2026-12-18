@@ -1838,17 +1838,71 @@ pub fn save_team_artifact(app: AppHandle, id: String) -> Result<String, String> 
 #[tauri::command]
 pub fn export_template_pack(
     state: State<'_, AppState>,
+    include_skills: Option<bool>,
     include_bots: bool,
     include_projects: bool,
     include_routines: bool,
 ) -> Result<String, String> {
     let pack = crate::storage::templates::export_pack(
         &state.db.lock().unwrap(),
+        include_skills.unwrap_or(true),
         include_bots,
         include_projects,
         include_routines,
     )?;
     serde_json::to_string_pretty(&pack).map_err(|e| format!("序列化模板包失败：{e}"))
+}
+
+#[tauri::command]
+pub fn export_skill_pack(state: State<'_, AppState>, skill_id: String) -> Result<String, String> {
+    let pack = crate::storage::templates::export_single_skill(&state.db.lock().unwrap(), &skill_id)?;
+    serde_json::to_string_pretty(&pack).map_err(|e| format!("序列化技能包失败：{e}"))
+}
+
+#[tauri::command]
+pub fn list_skills(state: State<'_, AppState>) -> Result<Vec<crate::storage::skills::SkillPack>, String> {
+    crate::storage::skills::list(&state.db.lock().unwrap())
+}
+
+#[tauri::command]
+pub fn save_skill(
+    state: State<'_, AppState>,
+    input: crate::storage::skills::SkillPackInput,
+) -> Result<crate::storage::skills::SkillPack, String> {
+    crate::storage::skills::save(&state.db.lock().unwrap(), &input, chrono::Utc::now().timestamp())
+}
+
+#[tauri::command]
+pub fn delete_skill(state: State<'_, AppState>, id: String) -> Result<(), String> {
+    crate::storage::skills::delete(&state.db.lock().unwrap(), &id)
+}
+
+#[tauri::command]
+pub fn set_skill_agent_installed(
+    state: State<'_, AppState>,
+    id: String,
+    installed: bool,
+) -> Result<crate::storage::skills::SkillPack, String> {
+    crate::storage::skills::set_agent_installed(&state.db.lock().unwrap(), &id, installed, chrono::Utc::now().timestamp())
+}
+
+#[tauri::command]
+pub fn set_bot_skill_installed(
+    state: State<'_, AppState>,
+    bot_id: String,
+    skill_id: String,
+    installed: bool,
+) -> Result<(), String> {
+    crate::storage::skills::set_bot_installed(&state.db.lock().unwrap(), &bot_id, &skill_id, installed)
+}
+
+#[tauri::command]
+pub fn set_bot_skills(
+    state: State<'_, AppState>,
+    bot_id: String,
+    skill_ids: Vec<String>,
+) -> Result<(), String> {
+    crate::storage::skills::set_bot_skills(&state.db.lock().unwrap(), &bot_id, &skill_ids)
 }
 
 #[tauri::command]
@@ -2282,6 +2336,50 @@ pub fn set_mcp_tool_rule(
 ) -> Result<Vec<crate::engine::connectors::ServerView>, String> {
     crate::engine::connectors::set_rule(&app, &server, &tool, rule)?;
     crate::engine::connectors::view(&app)
+}
+
+#[tauri::command]
+pub fn mcp_catalog() -> Vec<crate::engine::connectors::McpCatalogEntry> {
+    crate::engine::connectors::catalog()
+}
+
+#[tauri::command]
+pub async fn install_mcp_catalog_server(
+    app: AppHandle,
+    name: String,
+    command: String,
+    args: Vec<String>,
+    env: std::collections::BTreeMap<String, String>,
+) -> Result<Vec<crate::engine::connectors::ServerView>, String> {
+    crate::engine::connectors::install_structured(&app, name, command, args, env).await?;
+    crate::engine::connectors::view(&app)
+}
+
+#[tauri::command]
+pub async fn stop_mcp_server(
+    app: AppHandle,
+    name: String,
+) -> Result<Vec<crate::engine::connectors::McpServerDebugView>, String> {
+    crate::engine::connectors::stop_server(&app, &name).await?;
+    crate::engine::connectors::debug_view(&app)
+}
+
+#[tauri::command]
+pub fn mcp_call_logs(
+    state: State<'_, AppState>,
+    server: Option<String>,
+    limit: Option<u32>,
+) -> Result<Vec<crate::engine::connectors::McpCallLog>, String> {
+    crate::engine::connectors::list_call_logs(
+        &state.db.lock().unwrap(),
+        server.as_deref(),
+        limit.unwrap_or(100) as usize,
+    )
+}
+
+#[tauri::command]
+pub fn clear_mcp_call_logs(state: State<'_, AppState>, server: Option<String>) -> Result<(), String> {
+    crate::engine::connectors::clear_call_logs(&state.db.lock().unwrap(), server.as_deref())
 }
 
 /// "以后直接执行" on an approval: the connected tool `tool` (the name the model calls it by)

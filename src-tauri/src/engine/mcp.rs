@@ -1222,6 +1222,12 @@ impl McpHub {
         self.listing(server).await
     }
 
+    /// Stops a single running MCP server process without removing its configuration.
+    pub async fn stop_server(&self, server: &str) -> Result<(), String> {
+        self.slot(server)?.stop().await;
+        Ok(())
+    }
+
     /// Runs a tool, starting its server first when it is down.
     pub async fn call(&self, server: &str, tool: &str, arguments: Value) -> Called {
         let slot = match self.slot(server) {

@@ -56,6 +56,24 @@ fn loaded_in(scope: &str) -> Arc<Mutex<BTreeSet<String>>> {
     Arc::clone(all.entry(scope.to_string()).or_default())
 }
 
+pub fn init_call_logs_sql(conn: &Connection) -> rusqlite::Result<()> {
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS mcp_call_logs (
+            id TEXT PRIMARY KEY,
+            server TEXT NOT NULL,
+            tool TEXT NOT NULL,
+            args_preview TEXT NOT NULL DEFAULT '',
+            ok INTEGER NOT NULL,
+            elapsed_ms INTEGER NOT NULL DEFAULT 0,
+            output_preview TEXT NOT NULL DEFAULT '',
+            error TEXT,
+            source TEXT NOT NULL DEFAULT 'agent',
+            created_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_mcp_call_logs_created ON mcp_call_logs(created_at DESC);",
+    )
+}
+
 pub fn init_schema(conn: &Connection) -> Result<(), String> {
     // `setup_encrypted` holds the command, its arguments and the environment, which can contain
     // access tokens. `tools` is what the server listed when it last started, empty until then.
@@ -70,7 +88,222 @@ pub fn init_schema(conn: &Connection) -> Result<(), String> {
             added_at INTEGER NOT NULL
         );",
     )
-    .map_err(|e| format!("Failed to create MCP tables: {e}"))
+    .map_err(|e| format!("Failed to create MCP tables: {e}"))?;
+    init_call_logs_sql(conn).map_err(|e| format!("Failed to create MCP call logs table: {e}"))
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct McpCallLog {
+    pub id: String,
+    pub server: String,
+    pub tool: String,
+    pub args_preview: String,
+    pub ok: bool,
+    pub elapsed_ms: u64,
+    pub output_preview: String,
+    pub error: Option<String>,
+    pub source: String,
+    pub created_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct McpCatalogEntry {
+    pub id: String,
+    pub name: String,
+    pub category: String,
+    pub description: String,
+    pub command: String,
+    pub args: Vec<String>,
+    /// Optional placeholder argument prompt (e.g. "允许访问的目录路径").
+    pub arg_hint: Option<String>,
+    /// Environment variable keys the user should fill in before installing.
+    pub env_keys: Vec<String>,
+}
+
+/// Curated directory of popular stdio MCP servers for the Studio MCP Manager.
+pub fn catalog() -> Vec<McpCatalogEntry> {
+    vec![
+        McpCatalogEntry {
+            id: "filesystem".into(),
+            name: "filesystem".into(),
+            category: "文件与数据".into(),
+            description: "安全读写指定本地目录中的文件、搜索目录与查看元信息。".into(),
+            command: "npx".into(),
+            args: vec!["-y".into(), "@modelcontextprotocol/server-filesystem".into()],
+            arg_hint: Some("要授权访问的目录路径（例如 D:\\Notes）".into()),
+            env_keys: vec![],
+        },
+        McpCatalogEntry {
+            id: "fetch".into(),
+            name: "fetch".into(),
+            category: "网页与检索".into(),
+            description: "抓取任意网页内容并转为干净的 Markdown 供模型阅读。".into(),
+            command: "uvx".into(),
+            args: vec!["mcp-server-fetch".into()],
+            arg_hint: None,
+            env_keys: vec![],
+        },
+        McpCatalogEntry {
+            id: "context7".into(),
+            name: "context7".into(),
+            category: "研发与代码".into(),
+            description: "查询主流开源库与框架的最新官方文档与代码示例。".into(),
+            command: "npx".into(),
+            args: vec!["-y".into(), "@upstash/context7-mcp@latest".into()],
+            arg_hint: None,
+            env_keys: vec![],
+        },
+        McpCatalogEntry {
+            id: "github".into(),
+            name: "github".into(),
+            category: "研发与代码".into(),
+            description: "读写 GitHub 仓库、Issue、Pull Request、搜索代码与查看提交。".into(),
+            command: "npx".into(),
+            args: vec!["-y".into(), "@modelcontextprotocol/server-github".into()],
+            arg_hint: None,
+            env_keys: vec!["GITHUB_PERSONAL_ACCESS_TOKEN".into()],
+        },
+        McpCatalogEntry {
+            id: "memory".into(),
+            name: "memory".into(),
+            category: "知识与协作".into(),
+            description: "基于本地知识图谱存储实体、关系与观察记录的持久化记忆服务。".into(),
+            command: "npx".into(),
+            args: vec!["-y".into(), "@modelcontextprotocol/server-memory".into()],
+            arg_hint: None,
+            env_keys: vec![],
+        },
+        McpCatalogEntry {
+            id: "sequential-thinking".into(),
+            name: "sequential-thinking".into(),
+            category: "研发与代码".into(),
+            description: "为复杂推理与方案规划提供结构化分步思考与回溯工具。".into(),
+            command: "npx".into(),
+            args: vec!["-y".into(), "@modelcontextprotocol/server-sequential-thinking".into()],
+            arg_hint: None,
+            env_keys: vec![],
+        },
+        McpCatalogEntry {
+            id: "playwright".into(),
+            name: "playwright".into(),
+            category: "网页与检索".into(),
+            description: "使用 Playwright 驱动浏览器执行自动化交互、抓取与页面验证。".into(),
+            command: "npx".into(),
+            args: vec!["-y".into(), "@playwright/mcp@latest".into()],
+            arg_hint: None,
+            env_keys: vec![],
+        },
+        McpCatalogEntry {
+            id: "sqlite".into(),
+            name: "sqlite".into(),
+            category: "文件与数据".into(),
+            description: "连接本地 SQLite 数据库，支持只读查询、表结构检查与数据分析。".into(),
+            command: "uvx".into(),
+            args: vec!["mcp-server-sqlite".into(), "--db-path".into()],
+            arg_hint: Some("SQLite 数据库文件路径（例如 D:\\data\\app.db）".into()),
+            env_keys: vec![],
+        },
+        McpCatalogEntry {
+            id: "brave-search".into(),
+            name: "brave-search".into(),
+            category: "网页与检索".into(),
+            description: "通过 Brave Search API 执行实时网页与本地资讯检索。".into(),
+            command: "npx".into(),
+            args: vec!["-y".into(), "@modelcontextprotocol/server-brave-search".into()],
+            arg_hint: None,
+            env_keys: vec!["BRAVE_API_KEY".into()],
+        },
+        McpCatalogEntry {
+            id: "notion".into(),
+            name: "notion".into(),
+            category: "知识与协作".into(),
+            description: "检索、读取和更新 Notion 页面与数据库内容。".into(),
+            command: "npx".into(),
+            args: vec!["-y".into(), "@notionhq/notion-mcp-server".into()],
+            arg_hint: None,
+            env_keys: vec!["NOTION_TOKEN".into()],
+        },
+    ]
+}
+
+const MAX_CALL_LOGS: i64 = 200;
+
+pub fn record_call_log(
+    conn: &Connection,
+    server: &str,
+    tool: &str,
+    args: &Value,
+    ok: bool,
+    elapsed_ms: u64,
+    output: &str,
+    error: Option<&str>,
+    source: &str,
+) {
+    let args_raw = serde_json::to_string(args).unwrap_or_else(|_| "{}".into());
+    let args_preview = clip(&redact_secrets(&args_raw), 600);
+    let output_preview = clip(&redact_secrets(output), 1200);
+    let err_clean = error.map(|e| clip(&redact_secrets(e), 600));
+    let id = uuid::Uuid::new_v4().to_string();
+    let now = chrono::Utc::now().timestamp();
+    let _ = conn.execute(
+        "INSERT INTO mcp_call_logs (id, server, tool, args_preview, ok, elapsed_ms, output_preview, error, source, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+        params![id, server, tool, args_preview, ok as i64, elapsed_ms as i64, output_preview, err_clean, source, now],
+    );
+    let _ = conn.execute(
+        "DELETE FROM mcp_call_logs WHERE id NOT IN (SELECT id FROM mcp_call_logs ORDER BY created_at DESC, rowid DESC LIMIT ?1)",
+        params![MAX_CALL_LOGS],
+    );
+}
+
+pub fn list_call_logs(conn: &Connection, server: Option<&str>, limit: usize) -> Result<Vec<McpCallLog>, String> {
+    let cap = limit.clamp(1, MAX_CALL_LOGS as usize) as i64;
+    let map_row = |r: &rusqlite::Row<'_>| {
+        Ok(McpCallLog {
+            id: r.get(0)?,
+            server: r.get(1)?,
+            tool: r.get(2)?,
+            args_preview: r.get(3)?,
+            ok: r.get::<_, i64>(4)? != 0,
+            elapsed_ms: r.get::<_, i64>(5)?.max(0) as u64,
+            output_preview: r.get(6)?,
+            error: r.get(7)?,
+            source: r.get(8)?,
+            created_at: r.get(9)?,
+        })
+    };
+    let server = server.map(str::trim).filter(|s| !s.is_empty());
+    let rows = if let Some(srv) = server {
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, server, tool, args_preview, ok, elapsed_ms, output_preview, error, source, created_at
+                 FROM mcp_call_logs WHERE server = ?1 COLLATE NOCASE ORDER BY created_at DESC, rowid DESC LIMIT ?2",
+            )
+            .map_err(|e| e.to_string())?;
+        let iter = stmt.query_map(params![srv, cap], map_row).map_err(|e| e.to_string())?;
+        iter.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())?
+    } else {
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, server, tool, args_preview, ok, elapsed_ms, output_preview, error, source, created_at
+                 FROM mcp_call_logs ORDER BY created_at DESC, rowid DESC LIMIT ?1",
+            )
+            .map_err(|e| e.to_string())?;
+        let iter = stmt.query_map(params![cap], map_row).map_err(|e| e.to_string())?;
+        iter.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())?
+    };
+    Ok(rows)
+}
+
+pub fn clear_call_logs(conn: &Connection, server: Option<&str>) -> Result<(), String> {
+    if let Some(srv) = server.map(str::trim).filter(|s| !s.is_empty()) {
+        conn.execute("DELETE FROM mcp_call_logs WHERE server = ?1 COLLATE NOCASE", params![srv])
+            .map_err(|e| e.to_string())?;
+    } else {
+        conn.execute("DELETE FROM mcp_call_logs", [])
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(())
 }
 
 /// Whether a tool runs at once, after the user agrees, or is not offered at all. Without a choice
@@ -405,17 +638,56 @@ pub async fn run(app: &AppHandle, call: &ConnectedCall) -> Result<String, String
         let set = Toolset::load(&app.state::<AppState>().db.lock().unwrap())?.scoped(&call.scope);
         return Ok(set.search(call.args["query"].as_str().unwrap_or_default()));
     }
+    let started = std::time::Instant::now();
     let called = app.state::<McpHub>().call(&call.server, &call.name, call.args.clone()).await;
+    let elapsed_ms = started.elapsed().as_millis() as u64;
     if let Some(listing) = &called.listing {
         save_listing(&app.state::<AppState>().db.lock().unwrap(), &call.server, listing)?;
     }
     changed(app);
-    let output = called.output.map_err(|e| redact_secrets(&e))?;
-    let text = redact_secrets(&output.text);
-    if output.is_error {
-        Err(text)
-    } else {
-        Ok(text)
+    match called.output {
+        Ok(output) => {
+            let text = redact_secrets(&output.text);
+            {
+                let st = app.state::<AppState>();
+                let conn = st.db.lock().unwrap();
+                record_call_log(
+                    &conn,
+                    &call.server,
+                    &call.name,
+                    &call.args,
+                    !output.is_error,
+                    elapsed_ms,
+                    if output.is_error { "" } else { &text },
+                    output.is_error.then_some(text.as_str()),
+                    "agent",
+                );
+            }
+            if output.is_error {
+                Err(text)
+            } else {
+                Ok(text)
+            }
+        }
+        Err(e) => {
+            let clean_err = redact_secrets(&e);
+            {
+                let st = app.state::<AppState>();
+                let conn = st.db.lock().unwrap();
+                record_call_log(
+                    &conn,
+                    &call.server,
+                    &call.name,
+                    &call.args,
+                    false,
+                    elapsed_ms,
+                    "",
+                    Some(&clean_err),
+                    "agent",
+                );
+            }
+            Err(clean_err)
+        }
     }
 }
 
@@ -871,7 +1143,7 @@ pub async fn test_tool(app: &AppHandle, server: &str, tool: &str, arguments: Val
         return Err("工具参数必须是 JSON 对象，例如 {}".into());
     }
     let started = std::time::Instant::now();
-    let called = app.state::<McpHub>().call(server, tool, arguments).await;
+    let called = app.state::<McpHub>().call(server, tool, arguments.clone()).await;
     let elapsed_ms = started.elapsed().as_millis() as u64;
     if let Some(listing) = called.listing {
         let _ = keep_listing(app, server, Ok(listing));
@@ -879,6 +1151,21 @@ pub async fn test_tool(app: &AppHandle, server: &str, tool: &str, arguments: Val
     match called.output {
         Ok(out) => {
             let text = redact_secrets(&out.text);
+            {
+                let st = app.state::<AppState>();
+                let conn = st.db.lock().unwrap();
+                record_call_log(
+                    &conn,
+                    server,
+                    tool,
+                    &arguments,
+                    !out.is_error,
+                    elapsed_ms,
+                    if out.is_error { "" } else { &text },
+                    out.is_error.then_some(text.as_str()),
+                    "workbench",
+                );
+            }
             Ok(McpTestResult {
                 ok: !out.is_error,
                 elapsed_ms,
@@ -886,12 +1173,20 @@ pub async fn test_tool(app: &AppHandle, server: &str, tool: &str, arguments: Val
                 error: out.is_error.then_some(text),
             })
         }
-        Err(err) => Ok(McpTestResult {
-            ok: false,
-            elapsed_ms,
-            output: String::new(),
-            error: Some(redact_secrets(&err)),
-        }),
+        Err(err) => {
+            let clean_err = redact_secrets(&err);
+            {
+                let st = app.state::<AppState>();
+                let conn = st.db.lock().unwrap();
+                record_call_log(&conn, server, tool, &arguments, false, elapsed_ms, "", Some(&clean_err), "workbench");
+            }
+            Ok(McpTestResult {
+                ok: false,
+                elapsed_ms,
+                output: String::new(),
+                error: Some(clean_err),
+            })
+        }
     }
 }
 
@@ -946,6 +1241,35 @@ pub async fn add(app: &AppHandle, text: &str) -> Result<Vec<String>, String> {
     }
     sync(app).await?;
     Ok(import.skipped)
+}
+
+/// Installs a structured MCP server (e.g. from the curated catalog) and immediately syncs it.
+pub async fn install_structured(
+    app: &AppHandle,
+    name: String,
+    command: String,
+    args: Vec<String>,
+    env: BTreeMap<String, String>,
+) -> Result<(), String> {
+    let name = name.trim().to_string();
+    let command = command.trim().to_string();
+    if name.is_empty() || command.is_empty() {
+        return Err("请填写服务名称和启动命令".into());
+    }
+    let cfg = McpServerConfig { name, command, args, env, enabled: true };
+    {
+        let st = app.state::<AppState>();
+        let conn = st.db.lock().unwrap();
+        save_server(&conn, &cfg)?;
+    }
+    sync(app).await
+}
+
+/// Stops a running MCP server process while keeping it enabled for future on-demand starts.
+pub async fn stop_server(app: &AppHandle, server: &str) -> Result<(), String> {
+    app.state::<McpHub>().stop_server(server).await?;
+    changed(app);
+    Ok(())
 }
 
 pub async fn set_enabled(app: &AppHandle, server: &str, enabled: bool) -> Result<(), String> {
@@ -1295,5 +1619,51 @@ mod tests {
             ..call
         };
         assert!(crowded.detail().unwrap().ends_with("（参数太多，后面的没有显示）"));
+    }
+
+    #[test]
+    fn call_logs_record_redact_filter_and_clear() {
+        let conn = Connection::open_in_memory().unwrap();
+        init_schema(&conn).unwrap();
+
+        record_call_log(
+            &conn,
+            "github",
+            "list_issues",
+            &json!({"repo": "buer5/glimpse", "token": "sk-proj-secret1234567890abcdef"}),
+            true,
+            142,
+            "found 3 issues",
+            None,
+            "agent",
+        );
+        record_call_log(
+            &conn,
+            "fetch",
+            "fetch_url",
+            &json!({"url": "https://example.com"}),
+            false,
+            88,
+            "",
+            Some("timeout"),
+            "workbench",
+        );
+
+        let all = list_call_logs(&conn, None, 50).unwrap();
+        assert_eq!(all.len(), 2);
+        assert_eq!(all[0].server, "fetch");
+        assert!(!all[0].ok);
+        assert_eq!(all[0].error.as_deref(), Some("timeout"));
+
+        let gh = list_call_logs(&conn, Some("github"), 50).unwrap();
+        assert_eq!(gh.len(), 1);
+        assert!(gh[0].ok);
+        assert!(!gh[0].args_preview.contains("secret1234567890abcdef"));
+
+        clear_call_logs(&conn, Some("github")).unwrap();
+        assert_eq!(list_call_logs(&conn, None, 50).unwrap().len(), 1);
+        clear_call_logs(&conn, None).unwrap();
+        assert!(list_call_logs(&conn, None, 50).unwrap().is_empty());
+        assert!(!catalog().is_empty());
     }
 }

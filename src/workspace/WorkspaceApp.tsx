@@ -13,6 +13,7 @@ import { ChatModule, type ChatRequest } from "./ChatModule";
 import { BotsView, type BotRequest } from "./BotsView";
 import { BrowserPanel } from "./BrowserPanel";
 import { CommandPalette, type Command } from "./CommandPalette";
+import { EcosystemView, type EcosystemTab } from "./EcosystemView";
 import { HomeView } from "./HomeView";
 import { KnowledgeDebugView } from "./KnowledgeDebugView";
 import { McpDebugView } from "./McpDebugView";
@@ -50,6 +51,7 @@ const MODULES = [
   { id: "memory", label: "记忆", Icon: BrainIcon },
   { id: "projects", label: "项目", Icon: FolderIcon },
   { id: "bots", label: "Bots", Icon: AgentIcon },
+  { id: "ecosystem", label: "生态", Icon: PlugIcon },
   { id: "node", label: "节点", Icon: ServerIcon },
   { id: "token", label: "Token", Icon: ChartIcon },
 ] as const;
@@ -95,6 +97,11 @@ export function WorkspaceApp() {
   }, []);
   const [scheduleView, setScheduleView] = useState<ScheduleView>("events");
   const [memorySub, setMemorySub] = useState<"base" | "kb-debug" | "mcp-debug">("base");
+  const [ecosystemRequest, setEcosystemRequest] = useState<{ tab: EcosystemTab; openPack?: boolean; n: number } | null>(null);
+  const openEcosystem = useCallback((tab: EcosystemTab, openPack = false) => {
+    setActive("ecosystem");
+    setEcosystemRequest({ tab, openPack, n: Date.now() });
+  }, []);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [duplex, setDuplex] = useState<VoiceDuplexEvent>({ active: false, phase: "idle", turns: 0 });
   const [duplexSecs, setDuplexSecs] = useState(0);
@@ -212,15 +219,28 @@ export function WorkspaceApp() {
         },
       },
       {
+        id: "go:skills",
+        group: "前往",
+        label: "技能包管理（Agent / Bot）",
+        keywords: "skill skills 技能 技能包 流程 模板",
+        icon: <PlugIcon className="w-4 h-4" />,
+        run: () => openEcosystem("skills"),
+      },
+      {
         id: "go:mcp-debug",
         group: "前往",
-        label: "MCP 实时日志与工具试跑台",
-        keywords: "mcp debug log tool 日志 试跑 调试",
+        label: "MCP 管理（浏览 / 安装 / 启停 / 调用记录）",
+        keywords: "mcp debug log tool catalog install 日志 试跑 调试 安装",
         icon: <PlugIcon className="w-4 h-4" />,
-        run: () => {
-          setActive("memory");
-          setMemorySub("mcp-debug");
-        },
+        run: () => openEcosystem("mcp"),
+      },
+      {
+        id: "go:template-pack",
+        group: "操作",
+        label: "导入 / 导出（技能包、Bot、项目模板）",
+        keywords: "import export template pack 导入 导出 模板包 技能包",
+        icon: <PlugIcon className="w-4 h-4" />,
+        run: () => openEcosystem("skills", true),
       },
       {
         id: "go:settings",
@@ -231,7 +251,7 @@ export function WorkspaceApp() {
         run: () => openSettings(),
       },
     ],
-    [openTeam, openProject, openSettings, duplex.active, toggleDuplex]
+    [openTeam, openProject, openSettings, openEcosystem, duplex.active, toggleDuplex]
   );
 
   // A conversation handed over by the small window's 展开到大窗口.
@@ -349,7 +369,7 @@ export function WorkspaceApp() {
           )}
           <main
             className={`flex-1 min-w-0 min-h-0 glass-scroll ${
-              active === "chat" || active === "bots" || active === "home" || active === "projects" || active === "node" || active === "settings"
+              active === "chat" || active === "bots" || active === "ecosystem" || active === "home" || active === "projects" || active === "node" || active === "settings"
                 ? "overflow-hidden"
                 : "overflow-y-auto"
             }`}
@@ -432,6 +452,7 @@ export function WorkspaceApp() {
           )}
           {active === "projects" && <ProjectsView request={projectRequest} onStartTeam={(pid) => openTeam("", pid)} />}
           {active === "bots" && <BotsView request={botRequest} />}
+          {active === "ecosystem" && <EcosystemView tabRequest={ecosystemRequest} />}
           {active === "node" && <NodeView onOpenChat={() => setActive("chat")} />}
           {active === "token" && <TokenView />}
           {active === "settings" && <SettingsTab layout="studio" sectionRequest={settingsRequest} />}

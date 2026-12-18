@@ -76,6 +76,8 @@ import type {
   LifeNote,
   LifeOverview,
   LogicalRect,
+  McpCallLog,
+  McpCatalogEntry,
   McpServerDebugView,
   McpServerView,
   McpTestResult,
@@ -96,6 +98,8 @@ import type {
   SendChatInput,
   SessionItem,
   SessionOrigin,
+  SkillPack,
+  SkillPackInput,
   ThinkingLevel,
   StateSnapshot,
   ToolCard,
@@ -463,6 +467,40 @@ export const api = {
   /** Starts a server afresh and reads its tools again; rejects when it does not come up. */
   restartMcpServer: (name: string) =>
     isTauriRuntime() ? invoke<McpServerView[]>("restart_mcp_server", { name }) : previewMcp.restart(name),
+  stopMcpServer: (name: string) =>
+    isTauriRuntime() ? invoke<McpServerDebugView[]>("stop_mcp_server", { name }) : Promise.resolve<McpServerDebugView[]>([]),
+  mcpCatalog: (): Promise<McpCatalogEntry[]> =>
+    isTauriRuntime() ? invoke<McpCatalogEntry[]>("mcp_catalog") : Promise.resolve([]),
+  installMcpCatalogServer: (name: string, command: string, args: string[], env: Record<string, string>) =>
+    isTauriRuntime()
+      ? invoke<McpServerView[]>("install_mcp_catalog_server", { name, command, args, env })
+      : Promise.resolve(previewMcp.servers()),
+  mcpCallLogs: (server?: string | null, limit?: number): Promise<McpCallLog[]> =>
+    isTauriRuntime() ? invoke<McpCallLog[]>("mcp_call_logs", { server: server ?? null, limit: limit ?? 100 }) : Promise.resolve([]),
+  clearMcpCallLogs: (server?: string | null): Promise<void> =>
+    isTauriRuntime() ? invoke<void>("clear_mcp_call_logs", { server: server ?? null }) : Promise.resolve(),
+  listSkills: (): Promise<SkillPack[]> =>
+    isTauriRuntime() ? invoke<SkillPack[]>("list_skills") : Promise.resolve([]),
+  saveSkill: (input: SkillPackInput): Promise<SkillPack> =>
+    invoke<SkillPack>("save_skill", { input }),
+  deleteSkill: (id: string): Promise<void> =>
+    invoke<void>("delete_skill", { id }),
+  setSkillAgentInstalled: (id: string, installed: boolean): Promise<SkillPack> =>
+    invoke<SkillPack>("set_skill_agent_installed", { id, installed }),
+  setBotSkillInstalled: (botId: string, skillId: string, installed: boolean): Promise<void> =>
+    invoke<void>("set_bot_skill_installed", { botId, skillId, installed }),
+  setBotSkills: (botId: string, skillIds: string[]): Promise<void> =>
+    invoke<void>("set_bot_skills", { botId, skillIds }),
+  exportSkillPack: async (skillId: string, slug: string): Promise<string | null> => {
+    const json = await invoke<string>("export_skill_pack", { skillId });
+    const targetPath = await saveDialog({
+      defaultPath: `glimpse-skill-${slug}.json`,
+      filters: [{ name: "Glimpse 技能包", extensions: ["json"] }],
+    });
+    if (!targetPath) return null;
+    await invoke<void>("save_markdown_export", { path: targetPath, content: json });
+    return targetPath;
+  },
   setMcpToolRule: (server: string, tool: string, rule: McpToolRule) =>
     isTauriRuntime()
       ? invoke<McpServerView[]>("set_mcp_tool_rule", { server, tool, rule })
@@ -798,14 +836,15 @@ export const api = {
       : Promise.resolve(),
   saveTeamArtifact: (id: string) =>
     isTauriRuntime() ? invoke<string>("save_team_artifact", { id }) : Promise.resolve("art-team"),
-  exportTemplatePack: async (opts: { bots: boolean; projects: boolean; routines: boolean }): Promise<string | null> => {
+  exportTemplatePack: async (opts: { skills?: boolean; bots: boolean; projects: boolean; routines: boolean }): Promise<string | null> => {
     const json = isTauriRuntime()
       ? await invoke<string>("export_template_pack", {
+          includeSkills: opts.skills ?? true,
           includeBots: opts.bots,
           includeProjects: opts.projects,
           includeRoutines: opts.routines,
         })
-      : JSON.stringify({ kind: "glimpse-template-pack", version: 1, bots: [], projects: [], routines: [] }, null, 2);
+      : JSON.stringify({ kind: "glimpse-template-pack", version: 2, skills: [], bots: [], projects: [], routines: [] }, null, 2);
     if (!isTauriRuntime()) return "glimpse-templates.json";
     const targetPath = await saveDialog({
       defaultPath: "glimpse-templates.json",
@@ -817,7 +856,16 @@ export const api = {
   },
   importTemplatePack: async (): Promise<TemplateImportReport | null> => {
     if (!isTauriRuntime()) {
-      return { bots_imported: 1, bots_skipped: 4, projects_imported: 1, projects_skipped: 0, routines_imported: 1, routines_skipped: 0 };
+      return {
+        skills_imported: 1,
+        skills_skipped: 4,
+        bots_imported: 1,
+        bots_skipped: 4,
+        projects_imported: 1,
+        projects_skipped: 0,
+        routines_imported: 1,
+        routines_skipped: 0,
+      };
     }
     const picked = await openDialog({
       multiple: false,

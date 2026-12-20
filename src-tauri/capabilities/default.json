@@ -2,7 +2,7 @@
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
   "description": "Default capability for the Glimpse capsule, panel and workspace windows",
-  "windows": ["capsule", "panel", "workspace"],
+  "windows": ["capsule", "panel", "selection", "workspace"],
   "permissions": [
     "core:default",
     "core:event:default",

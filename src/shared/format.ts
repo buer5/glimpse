@@ -28,5 +28,6 @@ export const SOURCE_LABEL: Record<string, string> = {
   voice: "语音",
   routine: "例行任务",
   computer_use: "操控模式",
+  selection: "划词菜单",
   upkeep: "整理",
 };

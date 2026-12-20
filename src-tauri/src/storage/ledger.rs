@@ -22,6 +22,8 @@ pub mod source {
     pub const ROUTINE: &str = "routine";
     /// Computer-use / control mode runs isolated on the dedicated `UseAPI` channel.
     pub const COMPUTER_USE: &str = "computer_use";
+    /// Global mouse text-selection menu AI translation and explanation.
+    pub const SELECTION: &str = "selection";
     /// Titles, summaries, memory and other bookkeeping.
     pub const UPKEEP: &str = "upkeep";
 }

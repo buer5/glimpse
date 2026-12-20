@@ -151,6 +151,87 @@ pub fn read_window_text(hwnd: isize, max_chars: usize, timeout: Duration) -> Opt
     rx.recv_timeout(timeout).ok().flatten().filter(|s| !s.trim().is_empty())
 }
 
+/// Reads currently selected text from the focused UI Automation element (`TextPattern::GetSelection`)
+/// on a dedicated COM thread bounded by `timeout`. Returns `None` without touching the clipboard
+/// when the target window does not expose UIA text selections or is a password field.
+pub fn read_selected_text(hwnd: isize, timeout: Duration) -> Option<String> {
+    if hwnd == 0 {
+        return None;
+    }
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(read_selected_blocking(hwnd));
+    });
+    rx.recv_timeout(timeout).ok().flatten().filter(|s| !s.trim().is_empty())
+}
+
+#[cfg(not(windows))]
+fn read_selected_blocking(_hwnd: isize) -> Option<String> {
+    None
+}
+
+#[cfg(windows)]
+fn read_selected_blocking(hwnd: isize) -> Option<String> {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::System::Com::{
+        CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER,
+        COINIT_MULTITHREADED,
+    };
+    use windows::Win32::UI::Accessibility::{
+        CUIAutomation, IUIAutomation, IUIAutomationElement, IUIAutomationTextPattern,
+        UIA_TextPatternId,
+    };
+
+    unsafe fn extract_from_el(el: &IUIAutomationElement) -> Option<String> {
+        if el.CurrentIsPassword().map(|b| b.as_bool()).unwrap_or(false) {
+            return None;
+        }
+        let pat = el
+            .GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId)
+            .ok()?;
+        let ranges = pat.GetSelection().ok()?;
+        let len = ranges.Length().ok()?;
+        if len <= 0 {
+            return None;
+        }
+        let mut parts = Vec::new();
+        for i in 0..len.min(8) {
+            if let Ok(r) = ranges.GetElement(i) {
+                if let Ok(txt) = r.GetText(8000) {
+                    let s = txt.to_string();
+                    if !s.trim().is_empty() {
+                        parts.push(s);
+                    }
+                }
+            }
+        }
+        if parts.is_empty() {
+            None
+        } else {
+            Some(parts.join("\n"))
+        }
+    }
+
+    unsafe {
+        let inited = CoInitializeEx(None, COINIT_MULTITHREADED).is_ok();
+        let result = (|| {
+            let uia: IUIAutomation =
+                CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).ok()?;
+            if let Ok(focused) = uia.GetFocusedElement() {
+                if let Some(txt) = extract_from_el(&focused) {
+                    return Some(txt);
+                }
+            }
+            let root = uia.ElementFromHandle(HWND(hwnd as *mut _)).ok()?;
+            extract_from_el(&root)
+        })();
+        if inited {
+            CoUninitialize();
+        }
+        result
+    }
+}
+
 #[cfg(not(windows))]
 fn read_blocking(_hwnd: isize, _max_chars: usize) -> Option<String> {
     None

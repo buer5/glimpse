@@ -38,10 +38,11 @@ import type {
 import { useOptionalPanelStore } from "../store";
 import { ConnectionsSettings } from "./ConnectionsSettings";
 import { PermissionsSettings } from "./PermissionsSettings";
+import { SelectionMenuSettings } from "./SelectionMenuSettings";
 import { PricingGroup, ProfilesBlock } from "./ModelExtras";
 import { FluentToggle, Group, Row } from "./settingsUi";
 
-export type SettingsSection = "model" | "privacy" | "voice" | "agents" | "permissions" | "connections" | "shortcuts" | "lab";
+export type SettingsSection = "model" | "privacy" | "voice" | "agents" | "permissions" | "connections" | "selection" | "shortcuts" | "lab";
 
 const AGENT_MODE_HELP = [
   { label: "Plan", desc: "先调研出计划，每一步修改都问你" },
@@ -78,6 +79,7 @@ const SECTIONS = [
   { id: "agents", label: "Agents", studioLabel: "Agents 与项目", desc: "权限模式、工作区与项目" },
   { id: "permissions", label: "权限", studioLabel: "权限矩阵", desc: "非文件能力域与外部服务的 CRUD 三态控制" },
   { id: "connections", label: "连接", studioLabel: "连接与知识库", desc: "云端日历/待办双向同步、iCal、MCP 与本地知识库" },
+  { id: "selection", label: "划词", studioLabel: "划词菜单", desc: "全局鼠标划词、翻译引擎回退链与黑名单" },
   { id: "shortcuts", label: "快捷键", studioLabel: "快捷键", desc: "全局热键自定义、冲突检测与恢复默认" },
   { id: "lab", label: "外观", studioLabel: "外观", desc: "主题与版本更新" },
 ] as const;
@@ -1948,6 +1950,8 @@ export function SettingsTab({
         {section === "permissions" && <PermissionsSettings />}
 
         {section === "connections" && <ConnectionsSettings />}
+
+        {section === "selection" && <SelectionMenuSettings />}
 
         {section === "shortcuts" && (
           <ShortcutsSection

@@ -25,6 +25,7 @@ pub mod scan_guard;
 pub mod sync_connectors;
 pub mod team;
 pub mod today;
+pub mod translate;
 pub mod updater;
 pub mod state_machine;
 pub mod voice;

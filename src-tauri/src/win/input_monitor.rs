@@ -8,7 +8,7 @@ use tokio::sync::Notify;
 use windows::{
     core::w,
     Win32::{
-        Foundation::{HWND, LPARAM, LRESULT, WPARAM},
+        Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM},
         System::{
             LibraryLoader::GetModuleHandleW,
             SystemInformation::GetTickCount,
@@ -19,12 +19,14 @@ use windows::{
                 GetRawInputData, RegisterRawInputDevices, HRAWINPUT, RAWINPUT, RAWINPUTDEVICE,
                 RAWINPUTHEADER, RIDEV_INPUTSINK, RID_INPUT, RIM_TYPEKEYBOARD, RIM_TYPEMOUSE,
             },
-            Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO},
+            Input::KeyboardAndMouse::{GetDoubleClickTime, GetLastInputInfo, LASTINPUTINFO},
             WindowsAndMessaging::{
-                CreateWindowExW, DefWindowProcW, DispatchMessageW, GetForegroundWindow,
-                GetMessageW, RegisterClassW, TranslateMessage, EVENT_OBJECT_NAMECHANGE,
-                EVENT_SYSTEM_FOREGROUND, HWND_MESSAGE, MSG, RI_MOUSE_HWHEEL, RI_MOUSE_WHEEL,
-                WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_INPUT, WNDCLASSW,
+                CreateWindowExW, DefWindowProcW, DispatchMessageW, GetCursorPos,
+                GetForegroundWindow, GetMessageW, RegisterClassW, TranslateMessage,
+                EVENT_OBJECT_NAMECHANGE, EVENT_SYSTEM_FOREGROUND, HWND_MESSAGE, MSG,
+                RI_MOUSE_HWHEEL, RI_MOUSE_LEFT_BUTTON_DOWN, RI_MOUSE_LEFT_BUTTON_UP,
+                RI_MOUSE_WHEEL, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_INPUT,
+                WNDCLASSW,
             },
         },
     },
@@ -38,8 +40,62 @@ pub enum InputSignal {
     ForegroundChanged,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SelectionGesture {
+    MouseUp { x: i32, y: i32 },
+    MouseDownOutside { x: i32, y: i32 },
+    WheelLarge { delta: i32 },
+    EscapePressed,
+    ForegroundChanged,
+}
+
+#[derive(Debug, Clone, Default)]
+pub(crate) struct SelectionMouseTracker {
+    down: Option<(i32, i32)>,
+    last_up_ms: u64,
+    last_up_pos: (i32, i32),
+    click_streak: u32,
+}
+
+impl SelectionMouseTracker {
+    pub(crate) fn on_left_down(&mut self, x: i32, y: i32) {
+        self.down = Some((x, y));
+    }
+
+    /// Returns `true` if mouse-up completed either a text drag (`>= 10px`) or a double/triple-click
+    /// selection within `dbl_click_ms`. Plain single clicks return `false`.
+    pub(crate) fn on_left_up(&mut self, x: i32, y: i32, now_ms: u64, dbl_click_ms: u64) -> bool {
+        let Some((dx0, dy0)) = self.down.take() else {
+            return false;
+        };
+        let dist_sq = (x - dx0).pow(2) + (y - dy0).pow(2);
+        if dist_sq >= 100 {
+            self.click_streak = 0;
+            self.last_up_ms = now_ms;
+            self.last_up_pos = (x, y);
+            return true;
+        }
+        let near_prev = (x - self.last_up_pos.0).abs() <= 8 && (y - self.last_up_pos.1).abs() <= 8;
+        if self.last_up_ms > 0 && now_ms.saturating_sub(self.last_up_ms) <= dbl_click_ms && near_prev {
+            self.click_streak += 1;
+        } else {
+            self.click_streak = 1;
+        }
+        self.last_up_ms = now_ms;
+        self.last_up_pos = (x, y);
+        self.click_streak >= 2
+    }
+}
+
 #[cfg(windows)]
 static SIGNAL_TX: OnceLock<UnboundedSender<InputSignal>> = OnceLock::new();
+static SELECTION_TX: OnceLock<UnboundedSender<SelectionGesture>> = OnceLock::new();
+#[cfg(windows)]
+static SELECTION_TRACKER: OnceLock<std::sync::Mutex<SelectionMouseTracker>> = OnceLock::new();
+
+pub fn set_selection_sender(tx: UnboundedSender<SelectionGesture>) {
+    let _ = SELECTION_TX.set(tx);
+}
 #[cfg(windows)]
 static LAST_MOUSE_EMIT: OnceLock<std::sync::Mutex<Instant>> = OnceLock::new();
 #[cfg(windows)]
@@ -158,13 +214,18 @@ unsafe extern "system" fn input_wndproc(
             if read != u32::MAX && (read as usize) >= std::mem::size_of::<RAWINPUTHEADER>() {
                 let raw = &*(buf.as_ptr() as *const RAWINPUT);
                 if raw.header.dwType == RIM_TYPEKEYBOARD.0 {
+                    const RI_KEY_BREAK_FLAG: u16 = 0x0001;
+                    const VK_ESC: u16 = 0x1B;
+                    let kbd = raw.data.keyboard;
+                    let is_keydown = (kbd.Flags & RI_KEY_BREAK_FLAG) == 0;
+                    if is_keydown && kbd.VKey == VK_ESC {
+                        if let Some(stx) = SELECTION_TX.get() {
+                            let _ = stx.send(SelectionGesture::EscapePressed);
+                        }
+                    }
                     // Only inspect VK_ESCAPE / human keystrokes while computer-use control is armed;
                     // regular desktop watching never inspects keycodes.
                     if KILL_SWITCH_ARMED.load(Ordering::Acquire) {
-                        const RI_KEY_BREAK_FLAG: u16 = 0x0001;
-                        const VK_ESC: u16 = 0x1B;
-                        let kbd = raw.data.keyboard;
-                        let is_keydown = (kbd.Flags & RI_KEY_BREAK_FLAG) == 0;
                         if is_keydown && kbd.VKey == VK_ESC {
                             if record_escape_press(now_epoch_ms()) {
                                 KILL_SWITCH_TRIPPED.store(true, Ordering::Release);
@@ -198,7 +259,34 @@ unsafe extern "system" fn input_wndproc(
                         }
                     }
                     let flags = mouse.Anonymous.Anonymous.usButtonFlags;
+                    if (flags & (RI_MOUSE_LEFT_BUTTON_DOWN as u16)) != 0 {
+                        let mut pt = POINT::default();
+                        let _ = GetCursorPos(&mut pt);
+                        let lock = SELECTION_TRACKER.get_or_init(|| std::sync::Mutex::new(SelectionMouseTracker::default()));
+                        lock.lock().unwrap().on_left_down(pt.x, pt.y);
+                        if let Some(stx) = SELECTION_TX.get() {
+                            let _ = stx.send(SelectionGesture::MouseDownOutside { x: pt.x, y: pt.y });
+                        }
+                    }
+                    if (flags & (RI_MOUSE_LEFT_BUTTON_UP as u16)) != 0 {
+                        let mut pt = POINT::default();
+                        let _ = GetCursorPos(&mut pt);
+                        let dbl = (GetDoubleClickTime() as u64).clamp(250, 800);
+                        let lock = SELECTION_TRACKER.get_or_init(|| std::sync::Mutex::new(SelectionMouseTracker::default()));
+                        let selected = lock.lock().unwrap().on_left_up(pt.x, pt.y, now_epoch_ms(), dbl);
+                        if selected {
+                            if let Some(stx) = SELECTION_TX.get() {
+                                let _ = stx.send(SelectionGesture::MouseUp { x: pt.x, y: pt.y });
+                            }
+                        }
+                    }
                     if (flags & (RI_MOUSE_WHEEL as u16 | RI_MOUSE_HWHEEL as u16)) != 0 {
+                        let delta = (mouse.Anonymous.Anonymous.usButtonData as i16).abs() as i32;
+                        if delta >= 120 {
+                            if let Some(stx) = SELECTION_TX.get() {
+                                let _ = stx.send(SelectionGesture::WheelLarge { delta });
+                            }
+                        }
                         if let Some(tx) = SIGNAL_TX.get() {
                             let _ = tx.send(InputSignal::Scroll);
                         }
@@ -234,6 +322,9 @@ unsafe extern "system" fn win_event_proc(
     if event == EVENT_SYSTEM_FOREGROUND {
         if let Some(tx) = SIGNAL_TX.get() {
             let _ = tx.send(InputSignal::ForegroundChanged);
+        }
+        if let Some(stx) = SELECTION_TX.get() {
+            let _ = stx.send(SelectionGesture::ForegroundChanged);
         }
     } else if event == EVENT_OBJECT_NAMECHANGE && id_object == 0 {
         if hwnd == GetForegroundWindow() {
@@ -368,5 +459,25 @@ mod tests {
         assert!(arm_control_kill_switch(false).is_ok());
         disarm_control_kill_switch();
         RAW_INPUT_READY.store(prev, Ordering::Release);
+    }
+
+    #[test]
+    fn selection_tracker_ignores_single_click_and_catches_drag_or_double_click() {
+        let mut t = SelectionMouseTracker::default();
+        // Plain single click
+        t.on_left_down(100, 100);
+        assert!(!t.on_left_up(102, 101, 1000, 500));
+        // Slow second click outside double-click window
+        t.on_left_down(102, 101);
+        assert!(!t.on_left_up(102, 101, 1800, 500));
+        // Quick second click (double-click word selection)
+        t.on_left_down(102, 101);
+        assert!(t.on_left_up(103, 102, 2000, 500));
+        // Quick third click (triple-click line selection)
+        t.on_left_down(103, 102);
+        assert!(t.on_left_up(103, 102, 2200, 500));
+        // Drag > 10px
+        t.on_left_down(300, 300);
+        assert!(t.on_left_up(340, 305, 5000, 500));
     }
 }

@@ -134,7 +134,13 @@ import type {
   InteractionMode,
   UseApiConfigView,
   SaveUseApiInput,
+  SelectionAiDelta,
+  SelectionMenuConfig,
+  SelectionPopupPayload,
+  SelectionTranslatePriority,
   LiveTranscriptLine,
+  TranslateEngineCheck,
+  TranslateResult,
   MicCalibrationResult,
   VoiceBriefEvent,
   VoiceConfigPayload,
@@ -1670,4 +1676,84 @@ export const api = {
     isTauriRuntime()
       ? invoke<number>("set_mcp_server_crud_rules", { server, category, rule })
       : Promise.resolve(0),
+  getSelectionMenuConfig: (): Promise<SelectionMenuConfig> =>
+    isTauriRuntime()
+      ? invoke<SelectionMenuConfig>("get_selection_menu_config")
+      : Promise.resolve({
+          enabled: true,
+          trigger_mode: "direct",
+          modifier: "alt",
+          default_target_lang: "auto",
+          engine_priority: "google_first",
+          process_blacklist: ["1Password.exe", "Bitwarden.exe", "KeePass.exe", "KeePassXC.exe"],
+          fullscreen_silent: true,
+        }),
+  saveSelectionMenuConfig: (config: SelectionMenuConfig): Promise<SelectionMenuConfig> =>
+    isTauriRuntime()
+      ? invoke<SelectionMenuConfig>("save_selection_menu_config", { config })
+      : Promise.resolve(config),
+  testSelectionTranslateEngines: (): Promise<TranslateEngineCheck> =>
+    isTauriRuntime()
+      ? invoke<TranslateEngineCheck>("test_selection_translate_engines")
+      : Promise.resolve({
+          google_ok: true,
+          google_detail: "可用 · 你好，世界",
+          microsoft_ok: true,
+          microsoft_detail: "可用 · 你好世界",
+        }),
+  selectionLatestPayload: (): Promise<SelectionPopupPayload | null> =>
+    isTauriRuntime() ? invoke<SelectionPopupPayload | null>("selection_latest_payload") : Promise.resolve(null),
+  selectionTranslate: (
+    text: string,
+    targetLang?: string,
+    priority?: SelectionTranslatePriority,
+  ): Promise<TranslateResult> =>
+    isTauriRuntime()
+      ? invoke<TranslateResult>("selection_translate", {
+          text,
+          targetLang: targetLang ?? null,
+          priority: priority ?? null,
+        })
+      : Promise.resolve({
+          translated_text: text,
+          detected_lang: "auto",
+          target_lang: targetLang ?? "zh-CN",
+          provider: "Google",
+        }),
+  selectionAiStream: (
+    requestId: string,
+    mode: "ai_translate" | "explain",
+    text: string,
+    targetLang?: string,
+  ): Promise<void> =>
+    isTauriRuntime()
+      ? invoke<void>("selection_ai_stream", {
+          requestId,
+          mode,
+          text,
+          targetLang: targetLang ?? null,
+        })
+      : Promise.resolve(),
+  selectionResize: (width: number, height: number): Promise<void> =>
+    isTauriRuntime() ? invoke<void>("selection_resize", { width, height }) : Promise.resolve(),
+  selectionSetPinned: (pinned: boolean): Promise<void> =>
+    isTauriRuntime() ? invoke<void>("selection_set_pinned", { pinned }) : Promise.resolve(),
+  selectionHide: (force = true): Promise<void> =>
+    isTauriRuntime() ? invoke<void>("selection_hide", { force }) : Promise.resolve(),
+  selectionCopyText: (text: string): Promise<void> =>
+    isTauriRuntime() ? invoke<void>("selection_copy_text", { text }) : Promise.resolve(),
+  selectionOpenFollowup: (
+    selectedText: string,
+    answer: string,
+    target: "panel" | "workspace" = "panel",
+  ): Promise<void> =>
+    isTauriRuntime()
+      ? invoke<void>("selection_open_followup", { selectedText, answer, target })
+      : Promise.resolve(),
+  onSelectionPopup: (cb: (payload: SelectionPopupPayload) => void): Promise<UnlistenFn> =>
+    isTauriRuntime() ? safeListen<SelectionPopupPayload>("glimpse://selection-popup", cb) : Promise.resolve(() => {}),
+  onSelectionAiDelta: (cb: (ev: SelectionAiDelta) => void): Promise<UnlistenFn> =>
+    isTauriRuntime() ? safeListen<SelectionAiDelta>("glimpse://selection-ai-delta", cb) : Promise.resolve(() => {}),
+  onSelectionPinned: (cb: (pinned: boolean) => void): Promise<UnlistenFn> =>
+    isTauriRuntime() ? safeListen<boolean>("glimpse://selection-pinned", cb) : Promise.resolve(() => {}),
 };

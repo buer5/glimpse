@@ -3939,6 +3939,130 @@ pub fn set_mcp_server_crud_rules(
     Ok(changed)
 }
 
+// ---------------------------------------------------------------------------
+// 3.14.0 Global Mouse Selection Toolbar (Translate / Explain)
+// ---------------------------------------------------------------------------
+
+#[tauri::command]
+pub fn get_selection_menu_config(
+    state: State<'_, AppState>,
+) -> crate::storage::config::SelectionMenuConfig {
+    state.runtime.lock().unwrap().config.selection_menu.clone()
+}
+
+#[tauri::command]
+pub fn save_selection_menu_config(
+    state: State<'_, AppState>,
+    config: crate::storage::config::SelectionMenuConfig,
+) -> Result<crate::storage::config::SelectionMenuConfig, String> {
+    let mut rt = state.runtime.lock().unwrap();
+    rt.config.selection_menu = config.clone();
+    save_config_to_disk(&rt.config)?;
+    Ok(config)
+}
+
+#[tauri::command]
+pub async fn test_selection_translate_engines(
+) -> crate::engine::translate::TranslateEngineCheck {
+    crate::engine::translate::test_translate_engines().await
+}
+
+#[tauri::command]
+pub fn selection_latest_payload() -> Option<crate::win::selection_menu::SelectionPopupPayload> {
+    crate::win::selection_menu::latest_payload()
+}
+
+#[tauri::command]
+pub async fn selection_translate(
+    state: State<'_, AppState>,
+    text: String,
+    target_lang: Option<String>,
+    priority: Option<crate::storage::config::SelectionTranslatePriority>,
+) -> Result<crate::engine::translate::TranslateResult, String> {
+    let (def_lang, def_prio) = {
+        let rt = state.runtime.lock().unwrap();
+        (
+            rt.config.selection_menu.default_target_lang.clone(),
+            rt.config.selection_menu.engine_priority,
+        )
+    };
+    let tl = target_lang.unwrap_or(def_lang);
+    let prio = priority.unwrap_or(def_prio);
+    crate::engine::translate::translate_text(&text, &tl, prio).await
+}
+
+#[tauri::command]
+pub async fn selection_ai_stream(
+    app: AppHandle,
+    request_id: String,
+    mode: String,
+    text: String,
+    target_lang: Option<String>,
+) -> Result<(), String> {
+    crate::engine::translate::run_selection_light_ai(&app, request_id, &mode, text, target_lang)
+        .await
+}
+
+#[tauri::command]
+pub fn selection_resize(app: AppHandle, width: f64, height: f64) -> Result<(), String> {
+    crate::win::selection_menu::resize_popup(&app, width, height)
+}
+
+#[tauri::command]
+pub fn selection_set_pinned(app: AppHandle, pinned: bool) {
+    crate::win::selection_menu::set_pinned(&app, pinned);
+}
+
+#[tauri::command]
+pub fn selection_hide(app: AppHandle, force: Option<bool>) {
+    crate::win::selection_menu::hide_popup(&app, force.unwrap_or(true));
+}
+
+#[tauri::command]
+pub fn selection_copy_text(text: String) -> Result<(), String> {
+    crate::engine::approval::copy_text_to_clipboard(&text)
+}
+
+#[tauri::command]
+pub fn selection_open_followup(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    selected_text: String,
+    answer: String,
+    target: Option<String>,
+) -> Result<(), String> {
+    let snippet: String = selected_text.trim().chars().take(1200).collect();
+    let ans: String = answer.trim().chars().take(1800).collect();
+    let composed = if ans.is_empty() {
+        format!("针对这段选中内容继续帮我看看：\n\n> {snippet}\n\n")
+    } else {
+        format!(
+            "基于下面的划词内容与初步解读继续追问：\n\n【选中文本】\n{snippet}\n\n【初步解读】\n{ans}\n\n我的补充问题："
+        )
+    };
+    crate::win::selection_menu::hide_popup(&app, true);
+    if target.as_deref() == Some("workspace") {
+        crate::win::window_coordinator::open_workspace(&app)?;
+        let _ = app.emit_to(
+            crate::win::window_coordinator::LABEL,
+            "glimpse://selection-followup",
+            composed,
+        );
+    } else {
+        {
+            let mut rt = state.runtime.lock().unwrap();
+            rt.dropped_payload = Some(DroppedPayload {
+                text: composed,
+                files: Vec::new(),
+                images: Vec::new(),
+            });
+        }
+        open_panel_window(&app, Some("chat"));
+        crate::state::emit_state(&app);
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod voice_minutes_tests {
     use super::*;

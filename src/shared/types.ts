@@ -1439,3 +1439,50 @@ export interface SyncedItem {
   raw_url: string | null;
   updated_at: number;
 }
+
+export type SelectionTriggerMode = "direct" | "modifier";
+export type SelectionModifier = "ctrl" | "alt" | "shift";
+export type SelectionTranslatePriority = "google_first" | "microsoft_first";
+
+export interface SelectionMenuConfig {
+  enabled: boolean;
+  trigger_mode: SelectionTriggerMode;
+  modifier: SelectionModifier;
+  default_target_lang: string;
+  engine_priority: SelectionTranslatePriority;
+  process_blacklist: string[];
+  fullscreen_silent: boolean;
+}
+
+export interface SelectionPopupPayload {
+  id: number;
+  text: string;
+  app_name: string;
+  x: number;
+  y: number;
+  theme: string;
+  default_target_lang: string;
+  engine_priority: SelectionTranslatePriority;
+}
+
+export interface TranslateResult {
+  translated_text: string;
+  detected_lang: string;
+  target_lang: string;
+  provider: "Google" | "Microsoft" | string;
+}
+
+export interface SelectionAiDelta {
+  request_id: string;
+  delta: string;
+  done: boolean;
+  error: string | null;
+  provider: string;
+}
+
+export interface TranslateEngineCheck {
+  google_ok: boolean;
+  google_detail: string;
+  microsoft_ok: boolean;
+  microsoft_detail: string;
+}

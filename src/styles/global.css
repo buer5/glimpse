@@ -3,6 +3,7 @@
 @import "tailwindcss" source("../");
 @source "../../index.html";
 @source "../../capsule.html";
+@source "../../selection.html";
 @source "../../workspace.html";
 
 /* ============================================================================

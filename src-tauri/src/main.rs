@@ -458,6 +458,7 @@ fn main() {
             spawn_hit_test_loop(app_handle.clone(), hit_rects, alt_passthrough);
             crate::win::drop_target::spawn(app_handle.clone());
             engine::state_machine::spawn_proactive_engine(app_handle.clone());
+            win::selection_menu::spawn(app_handle.clone());
             engine::reminders::spawn_reminder_loop(app_handle.clone());
             engine::calendar::spawn(app_handle.clone());
             engine::sync_connectors::spawn_background_sync(app_handle.clone());
@@ -785,6 +786,17 @@ fn main() {
             commands::get_domain_permissions,
             commands::save_domain_permissions,
             commands::set_mcp_server_crud_rules,
+            commands::get_selection_menu_config,
+            commands::save_selection_menu_config,
+            commands::test_selection_translate_engines,
+            commands::selection_latest_payload,
+            commands::selection_translate,
+            commands::selection_ai_stream,
+            commands::selection_resize,
+            commands::selection_set_pinned,
+            commands::selection_hide,
+            commands::selection_copy_text,
+            commands::selection_open_followup,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Glimpse")

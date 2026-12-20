@@ -23,6 +23,7 @@ export default defineConfig({
       input: {
         main: resolve(__dirname, "index.html"),
         capsule: resolve(__dirname, "capsule.html"),
+        selection: resolve(__dirname, "selection.html"),
         workspace: resolve(__dirname, "workspace.html"),
       },
     },

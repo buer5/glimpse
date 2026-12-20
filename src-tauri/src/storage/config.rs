@@ -571,6 +571,121 @@ pub struct AppConfig {
     /// Default target source for todo/task operations when not explicitly specified (`local` | `google` | `outlook` | `icloud`).
     #[serde(default = "default_sync_source")]
     pub default_todo_source: String,
+    /// Global mouse text selection floating toolbar & translate/explain settings.
+    #[serde(default)]
+    pub selection_menu: SelectionMenuConfig,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SelectionTriggerMode {
+    Direct,
+    Modifier,
+}
+
+impl Default for SelectionTriggerMode {
+    fn default() -> Self {
+        Self::Direct
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SelectionModifier {
+    Ctrl,
+    Alt,
+    Shift,
+}
+
+impl Default for SelectionModifier {
+    fn default() -> Self {
+        Self::Alt
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SelectionTranslatePriority {
+    GoogleFirst,
+    MicrosoftFirst,
+}
+
+impl Default for SelectionTranslatePriority {
+    fn default() -> Self {
+        Self::GoogleFirst
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SelectionMenuConfig {
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub trigger_mode: SelectionTriggerMode,
+    #[serde(default)]
+    pub modifier: SelectionModifier,
+    #[serde(default = "default_selection_target_lang")]
+    pub default_target_lang: String,
+    #[serde(default)]
+    pub engine_priority: SelectionTranslatePriority,
+    #[serde(default = "default_selection_blacklist")]
+    pub process_blacklist: Vec<String>,
+    #[serde(default = "default_true")]
+    pub fullscreen_silent: bool,
+}
+
+fn default_selection_target_lang() -> String {
+    "auto".to_string()
+}
+
+fn default_selection_blacklist() -> Vec<String> {
+    vec![
+        "1Password.exe".to_string(),
+        "Bitwarden.exe".to_string(),
+        "KeePass.exe".to_string(),
+        "KeePassXC.exe".to_string(),
+        "LastPass.exe".to_string(),
+        "Dashlane.exe".to_string(),
+        "Enpass.exe".to_string(),
+        "RoboForm.exe".to_string(),
+    ]
+}
+
+impl Default for SelectionMenuConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            trigger_mode: SelectionTriggerMode::Direct,
+            modifier: SelectionModifier::Alt,
+            default_target_lang: default_selection_target_lang(),
+            engine_priority: SelectionTranslatePriority::GoogleFirst,
+            process_blacklist: default_selection_blacklist(),
+            fullscreen_silent: true,
+        }
+    }
+}
+
+impl SelectionMenuConfig {
+    /// Checks whether `proc_name` matches a blacklisted entry (case-insensitive, with or without `.exe`)
+    /// or Glimpse's own executable.
+    pub fn is_process_blacklisted(&self, proc_name: &str) -> bool {
+        let p = proc_name.trim().to_ascii_lowercase();
+        if p.is_empty() {
+            return false;
+        }
+        let p_stem = p.strip_suffix(".exe").unwrap_or(&p);
+        if p_stem == "glimpse" {
+            return true;
+        }
+        self.process_blacklist.iter().any(|entry| {
+            let e = entry.trim().to_ascii_lowercase();
+            if e.is_empty() {
+                return false;
+            }
+            let e_stem = e.strip_suffix(".exe").unwrap_or(&e);
+            p == e || p_stem == e_stem
+        })
+    }
 }
 
 fn default_sync_source() -> String {
@@ -1016,6 +1131,7 @@ impl Default for AppConfig {
             domain_permissions: DomainPermissionsMatrix::default(),
             default_calendar_source: default_sync_source(),
             default_todo_source: default_sync_source(),
+            selection_menu: SelectionMenuConfig::default(),
         }
     }
 }
@@ -1522,5 +1638,20 @@ mod tests {
         assert_eq!(PermDecision::stricter(PermDecision::Allow, PermDecision::Ask), PermDecision::Ask);
         assert_eq!(PermDecision::stricter(PermDecision::Ask, PermDecision::Deny), PermDecision::Deny);
         assert_eq!(PermDecision::stricter(PermDecision::Allow, PermDecision::Allow), PermDecision::Allow);
+    }
+
+    #[test]
+    fn selection_menu_defaults_and_blacklist_filter() {
+        let cfg = SelectionMenuConfig::default();
+        assert!(cfg.enabled);
+        assert_eq!(cfg.trigger_mode, SelectionTriggerMode::Direct);
+        assert_eq!(cfg.modifier, SelectionModifier::Alt);
+        assert_eq!(cfg.engine_priority, SelectionTranslatePriority::GoogleFirst);
+        assert!(cfg.fullscreen_silent);
+        assert!(cfg.is_process_blacklisted("1Password.exe"));
+        assert!(cfg.is_process_blacklisted("bitwarden"));
+        assert!(cfg.is_process_blacklisted("Glimpse.exe"));
+        assert!(!cfg.is_process_blacklisted("msedge.exe"));
+        assert!(!cfg.is_process_blacklisted("Code.exe"));
     }
 }

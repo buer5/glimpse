@@ -1,5 +1,16 @@
 # Changelog
 
+## 3.14.0-beta.1
+
+-   **Windows 全局鼠标划词菜单与无侵入取词**：
+    -   **精准手势识别**：复用 [input_monitor.rs](src-tauri/src/win/input_monitor.rs) Raw Input 鼠标监听，仅在左键拖拽超过阈值或双击/三击选词抬起时触发，普通单击不弹出；支持「直接划词」与「按住修饰键（Alt / Ctrl / Shift）划词」切换，默认跳过 Glimpse 自身、全屏游戏/视频与密码管理器进程。
+    -   **UIA 优先与剪贴板保护兜底**（[ui_text.rs](src-tauri/src/win/ui_text.rs)、[selection_menu.rs](src-tauri/src/win/selection_menu.rs)）：优先通过 UI Automation `TextPattern::GetSelection` 读取选区文本；对不支持 UIA 选区的应用自动保存原剪贴板多格式快照、`SendInput` 发送 `Ctrl+C` 取词后立即还原原剪贴板，未取得非空文本则静默收起。
+    -   **`WS_EX_NOACTIVATE` 无焦点浮窗**：独立轻量浮窗（[selection.html](selection.html)、[SelectionApp.tsx](src/selection/SelectionApp.tsx)）贴近指针显示并按多显示器与 DPI 工作区防溢出校正，配置 `WDA_EXCLUDEFROMCAPTURE` 避免被后台扫屏抓拍，点击外部 / 按 `Esc` / 大幅滚轮滚动 / 切换窗口自动收起（点击「固定」后保持常驻）。
+-   **划词「翻译 / 解释」与混合翻译引擎**：
+    -   **Google → Microsoft 翻译回退链**（[translate.rs](src-tauri/src/engine/translate.rs)）：默认 3.8s 短超时并支持代理/直连自动回退，Google 不可用时无缝切换 Microsoft 翻译并标注来源徽标；自动识别纯中文 ↔ 英文智能互译，支持顶部一键切换目标语言与复制。
+    -   **AI 轻量模型流式翻译与解释**：翻译结果窗右下角固定提供「AI 翻译」按钮（标记 `AI 轻量`，支持重新生成），「解释」卡片流式适配术语/代码/报错/长难句，支持「复制」与携带上下文「继续追问」，相关用量统一记入 `ledger::source::SELECTION` 并展示于 Token 面板。
+-   **大窗「划词菜单」设置页**（[SelectionMenuSettings.tsx](src/panel/tabs/SelectionMenuSettings.tsx)、[config.rs](src-tauri/src/storage/config.rs)）：提供全局开关、触发方式与修饰键、默认目标语言与引擎优先级、双引擎连通性测试、全屏静默及应用进程黑名单管理。
+
 ## 3.13.3-beta.1
 
 -   **外部日历与待办双向连接器（Google / Outlook / iCloud）**：保留只读 iCal 订阅兼容性，新增 `sync_accounts.rs`（SQLite `sync_accounts`、`sync_mappings`、`sync_cached_items` 及 Windows DPAPI 凭证加密）与 `engine/sync_connectors/` 模块。

@@ -1284,10 +1284,20 @@ html.dark .today-drawer {
   }
 }
 
-/* Global accessible keyboard focus rings */
-:focus-visible {
+/* Global accessible keyboard focus rings (scoped off inner form fields so rounded shells stay flush) */
+button:focus-visible,
+a:focus-visible,
+[role="button"]:focus-visible,
+[role="tab"]:focus-visible,
+[tabindex]:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
+}
+
+input:focus-visible,
+textarea:focus-visible,
+select:focus-visible {
+  outline: none;
 }
 
 /* Long conversation list rendering optimization */

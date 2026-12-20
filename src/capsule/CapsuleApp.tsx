@@ -222,8 +222,8 @@ export function CapsuleApp() {
   const hasSide = Boolean(displayPhrase || approval) && !voiceOn;
   const hidden = !snap || snap.stealth_hidden || Boolean(snap.auto_stealth_reason) || snap.game_suppressed;
 
-  const isRight = orbAnchor === "bottom-right" || orbAnchor === "top-right";
-  const isTop = orbAnchor === "top-left" || orbAnchor === "top-right";
+  const isRight = orbAnchor === "right" || orbAnchor === "bottom-right" || orbAnchor === "top-right";
+  const isTop = orbAnchor === "top" || orbAnchor === "top-left" || orbAnchor === "top-right";
 
   const computeLayout = useCallback((): Layout | null => {
     if (!snap || hidden) return null;
@@ -593,15 +593,23 @@ export function CapsuleApp() {
       icon: <ChevronRightIcon className="w-3.5 h-3.5" />,
       label: "切换悬浮位置",
       hint:
-        orbAnchor === "bottom-right"
-          ? "右下"
-          : orbAnchor === "top-right"
-            ? "右上"
-            : orbAnchor === "top-left"
-              ? "左上"
-              : orbAnchor === "mid-left"
-                ? "左中"
-                : "左下",
+        orbAnchor === "right"
+          ? "右边缘"
+          : orbAnchor === "left"
+            ? "左边缘"
+            : orbAnchor === "top"
+              ? "上边缘"
+              : orbAnchor === "bottom"
+                ? "下边缘"
+                : orbAnchor === "bottom-right"
+                  ? "右下"
+                  : orbAnchor === "top-right"
+                    ? "右上"
+                    : orbAnchor === "top-left"
+                      ? "左上"
+                      : orbAnchor === "mid-left"
+                        ? "左中"
+                        : "左下",
       onClick: () => {
         const order = ["bottom-left", "bottom-right", "top-right", "top-left"];
         const next = order[(order.indexOf(orbAnchor) + 1) % order.length];

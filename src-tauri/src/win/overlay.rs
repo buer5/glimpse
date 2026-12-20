@@ -38,6 +38,7 @@ pub const PANEL_HEIGHT: f64 = 620.0;
 
 static CURRENT_CAPSULE_SIZE: OnceLock<Mutex<(f64, f64)>> = OnceLock::new();
 static ORB_ANCHOR: OnceLock<Mutex<String>> = OnceLock::new();
+static ORB_EDGE_POS: OnceLock<Mutex<Option<f64>>> = OnceLock::new();
 
 fn capsule_size_store() -> &'static Mutex<(f64, f64)> {
     CURRENT_CAPSULE_SIZE.get_or_init(|| Mutex::new((CAPSULE_IDLE_WIDTH, CAPSULE_IDLE_HEIGHT)))
@@ -47,8 +48,16 @@ fn orb_anchor_store() -> &'static Mutex<String> {
     ORB_ANCHOR.get_or_init(|| Mutex::new("bottom-left".to_string()))
 }
 
+fn orb_edge_pos_store() -> &'static Mutex<Option<f64>> {
+    ORB_EDGE_POS.get_or_init(|| Mutex::new(None))
+}
+
 pub fn normalize_orb_anchor(anchor: &str) -> &'static str {
     match anchor.trim() {
+        "left" => "left",
+        "right" => "right",
+        "top" => "top",
+        "bottom" => "bottom",
         "bottom-right" => "bottom-right",
         "top-left" => "top-left",
         "top-right" => "top-right",
@@ -61,6 +70,38 @@ pub fn set_orb_anchor_mode(anchor: &str) {
     *orb_anchor_store().lock().unwrap() = normalize_orb_anchor(anchor).to_string();
 }
 
+pub fn set_orb_edge_pos(pos: Option<f64>) {
+    *orb_edge_pos_store().lock().unwrap() = pos.filter(|v| v.is_finite()).map(|v| v.clamp(0.0, 1.0));
+}
+
+pub fn get_orb_edge_pos() -> Option<f64> {
+    *orb_edge_pos_store().lock().unwrap()
+}
+
+/// Snaps a physical screen point to whichever of the four work-area edges is closest,
+/// returning `(edge, normalized_pos_along_edge)`.
+pub fn edge_for_point(x: i32, y: i32, work_area: (i32, i32, i32, i32)) -> (&'static str, f64) {
+    let (left, top, right, bottom) = work_area;
+    let w = (right - left).max(1) as f64;
+    let h = (bottom - top).max(1) as f64;
+    let cx = x.clamp(left, right);
+    let cy = y.clamp(top, bottom);
+    let dl = (cx - left) as f64;
+    let dr = (right - cx) as f64;
+    let dt = (cy - top) as f64;
+    let db = (bottom - cy) as f64;
+    let min_d = dl.min(dr).min(dt).min(db);
+    if min_d == dl {
+        ("left", ((cy - top) as f64 / h).clamp(0.0, 1.0))
+    } else if min_d == dr {
+        ("right", ((cy - top) as f64 / h).clamp(0.0, 1.0))
+    } else if min_d == dt {
+        ("top", ((cx - left) as f64 / w).clamp(0.0, 1.0))
+    } else {
+        ("bottom", ((cx - left) as f64 / w).clamp(0.0, 1.0))
+    }
+}
+
 /// Maps a physical screen point to the nearest of the four work-area corners.
 pub fn corner_for_point(x: i32, y: i32, work_area: (i32, i32, i32, i32)) -> &'static str {
     let (left, top, right, bottom) = work_area;
@@ -71,6 +112,19 @@ pub fn corner_for_point(x: i32, y: i32, work_area: (i32, i32, i32, i32)) -> &'st
         (true, true) => "top-right",
         (false, true) => "bottom-right",
         (false, false) => "bottom-left",
+    }
+}
+
+/// Picks the nearest screen edge and normalized position along that edge for a physical point.
+pub fn nearest_edge_for_point(x: i32, y: i32) -> (&'static str, f64) {
+    #[cfg(windows)]
+    {
+        return edge_for_point(x, y, primary_work_area());
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (x, y);
+        ("left", 1.0)
     }
 }
 
@@ -456,12 +510,31 @@ pub fn resize_and_anchor_capsule(window: &WebviewWindow, logical_w: f64, logical
         let w_px = (logical_w * scale).round().max(1.0) as u32;
         let h_px = (logical_h * scale).round().max(1.0) as u32;
         let anchor = get_orb_anchor_mode();
+        let edge_pos = get_orb_edge_pos();
+        let max_x = (right - w_px as i32).max(left);
+        let max_y = (bottom - h_px as i32).max(top);
         let (x, y) = match anchor.as_str() {
-            "bottom-right" => (right - w_px as i32, bottom - h_px as i32),
+            "left" => {
+                let p = edge_pos.unwrap_or(1.0);
+                (left, (top + ((max_y - top) as f64 * p).round() as i32).clamp(top, max_y))
+            }
+            "right" => {
+                let p = edge_pos.unwrap_or(1.0);
+                (max_x, (top + ((max_y - top) as f64 * p).round() as i32).clamp(top, max_y))
+            }
+            "top" => {
+                let p = edge_pos.unwrap_or(0.0);
+                ((left + ((max_x - left) as f64 * p).round() as i32).clamp(left, max_x), top)
+            }
+            "bottom" => {
+                let p = edge_pos.unwrap_or(0.0);
+                ((left + ((max_x - left) as f64 * p).round() as i32).clamp(left, max_x), max_y)
+            }
+            "bottom-right" => (max_x, max_y),
             "top-left" => (left, top),
-            "top-right" => (right - w_px as i32, top),
-            "mid-left" => (left, top + ((bottom - top - h_px as i32) / 2).max(0)),
-            _ => (left, bottom - h_px as i32),
+            "top-right" => (max_x, top),
+            "mid-left" => (left, top + ((max_y - top) / 2).max(0)),
+            _ => (left, max_y),
         };
         let _ = window.set_size(PhysicalSize::new(w_px, h_px));
         let _ = window.set_position(PhysicalPosition::new(x, y));
@@ -585,13 +658,24 @@ pub fn position_panel_above_capsule(window: &WebviewWindow) {
         let margin = (12.0 * scale).round() as i32;
 
         let anchor = get_orb_anchor_mode();
+        let edge_pos = get_orb_edge_pos();
+        let max_px_x = (right - width_px - margin).max(left + margin);
+        let max_px_y = (bottom - height_px - margin).max(top + margin);
         let x = match anchor.as_str() {
-            "bottom-right" | "top-right" => (right - width_px - margin).max(left + margin),
+            "right" | "bottom-right" | "top-right" => max_px_x,
+            "top" | "bottom" => {
+                let p = edge_pos.unwrap_or(0.0);
+                (left + margin + ((max_px_x - (left + margin)) as f64 * p).round() as i32).clamp(left + margin, max_px_x)
+            }
             _ => left + margin,
         };
         let y = match anchor.as_str() {
-            "top-left" | "top-right" => top + margin,
-            _ => (bottom - height_px - margin).max(top + margin),
+            "top" | "top-left" | "top-right" => top + margin,
+            "left" | "right" => {
+                let p = edge_pos.unwrap_or(1.0);
+                (top + margin + ((max_px_y - (top + margin)) as f64 * p).round() as i32).clamp(top + margin, max_px_y)
+            }
+            _ => max_px_y,
         };
         let _ = window.set_size(PhysicalSize::new(width_px as u32, height_px as u32));
         let _ = window.set_position(PhysicalPosition::new(x, y));

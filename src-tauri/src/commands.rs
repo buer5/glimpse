@@ -2656,29 +2656,26 @@ pub fn save_config(
     if old_summon != new_summon || old_stealth != new_stealth {
         let gs = app.global_shortcut();
         let _ = gs.unregister_all();
+        let mut reg_err: Option<String> = None;
         if !new_summon.is_empty() {
             if let Err(e) = gs.register(new_summon.as_str()) {
-                let _ = gs.unregister_all();
-                if !old_summon.is_empty() {
-                    let _ = gs.register(old_summon.as_str());
-                }
-                if !old_stealth.is_empty() {
-                    let _ = gs.register(old_stealth.as_str());
-                }
-                return Err(format!("唤出热键注册失败: {e}"));
+                reg_err = Some(format!("唤出热键注册失败: {e}"));
             }
         }
-        if !new_stealth.is_empty() {
+        if reg_err.is_none() && !new_stealth.is_empty() {
             if let Err(e) = gs.register(new_stealth.as_str()) {
-                let _ = gs.unregister_all();
-                if !old_summon.is_empty() {
-                    let _ = gs.register(old_summon.as_str());
-                }
-                if !old_stealth.is_empty() {
-                    let _ = gs.register(old_stealth.as_str());
-                }
-                return Err(format!("隐身热键注册失败: {e}"));
+                reg_err = Some(format!("隐身热键注册失败: {e}"));
             }
+        }
+        if let Some(err) = reg_err {
+            {
+                let mut rt = state.runtime.lock().unwrap();
+                rt.config.hotkey_summon = old_summon;
+                rt.config.hotkey_stealth = old_stealth;
+                let _ = save_config_to_disk(&rt.config);
+            }
+            crate::register_all_shortcuts(&app);
+            return Err(err);
         }
         crate::register_all_shortcuts(&app);
     }
@@ -3588,8 +3585,25 @@ pub fn snap_capsule_corner(
     x: i32,
     y: i32,
 ) -> Result<String, String> {
-    let corner = crate::win::overlay::nearest_corner_for_point(x, y).to_string();
-    set_orb_anchor(app, state, corner)
+    let (edge, pos) = crate::win::overlay::nearest_edge_for_point(x, y);
+    let normalized = edge.to_string();
+    let docked = {
+        let mut rt = state.runtime.lock().unwrap();
+        rt.config.voice.orb_anchor = normalized.clone();
+        rt.config.voice.orb_edge_pos = Some(pos);
+        save_config_to_disk(&rt.config)?;
+        rt.docked
+    };
+    crate::win::overlay::set_orb_anchor_mode(&normalized);
+    crate::win::overlay::set_orb_edge_pos(Some(pos));
+    if let Some(capsule) = app.get_webview_window("capsule") {
+        crate::win::overlay::position_capsule_bottom_left(&capsule, docked);
+    }
+    if let Some(panel) = app.get_webview_window("panel") {
+        crate::win::overlay::position_panel_above_capsule(&panel);
+    }
+    crate::state::emit_state(&app);
+    Ok(normalized)
 }
 
 /// Switches the active 4-mode interaction routing (`fast` / `deep` / `voice` / `control`)

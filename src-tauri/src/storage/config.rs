@@ -319,9 +319,12 @@ pub struct VoiceConfig {
     /// Global shortcut to open live dual-channel transcript view.
     #[serde(default = "default_hotkey_transcript")]
     pub hotkey_transcript: String,
-    /// Capsule orb anchor position (`bottom-left`, `bottom-right`, `mid-left`).
+    /// Capsule orb anchor edge (`left`, `right`, `top`, `bottom`, or legacy corner names).
     #[serde(default = "default_orb_anchor")]
     pub orb_anchor: String,
+    /// Normalized position along the anchored screen edge (`0.0..=1.0`).
+    #[serde(default)]
+    pub orb_edge_pos: Option<f64>,
 }
 
 fn default_tts_voice() -> String {
@@ -420,6 +423,7 @@ impl Default for VoiceConfig {
             hotkey_duplex: default_hotkey_duplex(),
             hotkey_transcript: default_hotkey_transcript(),
             orb_anchor: default_orb_anchor(),
+            orb_edge_pos: None,
         }
     }
 }

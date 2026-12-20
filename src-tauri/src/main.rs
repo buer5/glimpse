@@ -351,7 +351,7 @@ fn main() {
             setup_tray(app)?;
 
             let app_handle = app.handle().clone();
-            let (exclude, autostart, theme_is_dark, orb_anchor, hit_rects, alt_passthrough) = {
+            let (exclude, autostart, theme_is_dark, orb_anchor, orb_edge_pos, hit_rects, alt_passthrough) = {
                 let st = app.state::<AppState>();
                 let rt = st.runtime.lock().unwrap();
                 (
@@ -359,11 +359,13 @@ fn main() {
                     rt.config.autostart_silent,
                     rt.config.theme != "light",
                     rt.config.voice.orb_anchor.clone(),
+                    rt.config.voice.orb_edge_pos,
                     st.hit_rects.clone(),
                     st.alt_passthrough.clone(),
                 )
             };
             win::overlay::set_orb_anchor_mode(&orb_anchor);
+            win::overlay::set_orb_edge_pos(orb_edge_pos);
 
             if let Some(capsule) = app.get_webview_window("capsule") {
                 configure_capsule_window(&app_handle, &capsule);

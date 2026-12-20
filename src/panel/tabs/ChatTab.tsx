@@ -1554,35 +1554,35 @@ export function ChatTab() {
             className="w-full px-3.5 pt-3 pb-1 bg-transparent text-[13px] leading-[1.6] resize-none focus:outline-none placeholder:text-[var(--text-muted)]"
           />
           <div className="flex items-center justify-between gap-2 px-2 pb-2">
-            <div className="flex items-center gap-1">
-              <div className="flex items-center rounded-full bg-[var(--bg-subtle)] p-0.5 text-[11px]">
+            <div className="flex items-center gap-1 flex-wrap">
+              <div className="inline-flex items-center rounded-full bg-[var(--bg-subtle)] p-0.5 text-[11px]">
                 <button
                   type="button"
                   disabled={streaming}
-                  title="快速模式：低延迟轻量直答"
+                  title="对话模式"
                   onClick={() => pickPanelMode("fast")}
                   className={`h-6 px-2 rounded-full cursor-pointer transition-colors disabled:opacity-50 ${
                     modeSynced === "fast" && !agentEnabled ? "bg-[var(--bg-surface)] text-[var(--text-primary)] font-medium" : "text-[var(--text-muted)]"
                   }`}
                 >
-                  快速
+                  对话
                 </button>
                 <button
                   type="button"
                   disabled={streaming}
-                  title="深度模式：复杂推理、工具调用与 Worktree"
+                  title="Agents 模式"
                   onClick={() => pickPanelMode("deep")}
                   className={`h-6 px-2 rounded-full flex items-center gap-1 cursor-pointer transition-colors disabled:opacity-50 ${
                     agentEnabled ? "bg-[var(--accent)] text-white font-medium" : "text-[var(--text-muted)]"
                   }`}
                 >
                   <AgentIcon className="w-3 h-3" />
-                  深度
+                  Agents
                 </button>
                 <button
                   type="button"
                   disabled={streaming}
-                  title="语音模式：实时可打断全双工语音"
+                  title="语音模式"
                   onClick={() => pickPanelMode("voice")}
                   className={`h-6 px-2 rounded-full cursor-pointer transition-colors disabled:opacity-50 ${
                     modeSynced === "voice" && !agentEnabled ? "bg-[var(--bg-surface)] text-[var(--text-primary)] font-medium" : "text-[var(--text-muted)]"
@@ -1601,6 +1601,15 @@ export function ChatTab() {
                   </button>
                 )}
               </div>
+              <button
+                type="button"
+                disabled={streaming}
+                title="点击切换快速档 / 深度档模型（与模式自由组合）"
+                onClick={() => api.setModelTier(snap?.model_tier === "Deep" ? "Light" : "Deep").catch(() => {})}
+                className="h-6 px-2 rounded-full border border-[var(--border-hairline)] text-[10.5px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer disabled:opacity-50"
+              >
+                {snap?.model_tier === "Deep" ? "深度档" : "快速档"}
+              </button>
               {!agentEnabled && (
                 <button
                   type="button"

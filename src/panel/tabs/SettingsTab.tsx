@@ -106,9 +106,11 @@ function normHotkey(raw: string): string {
 function ShortcutsSection({
   cfg,
   onChangeGlobal,
+  onSaveGlobal,
 }: {
   cfg: ConfigView;
   onChangeGlobal: (patch: Partial<ConfigView>) => void;
+  onSaveGlobal: () => Promise<boolean>;
 }) {
   const [voiceView, setVoiceView] = useState<VoiceStatusView | null>(null);
   const [voiceDraft, setVoiceDraft] = useState({
@@ -161,11 +163,12 @@ function ShortcutsSection({
   }
   const hasConflict = conflicts.size > 0;
 
-  const saveVoiceHotkeys = async () => {
+  const saveAllHotkeys = async () => {
     if (!voiceView || hasConflict) return;
     setSavingVoice(true);
     setMsg(null);
     try {
+      const globalOk = await onSaveGlobal();
       const updated = await api.saveVoiceConfig({
         ...voiceView.config,
         ptt_hotkey: voiceDraft.ptt_hotkey.trim() || DEFAULT_HOTKEYS.ptt_hotkey,
@@ -174,7 +177,11 @@ function ShortcutsSection({
         hotkey_transcript: voiceDraft.hotkey_transcript.trim() || DEFAULT_HOTKEYS.hotkey_transcript,
       });
       setVoiceView(updated);
-      setMsg({ tone: "ok", text: "语音快捷键已保存并立即生效（唤起/隐身热键请点底部「保存」生效）。" });
+      setMsg(
+        globalOk
+          ? { tone: "ok", text: "全部快捷键已保存并向系统重新注册生效。" }
+          : { tone: "error", text: "语音快捷键已保存，但全局唤起/隐身热键注册失败，请检查下方报错或更换组合键。" }
+      );
     } catch (e) {
       setMsg({ tone: "error", text: String(e) });
     } finally {
@@ -262,15 +269,15 @@ function ShortcutsSection({
         </div>
         <div className="ui-block flex items-center justify-between gap-2 pt-2">
           <span className={`text-[11px] ${msg?.tone === "error" ? "text-[var(--danger)]" : "text-[var(--text-muted)]"}`}>
-            {hasConflict ? "存在快捷键冲突，解决后才能保存" : (msg?.text ?? "语音快捷键修改后可在此直接应用；唤起与隐身热键随底部「保存」一起提交。")}
+            {hasConflict ? "存在快捷键冲突，解决后才能保存" : (msg?.text ?? "修改任意快捷键后点击右侧按钮一次性保存并注册生效。")}
           </span>
           <button
             type="button"
             disabled={savingVoice || hasConflict || !voiceView}
-            onClick={() => void saveVoiceHotkeys()}
+            onClick={() => void saveAllHotkeys()}
             className="h-7 px-3 win-btn text-[11.5px] text-[var(--text-primary)] cursor-pointer disabled:opacity-40 shrink-0"
           >
-            {savingVoice ? "应用中…" : "应用语音快捷键"}
+            {savingVoice ? "保存中…" : "保存并应用全部快捷键"}
           </button>
         </div>
       </Group>
@@ -1012,120 +1019,6 @@ function VoiceSettings({
         </div>
       </Group>
 
-      <Group title="快捷键与位置">
-        <div className="ui-block space-y-2">
-          <div>
-            <div className="text-[12.5px] font-medium text-[var(--text-primary)]">悬浮球停靠位置</div>
-            <div className="text-[11px] text-[var(--text-muted)]">切换屏幕贴边锚点，气泡同步镜像展开</div>
-          </div>
-          <div className="ui-seg ui-seg-fill w-full">
-            {(
-              [
-                { id: "bottom-left", label: "左下" },
-                { id: "bottom-right", label: "右下" },
-                { id: "mid-left", label: "左侧中段" },
-              ] as const
-            ).map((pos) => (
-              <button
-                key={pos.id}
-                type="button"
-                data-active={(cfg.orb_anchor || "bottom-left") === pos.id}
-                onClick={() => {
-                  if (tauri) {
-                    save({ orb_anchor: pos.id });
-                  } else {
-                    patchV180State({ orbAnchor: pos.id });
-                  }
-                }}
-              >
-                {pos.label}
-              </button>
-            ))}
-          </div>
-        </div>
-        <div className="ui-block space-y-2">
-          <div>
-            <div className="text-[12.5px] font-medium text-[var(--text-primary)]">划词改写 / 直输听写</div>
-            <div className="text-[11px] text-[var(--text-muted)]">选中外部文本按住改写，未选中直输光标处</div>
-          </div>
-          <div className="ui-seg ui-seg-fill w-full">
-            {[
-              { id: "Alt+D", label: "Alt+D" },
-              { id: "Ctrl+Alt+D", label: "Ctrl+Alt+D" },
-              { id: "", label: "关闭" },
-            ].map((opt) => (
-              <button
-                key={opt.label}
-                type="button"
-                data-active={(cfg.hotkey_rewrite ?? "Alt+D") === opt.id}
-                onClick={() =>
-                  tauri
-                    ? save({ hotkey_rewrite: opt.id })
-                    : patchV180State({ voiceHotkeys: { ...v180.voiceHotkeys, rewrite: opt.id || "关闭" } })
-                }
-                className={opt.id ? "font-mono-num" : ""}
-              >
-                {opt.label}
-              </button>
-            ))}
-          </div>
-        </div>
-        <div className="ui-block space-y-2">
-          <div>
-            <div className="text-[12.5px] font-medium text-[var(--text-primary)]">自由语音对讲</div>
-            <div className="text-[11px] text-[var(--text-muted)]">开启或挂断免唤醒连续通话</div>
-          </div>
-          <div className="ui-seg ui-seg-fill w-full">
-            {[
-              { id: "Alt+C", label: "Alt+C" },
-              { id: "Ctrl+Alt+C", label: "Ctrl+Alt+C" },
-              { id: "", label: "关闭" },
-            ].map((opt) => (
-              <button
-                key={opt.label}
-                type="button"
-                data-active={(cfg.hotkey_duplex ?? "Alt+C") === opt.id}
-                onClick={() =>
-                  tauri
-                    ? save({ hotkey_duplex: opt.id })
-                    : patchV180State({ voiceHotkeys: { ...v180.voiceHotkeys, duplex: opt.id || "关闭" } })
-                }
-                className={opt.id ? "font-mono-num" : ""}
-              >
-                {opt.label}
-              </button>
-            ))}
-          </div>
-        </div>
-        <div className="ui-block space-y-2">
-          <div>
-            <div className="text-[12.5px] font-medium text-[var(--text-primary)]">实时语音转录</div>
-            <div className="text-[11px] text-[var(--text-muted)]">打开双路实时转写与待办提炼</div>
-          </div>
-          <div className="ui-seg ui-seg-fill w-full">
-            {[
-              { id: "Alt+M", label: "Alt+M" },
-              { id: "Ctrl+Alt+M", label: "Ctrl+Alt+M" },
-              { id: "", label: "关闭" },
-            ].map((opt) => (
-              <button
-                key={opt.label}
-                type="button"
-                data-active={(cfg.hotkey_transcript ?? "Alt+M") === opt.id}
-                onClick={() =>
-                  tauri
-                    ? save({ hotkey_transcript: opt.id })
-                    : patchV180State({ voiceHotkeys: { ...v180.voiceHotkeys, transcript: opt.id || "关闭" } })
-                }
-                className={opt.id ? "font-mono-num" : ""}
-              >
-                {opt.label}
-              </button>
-            ))}
-          </div>
-        </div>
-      </Group>
-
       <Group title="本地模型与存储">
         <div className="px-3 pt-2.5 pb-1 text-[10.5px] font-medium text-[var(--text-muted)]">识别模型 · ASR</div>
         {view.catalog.filter((m) => m.kind === "asr").map(modelRow)}
@@ -1489,8 +1382,10 @@ export function SettingsTab({
       panelStore?.refreshConfigMeta();
       setSavedMsg(clearKey ? "已清除密钥" : "已保存 · 热键即时生效");
       window.setTimeout(() => setSavedMsg(""), 2500);
+      return true;
     } catch (e) {
       setErrMsg(String(e));
+      return false;
     } finally {
       setSaving(false);
     }
@@ -1650,6 +1545,8 @@ export function SettingsTab({
                   className="ui-input font-mono-num"
                 />
               </div>
+
+              <UseApiSettings />
             </Group>
 
             <Group
@@ -1694,7 +1591,6 @@ export function SettingsTab({
             </Group>
 
             <PricingGroup />
-            <UseApiSettings />
           </>
         )}
 
@@ -1953,7 +1849,11 @@ export function SettingsTab({
         {section === "connections" && <ConnectionsSettings />}
 
         {section === "shortcuts" && (
-          <ShortcutsSection cfg={cfg} onChangeGlobal={(patch) => setCfg({ ...cfg, ...patch })} />
+          <ShortcutsSection
+            cfg={cfg}
+            onChangeGlobal={(patch) => setCfg({ ...cfg, ...patch })}
+            onSaveGlobal={() => persist(false)}
+          />
         )}
 
         {section === "lab" && (

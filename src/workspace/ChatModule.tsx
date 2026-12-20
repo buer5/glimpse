@@ -572,6 +572,7 @@ function ChatPane({
   const [sending, setSending] = useState(false);
   const [useAgent, setUseAgent] = useState(false);
   const [interactionMode, setInteractionModeState] = useState<InteractionMode>("fast");
+  const [modelTier, setModelTier] = useState<"Light" | "Deep">("Light");
   const [showControlDebug, setShowControlDebug] = useState(false);
   const selectMode = useCallback((mode: InteractionMode) => {
     setInteractionModeState(mode);
@@ -581,6 +582,10 @@ function ChatPane({
     }
     void api.setInteractionMode(mode).catch(() => {});
   }, []);
+  const selectTier = useCallback((tier: "Light" | "Deep") => {
+    setModelTier(tier);
+    void api.setModelTier(tier).catch(() => {});
+  }, []);
   useEffect(() => {
     api
       .getState()
@@ -589,10 +594,12 @@ function ChatPane({
           setInteractionModeState(s.interaction_mode);
           setUseAgent(s.interaction_mode === "deep");
         }
+        setModelTier(s.model_tier === "Deep" ? "Deep" : "Light");
         setShowControlDebug(Boolean(s.show_control_mode_debug));
       })
       .catch(() => {});
     const unState = api.onState((s) => {
+      setModelTier(s.model_tier === "Deep" ? "Deep" : "Light");
       setShowControlDebug(Boolean(s.show_control_mode_debug));
     });
     const unMode = api.onInteractionMode((m) => {
@@ -1497,25 +1504,25 @@ function ChatPane({
                   type="button"
                   disabled={busy}
                   onClick={() => selectMode("fast")}
-                  title="快速模式：低延迟轻量直答"
+                  title="对话模式"
                   className={`h-6 px-2.5 rounded-full flex items-center gap-1 cursor-pointer transition-colors disabled:opacity-50 ${
                     interactionMode === "fast" ? "bg-[var(--bg-surface)] text-[var(--text-primary)] font-medium shadow-2xs" : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
                   }`}
                 >
                   <ChatIcon className="w-3 h-3" />
-                  快速
+                  对话
                 </button>
                 <button
                   type="button"
                   disabled={busy}
                   onClick={() => selectMode("deep")}
-                  title="深度模式：复杂推理 + 原生工具 + Worktree + 子代理"
+                  title="Agents 模式：原生工具 + Worktree + 子代理"
                   className={`h-6 px-2.5 rounded-full flex items-center gap-1 cursor-pointer transition-colors disabled:opacity-50 ${
                     interactionMode === "deep" ? "bg-[var(--bg-surface)] text-[var(--text-primary)] font-medium shadow-2xs" : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
                   }`}
                 >
                   <AgentIcon className="w-3 h-3" />
-                  深度
+                  Agents
                 </button>
                 <button
                   type="button"
@@ -1538,6 +1545,27 @@ function ChatPane({
                     操控 · 开发中
                   </button>
                 )}
+              </div>
+
+              <div className="inline-flex items-center rounded-full bg-[var(--bg-subtle)] p-0.5 text-[11px]" title="模型档位（可与任意模式自由组合）">
+                {(
+                  [
+                    ["Light", "快速档"],
+                    ["Deep", "深度档"],
+                  ] as const
+                ).map(([tier, label]) => (
+                  <button
+                    key={tier}
+                    type="button"
+                    disabled={busy}
+                    onClick={() => selectTier(tier)}
+                    className={`h-6 px-2 rounded-full cursor-pointer transition-colors disabled:opacity-50 ${
+                      modelTier === tier ? "bg-[var(--bg-surface)] text-[var(--text-primary)] font-medium shadow-2xs" : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
               </div>
 
               {useAgent ? (

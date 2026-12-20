@@ -49,11 +49,10 @@ function formatBucket(start: number, step: number): string {
 function TrendLine({
   values,
   color,
-  id,
 }: {
   values: number[];
   color: string;
-  id: string;
+  id?: string;
 }) {
   const w = 120;
   const h = 30;
@@ -79,13 +78,7 @@ function TrendLine({
       className="w-full h-[30px] block"
       aria-hidden="true"
     >
-      <defs>
-        <linearGradient id={id} x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0%" stopColor={color} stopOpacity="0.22" />
-          <stop offset="100%" stopColor={color} stopOpacity="0" />
-        </linearGradient>
-      </defs>
-      <path d={area} fill={`url(#${id})`} />
+      <path d={area} fill={color} fillOpacity={0.12} />
       <path d={line} fill="none" stroke={color} strokeWidth={1.6} vectorEffect="non-scaling-stroke" />
     </svg>
   );
@@ -622,19 +615,13 @@ export function UsageDashboard({ theme }: { theme: HudTheme }) {
     <div className="stats-scope stats-reveal space-y-3.5">
       {/* FilterBar */}
       <div className="flex flex-wrap items-center gap-2">
-        <div className="inline-flex p-0.5 rounded-md" style={{ background: theme.segment }}>
+        <div className="ui-seg">
           {RANGES.map((r) => (
             <button
               key={r.id}
               type="button"
+              data-active={range === r.id}
               onClick={() => setRange(r.id)}
-              className="h-7 px-3 rounded text-[12px] cursor-pointer"
-              style={{
-                background: range === r.id ? theme.selected : "transparent",
-                color: range === r.id ? theme.text : theme.secondary,
-                fontWeight: range === r.id ? 600 : 400,
-                border: 0,
-              }}
             >
               {r.label}
             </button>
@@ -649,19 +636,14 @@ export function UsageDashboard({ theme }: { theme: HudTheme }) {
             { value: "", label: "全部用途" },
             ...Object.entries(SOURCE_LABEL).map(([val, lbl]) => ({ value: val, label: lbl })),
           ]}
-          className="!h-8 !w-auto min-w-[110px] text-[12px]"
+          className="!h-7 !w-auto min-w-[110px] text-[12px]"
         />
 
         {model && (
           <button
             type="button"
             onClick={() => setModel("")}
-            className="h-8 px-2.5 rounded-md text-[12px] cursor-pointer"
-            style={{
-              background: theme.selected,
-              color: theme.text,
-              border: `1px solid ${theme.border}`,
-            }}
+            className="h-7 px-2.5 win-btn text-[12px] text-[var(--text-primary)] cursor-pointer"
           >
             模型：{model} ×
           </button>
@@ -677,12 +659,7 @@ export function UsageDashboard({ theme }: { theme: HudTheme }) {
               .then((p) => p && setNote(`已导出到 ${p}`))
               .catch((e) => setNote(String(e)))
           }
-          className="h-8 px-3 rounded-md text-[12px] cursor-pointer"
-          style={{
-            background: theme.card,
-            color: theme.text,
-            border: `1px solid ${theme.border}`,
-          }}
+          className="h-7 px-3 win-btn text-[12px] text-[var(--text-primary)] cursor-pointer"
         >
           导出 CSV
         </button>

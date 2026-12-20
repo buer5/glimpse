@@ -148,9 +148,9 @@ export function moneyShort(micros: number, unpriced = 0, calls = 1): string {
 
 export function cardStyle(t: HudTheme, pad = "12px 14px"): CSSProperties {
   return {
-    borderRadius: 10,
-    border: `1px solid ${t.border}`,
-    background: t.card,
+    borderRadius: "var(--radius-card)",
+    border: "1px solid var(--border-hairline)",
+    background: "var(--bg-surface)",
     boxShadow: "none",
     color: t.text,
     padding: pad,
@@ -163,17 +163,18 @@ export function raisedCardStyle(t: HudTheme): CSSProperties {
     display: "grid",
     gap: 5,
     padding: 10,
-    borderRadius: 8,
-    border: `1px solid ${t.border}`,
-    background: t.ground,
+    borderRadius: "var(--radius-control)",
+    border: "1px solid var(--border-hairline)",
+    background: "var(--bg-elevated)",
     color: t.text,
-    boxShadow: "0 4px 16px rgba(0,0,0,.28)",
+    boxShadow: "0 4px 16px rgba(0,0,0,.22)",
     zIndex: 50,
     pointerEvents: "none",
   };
 }
 
 export const numStyle: CSSProperties = {
+  fontFamily: "\"IBM Plex Mono\", \"Cascadia Mono\", Consolas, monospace",
   fontVariantNumeric: "tabular-nums",
   whiteSpace: "nowrap",
 };

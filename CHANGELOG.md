@@ -1,5 +1,15 @@
 # Changelog
 
+## 3.13.2-beta.1
+
+-   **开源 SkyDive 复刻内核接入**：新增 `src-tauri/src/engine/computer_use/`（`protocol.rs`、`safety.rs`、`mod.rs`）及 `src-tauri/THIRD_PARTY_NOTICES.md`（保留 MIT/Apache 协议署名），复用声明式规划/决策协议、8 类动作原语（`click`、`double_click`、`drag`、`type`、`key_combo`、`scroll`、`focus_window`、`wait`）与循环引擎；底层视觉采集、Windows 键鼠注入（`win/computer_input.rs`）与窗口控制全部由 Glimpse 自有 Rust `win/` 层承接。支持通过 `UseAPI` 同时驱动云端 API 与本地推理模型，并提供本地 UI Automation 控件坐标快速匹配的分层路由。
+-   **桌面操控硬安全护栏**：
+    -   **全局硬急停（`Esc+Esc`）**：在 `win/input_monitor.rs` 注册 1 秒内双击 `Esc` 全局监听，触发即毫秒级终止操控循环并释放全部修饰键与鼠标按键；Raw Input 监听未就绪时禁止进入实操模式。
+    -   **人工优先接管**：通过 `RAWINPUTHEADER.hDevice` 区分物理输入与程序注入，检测到用户物理移动鼠标或敲击键盘时自动暂停并交还控制权。
+    -   **Dry-Run 预览模式**：`win/overlay.rs` 新增可穿透透明 GDI 高亮描框与动作标签浮层（`show_dry_run_preview`），默认安全演练不注入键鼠事件。
+    -   **高危确认与隐私黑名单**：`safety.rs` 结合前后台进程名、窗口标题黑名单及 UI 控件文本，在密码管理器/支付窗口直接拒绝，在终端命令（复用 `command_guard`）、删除、发送外部消息等高危动作强制等待用户确认。
+-   **全站设计语言与 Token 页统一**：集中整合并扩展 [global.css](src/styles/global.css) 的主题与状态 Design Tokens（画布/表面/浮层/细边框/品牌与状态色/圆角变量），将 [TokenView.tsx](src/workspace/TokenView.tsx)、[UsageDashboard.tsx](src/workspace/token/UsageDashboard.tsx)、[SessionsDashboard.tsx](src/workspace/token/SessionsDashboard.tsx) 与 [theme.ts](src/workspace/token/theme.ts) 完全对齐 `.ui-seg`、`.ui-input`、`.win-btn`、`font-mono-num` 与 `1px` 扁平边框风格，保留全部图表与会话钻取功能且零毛玻璃。
+
 ## 3.13.1-beta.2
 
 -   **精简小窗输入栏 `+` 菜单**：将「对话 / Agents / 语音」模式切换、默认开启的「附带当前屏幕」开关与「交给后台深度分析」收进输入栏左侧 `+` 弹出菜单，底栏仅保留当前模式标识、模型/思考菜单、听写与发送按钮。

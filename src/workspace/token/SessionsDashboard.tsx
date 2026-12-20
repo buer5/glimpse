@@ -404,12 +404,7 @@ export function SessionsDashboard({ theme }: { theme: HudTheme }) {
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             placeholder="搜索标题或模型"
-            className="flex-1 min-w-0 h-8 px-2.5 rounded-md text-[12px]"
-            style={{
-              background: theme.ground,
-              color: theme.text,
-              border: `1px solid ${theme.border}`,
-            }}
+            className="ui-input flex-1 min-w-0"
           />
           <CustomSelect
             ariaLabel="来源筛选"
@@ -419,7 +414,7 @@ export function SessionsDashboard({ theme }: { theme: HudTheme }) {
               { value: "", label: "全部" },
               ...Object.entries(SOURCE_LABEL).map(([v, l]) => ({ value: v, label: l })),
             ]}
-            className="!h-8 !w-auto min-w-[84px] text-[11.5px] shrink-0"
+            className="!w-auto min-w-[84px] shrink-0"
           />
         </div>
 

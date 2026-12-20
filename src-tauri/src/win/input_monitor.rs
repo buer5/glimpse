@@ -1,6 +1,8 @@
-use std::sync::OnceLock;
-use std::time::{Duration, Instant};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::sync::mpsc::UnboundedSender;
+use tokio::sync::Notify;
 
 #[cfg(windows)]
 use windows::{
@@ -42,6 +44,74 @@ static SIGNAL_TX: OnceLock<UnboundedSender<InputSignal>> = OnceLock::new();
 static LAST_MOUSE_EMIT: OnceLock<std::sync::Mutex<Instant>> = OnceLock::new();
 #[cfg(windows)]
 static LAST_NAME_EMIT: OnceLock<std::sync::Mutex<Instant>> = OnceLock::new();
+
+static RAW_INPUT_READY: AtomicBool = AtomicBool::new(false);
+static KILL_SWITCH_ARMED: AtomicBool = AtomicBool::new(false);
+static KILL_SWITCH_TRIPPED: AtomicBool = AtomicBool::new(false);
+static HUMAN_TAKEOVER_TRIPPED: AtomicBool = AtomicBool::new(false);
+static SYNTHETIC_INPUT_ACTIVE: AtomicBool = AtomicBool::new(false);
+static LAST_ESC_DOWN_MS: AtomicU64 = AtomicU64::new(0);
+static PHYSICAL_MOUSE_ACCUM: AtomicI32 = AtomicI32::new(0);
+static CONTROL_INTERRUPT_NOTIFY: OnceLock<Arc<Notify>> = OnceLock::new();
+
+pub fn control_interrupt_notify() -> Arc<Notify> {
+    CONTROL_INTERRUPT_NOTIFY
+        .get_or_init(|| Arc::new(Notify::new()))
+        .clone()
+}
+
+fn now_epoch_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+/// Arms the global `Esc+Esc` kill switch and human-takeover physical monitor.
+/// Refuses to enter live control mode when the underlying Raw Input listener is unavailable.
+pub fn arm_control_kill_switch(require_raw_input: bool) -> Result<(), String> {
+    if require_raw_input && !RAW_INPUT_READY.load(Ordering::Acquire) {
+        return Err("全局 Esc+Esc 急停监听未就绪，已禁止进入桌面实操模式".to_string());
+    }
+    KILL_SWITCH_TRIPPED.store(false, Ordering::Release);
+    HUMAN_TAKEOVER_TRIPPED.store(false, Ordering::Release);
+    LAST_ESC_DOWN_MS.store(0, Ordering::Release);
+    PHYSICAL_MOUSE_ACCUM.store(0, Ordering::Release);
+    KILL_SWITCH_ARMED.store(true, Ordering::Release);
+    Ok(())
+}
+
+pub fn disarm_control_kill_switch() {
+    KILL_SWITCH_ARMED.store(false, Ordering::Release);
+    PHYSICAL_MOUSE_ACCUM.store(0, Ordering::Release);
+}
+
+pub fn is_kill_switch_tripped() -> bool {
+    KILL_SWITCH_TRIPPED.load(Ordering::Acquire)
+}
+
+pub fn is_human_takeover_tripped() -> bool {
+    HUMAN_TAKEOVER_TRIPPED.load(Ordering::Acquire)
+}
+
+pub fn clear_human_takeover() {
+    HUMAN_TAKEOVER_TRIPPED.store(false, Ordering::Release);
+    PHYSICAL_MOUSE_ACCUM.store(0, Ordering::Release);
+}
+
+pub fn set_synthetic_input_active(active: bool) {
+    SYNTHETIC_INPUT_ACTIVE.store(active, Ordering::Release);
+}
+
+pub fn raw_input_monitor_ready() -> bool {
+    RAW_INPUT_READY.load(Ordering::Acquire)
+}
+
+/// Pure detector helper for 1-second `Esc+Esc` kill-switch timing.
+pub(crate) fn record_escape_press(now_ms: u64) -> bool {
+    let prev = LAST_ESC_DOWN_MS.swap(now_ms, Ordering::AcqRel);
+    prev > 0 && now_ms.saturating_sub(prev) <= 1000
+}
 
 #[cfg(windows)]
 pub fn get_system_idle_ms() -> u64 {
@@ -88,12 +158,45 @@ unsafe extern "system" fn input_wndproc(
             if read != u32::MAX && (read as usize) >= std::mem::size_of::<RAWINPUTHEADER>() {
                 let raw = &*(buf.as_ptr() as *const RAWINPUT);
                 if raw.header.dwType == RIM_TYPEKEYBOARD.0 {
-                    // Strictly never inspect keycode/scancode; only signal typing activity.
+                    // Only inspect VK_ESCAPE / human keystrokes while computer-use control is armed;
+                    // regular desktop watching never inspects keycodes.
+                    if KILL_SWITCH_ARMED.load(Ordering::Acquire) {
+                        const RI_KEY_BREAK_FLAG: u16 = 0x0001;
+                        const VK_ESC: u16 = 0x1B;
+                        let kbd = raw.data.keyboard;
+                        let is_keydown = (kbd.Flags & RI_KEY_BREAK_FLAG) == 0;
+                        if is_keydown && kbd.VKey == VK_ESC {
+                            if record_escape_press(now_epoch_ms()) {
+                                KILL_SWITCH_TRIPPED.store(true, Ordering::Release);
+                                super::computer_input::release_all_modifiers();
+                                control_interrupt_notify().notify_waiters();
+                            }
+                        } else if is_keydown
+                            && !raw.header.hDevice.0.is_null()
+                            && !SYNTHETIC_INPUT_ACTIVE.load(Ordering::Acquire)
+                        {
+                            HUMAN_TAKEOVER_TRIPPED.store(true, Ordering::Release);
+                            control_interrupt_notify().notify_waiters();
+                        }
+                    }
                     if let Some(tx) = SIGNAL_TX.get() {
                         let _ = tx.send(InputSignal::Typing);
                     }
                 } else if raw.header.dwType == RIM_TYPEMOUSE.0 {
                     let mouse = raw.data.mouse;
+                    if KILL_SWITCH_ARMED.load(Ordering::Acquire)
+                        && !raw.header.hDevice.0.is_null()
+                        && !SYNTHETIC_INPUT_ACTIVE.load(Ordering::Acquire)
+                    {
+                        let flags = mouse.Anonymous.Anonymous.usButtonFlags;
+                        let physical_delta = mouse.lLastX.abs() + mouse.lLastY.abs();
+                        if flags != 0
+                            || PHYSICAL_MOUSE_ACCUM.fetch_add(physical_delta, Ordering::AcqRel) + physical_delta >= 28
+                        {
+                            HUMAN_TAKEOVER_TRIPPED.store(true, Ordering::Release);
+                            control_interrupt_notify().notify_waiters();
+                        }
+                    }
                     let flags = mouse.Anonymous.Anonymous.usButtonFlags;
                     if (flags & (RI_MOUSE_WHEEL as u16 | RI_MOUSE_HWHEEL as u16)) != 0 {
                         if let Some(tx) = SIGNAL_TX.get() {
@@ -197,10 +300,14 @@ pub fn spawn_input_and_window_monitor(tx: UnboundedSender<InputSignal>) {
                             hwndTarget: hwnd,
                         },
                     ];
-                    let _ = RegisterRawInputDevices(
+                    if RegisterRawInputDevices(
                         &devices,
                         std::mem::size_of::<RAWINPUTDEVICE>() as u32,
-                    );
+                    )
+                    .is_ok()
+                    {
+                        RAW_INPUT_READY.store(true, Ordering::Release);
+                    }
                 }
 
                 let hook_fg = SetWinEventHook(
@@ -239,4 +346,27 @@ pub fn spawn_input_and_window_monitor(tx: UnboundedSender<InputSignal>) {
     }
     #[cfg(not(windows))]
     let _ = tx;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn double_escape_within_1000ms_trips_kill_switch() {
+        LAST_ESC_DOWN_MS.store(0, Ordering::Release);
+        assert!(!record_escape_press(1000));
+        assert!(!record_escape_press(2500));
+        assert!(record_escape_press(3200));
+    }
+
+    #[test]
+    fn live_control_refuses_when_raw_input_unavailable() {
+        let prev = RAW_INPUT_READY.swap(false, Ordering::AcqRel);
+        let res = arm_control_kill_switch(true);
+        assert!(res.is_err());
+        assert!(arm_control_kill_switch(false).is_ok());
+        disarm_control_kill_switch();
+        RAW_INPUT_READY.store(prev, Ordering::Release);
+    }
 }

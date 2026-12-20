@@ -3744,6 +3744,50 @@ pub fn voice_rewrite_apply(text: String) -> Result<(), String> {
     crate::win::audio_tools::paste_text_into_active_window(&text)
 }
 
+#[tauri::command]
+pub fn start_computer_use_task(
+    app: AppHandle,
+    goal: String,
+    dry_run: Option<bool>,
+) -> Result<crate::engine::computer_use::ControlRunSnapshot, String> {
+    crate::engine::computer_use::start_task(app, goal, dry_run.unwrap_or(true))
+}
+
+#[tauri::command]
+pub fn pause_computer_use_task(app: AppHandle, reason: Option<String>) {
+    crate::engine::computer_use::pause_run(&app, reason.as_deref());
+}
+
+#[tauri::command]
+pub fn resume_computer_use_task(app: AppHandle) {
+    crate::engine::computer_use::resume_run(&app);
+}
+
+#[tauri::command]
+pub fn abort_computer_use_task(app: AppHandle) {
+    crate::engine::computer_use::abort_run(&app, false);
+}
+
+#[tauri::command]
+pub fn respond_computer_use_approval(app: AppHandle, approved: bool) -> Result<(), String> {
+    crate::engine::computer_use::respond_approval(&app, approved)
+}
+
+#[tauri::command]
+pub fn get_computer_use_status() -> crate::engine::computer_use::ControlRunSnapshot {
+    crate::engine::computer_use::current_snapshot()
+}
+
+#[tauri::command]
+pub fn trigger_dry_run_overlay_preview(x: i32, y: i32, w: i32, h: i32, label: String) {
+    crate::win::overlay::show_dry_run_preview([x, y, w, h], &label);
+}
+
+#[tauri::command]
+pub fn clear_dry_run_overlay() {
+    crate::win::overlay::hide_dry_run_preview();
+}
+
 #[cfg(test)]
 mod voice_minutes_tests {
     use super::*;

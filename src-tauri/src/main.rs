@@ -762,6 +762,14 @@ fn main() {
             commands::get_use_api_config,
             commands::save_use_api_config,
             commands::test_use_api_connection,
+            commands::start_computer_use_task,
+            commands::pause_computer_use_task,
+            commands::resume_computer_use_task,
+            commands::abort_computer_use_task,
+            commands::respond_computer_use_approval,
+            commands::get_computer_use_status,
+            commands::trigger_dry_run_overlay_preview,
+            commands::clear_dry_run_overlay,
             commands::voice_rewrite_apply,
         ])
         .build(tauri::generate_context!())

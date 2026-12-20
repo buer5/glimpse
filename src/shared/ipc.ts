@@ -65,6 +65,7 @@ import type {
   ChatToolEvent,
   ChatWebEvent,
   ConfigView,
+  ControlRunSnapshot,
   CountdownItem,
   DroppedPayload,
   EventFields,
@@ -1525,6 +1526,44 @@ export const api = {
     isTauriRuntime()
       ? invoke<string>("test_use_api_connection")
       : Promise.resolve("预览模式：UseAPI 连通性检测通过"),
+  startComputerUseTask: (goal: string, dryRun = true): Promise<ControlRunSnapshot> =>
+    isTauriRuntime()
+      ? invoke<ControlRunSnapshot>("start_computer_use_task", { goal, dryRun })
+      : Promise.resolve({
+          run_id: "preview",
+          goal,
+          status: "completed",
+          dry_run: dryRun,
+          step: 1,
+          cost_usd: 0,
+          message: "预览模式：Dry-Run 完成",
+          pending_approval: null,
+          history: [],
+        }),
+  pauseComputerUseTask: (reason?: string): Promise<void> =>
+    isTauriRuntime() ? invoke<void>("pause_computer_use_task", { reason: reason ?? null }) : Promise.resolve(),
+  resumeComputerUseTask: (): Promise<void> =>
+    isTauriRuntime() ? invoke<void>("resume_computer_use_task") : Promise.resolve(),
+  abortComputerUseTask: (): Promise<void> =>
+    isTauriRuntime() ? invoke<void>("abort_computer_use_task") : Promise.resolve(),
+  respondComputerUseApproval: (approved: boolean): Promise<void> =>
+    isTauriRuntime() ? invoke<void>("respond_computer_use_approval", { approved }) : Promise.resolve(),
+  getComputerUseStatus: (): Promise<ControlRunSnapshot> =>
+    isTauriRuntime()
+      ? invoke<ControlRunSnapshot>("get_computer_use_status")
+      : Promise.resolve({
+          run_id: "",
+          goal: "",
+          status: "idle",
+          dry_run: true,
+          step: 0,
+          cost_usd: 0,
+          message: "",
+          pending_approval: null,
+          history: [],
+        }),
+  onComputerUse: (cb: (snap: ControlRunSnapshot) => void): Promise<UnlistenFn> =>
+    isTauriRuntime() ? safeListen<ControlRunSnapshot>("glimpse://computer-use", cb) : Promise.resolve(() => {}),
   voiceRewriteApply: (text: string): Promise<void> =>
     isTauriRuntime() ? invoke<void>("voice_rewrite_apply", { text }) : Promise.resolve(),
   onLiveTranscript: (cb: (ev: LiveTranscriptLine) => void): Promise<UnlistenFn> =>

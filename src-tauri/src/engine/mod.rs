@@ -9,6 +9,7 @@ pub mod async_tasks;
 pub mod calendar;
 pub mod chat_turn;
 pub mod command_guard;
+pub mod computer_use;
 pub mod connectors;
 pub mod context_window;
 pub mod desktop_watch;

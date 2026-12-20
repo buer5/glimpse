@@ -303,6 +303,36 @@ export interface UseApiConfigView {
   show_control_mode_debug: boolean;
 }
 
+export type ControlRunStatus =
+  | "idle"
+  | "running"
+  | "paused_takeover"
+  | "waiting_approval"
+  | "aborted_kill_switch"
+  | "blocked_privacy"
+  | "completed"
+  | "failed";
+
+export interface ControlStepView {
+  step: number;
+  action: string;
+  thought: string;
+  dry_run: boolean;
+  outcome: string;
+}
+
+export interface ControlRunSnapshot {
+  run_id: string;
+  goal: string;
+  status: ControlRunStatus;
+  dry_run: boolean;
+  step: number;
+  cost_usd: number;
+  message: string;
+  pending_approval: { action: string; reason: string } | null;
+  history: ControlStepView[];
+}
+
 export interface SaveUseApiInput {
   enabled: boolean;
   backend: UseApiBackend;

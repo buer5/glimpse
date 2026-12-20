@@ -16,24 +16,18 @@ function useIsLightTheme(): boolean {
   return light;
 }
 
-/** Token statistics page (Glimpse palette, Usage & Sessions drill-down). */
+/** Token statistics page aligned with Glimpse design tokens and controls. */
 export function TokenView() {
   const [tab, setTab] = useState<TabId>("usage");
   const light = useIsLightTheme();
   const theme = hudTheme(light);
 
   return (
-    <div
-      className="min-h-full px-6 py-5"
-      style={{
-        background: theme.ground,
-        color: theme.text,
-      }}
-    >
+    <div className="min-h-full px-6 py-5 bg-[var(--bg-canvas)] text-[var(--text-primary)]">
       <div className="max-w-[1320px] mx-auto space-y-4">
-        <header className="flex items-center gap-3">
-          <h1 className="text-[18px] font-semibold tracking-tight flex-1">Token 统计</h1>
-          <div className="inline-flex p-0.5 rounded-md" style={{ background: theme.segment }}>
+        <header className="flex items-center justify-between gap-3">
+          <h1 className="text-[18px] font-semibold tracking-tight">Token 统计</h1>
+          <div className="ui-seg">
             {(
               [
                 ["usage", "用量"],
@@ -43,14 +37,8 @@ export function TokenView() {
               <button
                 key={id}
                 type="button"
+                data-active={tab === id}
                 onClick={() => setTab(id)}
-                className="h-7 px-3.5 rounded text-[12.5px] cursor-pointer"
-                style={{
-                  background: tab === id ? theme.selected : "transparent",
-                  color: tab === id ? theme.text : theme.secondary,
-                  fontWeight: tab === id ? 600 : 400,
-                  border: 0,
-                }}
               >
                 {label}
               </button>

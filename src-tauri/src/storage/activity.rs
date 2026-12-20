@@ -10,8 +10,27 @@ use serde::Serialize;
 pub const JOIN_GAP_SECS: i64 = 60;
 const PULSE_DAYS: i64 = 31;
 const DECISIONS_KEPT: i64 = 500;
+const SUMMARIES_KEPT: i64 = 50;
+const SUMMARIES_TTL_SECS: i64 = 24 * 3600;
+const SUMMARY_CHARS: usize = 160;
 const TITLE_CHARS: usize = 80;
 const NOTE_CHARS: usize = 120;
+
+pub fn init_summaries_sql(conn: &Connection) -> rusqlite::Result<()> {
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS screen_scan_summaries (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            ts INTEGER NOT NULL,
+            app_name TEXT NOT NULL,
+            window_title TEXT NOT NULL,
+            scene TEXT NOT NULL DEFAULT '',
+            summary TEXT NOT NULL,
+            did_speak INTEGER NOT NULL DEFAULT 0,
+            dhash INTEGER NOT NULL DEFAULT 0
+        );
+        CREATE INDEX IF NOT EXISTS idx_screen_scan_summaries_ts ON screen_scan_summaries(ts);",
+    )
+}
 
 pub fn init_schema(conn: &Connection) -> Result<(), String> {
     conn.execute_batch(
@@ -31,7 +50,8 @@ pub fn init_schema(conn: &Connection) -> Result<(), String> {
             note TEXT
         );",
     )
-    .map_err(|e| format!("Failed to create activity tables: {e}"))
+    .map_err(|e| format!("Failed to create activity tables: {e}"))?;
+    init_summaries_sql(conn).map_err(|e| format!("Failed to create screen scan summary table: {e}"))
 }
 
 /// Notes that `app` is in front at `now`: the last stretch goes on when it is the same app and
@@ -144,6 +164,131 @@ pub fn recent_decisions(conn: &Connection, limit: u32) -> Result<Vec<ScanDecisio
     rows.collect::<Result<_, _>>().map_err(|e| format!("读取扫屏记录失败：{e}"))
 }
 
+/// Concise background screen scan summary stored in the local 50-row / 24h ring buffer.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ScreenScanSummary {
+    pub id: i64,
+    pub timestamp: i64,
+    pub app_name: String,
+    pub window_title: String,
+    pub scene: String,
+    pub summary: String,
+    pub did_speak: bool,
+}
+
+/// Records one privacy-cleared scan summary into the SQLite ring buffer (max 50 rows / 24 hours).
+/// Skips duplicate frames with identical non-zero `dhash` within 5 minutes so silent repeats stay quiet.
+pub fn record_scan_summary(
+    conn: &Connection,
+    ts: i64,
+    app_name: &str,
+    window_title: &str,
+    scene: &str,
+    summary: &str,
+    did_speak: bool,
+    dhash: u64,
+) -> Result<bool, String> {
+    let title: String = window_title.trim().chars().take(TITLE_CHARS).collect();
+    let cleaned: String = summary
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    let summary: String = cleaned.chars().take(SUMMARY_CHARS).collect();
+    if summary.is_empty() && title.is_empty() {
+        return Ok(false);
+    }
+    let summary = if summary.is_empty() { format!("停留在 {app_name} · {title}") } else { summary };
+    let dhash_i = dhash as i64;
+    if dhash != 0 && !did_speak {
+        let prev: Option<(i64, i64)> = conn
+            .query_row("SELECT ts, dhash FROM screen_scan_summaries ORDER BY id DESC LIMIT 1", [], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .optional()
+            .map_err(|e| format!("读取扫屏摘要失败：{e}"))?;
+        if let Some((prev_ts, prev_hash)) = prev {
+            if prev_hash == dhash_i && (ts - prev_ts).abs() < 300 {
+                return Ok(false);
+            }
+        }
+    }
+    conn.execute(
+        "INSERT INTO screen_scan_summaries(ts, app_name, window_title, scene, summary, did_speak, dhash)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        params![ts, app_name.trim(), title, scene.trim(), summary, if did_speak { 1i64 } else { 0i64 }, dhash_i],
+    )
+    .map_err(|e| format!("保存扫屏摘要失败：{e}"))?;
+    conn.execute("DELETE FROM screen_scan_summaries WHERE ts < ?1", [ts - SUMMARIES_TTL_SECS])
+        .map_err(|e| format!("清理过期扫屏摘要失败：{e}"))?;
+    conn.execute(
+        "DELETE FROM screen_scan_summaries WHERE id <= (SELECT MAX(id) FROM screen_scan_summaries) - ?1",
+        [SUMMARIES_KEPT],
+    )
+    .map_err(|e| format!("裁剪扫屏摘要数量失败：{e}"))?;
+    Ok(true)
+}
+
+/// Lists recent screen scan summaries, newest first.
+pub fn list_recent_summaries(
+    conn: &Connection,
+    limit: u32,
+    since_ts: Option<i64>,
+    app_filter: Option<&str>,
+) -> Result<Vec<ScreenScanSummary>, String> {
+    let limit = limit.clamp(1, SUMMARIES_KEPT as u32);
+    let app_like = app_filter
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| format!("%{}%", s.to_lowercase()));
+    let mut stmt = conn
+        .prepare(
+            "SELECT id, ts, app_name, window_title, scene, summary, did_speak
+             FROM screen_scan_summaries
+             WHERE (?1 IS NULL OR ts >= ?1)
+               AND (?2 IS NULL OR LOWER(app_name) LIKE ?2 OR LOWER(window_title) LIKE ?2)
+             ORDER BY ts DESC, id DESC
+             LIMIT ?3",
+        )
+        .map_err(|e| e.to_string())?;
+    let rows = stmt
+        .query_map(params![since_ts, app_like, limit], |r| {
+            Ok(ScreenScanSummary {
+                id: r.get(0)?,
+                timestamp: r.get(1)?,
+                app_name: r.get(2)?,
+                window_title: r.get(3)?,
+                scene: r.get(4)?,
+                summary: r.get(5)?,
+                did_speak: r.get::<_, i64>(6)? != 0,
+            })
+        })
+        .map_err(|e| e.to_string())?;
+    rows.collect::<Result<_, _>>().map_err(|e| format!("读取扫屏摘要失败：{e}"))
+}
+
+/// Formats summaries cleanly for Layer-4 session context injection or read-only tool return.
+pub fn format_scan_summaries(items: &[ScreenScanSummary]) -> String {
+    use chrono::{Local, TimeZone};
+    if items.is_empty() {
+        return "最近没有后台扫屏摘要记录。".to_string();
+    }
+    let lines: Vec<String> = items
+        .iter()
+        .map(|s| {
+            let time = Local
+                .timestamp_opt(s.timestamp, 0)
+                .single()
+                .map_or_else(|| s.timestamp.to_string(), |t| t.format("%H:%M").to_string());
+            let flag = if s.did_speak { "已提醒" } else { "静默" };
+            let scene = if s.scene.is_empty() { String::new() } else { format!(" · {}", s.scene) };
+            format!("- [{time} · {flag}{scene}] {}（{}）：{}", s.app_name, s.window_title, s.summary)
+        })
+        .collect();
+    lines.join("\n")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -196,5 +341,39 @@ mod tests {
         }
         let n: i64 = conn.query_row("SELECT COUNT(*) FROM scan_decisions", [], |r| r.get(0)).unwrap();
         assert_eq!(n, DECISIONS_KEPT);
+    }
+
+    #[test]
+    fn summaries_dedup_dhash_filter_and_ring_buffer() {
+        let conn = db();
+        let now = 1_760_000_000i64;
+        assert!(record_scan_summary(&conn, now, "Code.exe", "ledger.rs", "开发", "正在重构 Token 统计", false, 0xABCD).unwrap());
+        // Same dhash within 5 min while silent is skipped.
+        assert!(!record_scan_summary(&conn, now + 60, "Code.exe", "ledger.rs", "开发", "无变化", false, 0xABCD).unwrap());
+        // Spoken event always records.
+        assert!(record_scan_summary(&conn, now + 65, "Code.exe", "ledger.rs", "开发", "提示：缺少分号", true, 0xABCD).unwrap());
+        // Expired row (>24h old) gets evicted on insert.
+        conn.execute(
+            "INSERT INTO screen_scan_summaries(ts, app_name, window_title, scene, summary, did_speak, dhash)
+             VALUES (?1, 'OldApp', 'old', '', 'expired', 0, 1)",
+            [now - SUMMARIES_TTL_SECS - 10],
+        )
+        .unwrap();
+        assert!(record_scan_summary(&conn, now + 120, "msedge.exe", "GitHub PR", "阅读", "查看 PR 改动", false, 0x1234).unwrap());
+
+        let all = list_recent_summaries(&conn, 10, None, None).unwrap();
+        assert_eq!(all.len(), 3);
+        assert_eq!(all[0].app_name, "msedge.exe");
+        assert!(format_scan_summaries(&all).contains("已提醒"));
+
+        let code_only = list_recent_summaries(&conn, 10, Some(now + 60), Some("code")).unwrap();
+        assert_eq!(code_only.len(), 1);
+        assert!(code_only[0].did_speak);
+
+        for i in 0..(SUMMARIES_KEPT + 10) {
+            record_scan_summary(&conn, now + 200 + i, "App", "Win", "", &format!("item {i}"), false, (i + 10) as u64).unwrap();
+        }
+        let kept: i64 = conn.query_row("SELECT COUNT(*) FROM screen_scan_summaries", [], |r| r.get(0)).unwrap();
+        assert_eq!(kept, SUMMARIES_KEPT);
     }
 }

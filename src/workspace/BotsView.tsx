@@ -335,6 +335,10 @@ function BotRoom({
     if (live?.done) load();
   }, [live?.done, load]);
 
+  const [visibleLimit, setVisibleLimit] = useState(80);
+  useEffect(() => {
+    setVisibleLimit(80);
+  }, [sid]);
   const turns = useMemo(() => turnsOf(messages, live, running), [messages, live, running]);
   const pending = running ? live?.cards.find((c) => c.status === "pending") : undefined;
 
@@ -428,9 +432,20 @@ function BotRoom({
           </div>
         ) : (
           <div className="max-w-[760px] mx-auto px-6 py-6 space-y-4">
-            {turns.map((turn) =>
+            {turns.length > visibleLimit && (
+              <div className="flex justify-center pb-1">
+                <button
+                  type="button"
+                  onClick={() => setVisibleLimit((n) => n + 80)}
+                  className="h-7 px-3 rounded-full border border-[var(--border-hairline)] text-[11.5px] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-subtle)] cursor-pointer"
+                >
+                  加载更早消息（还有 {turns.length - visibleLimit} 轮）
+                </button>
+              </div>
+            )}
+            {turns.slice(Math.max(0, turns.length - visibleLimit)).map((turn) =>
               turn.kind === "user" ? (
-                <div key={turn.id} className="flex justify-end">
+                <div key={turn.id} className="msg-cv flex justify-end">
                   <div className="max-w-[80%] px-3.5 py-2 rounded-lg bg-[var(--bg-subtle)] text-[13.5px] leading-relaxed whitespace-pre-wrap break-words">
                     {withoutCall(turn.text, bot.handle)}
                   </div>
@@ -440,7 +455,7 @@ function BotRoom({
                   前面的对话已压缩
                 </div>
               ) : (
-                <div key={turn.id} className="flex items-start gap-3">
+                <div key={turn.id} className="msg-cv flex items-start gap-3">
                   <BotAvatar bot={bot} state={turn.live ? status.state : "idle"} size={24} />
                   <div className="min-w-0 flex-1 space-y-2.5">
                     {turn.cards.length > 0 && <ToolActivity cards={turn.cards} />}

@@ -80,8 +80,8 @@ impl Outcome {
     }
 }
 
-pub const TOOL_NAMES: [&str; 16] = [
-    "Agenda", "Calendar", "Todo", "Remind", "Routine", "Memory", "Knowledge", "Life", "Info", "WebSearch", "WebFetch", "Browser", "Project", "Team",
+pub const TOOL_NAMES: [&str; 17] = [
+    "Agenda", "Calendar", "Todo", "Remind", "Routine", "Memory", "Knowledge", "Life", "ScreenScans", "Info", "WebSearch", "WebFetch", "Browser", "Project", "Team",
     "Ask", "Agent",
 ];
 
@@ -497,6 +497,10 @@ pub fn summary(call: &Call) -> String {
         },
         ("WebSearch", _) => text("query"),
         ("WebFetch", _) => text("url"),
+        ("ScreenScans", _) => match call.str("app") {
+            Some(app) => format!("最近扫屏 · {app}"),
+            None => "最近扫屏摘要".into(),
+        },
         ("Agent", _) => text("task"),
         ("Ask", _) => text("question"),
         _ => String::new(),
@@ -557,6 +561,13 @@ fn run_data(conn: &Connection, session_id: Option<&str>, call: &Call) -> Result<
     let now = Local::now();
     let today = now.date_naive();
     match (call.tool, call.action()) {
+        ("ScreenScans", _) => {
+            let limit = call.args["limit"].as_u64().unwrap_or(12).clamp(1, 50) as u32;
+            let since_ts = call.args["since_minutes"].as_i64().filter(|m| *m > 0).map(|m| chrono::Utc::now().timestamp() - m * 60);
+            let app_filter = call.str("app");
+            let items = crate::storage::activity::list_recent_summaries(conn, limit, since_ts, app_filter)?;
+            Ok(Outcome::text(crate::storage::activity::format_scan_summaries(&items)))
+        }
         ("Agenda", _) => {
             let from = match call.str("from") {
                 Some(raw) => parse_day(raw, today)?,
@@ -1758,6 +1769,16 @@ pub fn schema(surface: Surface) -> Vec<Value> {
             &["action"],
         ),
         f(
+            "ScreenScans",
+            "读取后台静默扫屏记录的近期画面摘要（只读，最多保留最近 50 条或 24 小时），便于早间晨报、跟进上下文或拆解待办",
+            json!({
+                "limit": { "type": "integer", "description": "最多返回条数，默认 12，上限 50" },
+                "since_minutes": { "type": "integer", "description": "可选：只看最近 N 分钟内的记录" },
+                "app": s("可选：按应用名或窗口标题关键词过滤")
+            }),
+            &[],
+        ),
+        f(
             "Info",
             "查实时资料：天气、新闻、历史上的今天、名言、汇率、所在地",
             json!({
@@ -2080,6 +2101,9 @@ mod tests {
         assert!(!routine.contains(&"Agent".to_string()) && !routine.contains(&"Routine".to_string()));
         assert!(routine.contains(&"WebSearch".to_string()));
         assert!(names(Surface::Agent).contains(&"Ask".to_string()) && !routine.contains(&"Ask".to_string()));
+        assert!(names(Surface::Chat).contains(&"ScreenScans".to_string()));
+        assert!(names(Surface::Agent).contains(&"ScreenScans".to_string()));
+        assert!(routine.contains(&"ScreenScans".to_string()));
     }
 
     #[test]

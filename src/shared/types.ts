@@ -255,6 +255,8 @@ export interface SendChatInput {
   use_voice_model?: boolean;
   /** The window asking, when not the small one; its replies stream beside the small window's. */
   window?: string;
+  /** When true, append recent silent screen scan summaries strictly to the trailing user turn (Layer 4). */
+  attach_recent_scans?: boolean;
 }
 
 export interface ChatStreamEvent {
@@ -559,6 +561,74 @@ export interface LedgerStatistics {
   by_model: [string, LedgerTally][];
   by_source: [string, LedgerTally][];
   covered_from: number | null;
+}
+
+export interface LedgerHeatmap {
+  first_day: string;
+  cells: number[][];
+}
+
+export interface WeekdayCellModel {
+  weekday: number;
+  hour: number;
+  model: string;
+  tokens: number;
+}
+
+export interface LedgerWeekdayHeatmap {
+  tokens: number[][];
+  calls: number[][];
+  max: number;
+  cell_models: WeekdayCellModel[];
+}
+
+export interface LedgerSessionSummary {
+  session_id: string;
+  title: string;
+  source: string;
+  updated_at: number;
+  calls: number;
+  turns: number;
+  kinds: TokenKinds;
+  cost_micros: number;
+  unpriced_calls: number;
+  models: string[];
+  context_peak: number;
+  turn_bars: number[];
+}
+
+export interface LedgerSessionTurn {
+  id: number;
+  ts: number;
+  source: string;
+  provider: string;
+  model: string;
+  kinds: TokenKinds;
+  cost_micros: number | null;
+  new_tokens: number;
+  context: number;
+  compacted: boolean;
+  cache_expired: boolean;
+}
+
+export interface LedgerSessionDetail {
+  session_id: string;
+  title: string;
+  updated_at: number;
+  total: LedgerTally;
+  by_model: [string, LedgerTally][];
+  turns: LedgerSessionTurn[];
+  context_limit: number;
+}
+
+export interface ScreenScanSummary {
+  id: number;
+  timestamp: number;
+  app_name: string;
+  window_title: string;
+  scene: string;
+  summary: string;
+  did_speak: boolean;
 }
 
 /** Micro-dollars per million tokens; reasoning is billed as output. */

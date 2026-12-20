@@ -2053,6 +2053,7 @@ fn deliver(app: &AppHandle, target: Target, text: String) {
                         voice_brief_text: Some(brief.clone()),
                         use_voice_model: true,
                         window: None,
+                        attach_recent_scans: false,
                     };
                     if let Err(e) = crate::commands::send_chat_message(
                         app_brief.clone(),

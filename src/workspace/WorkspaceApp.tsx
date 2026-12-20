@@ -18,6 +18,7 @@ import { HomeView } from "./HomeView";
 import { KnowledgeDebugView } from "./KnowledgeDebugView";
 import { McpDebugView } from "./McpDebugView";
 import { NodeView } from "./NodeView";
+import { ONBOARDING_KEY, OnboardingOverlay } from "./OnboardingOverlay";
 import { ProjectsView } from "./ProjectsView";
 import { TokenView } from "./TokenView";
 
@@ -94,6 +95,13 @@ export function WorkspaceApp() {
     setEcosystemRequest({ tab, openPack, n: Date.now() });
   }, []);
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const [onboardingOpen, setOnboardingOpen] = useState(() => {
+    try {
+      return !window.localStorage.getItem(ONBOARDING_KEY);
+    } catch {
+      return false;
+    }
+  });
   const [duplex, setDuplex] = useState<VoiceDuplexEvent>({ active: false, phase: "idle", turns: 0 });
   const [duplexSecs, setDuplexSecs] = useState(0);
   useEffect(() => {
@@ -249,6 +257,14 @@ export function WorkspaceApp() {
         icon: <SettingsIcon className="w-4 h-4" />,
         run: () => openSettings("shortcuts"),
       },
+      {
+        id: "open:onboarding",
+        group: "操作",
+        label: "使用引导",
+        keywords: "onboarding guide tutorial 引导 新手",
+        icon: <HomeIcon className="w-4 h-4" />,
+        run: () => setOnboardingOpen(true),
+      },
     ],
     [openTeam, openProject, openSettings, openEcosystem, duplex.active, toggleDuplex]
   );
@@ -294,11 +310,13 @@ export function WorkspaceApp() {
           <div title="Glimpse Studio" className="mb-4 mt-1 w-8 h-8 select-none">
             <MorphOrb agent={null} />
           </div>
-          <nav className="flex flex-col items-center gap-1">
+          <nav aria-label="主导航" className="flex flex-col items-center gap-1">
             {MODULES.map(({ id, label, Icon }) => (
               <button
                 key={id}
                 type="button"
+                aria-label={label}
+                aria-current={active === id ? "page" : undefined}
                 onClick={() => setActive(id)}
                 className={`w-[56px] py-1.5 rounded-lg flex flex-col items-center gap-1 cursor-pointer ${
                   active === id
@@ -314,6 +332,8 @@ export function WorkspaceApp() {
           <div className="mt-auto flex flex-col items-center gap-1">
             <button
               type="button"
+              aria-label={duplex.active ? "结束实时语音对话" : "开启实时语音对话"}
+              aria-pressed={duplex.active}
               title={duplex.active ? "结束实时语音对话" : "开启实时语音对话（支持回声消除与随时打断）"}
               onClick={toggleDuplex}
               className={`w-[56px] py-1.5 rounded-lg flex flex-col items-center gap-1 cursor-pointer ${
@@ -327,6 +347,8 @@ export function WorkspaceApp() {
             </button>
             <button
               type="button"
+              aria-label="设置"
+              aria-current={active === "settings" ? "page" : undefined}
               title="设置"
               onClick={() => openSettings()}
               className={`w-[56px] py-1.5 rounded-lg flex flex-col items-center gap-1 cursor-pointer ${
@@ -469,6 +491,12 @@ export function WorkspaceApp() {
             onOpenSession={openSession}
             onOpenBot={openBot}
             onOpenProject={openProject}
+          />
+        )}
+        {onboardingOpen && (
+          <OnboardingOverlay
+            onClose={() => setOnboardingOpen(false)}
+            onOpenSettings={() => openSettings("model")}
           />
         )}
       </div>

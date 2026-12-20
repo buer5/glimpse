@@ -366,6 +366,22 @@ fn note_decision(st: &AppState, app_name: &str, title: &str, decision: &str, not
     }
 }
 
+/// Records a concise structured summary into the local 50-row / 24h ring buffer (privacy-cleared scans only).
+fn note_scan_summary(st: &AppState, app_name: &str, title: &str, scene: &str, summary: &str, did_speak: bool, dhash: u64) {
+    if let Err(e) = crate::storage::activity::record_scan_summary(
+        &st.db.lock().unwrap(),
+        Utc::now().timestamp(),
+        app_name,
+        title,
+        scene,
+        summary,
+        did_speak,
+        dhash,
+    ) {
+        crate::storage::logs::append("app", &format!("scan summaries: {e}"));
+    }
+}
+
 fn back_to_idle(app: &AppHandle) {
     let st = app.state::<AppState>();
     let mut rt = st.runtime.lock().unwrap();
@@ -776,6 +792,16 @@ fn spawn_proactive_eval(
             ),
             image: msg.image.clone(),
         };
+        let silent_summary = {
+            let preview = window_text
+                .as_deref()
+                .and_then(|t| t.lines().map(str::trim).find(|l| l.chars().count() >= 6))
+                .map(|l| l.chars().take(72).collect::<String>());
+            match preview {
+                Some(line) => format!("停留在 {}（{}），可见：{line}", frame.app_name, frame.window_title),
+                None => format!("停留在 {} · {}", frame.app_name, frame.window_title),
+            }
+        };
         let frame_dhash = frame.dhash;
         let frame_scene = frame.scene_tag.clone();
         let frame_app = frame.app_name.clone();
@@ -812,6 +838,7 @@ fn spawn_proactive_eval(
                             let _ = record_usage(&st.db.lock().unwrap(), &usage, true, crate::storage::ledger::Origin { source: crate::storage::ledger::source::SCAN, session_id: None });
                             if let Some((line, body)) = extract_chat_line(&text) {
                                 note_decision(&st, &frame_app, &frame_title, decision::CHAT, Some(&line));
+                                note_scan_summary(&st, &frame_app, &frame_title, &frame_scene, &line, true, frame_dhash);
                                 deliver_chat(&app_clone, line.clone(), &body, &frame_scene, &frame_app);
                                 let mut tr = tracker.lock().unwrap();
                                 tr.record_chat(Utc::now().timestamp(), cfg.chat_per_hour, line.clone());
@@ -821,6 +848,7 @@ fn spawn_proactive_eval(
                         }
                     }
                     note_decision(&st, &frame_app, &frame_title, decision::SILENT, None);
+                    note_scan_summary(&st, &frame_app, &frame_title, &frame_scene, &silent_summary, false, frame_dhash);
                     let mut rt = st.runtime.lock().unwrap();
                     rt.visual_state =
                         derive_visual_state(rt.config.mode, rt.temp_privacy_until);
@@ -833,12 +861,14 @@ fn spawn_proactive_eval(
                     // A chat line without a granted slot is the model overstepping; drop it.
                     if chat_recent.is_some() {
                         note_decision(&st, &frame_app, &frame_title, decision::CHAT, Some(&line));
+                        note_scan_summary(&st, &frame_app, &frame_title, &frame_scene, &line, true, frame_dhash);
                         deliver_chat(&app_clone, line.clone(), &body, &frame_scene, &frame_app);
                         let mut tr = tracker.lock().unwrap();
                         tr.record_chat(Utc::now().timestamp(), cfg.chat_per_hour, line.clone());
                         tr.record_tip_shown(frame_dhash, line);
                     } else {
                         note_decision(&st, &frame_app, &frame_title, decision::SILENT, Some("闲聊还没到时间"));
+                        note_scan_summary(&st, &frame_app, &frame_title, &frame_scene, &silent_summary, false, frame_dhash);
                         let mut rt = st.runtime.lock().unwrap();
                         rt.visual_state =
                             derive_visual_state(rt.config.mode, rt.temp_privacy_until);
@@ -855,6 +885,7 @@ fn spawn_proactive_eval(
                     if repeat || restates_window(&hook, &raw_text, frame_hwnd, &frame_title).await {
                         let why = if repeat { "和最近的提醒重复" } else { "只是复述了画面" };
                         note_decision(&st, &frame_app, &frame_title, decision::HELD, Some(&format!("{why}：{hook}")));
+                        note_scan_summary(&st, &frame_app, &frame_title, &frame_scene, &hook, false, frame_dhash);
                         tracker.lock().unwrap().record_held_back(frame_dhash);
                         back_to_idle(&app_clone);
                         return;
@@ -862,6 +893,7 @@ fn spawn_proactive_eval(
                 }
                 let hook = deliver_scan_tip(&app_clone, &tracker, &raw_text, &frame_title, &frame_scene, &frame_app);
                 note_decision(&st, &frame_app, &frame_title, decision::TIP, Some(&hook));
+                note_scan_summary(&st, &frame_app, &frame_title, &frame_scene, &hook, true, frame_dhash);
                 let mut tr = tracker.lock().unwrap();
                 tr.recent_tips.record(&hook, Utc::now().timestamp());
                 tr.record_tip_shown(frame_dhash, hook);

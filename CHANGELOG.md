@@ -1,5 +1,11 @@
 # Changelog
 
+## 3.12.2
+
+-   **Token 统计页移植 `agent-hud-open`（真实数据驱动）**：直接移植开源项目 `agent-hud-open` 的统计页布局与图表实现（保留原视觉风格，实底深/浅主题），数据源完整对接 Glimpse 本地 `storage/ledger.rs` 与 `storage/history.rs`。新增「用量」页（5 格 KPI + Fritsch-Carlson Sparkline、按天热力图与四项指标/7×24 小时热力图切换、DPR 自适应 Canvas 五类堆叠柱状图、可点击筛选的模型占比环形图、按模型/用途明细与 CSV 导出）和「会话」页（按日期折叠会话列表、每轮新增 Token/费用切换、冷缓存与上下文压缩标记、上下文窗口趋势曲线与调用明细表）。
+-   **后台静默扫屏摘要管线与统一读取接口**：每次通过隐私黑名单检查的扫屏（提醒、闲聊、静默、拦截）将极短结构化摘要写入 SQLite 环形保留表（保留最近 50 条或 24 小时），无实质画面变化时零 Token 跳过或去重；暴露 Tauri 命令 `get_recent_screen_scans` 并在 `engine::assistant` 注册只读工具 `ScreenScans`（对 Chat、Agents、Bots 与例行任务统一开放）。对话输入栏新增「附带最近扫屏摘要」开关，摘要严格注入第 4 层会话层（尾条用户消息），不改动前 3 层提示词缓存前缀。
+-   **整体打磨与文档同步**：补齐全局 `:focus-visible` 焦点环与导航/按钮 `aria-label`、长对话 `content-visibility: auto` 与 80 条分片加载、实底三步首次使用引导（`OnboardingOverlay`，可在 `Ctrl+K` 重新打开）、`storage/migrations.rs` 多步旧库升级与幂等回归测试，并全面同步 `README.md`、`README_ch.md`、`ROADMAP.md` 与 `CLAUDE.md`。
+
 ## 3.12.1
 
 -   **全局视觉红线清理**：彻底移除所有 `backdrop-filter` / `backdrop-blur` 毛玻璃样式，浮层与 Tooltip 统一改用实底深灰背景与 `1px` 低对比细边框，Token 图表 Tooltip 增加边缘与标题避让。

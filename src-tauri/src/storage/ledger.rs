@@ -512,6 +512,333 @@ pub fn heatmap(conn: &Connection, now: i64, days: usize) -> Result<Heatmap, Stri
     Ok(Heatmap { first_day: first.format("%Y-%m-%d").to_string(), cells })
 }
 
+/// Tokens per local weekday (`0` = Monday .. `6` = Sunday) and hour over `[from, to)`.
+#[derive(Debug, Clone, Serialize)]
+pub struct WeekdayHeatmap {
+    pub tokens: [[u64; 24]; 7],
+    pub calls: [[u64; 24]; 7],
+    pub max: u64,
+    /// `(weekday, hour, model, tokens)` for the top model breakdown on hover.
+    pub cell_models: Vec<WeekdayCellModel>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct WeekdayCellModel {
+    pub weekday: usize,
+    pub hour: usize,
+    pub model: String,
+    pub tokens: u64,
+}
+
+pub fn weekday_heatmap(conn: &Connection, from: i64, to: i64, source: Option<&str>) -> Result<WeekdayHeatmap, String> {
+    use chrono::{Datelike, Timelike};
+    let mut tokens = [[0u64; 24]; 7];
+    let mut calls = [[0u64; 24]; 7];
+    let mut by_cell: std::collections::HashMap<(usize, usize, String), u64> = Default::default();
+    let mut stmt = conn
+        .prepare(
+            "SELECT bucket, model, calls, input + cache_write + cache_read + reasoning + output
+             FROM usage_buckets_15m
+             WHERE bucket >= ?1 AND bucket < ?2 AND (?3 IS NULL OR source = ?3)",
+        )
+        .map_err(|e| e.to_string())?;
+    let rows = stmt
+        .query_map(params![from, to, source], |r| {
+            Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?, r.get::<_, i64>(3)?))
+        })
+        .map_err(|e| e.to_string())?;
+    for row in rows {
+        let (bucket, model, c, t) = row.map_err(|e| e.to_string())?;
+        let Some(local) = Local.timestamp_opt(bucket, 0).single() else { continue };
+        let w = local.weekday().num_days_from_monday() as usize;
+        let h = local.hour() as usize;
+        let tv = t.max(0) as u64;
+        tokens[w][h] += tv;
+        calls[w][h] += c.max(0) as u64;
+        *by_cell.entry((w, h, model)).or_default() += tv;
+    }
+    let mut max = 0u64;
+    for row in &tokens {
+        for &v in row {
+            if v > max {
+                max = v;
+            }
+        }
+    }
+    let mut cell_models: Vec<WeekdayCellModel> = by_cell
+        .into_iter()
+        .filter(|(_, t)| *t > 0)
+        .map(|((weekday, hour, model), tokens)| WeekdayCellModel { weekday, hour, model, tokens })
+        .collect();
+    cell_models.sort_by(|a, b| (a.weekday, a.hour, std::cmp::Reverse(a.tokens)).cmp(&(b.weekday, b.hour, std::cmp::Reverse(b.tokens))));
+    Ok(WeekdayHeatmap { tokens, calls, max, cell_models })
+}
+
+/// Summary row for the Sessions drill-down list.
+#[derive(Debug, Clone, Serialize)]
+pub struct SessionSummary {
+    pub session_id: String,
+    pub title: String,
+    pub source: String,
+    pub updated_at: i64,
+    pub calls: u64,
+    pub turns: u64,
+    pub kinds: Kinds,
+    pub cost_micros: u64,
+    pub unpriced_calls: u64,
+    pub models: Vec<String>,
+    pub context_peak: u64,
+    /// Per-call token totals (oldest first, capped to last 24) for mini spark bars.
+    pub turn_bars: Vec<u64>,
+}
+
+/// One recorded model call inside a session drill-down.
+#[derive(Debug, Clone, Serialize)]
+pub struct SessionTurnDetail {
+    pub id: i64,
+    pub ts: i64,
+    pub source: String,
+    pub provider: String,
+    pub model: String,
+    pub kinds: Kinds,
+    pub cost_micros: Option<u64>,
+    /// Newly added tokens in this turn (`input + cache_write + reasoning + output`).
+    pub new_tokens: u64,
+    /// Total prompt context (`input + cache_write + cache_read`).
+    pub context: u64,
+    /// True when context dropped >40% versus the previous call or a summary message intervened.
+    pub compacted: bool,
+    /// True when cache went cold (`cache_read == 0 && input > 2000`) after prior cached turns or a >5 min gap.
+    pub cache_expired: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SessionDetail {
+    pub session_id: String,
+    pub title: String,
+    pub updated_at: i64,
+    pub total: Tally,
+    pub by_model: Vec<(String, Tally)>,
+    pub turns: Vec<SessionTurnDetail>,
+    pub context_limit: u64,
+}
+
+/// Default context window ceiling when no model-specific limit is stored.
+fn context_limit_for_models(models: &[String]) -> u64 {
+    let m = models.first().map(|s| s.to_lowercase()).unwrap_or_default();
+    if m.contains("claude") || m.contains("fable") {
+        200_000
+    } else if m.contains("gemini") {
+        1_000_000
+    } else {
+        128_000
+    }
+}
+
+pub fn session_summaries(conn: &Connection, limit: usize, search: Option<&str>, source: Option<&str>) -> Result<Vec<SessionSummary>, String> {
+    let err = |e: rusqlite::Error| e.to_string();
+    let needle = search.map(|s| s.trim().to_lowercase()).filter(|s| !s.is_empty());
+    let mut stmt = conn
+        .prepare(
+            "SELECT u.session_id,
+                    COALESCE(s.title, u.session_id),
+                    u.source,
+                    u.ts,
+                    u.model,
+                    u.input, u.cache_write, u.cache_read, u.reasoning, u.output,
+                    u.cost_micros
+             FROM usage_turns u
+             LEFT JOIN sessions s ON s.id = u.session_id
+             WHERE u.session_id IS NOT NULL AND u.session_id <> ''
+               AND (?1 IS NULL OR u.source = ?1)
+             ORDER BY u.ts ASC, u.id ASC",
+        )
+        .map_err(err)?;
+    struct Acc {
+        title: String,
+        source: String,
+        updated_at: i64,
+        calls: u64,
+        kinds: Kinds,
+        cost_micros: u64,
+        unpriced_calls: u64,
+        models: Vec<String>,
+        context_peak: u64,
+        turn_bars: Vec<u64>,
+    }
+    let mut map: std::collections::HashMap<String, Acc> = Default::default();
+    let rows = stmt
+        .query_map(params![source], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, i64>(3)?,
+                r.get::<_, String>(4)?,
+                kinds_row(r, 5)?,
+                r.get::<_, Option<i64>>(10)?,
+            ))
+        })
+        .map_err(err)?;
+    for row in rows {
+        let (sid, title, src, ts, model, kinds, cost) = row.map_err(err)?;
+        let entry = map.entry(sid).or_insert_with(|| Acc {
+            title,
+            source: src.clone(),
+            updated_at: ts,
+            calls: 0,
+            kinds: Kinds::default(),
+            cost_micros: 0,
+            unpriced_calls: 0,
+            models: Vec::new(),
+            context_peak: 0,
+            turn_bars: Vec::new(),
+        });
+        entry.updated_at = entry.updated_at.max(ts);
+        entry.source = src;
+        entry.calls += 1;
+        entry.kinds.add(&kinds);
+        match cost {
+            Some(c) => entry.cost_micros += c.max(0) as u64,
+            None => entry.unpriced_calls += 1,
+        }
+        if !entry.models.contains(&model) {
+            entry.models.push(model);
+        }
+        let ctx = kinds.input + kinds.cache_write + kinds.cache_read;
+        if ctx > entry.context_peak {
+            entry.context_peak = ctx;
+        }
+        entry.turn_bars.push(kinds.total());
+    }
+    let mut out: Vec<SessionSummary> = map
+        .into_iter()
+        .filter(|(sid, acc)| match &needle {
+            None => true,
+            Some(q) => {
+                acc.title.to_lowercase().contains(q)
+                    || sid.to_lowercase().contains(q)
+                    || acc.models.iter().any(|m| m.to_lowercase().contains(q))
+            }
+        })
+        .map(|(session_id, mut acc)| {
+            if acc.turn_bars.len() > 24 {
+                acc.turn_bars = acc.turn_bars.split_off(acc.turn_bars.len() - 24);
+            }
+            SessionSummary {
+                session_id,
+                title: acc.title,
+                source: acc.source,
+                updated_at: acc.updated_at,
+                calls: acc.calls,
+                turns: acc.calls,
+                kinds: acc.kinds,
+                cost_micros: acc.cost_micros,
+                unpriced_calls: acc.unpriced_calls,
+                models: acc.models,
+                context_peak: acc.context_peak,
+                turn_bars: acc.turn_bars,
+            }
+        })
+        .collect();
+    out.sort_by_key(|s| std::cmp::Reverse(s.updated_at));
+    out.truncate(limit.max(1));
+    Ok(out)
+}
+
+pub fn session_detail(conn: &Connection, session_id: &str) -> Result<SessionDetail, String> {
+    let err = |e: rusqlite::Error| e.to_string();
+    let title: String = conn
+        .query_row("SELECT title FROM sessions WHERE id = ?1", [session_id], |r| r.get(0))
+        .optional()
+        .map_err(err)?
+        .unwrap_or_else(|| session_id.to_string());
+    let summary_timestamps: Vec<i64> = conn
+        .prepare("SELECT created_at FROM messages WHERE session_id = ?1 AND role = 'summary' ORDER BY created_at ASC")
+        .map_err(err)?
+        .query_map([session_id], |r| r.get(0))
+        .map_err(err)?
+        .collect::<Result<_, _>>()
+        .map_err(err)?;
+
+    let mut stmt = conn
+        .prepare(
+            "SELECT id, ts, source, provider, model, input, cache_write, cache_read, reasoning, output, cost_micros
+             FROM usage_turns
+             WHERE session_id = ?1
+             ORDER BY ts ASC, id ASC",
+        )
+        .map_err(err)?;
+    let rows = stmt
+        .query_map([session_id], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, String>(4)?,
+                kinds_row(r, 5)?,
+                r.get::<_, Option<i64>>(10)?,
+            ))
+        })
+        .map_err(err)?;
+
+    let mut total = Tally::default();
+    let mut by_model: std::collections::BTreeMap<String, Tally> = Default::default();
+    let mut turns = Vec::new();
+    let mut prev_ts: Option<i64> = None;
+    let mut prev_ctx: u64 = 0;
+    let mut saw_cache_hit = false;
+    let mut updated_at = 0i64;
+    let mut model_names = Vec::new();
+
+    for row in rows {
+        let (id, ts, source, provider, model, kinds, cost) = row.map_err(err)?;
+        updated_at = updated_at.max(ts);
+        let unpriced = if cost.is_none() { 1 } else { 0 };
+        let cost_u = cost.map(|c| c.max(0) as u64);
+        total.add_row(1, &kinds, cost_u.unwrap_or(0));
+        total.unpriced_calls += unpriced;
+        let mt = by_model.entry(model.clone()).or_default();
+        mt.add_row(1, &kinds, cost_u.unwrap_or(0));
+        mt.unpriced_calls += unpriced;
+        if !model_names.contains(&model) {
+            model_names.push(model.clone());
+        }
+
+        let context = kinds.input + kinds.cache_write + kinds.cache_read;
+        let new_tokens = kinds.input + kinds.cache_write + kinds.reasoning + kinds.output;
+        let summary_between = prev_ts.is_some_and(|p| summary_timestamps.iter().any(|&st| st > p && st <= ts));
+        let compacted = summary_between || (prev_ctx >= 4000 && context * 10 < prev_ctx * 6);
+        let gap_over_5m = prev_ts.is_some_and(|p| ts - p > 300);
+        let cache_expired = kinds.cache_read == 0 && kinds.input > 2000 && (saw_cache_hit || gap_over_5m);
+        if kinds.cache_read > 0 {
+            saw_cache_hit = true;
+        }
+        prev_ts = Some(ts);
+        prev_ctx = context;
+
+        turns.push(SessionTurnDetail {
+            id,
+            ts,
+            source,
+            provider,
+            model,
+            kinds,
+            cost_micros: cost_u,
+            new_tokens,
+            context,
+            compacted,
+            cache_expired,
+        });
+    }
+
+    let mut ranked: Vec<(String, Tally)> = by_model.into_iter().collect();
+    ranked.sort_by_key(|(_, t)| std::cmp::Reverse(t.kinds.total()));
+    let context_limit = context_limit_for_models(&model_names);
+    Ok(SessionDetail { session_id: session_id.to_string(), title, updated_at, total, by_model: ranked, turns, context_limit })
+}
+
 /// Tokens of the last two hours, for how soon a daily limit is reached at this pace.
 pub fn recent_tokens(conn: &Connection, now: i64) -> Result<u64, String> {
     conn.query_row(
@@ -647,5 +974,41 @@ mod tests {
         assert_eq!(heat.cells.len(), 7);
         assert_eq!((heat.cells[6][9], heat.cells[6][10]), (1_101_010, 110));
         assert!(export_csv(&conn).unwrap().lines().count() == 4);
+    }
+
+    #[test]
+    fn weekday_heatmap_and_session_drilldown_detect_compaction_and_cold_cache() {
+        let conn = data();
+        conn.execute(
+            "INSERT INTO sessions(id, title, scene_tag, source_app, origin, pinned, created_at, updated_at)
+             VALUES ('s1', '优化 Token 统计页', '开发', 'Code.exe', 'user', 0, ?1, ?1)",
+            [at(9, 0)],
+        )
+        .unwrap();
+        let chat = Origin { source: source::CHAT, session_id: Some("s1") };
+        record(&conn, at(9, 0), chat, &usage("claude-fable-5-2", 10_000, 8_000, 0, 500, 100)).unwrap();
+        // After 10 min gap with cold cache (>2000 uncached input, 0 cache_read) and huge context drop.
+        record(&conn, at(9, 10), chat, &usage("claude-fable-5-2", 3_000, 0, 0, 200, 0)).unwrap();
+
+        use chrono::Datelike;
+        let wh = weekday_heatmap(&conn, at(0, 0), at(23, 59), None).unwrap();
+        let day_idx = Local.timestamp_opt(at(9, 0), 0).single().unwrap().weekday().num_days_from_monday() as usize;
+        assert_eq!(wh.calls[day_idx][9], 2);
+        assert_eq!(wh.max, wh.tokens[day_idx][9]);
+        assert_eq!(wh.cell_models.len(), 1);
+
+        let list = session_summaries(&conn, 20, Some("token"), None).unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].title, "优化 Token 统计页");
+        assert_eq!(list[0].turn_bars.len(), 2);
+        assert_eq!(list[0].context_peak, 10_000);
+
+        let detail = session_detail(&conn, "s1").unwrap();
+        assert_eq!(detail.turns.len(), 2);
+        assert!(!detail.turns[0].cache_expired);
+        assert!(!detail.turns[0].compacted);
+        assert!(detail.turns[1].cache_expired);
+        assert!(detail.turns[1].compacted);
+        assert_eq!(detail.context_limit, 200_000);
     }
 }

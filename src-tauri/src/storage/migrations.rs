@@ -81,6 +81,7 @@ const STEPS: &[(&str, Step)] = &[
         crate::storage::skills::init_schema_sql(c)?;
         crate::engine::connectors::init_call_logs_sql(c)
     }),
+    ("screen_scan_summaries", |c| crate::storage::activity::init_summaries_sql(c)),
 ];
 
 pub const LATEST: u32 = STEPS.len() as u32;
@@ -187,5 +188,49 @@ mod tests {
         conn.pragma_update(None, "user_version", LATEST + 3).unwrap();
         run(&conn).unwrap();
         assert_eq!(version(&conn), LATEST + 3);
+    }
+
+    #[test]
+    fn multi_step_upgrade_preserves_legacy_rows_and_adds_all_tables() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE sessions (id TEXT PRIMARY KEY, title TEXT NOT NULL, scene_tag TEXT NOT NULL, source_app TEXT NOT NULL,
+                 pinned INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
+             CREATE TABLE messages (id TEXT PRIMARY KEY, session_id TEXT NOT NULL, role TEXT NOT NULL, content TEXT NOT NULL, created_at INTEGER NOT NULL);
+             CREATE TABLE usage_daily (date TEXT PRIMARY KEY, input_tokens INTEGER NOT NULL DEFAULT 0, output_tokens INTEGER NOT NULL DEFAULT 0, vision_calls INTEGER NOT NULL DEFAULT 0);
+             CREATE TABLE reminders (id TEXT PRIMARY KEY, text TEXT NOT NULL, due_at INTEGER NOT NULL, done INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL);
+             CREATE TABLE life_notes (id TEXT PRIMARY KEY, content TEXT NOT NULL, done INTEGER NOT NULL DEFAULT 0, reminder_label TEXT, created_at INTEGER NOT NULL);
+             CREATE TABLE routines (id TEXT PRIMARY KEY, name TEXT NOT NULL, prompt TEXT NOT NULL, start TEXT NOT NULL, repeat TEXT, next_at INTEGER, last_run_at INTEGER,
+                 last_result TEXT, last_session TEXT, enabled INTEGER NOT NULL DEFAULT 1, created_at INTEGER NOT NULL);
+             CREATE TABLE bots (id TEXT PRIMARY KEY, handle TEXT NOT NULL, name TEXT NOT NULL, rules TEXT NOT NULL, tier TEXT NOT NULL,
+                 mode TEXT NOT NULL, builtin INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL);
+             CREATE TABLE teams (id TEXT PRIMARY KEY, goal TEXT NOT NULL, lead_id TEXT NOT NULL, members TEXT NOT NULL, status TEXT NOT NULL,
+                 note TEXT NOT NULL DEFAULT '', summary TEXT NOT NULL DEFAULT '', summary_session TEXT, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
+             INSERT INTO sessions VALUES ('s0', '旧对话', '开发', 'Code.exe', 1, 10, 20);
+             INSERT INTO usage_daily VALUES ('2026-01-01', 1200, 300, 2);
+             INSERT INTO routines(id, name, prompt, start, enabled, created_at) VALUES ('r1', '晨报', '总结', '09:00', 1, 10);
+             INSERT INTO bots(id, handle, name, rules, tier, mode, builtin, created_at) VALUES ('b1', 'Lead', 'Lead', '', 'deep', 'Default', 1, 10);
+             INSERT INTO teams(id, goal, lead_id, members, status, created_at, updated_at) VALUES ('t1', '核心目标', 'b1', '[]', 'stopped', 10, 10);",
+        )
+        .unwrap();
+        crate::storage::db::init_schema(&conn).unwrap();
+        assert_eq!(version(&conn), LATEST);
+        assert!(has_column(&conn, "usage_daily", "cached_tokens").unwrap());
+        assert!(has_column(&conn, "routines", "watch_url").unwrap());
+        assert!(has_column(&conn, "routines", "bot_id").unwrap());
+        assert!(has_column(&conn, "teams", "project_id").unwrap());
+        let saved_tokens: i64 = conn.query_row("SELECT input_tokens FROM usage_daily WHERE date = '2026-01-01'", [], |r| r.get(0)).unwrap();
+        assert_eq!(saved_tokens, 1200);
+        let routine_name: String = conn.query_row("SELECT name FROM routines WHERE id = 'r1'", [], |r| r.get(0)).unwrap();
+        assert_eq!(routine_name, "晨报");
+        for table in ["skills", "mcp_call_logs", "agent_checkpoints", "screen_scan_summaries"] {
+            let exists: i64 = conn
+                .query_row("SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?1", [table], |r| r.get(0))
+                .unwrap();
+            assert_eq!(exists, 1, "missing table {table}");
+        }
+        // Re-running is idempotent.
+        crate::storage::db::init_schema(&conn).unwrap();
+        assert_eq!(version(&conn), LATEST);
     }
 }

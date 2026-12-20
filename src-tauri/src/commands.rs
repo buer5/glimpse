@@ -71,6 +71,9 @@ pub struct SendChatInput {
     /// The window asking, when not the small one; its replies stream beside the small window's.
     #[serde(default)]
     pub window: Option<String>,
+    /// When true, append recent silent screen scan summaries strictly to the trailing user turn (Layer 4).
+    #[serde(default)]
+    pub attach_recent_scans: bool,
 }
 
 pub(crate) fn resolve_model_and_key(state: &AppState) -> Result<(crate::storage::config::AppConfig, String, String), String> {
@@ -577,6 +580,16 @@ pub fn send_chat_message(
     if let Some(last) = llm_messages.iter_mut().rev().find(|m| m.role == "user") {
         last.content.push_str("\n\n");
         last.content.push_str(&now_line());
+        if input.attach_recent_scans {
+            let summaries = {
+                let conn = state.db.lock().unwrap();
+                crate::storage::activity::list_recent_summaries(&conn, 12, None, None).unwrap_or_default()
+            };
+            if !summaries.is_empty() {
+                last.content.push_str("\n\n[最近后台扫屏摘要 · 仅随本次提问附带]\n");
+                last.content.push_str(&crate::storage::activity::format_scan_summaries(&summaries));
+            }
+        }
         if let Some(ref frame) = attached_frame {
             last.content = format!(
                 "[已附带当前屏幕截图 · 应用: {} | 窗口: {} | 视野: {}]\n{}",
@@ -2841,6 +2854,54 @@ pub fn ledger_query_statistics(
 pub fn ledger_query_heatmap(state: State<'_, AppState>, days: Option<usize>) -> Result<crate::storage::ledger::Heatmap, String> {
     let days = days.unwrap_or(30).clamp(1, 31);
     crate::storage::ledger::heatmap(&state.db.lock().unwrap(), chrono::Utc::now().timestamp(), days)
+}
+
+#[tauri::command]
+pub fn ledger_weekday_heatmap(
+    state: State<'_, AppState>,
+    from: i64,
+    to: i64,
+    source: Option<String>,
+) -> Result<crate::storage::ledger::WeekdayHeatmap, String> {
+    crate::storage::ledger::weekday_heatmap(&state.db.lock().unwrap(), from, to, source.as_deref())
+}
+
+#[tauri::command]
+pub fn ledger_session_list(
+    state: State<'_, AppState>,
+    limit: Option<usize>,
+    search: Option<String>,
+    source: Option<String>,
+) -> Result<Vec<crate::storage::ledger::SessionSummary>, String> {
+    crate::storage::ledger::session_summaries(
+        &state.db.lock().unwrap(),
+        limit.unwrap_or(100),
+        search.as_deref(),
+        source.as_deref(),
+    )
+}
+
+#[tauri::command]
+pub fn ledger_session_detail(
+    state: State<'_, AppState>,
+    session_id: String,
+) -> Result<crate::storage::ledger::SessionDetail, String> {
+    crate::storage::ledger::session_detail(&state.db.lock().unwrap(), &session_id)
+}
+
+#[tauri::command]
+pub fn get_recent_screen_scans(
+    state: State<'_, AppState>,
+    limit: Option<u32>,
+    since_ts: Option<i64>,
+    app_filter: Option<String>,
+) -> Result<Vec<crate::storage::activity::ScreenScanSummary>, String> {
+    crate::storage::activity::list_recent_summaries(
+        &state.db.lock().unwrap(),
+        limit.unwrap_or(20),
+        since_ts,
+        app_filter.as_deref(),
+    )
 }
 
 /// Tokens of the last two hours, for how soon today's limit is reached at this pace.

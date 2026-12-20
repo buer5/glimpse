@@ -581,6 +581,8 @@ function ChatPane({
     }
   }, []);
   const [attachScreen, setAttachScreen] = useState(false);
+  const [attachRecentScans, setAttachRecentScans] = useState(false);
+  const [visibleLimit, setVisibleLimit] = useState(80);
   const [images, setImages] = useState<EncodedImage[]>([]);
   const [editingIndex, setEditingIndex] = useState<number | null>(null);
   const [changes, setChanges] = useState<FileChange[]>([]);
@@ -609,6 +611,7 @@ function ChatPane({
 
   // Sync whether the opened conversation belongs to Agents mode, and fetch its last file changes.
   useEffect(() => {
+    setVisibleLimit(80);
     setEditingIndex(null);
     setEphemeral(null);
     setPlanReady(false);
@@ -896,8 +899,10 @@ function ChatPane({
     setSending(true);
     const attachedImages = images;
     const withScreen = attachScreen;
+    const withScans = attachRecentScans;
     setImages([]);
     setAttachScreen(false);
+    setAttachRecentScans(false);
     try {
       if (editingIndex !== null && sessionId) {
         await api.truncateSessionFrom(sessionId, editingIndex);
@@ -908,6 +913,7 @@ function ChatPane({
         session_id: sessionId,
         text: text || "看看这张图",
         attach_screen: withScreen,
+        attach_recent_scans: withScans,
         allow_web: true,
         image_base64: merged?.base64 ?? null,
         image_mime: merged?.mime ?? null,
@@ -919,6 +925,7 @@ function ChatPane({
       setDraft(text);
       setImages(attachedImages);
       setAttachScreen(withScreen);
+      setAttachRecentScans(withScans);
       setError(String(e));
     } finally {
       setSending(false);
@@ -1075,11 +1082,22 @@ function ChatPane({
           </div>
         ) : (
           <div className="max-w-[760px] mx-auto px-6 py-5 space-y-4">
-            {timeline.map((item) => {
+            {timeline.length > visibleLimit && (
+              <div className="flex justify-center pb-1">
+                <button
+                  type="button"
+                  onClick={() => setVisibleLimit((n) => n + 80)}
+                  className="h-7 px-3 rounded-full border border-[var(--border-hairline)] text-[11.5px] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-subtle)] cursor-pointer"
+                >
+                  加载更早消息（还有 {timeline.length - visibleLimit} 条）
+                </button>
+              </div>
+            )}
+            {timeline.slice(Math.max(0, timeline.length - visibleLimit)).map((item) => {
               if (item.kind === "user") {
                 const text = displayText(item.m.content);
                 return (
-                  <div key={item.m.id} className="group flex items-start justify-end gap-1.5">
+                  <div key={item.m.id} className="msg-cv group flex items-start justify-end gap-1.5">
                     {!busy && (
                       <button
                         type="button"
@@ -1104,7 +1122,7 @@ function ChatPane({
                 const text = displayText(item.m.content);
                 if (!text) return null;
                 return (
-                  <div key={item.m.id} className="text-[13.5px] leading-[1.75]">
+                  <div key={item.m.id} className="msg-cv text-[13.5px] leading-[1.75]">
                     <MarkdownView content={text} />
                   </div>
                 );
@@ -1499,6 +1517,7 @@ function ChatPane({
                     type="button"
                     disabled={busy}
                     title="发送时附带当前屏幕画面"
+                    aria-pressed={attachScreen}
                     onClick={() => setAttachScreen((v) => !v)}
                     className={`h-7 px-2 rounded-full flex items-center gap-1 text-[11.5px] cursor-pointer disabled:opacity-50 ${
                       attachScreen
@@ -1508,6 +1527,20 @@ function ChatPane({
                   >
                     <ScanIcon className="w-3.5 h-3.5" />
                     <span>看屏幕</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    title="随本次请求附带最近后台扫屏摘要（注入会话层，不影响前 3 层缓存）"
+                    aria-pressed={attachRecentScans}
+                    onClick={() => setAttachRecentScans((v) => !v)}
+                    className={`h-7 px-2 rounded-full flex items-center gap-1 text-[11.5px] cursor-pointer disabled:opacity-50 ${
+                      attachRecentScans
+                        ? "text-[var(--accent)] bg-[var(--accent-soft)]"
+                        : "text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]"
+                    }`}
+                  >
+                    <span>附带最近扫屏摘要</span>
                   </button>
                 </>
               )}

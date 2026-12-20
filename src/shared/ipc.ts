@@ -106,6 +106,11 @@ import type {
   UsageSummary,
   LedgerQuery,
   LedgerStatistics,
+  LedgerHeatmap,
+  LedgerWeekdayHeatmap,
+  LedgerSessionSummary,
+  LedgerSessionDetail,
+  ScreenScanSummary,
   ModelPricing,
   ModelProfileView,
   VisualState,
@@ -1005,6 +1010,26 @@ export const api = {
     isTauriRuntime()
       ? invoke<LedgerStatistics>("ledger_query_statistics", { query })
       : Promise.resolve(previewLedger(query)),
+  ledgerHeatmap: (days = 30) =>
+    isTauriRuntime()
+      ? invoke<LedgerHeatmap>("ledger_query_heatmap", { days })
+      : Promise.resolve<LedgerHeatmap>({ first_day: new Date(Date.now() - (days - 1) * 86400_000).toISOString().slice(0, 10), cells: Array.from({ length: days }, () => Array(24).fill(0)) }),
+  ledgerWeekdayHeatmap: (from: number, to: number, source?: string | null) =>
+    isTauriRuntime()
+      ? invoke<LedgerWeekdayHeatmap>("ledger_weekday_heatmap", { from, to, source: source ?? null })
+      : Promise.resolve<LedgerWeekdayHeatmap>({ tokens: Array.from({ length: 7 }, () => Array(24).fill(0)), calls: Array.from({ length: 7 }, () => Array(24).fill(0)), max: 0, cell_models: [] }),
+  ledgerSessionList: (limit = 100, search?: string, source?: string | null) =>
+    isTauriRuntime()
+      ? invoke<LedgerSessionSummary[]>("ledger_session_list", { limit, search: search || null, source: source ?? null })
+      : Promise.resolve<LedgerSessionSummary[]>([]),
+  ledgerSessionDetail: (sessionId: string) =>
+    isTauriRuntime()
+      ? invoke<LedgerSessionDetail>("ledger_session_detail", { sessionId })
+      : Promise.reject("preview"),
+  getRecentScreenScans: (limit = 20, sinceTs?: number | null, appFilter?: string | null) =>
+    isTauriRuntime()
+      ? invoke<ScreenScanSummary[]>("get_recent_screen_scans", { limit, sinceTs: sinceTs ?? null, appFilter: appFilter ?? null })
+      : Promise.resolve<ScreenScanSummary[]>([]),
   ledgerRecentTokens: () => (isTauriRuntime() ? invoke<number>("ledger_recent_tokens") : Promise.resolve(42_000)),
   /** Saves the calls of the last 31 days as CSV; null when the user cancels. */
   exportLedgerCsv: async (): Promise<string | null> => {

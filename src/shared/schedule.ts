@@ -83,10 +83,12 @@ export function useCalendarEvents(from: string, days: number): CalendarEvent[] {
         if (current) setEvents(list);
       });
     load();
-    const un = api.onLifeUpdated(load);
+    const un1 = api.onLifeUpdated(load);
+    const un2 = api.onCalendarUpdated(load);
     return () => {
       current = false;
-      un.then((fn) => fn());
+      un1.then((fn) => fn());
+      un2.then((fn) => fn());
     };
   }, [from, days]);
   return events;

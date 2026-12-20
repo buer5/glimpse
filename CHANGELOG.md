@@ -1,5 +1,16 @@
 # Changelog
 
+## 3.13.3-beta.1
+
+-   **外部日历与待办双向连接器（Google / Outlook / iCloud）**：保留只读 iCal 订阅兼容性，新增 `sync_accounts.rs`（SQLite `sync_accounts`、`sync_mappings`、`sync_cached_items` 及 Windows DPAPI 凭证加密）与 `engine/sync_connectors/` 模块。
+    -   **Google（Calendar v3 + Tasks v1）与 Outlook / Microsoft 365（Microsoft Graph Calendar + To Do）**：支持 OAuth 2.0 PKCE 本机回环回调授权（`http://127.0.0.1:<port>/callback`）与 Refresh Token 自动续期，实现日历/清单的读取、添加、编辑、完成/重开与删除双向同步。
+    -   **Apple iCloud / 标准 CalDAV**：支持 Apple ID + App 专用密码接入 `https://caldav.icloud.com`（及 Nextcloud / Fastmail 等标准 CalDAV 服务），`VEVENT` 写入携带 `If-Match` ETag 乐观锁防覆盖；自动探测 `VTODO` 能力并在遇到 Apple 新版 iCloud 协议拒绝时明确提示限制与降级策略。
+    -   **同步控制台（设置 → 连接）**：支持勾选需同步的日历/待办清单、设置 Agent 默认写入目标（本地 / Google / Outlook / iCloud）、查看最近同步时间与离线重试状态、手动「立即同步」及断开清理；外部日程与待办同步展示至日程与随手记视图。
+-   **Agent / Chat / Bots / 例行任务双向日历与待办工具**：升级 [assistant.rs](src-tauri/src/engine/assistant.rs) 的 `Calendar` 与 `Todo` 工具 schema 与执行路径，新增 `source`（`local` / `google` / `outlook` / `icloud`，未传时按默认目标路由）与 `list_id` 参数，支持云端增删改查并推送实时刷新事件。
+-   **类 MCP 与能力域三态 CRUD 权限矩阵（设置 → 权限）**：
+    -   **严格隔离铁律**：文件系统（`Read` / `List` / `Glob` / `Search` / `Edit` / `Write`）与终端命令（`Command`）继续完整沿用原有五档权限模式（Plan / 只读 / 默认 / Auto / Turbo），互不混用。
+    -   **三态矩阵与 Bot 权限交集**：覆盖本地与云端日历/待办、随手记/习惯/倒数日、记忆本与项目记忆、知识库、例行任务与成品、内置浏览器四大操作列（读取 / 添加 / 编辑 / 删除）的 `allow` / `ask` / `deny` 三态控制，并支持按整行/整列一键切换、外部 MCP 服务按 CRUD 分类批量策略及按 Bot 权限上限取严交集（`deny` > `ask` > `allow`）。
+
 ## 3.13.2-beta.1
 
 -   **开源 SkyDive 复刻内核接入**：新增 `src-tauri/src/engine/computer_use/`（`protocol.rs`、`safety.rs`、`mod.rs`）及 `src-tauri/THIRD_PARTY_NOTICES.md`（保留 MIT/Apache 协议署名），复用声明式规划/决策协议、8 类动作原语（`click`、`double_click`、`drag`、`type`、`key_combo`、`scroll`、`focus_window`、`wait`）与循环引擎；底层视觉采集、Windows 键鼠注入（`win/computer_input.rs`）与窗口控制全部由 Glimpse 自有 Rust `win/` 层承接。支持通过 `UseAPI` 同时驱动云端 API 与本地推理模型，并提供本地 UI Automation 控件坐标快速匹配的分层路由。

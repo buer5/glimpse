@@ -11,6 +11,8 @@ import type {
   McpServerView,
   McpToolRule,
   McpToolView,
+  SyncAccountView,
+  SyncProvider,
 } from "../../shared/types";
 import { Group, Row, Switch } from "./settingsUi";
 
@@ -511,10 +513,420 @@ function McpGroup() {
   );
 }
 
+const TARGET_SOURCE_OPTIONS = [
+  { value: "local", label: "本地（默认）" },
+  { value: "google", label: "Google" },
+  { value: "outlook", label: "Outlook" },
+  { value: "icloud", label: "iCloud" },
+];
+
+const PROVIDER_BADGE: Record<SyncProvider, string> = {
+  google: "Google Calendar + Tasks",
+  outlook: "Outlook / M365 Calendar + To Do",
+  icloud: "Apple iCloud / CalDAV",
+};
+
+function SyncAccountsGroup() {
+  const [accounts, setAccounts] = useState<SyncAccountView[]>([]);
+  const [defCal, setDefCal] = useState("local");
+  const [defTodo, setDefTodo] = useState("local");
+  const [tab, setTab] = useState<SyncProvider>("google");
+  const [clientId, setClientId] = useState("");
+  const [clientSecret, setClientSecret] = useState("");
+  const [appleId, setAppleId] = useState("");
+  const [appPassword, setAppPassword] = useState("");
+  const [caldavUrl, setCaldavUrl] = useState("");
+  const [label, setLabel] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [syncingId, setSyncingId] = useState<string | null>(null);
+  const [msg, setMsg] = useState<{ tone: "ok" | "err"; text: string } | null>(null);
+
+  const loadAll = async () => {
+    try {
+      const [accs, targets] = await Promise.all([
+        api.listSyncAccounts(),
+        api.getDefaultSyncTargets(),
+      ]);
+      setAccounts(accs);
+      setDefCal(targets[0] || "local");
+      setDefTodo(targets[1] || "local");
+    } catch {
+      // ignore preview
+    }
+  };
+
+  useEffect(() => {
+    void loadAll();
+    const un = api.onCalendarUpdated(() => {
+      void loadAll();
+    });
+    return () => {
+      un.then((f) => f());
+    };
+  }, []);
+
+  const handleTargetsChange = async (nextCal: string, nextTodo: string) => {
+    setDefCal(nextCal);
+    setDefTodo(nextTodo);
+    try {
+      const saved = await api.setDefaultSyncTargets(nextCal, nextTodo);
+      setDefCal(saved[0]);
+      setDefTodo(saved[1]);
+      setMsg({ tone: "ok", text: "默认写入目标已保存" });
+    } catch (e) {
+      setMsg({ tone: "err", text: String(e) });
+    }
+  };
+
+  const handleConnect = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setMsg(null);
+    setBusy(true);
+    try {
+      if (tab === "icloud") {
+        await api.connectIcloudAccount(
+          appleId.trim(),
+          appPassword.trim(),
+          caldavUrl.trim() || undefined,
+          label.trim() || undefined,
+        );
+        setAppPassword("");
+      } else {
+        await api.startOAuthConnect(
+          tab,
+          clientId.trim(),
+          clientSecret.trim() || undefined,
+          label.trim() || undefined,
+        );
+      }
+      await loadAll();
+      setMsg({ tone: "ok", text: `已连接 ${PROVIDER_BADGE[tab]} 并完成首次同步` });
+    } catch (err) {
+      setMsg({ tone: "err", text: String(err) });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const toggleSelection = async (acc: SyncAccountView, kind: "calendar" | "tasks", colId: string, on: boolean) => {
+    const nextCals =
+      kind === "calendar"
+        ? on
+          ? [...new Set([...acc.selected_calendar_ids, colId])]
+          : acc.selected_calendar_ids.filter((id) => id !== colId)
+        : acc.selected_calendar_ids;
+    const nextTasks =
+      kind === "tasks"
+        ? on
+          ? [...new Set([...acc.selected_task_list_ids, colId])]
+          : acc.selected_task_list_ids.filter((id) => id !== colId)
+        : acc.selected_task_list_ids;
+    setSyncingId(acc.id);
+    try {
+      const updated = await api.updateSyncSelections(acc.id, nextCals, nextTasks);
+      setAccounts((prev) => prev.map((a) => (a.id === updated.id ? updated : a)));
+    } catch (err) {
+      setMsg({ tone: "err", text: String(err) });
+    } finally {
+      setSyncingId(null);
+    }
+  };
+
+  const syncNow = async (accId: string) => {
+    setSyncingId(accId);
+    setMsg(null);
+    try {
+      const updated = await api.syncExternalAccount(accId);
+      setAccounts((prev) => prev.map((a) => (a.id === updated.id ? updated : a)));
+      setMsg({ tone: "ok", text: `${updated.label} 同步完成` });
+    } catch (err) {
+      await loadAll();
+      setMsg({ tone: "err", text: String(err) });
+    } finally {
+      setSyncingId(null);
+    }
+  };
+
+  const syncAll = async () => {
+    setBusy(true);
+    setMsg(null);
+    try {
+      const list = await api.syncAllExternalAccounts();
+      setAccounts(list);
+      setMsg({ tone: "ok", text: "已同步全部外部账户" });
+    } catch (err) {
+      setMsg({ tone: "err", text: String(err) });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const disconnect = async (accId: string, name: string) => {
+    await api.disconnectSyncAccount(accId);
+    await loadAll();
+    setMsg({ tone: "ok", text: `已断开并清理「${name}」同步缓存` });
+  };
+
+  return (
+    <Group
+      title="双向日历与待办连接器（Google / Outlook / iCloud）"
+      aside={
+        accounts.length > 0 && (
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => void syncAll()}
+            className="px-2 py-1 rounded-[6px] border border-[var(--border-hairline)] bg-[var(--bg-elevated)] hover:bg-[var(--bg-subtle)] text-[11px] text-[var(--text-secondary)] flex items-center gap-1 cursor-pointer disabled:opacity-45"
+          >
+            <RefreshIcon className={`w-3 h-3 ${busy ? "animate-spin" : ""}`} />
+            <span>全部同步</span>
+          </button>
+        )
+      }
+    >
+      <Row title="Agent 默认日历写入目标" desc="当对话或例行任务未指定来源时使用的目标日历">
+        <CustomSelect
+          ariaLabel="默认日历写入目标"
+          value={defCal}
+          options={TARGET_SOURCE_OPTIONS}
+          onChange={(v) => void handleTargetsChange(v, defTodo)}
+          className="!w-[140px]"
+        />
+      </Row>
+      <Row title="Agent 默认待办写入目标" desc="当对话或例行任务未指定来源时使用的待办列表">
+        <CustomSelect
+          ariaLabel="默认待办写入目标"
+          value={defTodo}
+          options={TARGET_SOURCE_OPTIONS}
+          onChange={(v) => void handleTargetsChange(defCal, v)}
+          className="!w-[140px]"
+        />
+      </Row>
+
+      {accounts.map((acc) => {
+        const calendars = acc.collections.filter((c) => c.kind === "calendar");
+        const taskLists = acc.collections.filter((c) => c.kind === "tasks");
+        const isSyncing = syncingId === acc.id || acc.sync_status === "syncing";
+        return (
+          <div key={acc.id} className="px-4 py-3 border-t border-[var(--border-hairline)] space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="min-w-0">
+                <div className="flex items-center gap-2">
+                  <span className="text-[12.5px] font-medium text-[var(--text-primary)]">{acc.label}</span>
+                  <span className="px-1.5 py-0.5 rounded border border-[var(--border-hairline)] text-[10px] text-[var(--text-muted)]">
+                    {PROVIDER_BADGE[acc.provider]}
+                  </span>
+                </div>
+                <div className="text-[11px] text-[var(--text-muted)] mt-0.5">
+                  状态：
+                  {acc.sync_status === "ok"
+                    ? "已同步"
+                    : acc.sync_status === "offline"
+                    ? "离线（自动重试）"
+                    : acc.sync_status === "error"
+                    ? "同步受阻"
+                    : acc.sync_status === "syncing"
+                    ? "同步中…"
+                    : "待同步"}
+                  {acc.last_synced_at ? ` · ${formatWhen(acc.last_synced_at)}更新` : ""}
+                </div>
+              </div>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  disabled={isSyncing}
+                  onClick={() => void syncNow(acc.id)}
+                  className="px-2.5 py-1 rounded-[6px] border border-[var(--border-hairline)] bg-[var(--bg-elevated)] hover:bg-[var(--bg-subtle)] text-[11px] text-[var(--text-secondary)] cursor-pointer disabled:opacity-45"
+                >
+                  {isSyncing ? "同步中…" : "立即同步"}
+                </button>
+                <button
+                  type="button"
+                  title="断开并清理缓存"
+                  onClick={() => void disconnect(acc.id, acc.label)}
+                  className="ui-icon-btn !w-7 !h-7"
+                  data-tone="danger"
+                >
+                  <TrashIcon className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+
+            {acc.last_error && (
+              <div className="rounded-[6px] border border-[var(--danger)]/40 bg-[var(--danger)]/10 px-2.5 py-1.5 text-[11px] text-[var(--danger)] flex items-center justify-between gap-2">
+                <span className="break-words">{acc.last_error}</span>
+                <button
+                  type="button"
+                  onClick={() => void syncNow(acc.id)}
+                  className="shrink-0 underline cursor-pointer"
+                >
+                  重试
+                </button>
+              </div>
+            )}
+
+            {!acc.vtodo_supported && acc.vtodo_note && (
+              <div className="rounded-[6px] border border-[#d97706]/40 bg-[#d97706]/10 px-2.5 py-1.5 text-[11px] text-[#f59e0b]">
+                {acc.vtodo_note}
+              </div>
+            )}
+
+            {(calendars.length > 0 || taskLists.length > 0) && (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-1">
+                {calendars.length > 0 && (
+                  <div className="rounded-[8px] border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-2.5 space-y-1.5">
+                    <div className="text-[10.5px] font-medium text-[var(--text-secondary)]">同步的日历</div>
+                    {calendars.map((c) => {
+                      const active =
+                        acc.selected_calendar_ids.length === 0
+                          ? calendars[0]?.id === c.id
+                          : acc.selected_calendar_ids.includes(c.id);
+                      return (
+                        <div key={c.id} className="flex items-center justify-between gap-2 text-[11.5px]">
+                          <span className="truncate text-[var(--text-primary)]" title={c.name}>
+                            {c.name}
+                            {c.read_only ? " (只读)" : ""}
+                          </span>
+                          <Switch
+                            label={`同步日历 ${c.name}`}
+                            checked={active}
+                            onChange={(next) => void toggleSelection(acc, "calendar", c.id, next)}
+                          />
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+                {taskLists.length > 0 && (
+                  <div className="rounded-[8px] border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-2.5 space-y-1.5">
+                    <div className="text-[10.5px] font-medium text-[var(--text-secondary)]">同步的待办清单</div>
+                    {taskLists.map((tl) => {
+                      const active =
+                        acc.selected_task_list_ids.length === 0
+                          ? taskLists[0]?.id === tl.id
+                          : acc.selected_task_list_ids.includes(tl.id);
+                      return (
+                        <div key={tl.id} className="flex items-center justify-between gap-2 text-[11.5px]">
+                          <span className="truncate text-[var(--text-primary)]" title={tl.name}>
+                            {tl.name}
+                          </span>
+                          <Switch
+                            label={`同步待办 ${tl.name}`}
+                            checked={active}
+                            onChange={(next) => void toggleSelection(acc, "tasks", tl.id, next)}
+                          />
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        );
+      })}
+
+      <form onSubmit={(e) => void handleConnect(e)} className="ui-block border-t border-[var(--border-hairline)] space-y-2.5">
+        <div className="ui-seg ui-seg-fill w-full">
+          {(["google", "outlook", "icloud"] as SyncProvider[]).map((p) => (
+            <button key={p} type="button" data-active={tab === p} onClick={() => setTab(p)}>
+              {p === "google" ? "Google (OAuth PKCE)" : p === "outlook" ? "Outlook / M365" : "iCloud / CalDAV"}
+            </button>
+          ))}
+        </div>
+
+        {tab === "icloud" ? (
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+            <input
+              aria-label="Apple ID 或 CalDAV 用户名"
+              value={appleId}
+              onChange={(e) => setAppleId(e.target.value)}
+              placeholder="Apple ID 邮箱（如 name@icloud.com）"
+              className="ui-input"
+            />
+            <input
+              aria-label="App 专用密码"
+              type="password"
+              value={appPassword}
+              onChange={(e) => setAppPassword(e.target.value)}
+              placeholder="App 专用密码（DPAPI 本机加密）"
+              className="ui-input"
+            />
+            <input
+              aria-label="CalDAV 服务器地址（可选）"
+              value={caldavUrl}
+              onChange={(e) => setCaldavUrl(e.target.value)}
+              placeholder="CalDAV 地址，默认 https://caldav.icloud.com"
+              className="ui-input"
+            />
+            <input
+              aria-label="账户备注名称（可选）"
+              value={label}
+              onChange={(e) => setLabel(e.target.value)}
+              placeholder="显示名称（可选）"
+              className="ui-input"
+            />
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+            <input
+              aria-label="OAuth Client ID"
+              value={clientId}
+              onChange={(e) => setClientId(e.target.value)}
+              placeholder={tab === "google" ? "Google Desktop OAuth Client ID" : "Microsoft Entra App Client ID"}
+              className="ui-input"
+            />
+            {tab === "google" ? (
+              <input
+                aria-label="Client Secret（可选）"
+                type="password"
+                value={clientSecret}
+                onChange={(e) => setClientSecret(e.target.value)}
+                placeholder="Client Secret（桌面端可选）"
+                className="ui-input"
+              />
+            ) : (
+              <input
+                aria-label="账户备注名称（可选）"
+                value={label}
+                onChange={(e) => setLabel(e.target.value)}
+                placeholder="显示名称（可选）"
+                className="ui-input"
+              />
+            )}
+          </div>
+        )}
+
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span className="text-[11px] text-[var(--text-muted)]">
+            {tab === "icloud"
+              ? "采用标准 CalDAV 与 ETag 乐观锁；凭证经 Windows DPAPI 加密保存于本机。"
+              : "将打开系统浏览器完成 OAuth 2.0 PKCE 授权并回传至 127.0.0.1 回环端口，令牌经 DPAPI 加密存储。"}
+          </span>
+          <button
+            type="submit"
+            disabled={busy || (tab === "icloud" ? !appleId.trim() || !appPassword.trim() : !clientId.trim())}
+            className="ui-btn-primary shrink-0 disabled:opacity-45"
+          >
+            {busy ? "正在连接…" : tab === "icloud" ? "连接 iCloud / CalDAV" : "浏览器授权并连接"}
+          </button>
+        </div>
+
+        {msg && (
+          <p className={`text-[11px] ${msg.tone === "err" ? "text-[var(--danger)]" : "text-[var(--accent)]"}`}>
+            {msg.text}
+          </p>
+        )}
+      </form>
+    </Group>
+  );
+}
+
 /** Where Glimpse gets more to work with: the user's calendars, documents and connected tools. */
 export function ConnectionsSettings() {
   return (
     <>
+      <SyncAccountsGroup />
       <CalendarGroup />
       <KnowledgeGroup />
       <McpGroup />

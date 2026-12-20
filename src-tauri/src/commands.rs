@@ -3788,6 +3788,157 @@ pub fn clear_dry_run_overlay() {
     crate::win::overlay::hide_dry_run_preview();
 }
 
+// ---------------------------------------------------------------------------
+// 3.13.3 Bidirectional Sync Connectors & Tri-State Domain Permissions
+// ---------------------------------------------------------------------------
+
+#[tauri::command]
+pub fn list_sync_accounts(
+    state: State<'_, AppState>,
+) -> Result<Vec<crate::storage::sync_accounts::SyncAccountView>, String> {
+    let conn = state.db.lock().unwrap();
+    crate::storage::sync_accounts::list_account_views(&conn)
+}
+
+#[tauri::command]
+pub async fn start_oauth_connect(
+    app: AppHandle,
+    provider: String,
+    client_id: String,
+    client_secret: Option<String>,
+    label: Option<String>,
+) -> Result<crate::storage::sync_accounts::SyncAccountView, String> {
+    let prov = crate::storage::sync_accounts::SyncProvider::from_str(&provider)
+        .ok_or_else(|| format!("不支持的同步提供方：{provider}"))?;
+    crate::engine::sync_connectors::oauth::connect_oauth_pkce(
+        &app,
+        prov,
+        client_id,
+        client_secret,
+        label,
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn connect_icloud_account(
+    app: AppHandle,
+    apple_id: String,
+    app_password: String,
+    caldav_url: Option<String>,
+    label: Option<String>,
+) -> Result<crate::storage::sync_accounts::SyncAccountView, String> {
+    crate::engine::sync_connectors::connect_icloud(&app, apple_id, app_password, caldav_url, label)
+        .await
+}
+
+#[tauri::command]
+pub fn disconnect_sync_account(app: AppHandle, account_id: String) -> Result<(), String> {
+    let st = app.state::<AppState>();
+    {
+        let conn = st.db.lock().unwrap();
+        crate::storage::sync_accounts::delete_account(&conn, &account_id)?;
+    }
+    let _ = crate::events::calendar_updated(&app);
+    let _ = crate::events::life_updated(&app);
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn update_sync_selections(
+    app: AppHandle,
+    account_id: String,
+    calendar_ids: Vec<String>,
+    task_list_ids: Vec<String>,
+) -> Result<crate::storage::sync_accounts::SyncAccountView, String> {
+    {
+        let st = app.state::<AppState>();
+        let conn = st.db.lock().unwrap();
+        crate::storage::sync_accounts::update_selections(
+            &conn,
+            &account_id,
+            &calendar_ids,
+            &task_list_ids,
+        )?;
+    }
+    crate::engine::sync_connectors::sync_account(&app, &account_id).await
+}
+
+#[tauri::command]
+pub fn get_default_sync_targets(state: State<'_, AppState>) -> (String, String) {
+    let rt = state.runtime.lock().unwrap();
+    (
+        rt.config.default_calendar_source.clone(),
+        rt.config.default_todo_source.clone(),
+    )
+}
+
+#[tauri::command]
+pub fn set_default_sync_targets(
+    state: State<'_, AppState>,
+    calendar_source: String,
+    todo_source: String,
+) -> Result<(String, String), String> {
+    let (cal, todo) =
+        crate::storage::config::set_default_sync_targets(&calendar_source, &todo_source)?;
+    let mut rt = state.runtime.lock().unwrap();
+    rt.config.default_calendar_source = cal.clone();
+    rt.config.default_todo_source = todo.clone();
+    Ok((cal, todo))
+}
+
+#[tauri::command]
+pub async fn sync_external_account(
+    app: AppHandle,
+    account_id: String,
+) -> Result<crate::storage::sync_accounts::SyncAccountView, String> {
+    crate::engine::sync_connectors::sync_account(&app, &account_id).await
+}
+
+#[tauri::command]
+pub async fn sync_all_external_accounts(
+    app: AppHandle,
+) -> Vec<crate::storage::sync_accounts::SyncAccountView> {
+    crate::engine::sync_connectors::sync_all_accounts(&app).await
+}
+
+#[tauri::command]
+pub fn list_synced_tasks(
+    state: State<'_, AppState>,
+) -> Result<Vec<crate::storage::sync_accounts::SyncedItem>, String> {
+    let conn = state.db.lock().unwrap();
+    crate::storage::sync_accounts::list_cached_items(&conn, Some("task"), None)
+}
+
+#[tauri::command]
+pub fn get_domain_permissions(
+    state: State<'_, AppState>,
+) -> crate::storage::config::DomainPermissionsMatrix {
+    state.runtime.lock().unwrap().config.domain_permissions.clone()
+}
+
+#[tauri::command]
+pub fn save_domain_permissions(
+    state: State<'_, AppState>,
+    matrix: crate::storage::config::DomainPermissionsMatrix,
+) -> Result<crate::storage::config::DomainPermissionsMatrix, String> {
+    let saved = crate::storage::config::save_domain_permissions(matrix)?;
+    state.runtime.lock().unwrap().config.domain_permissions = saved.clone();
+    Ok(saved)
+}
+
+#[tauri::command]
+pub fn set_mcp_server_crud_rules(
+    app: AppHandle,
+    server: String,
+    category: crate::storage::config::CrudAction,
+    rule: crate::engine::connectors::Rule,
+) -> Result<usize, String> {
+    let changed = crate::engine::connectors::set_server_crud_rules(&app, &server, category, rule)?;
+    let _ = app.emit("glimpse://mcp-changed", ());
+    Ok(changed)
+}
+
 #[cfg(test)]
 mod voice_minutes_tests {
     use super::*;

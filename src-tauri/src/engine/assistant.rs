@@ -536,7 +536,25 @@ pub async fn run(app: &AppHandle, session_id: Option<&str>, call: &Call) -> Resu
         }
         _ => {
             let st = app.state::<AppState>();
-            let alert = st.runtime.lock().unwrap().config.calendar_alert_minutes;
+            let (alert, def_cal_src, def_todo_src) = {
+                let rt = st.runtime.lock().unwrap();
+                (
+                    rt.config.calendar_alert_minutes,
+                    rt.config.default_calendar_source.clone(),
+                    rt.config.default_todo_source.clone(),
+                )
+            };
+            if call.tool == "Calendar" {
+                let src = call.str("source").unwrap_or(&def_cal_src);
+                if let Some(prov) = crate::storage::sync_accounts::SyncProvider::from_str(src) {
+                    return run_remote_calendar(app, prov, call).await;
+                }
+            } else if call.tool == "Todo" {
+                let src = call.str("source").unwrap_or(&def_todo_src);
+                if let Some(prov) = crate::storage::sync_accounts::SyncProvider::from_str(src) {
+                    return run_remote_todo(app, prov, call).await;
+                }
+            }
             let mut out = {
                 let conn = st.db.lock().unwrap();
                 run_data(&conn, session_id, call)
@@ -961,8 +979,369 @@ pub fn prepare(app: &AppHandle, call: &Call) -> Result<(String, Call), String> {
         return Ok((format!("{} · {}", summary(call), if page.title.is_empty() { page.url } else { page.title }), call.clone()));
     }
     let st = app.state::<AppState>();
+    let (def_cal_src, def_todo_src) = {
+        let rt = st.runtime.lock().unwrap();
+        (
+            rt.config.default_calendar_source.clone(),
+            rt.config.default_todo_source.clone(),
+        )
+    };
     let conn = st.db.lock().unwrap();
+    if call.tool == "Calendar" {
+        let src = call.str("source").unwrap_or(&def_cal_src);
+        if let Some(prov) = crate::storage::sync_accounts::SyncProvider::from_str(src) {
+            return prepare_remote_calendar(&conn, prov, call);
+        }
+    } else if call.tool == "Todo" {
+        let src = call.str("source").unwrap_or(&def_todo_src);
+        if let Some(prov) = crate::storage::sync_accounts::SyncProvider::from_str(src) {
+            return prepare_remote_todo(&conn, prov, call);
+        }
+    }
     prepare_data(&conn, call, Local::now().date_naive())
+}
+
+fn prepare_remote_calendar(
+    conn: &Connection,
+    provider: crate::storage::sync_accounts::SyncProvider,
+    call: &Call,
+) -> Result<(String, Call), String> {
+    let mut pinned = call.clone();
+    pinned.args["source"] = json!(provider.as_str());
+    let pname = provider.display_name();
+    match call.action() {
+        "list" => Ok((format!("查看 {pname} 日历日程"), pinned)),
+        "add" => {
+            let title = call.str("title").unwrap_or("新日程");
+            Ok((format!("添加到 {pname} 日历「{title}」"), pinned))
+        }
+        action => {
+            let key = call
+                .str("id")
+                .or_else(|| call.str("match"))
+                .ok_or("请传 id 或 match 指定要操作的云端日程")?;
+            let item = crate::storage::sync_accounts::find_cached_item(conn, Some(provider), "event", key)?
+                .ok_or_else(|| format!("在 {pname} 日历缓存中找不到「{key}」，请先同步"))?;
+            pinned.args["id"] = json!(item.remote_id);
+            let label = match action {
+                "update" => format!("修改 {pname} 日程「{}」", item.title),
+                _ => format!("删除 {pname} 日程「{}」", item.title),
+            };
+            Ok((label, pinned))
+        }
+    }
+}
+
+fn prepare_remote_todo(
+    conn: &Connection,
+    provider: crate::storage::sync_accounts::SyncProvider,
+    call: &Call,
+) -> Result<(String, Call), String> {
+    let mut pinned = call.clone();
+    pinned.args["source"] = json!(provider.as_str());
+    let pname = provider.display_name();
+    match call.action() {
+        "list" => Ok((format!("查看 {pname} 待办任务"), pinned)),
+        "add" => {
+            let title = call.str("content").unwrap_or("新待办");
+            Ok((format!("添加到 {pname} 待办「{title}」"), pinned))
+        }
+        action => {
+            let key = call
+                .str("id")
+                .or_else(|| call.str("match"))
+                .ok_or("请传 id 或 match 指定要操作的云端待办")?;
+            let item = crate::storage::sync_accounts::find_cached_item(conn, Some(provider), "task", key)?
+                .ok_or_else(|| format!("在 {pname} 待办缓存中找不到「{key}」，请先同步"))?;
+            pinned.args["id"] = json!(item.remote_id);
+            let label = match action {
+                "done" => format!("完成 {pname} 待办「{}」", item.title),
+                "reopen" => format!("重新打开 {pname} 待办「{}」", item.title),
+                "update" => format!("修改 {pname} 待办「{}」", item.title),
+                _ => format!("删除 {pname} 待办「{}」", item.title),
+            };
+            Ok((label, pinned))
+        }
+    }
+}
+
+async fn run_remote_calendar(
+    app: &AppHandle,
+    provider: crate::storage::sync_accounts::SyncProvider,
+    call: &Call,
+) -> Result<Outcome, String> {
+    use chrono::TimeZone;
+    let today = Local::now().date_naive();
+    let pname = provider.display_name();
+    match call.action() {
+        "list" => {
+            let from = match call.str("from") {
+                Some(raw) => parse_day(raw, today)?,
+                None => today,
+            };
+            let days = call.args["days"].as_u64().unwrap_or(30).clamp(1, 366) as i64;
+            let from_ts = Local
+                .from_local_datetime(&from.and_hms_opt(0, 0, 0).unwrap())
+                .single()
+                .map(|d| d.timestamp())
+                .unwrap_or(0);
+            let to_ts = from_ts + days * 86_400;
+            let query = call.str("query").map(|q| q.to_ascii_lowercase());
+            let items = {
+                let st = app.state::<AppState>();
+                let conn = st.db.lock().unwrap();
+                crate::storage::sync_accounts::list_cached_items(&conn, Some("event"), Some(provider))?
+            };
+            let matched: Vec<_> = items
+                .into_iter()
+                .filter(|e| e.start_ts.is_some_and(|ts| ts >= from_ts && ts < to_ts))
+                .filter(|e| {
+                    query
+                        .as_deref()
+                        .is_none_or(|q| e.title.to_ascii_lowercase().contains(q))
+                })
+                .collect();
+            if matched.is_empty() {
+                return Ok(Outcome::text(format!("{pname} 日历在 {days} 天内没有匹配的日程。")));
+            }
+            let lines: Vec<String> = matched
+                .iter()
+                .take(40)
+                .map(|e| {
+                    let when = e
+                        .start_ts
+                        .and_then(|ts| Local.timestamp_opt(ts, 0).single())
+                        .map(|d| {
+                            if e.all_day {
+                                d.format("%Y-%m-%d 全天").to_string()
+                            } else {
+                                d.format("%Y-%m-%d %H:%M").to_string()
+                            }
+                        })
+                        .unwrap_or_default();
+                    format!("- {when} {}（id: {}）", e.title, e.remote_id)
+                })
+                .collect();
+            Ok(Outcome::text(format!(
+                "{pname} 日历日程（{}）：\n{}",
+                matched.len(),
+                lines.join("\n")
+            )))
+        }
+        "add" => {
+            let fields = event_fields(None, call, today)?;
+            let start_m = calendar::Moment::read(&fields.start)?;
+            let end_m = match fields.end.as_deref() {
+                Some(raw) => calendar::Moment::read(raw)?,
+                None => match start_m {
+                    calendar::Moment::Day(d) => calendar::Moment::Day(d),
+                    calendar::Moment::At(dt) => calendar::Moment::At(dt + chrono::Duration::hours(1)),
+                },
+            };
+            let all_day = matches!(start_m, calendar::Moment::Day(_));
+            let moment_ts = |m: calendar::Moment| -> i64 {
+                match m {
+                    calendar::Moment::Day(d) => Local
+                        .from_local_datetime(&d.and_hms_opt(0, 0, 0).unwrap())
+                        .single()
+                        .map(|dt| dt.timestamp())
+                        .unwrap_or(0),
+                    calendar::Moment::At(dt) => Local
+                        .from_local_datetime(&dt)
+                        .single()
+                        .map(|d| d.timestamp())
+                        .unwrap_or(0),
+                }
+            };
+            let start_ts = moment_ts(start_m);
+            let mut end_ts = moment_ts(end_m);
+            if all_day && end_ts <= start_ts {
+                end_ts = start_ts + 86_400;
+            }
+            let created = crate::engine::sync_connectors::remote_create_event(
+                app,
+                provider,
+                call.str("list_id"),
+                &fields.title,
+                fields.notes.as_deref(),
+                start_ts,
+                end_ts,
+                all_day,
+            )
+            .await?;
+            Ok(Outcome::text(format!(
+                "已添加到 {pname} 日历：{}（id: {}）",
+                created.title, created.remote_id
+            )))
+        }
+        "update" => {
+            let key = call
+                .str("id")
+                .or_else(|| call.str("match"))
+                .ok_or("update 需要传 id 或 match")?;
+            let start_ts = call.str("start").and_then(|s| {
+                calendar::Moment::read(s).ok().and_then(|m| match m {
+                    calendar::Moment::Day(d) => Local
+                        .from_local_datetime(&d.and_hms_opt(0, 0, 0)?)
+                        .single()
+                        .map(|dt| dt.timestamp()),
+                    calendar::Moment::At(dt) => Local
+                        .from_local_datetime(&dt)
+                        .single()
+                        .map(|d| d.timestamp()),
+                })
+            });
+            let end_ts = call.str("end").and_then(|s| {
+                calendar::Moment::read(s).ok().and_then(|m| match m {
+                    calendar::Moment::Day(d) => Local
+                        .from_local_datetime(&d.and_hms_opt(0, 0, 0)?)
+                        .single()
+                        .map(|dt| dt.timestamp()),
+                    calendar::Moment::At(dt) => Local
+                        .from_local_datetime(&dt)
+                        .single()
+                        .map(|d| d.timestamp()),
+                })
+            });
+            let updated = crate::engine::sync_connectors::remote_update_event(
+                app,
+                provider,
+                key,
+                call.str("title"),
+                call.str("notes"),
+                start_ts,
+                end_ts,
+                None,
+            )
+            .await?;
+            Ok(Outcome::text(format!(
+                "已更新 {pname} 日程：{}（id: {}）",
+                updated.title, updated.remote_id
+            )))
+        }
+        "delete" => {
+            let key = call
+                .str("id")
+                .or_else(|| call.str("match"))
+                .ok_or("delete 需要传 id 或 match")?;
+            let removed =
+                crate::engine::sync_connectors::remote_delete_event(app, provider, key).await?;
+            Ok(Outcome::text(format!("已从 {pname} 日历删除：{}", removed.title)))
+        }
+        other => Err(format!("Calendar 不支持 {other}")),
+    }
+}
+
+async fn run_remote_todo(
+    app: &AppHandle,
+    provider: crate::storage::sync_accounts::SyncProvider,
+    call: &Call,
+) -> Result<Outcome, String> {
+    let today = Local::now().date_naive();
+    let pname = provider.display_name();
+    match call.action() {
+        "list" => {
+            let status = call.str("status").unwrap_or("open");
+            let list_filter = call.str("list_id").or_else(|| call.str("list"));
+            let items = {
+                let st = app.state::<AppState>();
+                let conn = st.db.lock().unwrap();
+                crate::storage::sync_accounts::list_cached_items(&conn, Some("task"), Some(provider))?
+            };
+            let matched: Vec<_> = items
+                .into_iter()
+                .filter(|t| match status {
+                    "done" => t.done,
+                    "all" => true,
+                    _ => !t.done,
+                })
+                .filter(|t| list_filter.is_none_or(|f| t.list_id == f))
+                .collect();
+            if matched.is_empty() {
+                return Ok(Outcome::text(format!("{pname} 没有符合条件的待办。")));
+            }
+            let lines: Vec<String> = matched
+                .iter()
+                .take(40)
+                .map(|t| {
+                    let due = t
+                        .due_date
+                        .as_deref()
+                        .map(|d| format!(" · 截止 {d}"))
+                        .unwrap_or_default();
+                    let mark = if t.done { "[已完成]" } else { "[待办]" };
+                    format!("- {mark} {}{due}（id: {}）", t.title, t.remote_id)
+                })
+                .collect();
+            Ok(Outcome::text(format!(
+                "{pname} 待办（{}）：\n{}",
+                matched.len(),
+                lines.join("\n")
+            )))
+        }
+        "add" => {
+            let title = call.str("content").ok_or("Todo add 需要传 content")?;
+            let due_date = match call.str("due") {
+                Some(raw) => Some(parse_due(raw, today)?.0),
+                None => None,
+            };
+            let created = crate::engine::sync_connectors::remote_create_task(
+                app,
+                provider,
+                call.str("list_id").or_else(|| call.str("list")),
+                title,
+                None,
+                due_date.as_deref(),
+            )
+            .await?;
+            Ok(Outcome::text(format!(
+                "已同步添加到 {pname} 待办：{}（id: {}）",
+                created.title, created.remote_id
+            )))
+        }
+        "update" | "done" | "reopen" => {
+            let key = call
+                .str("id")
+                .or_else(|| call.str("match"))
+                .ok_or("需要传 id 或 match 指定待办")?;
+            let due_date = match call.str("due") {
+                Some("") => None,
+                Some(raw) => Some(parse_due(raw, today)?.0),
+                None => None,
+            };
+            let done_flag = match call.action() {
+                "done" => Some(true),
+                "reopen" => Some(false),
+                _ => None,
+            };
+            let updated = crate::engine::sync_connectors::remote_update_task(
+                app,
+                provider,
+                key,
+                call.str("content"),
+                None,
+                due_date.as_deref(),
+                done_flag,
+            )
+            .await?;
+            Ok(Outcome::text(format!(
+                "已更新 {pname} 待办：{}（状态：{}，id: {}）",
+                updated.title,
+                if updated.done { "已完成" } else { "未完成" },
+                updated.remote_id
+            )))
+        }
+        "delete" => {
+            let key = call
+                .str("id")
+                .or_else(|| call.str("match"))
+                .ok_or("delete 需要传 id 或 match")?;
+            let removed =
+                crate::engine::sync_connectors::remote_delete_task(app, provider, key).await?;
+            Ok(Outcome::text(format!("已从 {pname} 删除待办：{}", removed.title)))
+        }
+        other => Err(format!("Todo 不支持 {other}")),
+    }
 }
 
 fn prepare_data(conn: &Connection, call: &Call, today: NaiveDate) -> Result<(String, Call), String> {
@@ -1673,6 +2052,8 @@ pub fn schema(surface: Surface) -> Vec<Value> {
             "用户的日历，放会议、约会、出行这类占用时段的事，开始前会自动提醒：list 按关键词找 · add 新建 · update 修改 · delete 删除。订阅的外部日历也能查到，只能看",
             json!({
                 "action": e("操作", &["list", "add", "update", "delete"]),
+                "source": e("目标来源，不写则按用户在设置里的默认目标（local / google / outlook / icloud）", &["local", "google", "outlook", "icloud"]),
+                "list_id": s("指定云端日历集合 ID，不写用已选中的第一个日历"),
                 "title": s("标题，简短，如 设计评审"),
                 "start": s("开始：YYYY-MM-DD HH:MM；全天的事只写 YYYY-MM-DD（也认 明天 15:00 / 周五 10:00）"),
                 "end": s("结束，写法同 start，也可以只写 HH:MM；默认一小时，全天的事默认当天。全天跨几天时写最后一天"),
@@ -1694,6 +2075,8 @@ pub fn schema(surface: Surface) -> Vec<Value> {
             "用户的待办：list 查看 · add 新建 · update 修改 · done 完成 · reopen 改回未完成 · delete 删除",
             json!({
                 "action": e("操作", &["list", "add", "update", "done", "reopen", "delete"]),
+                "source": e("目标来源，不写则按用户在设置里的默认目标（local / google / outlook / icloud）", &["local", "google", "outlook", "icloud"]),
+                "list_id": s("指定云端任务清单 ID，不写用已选中的第一个清单"),
                 "content": s("待办内容（add 必填；update 时是新内容）"),
                 "due": s("截止：YYYY-MM-DD 或 YYYY-MM-DD HH:MM（也认 明天 / 周五 18:00）；update 时传空字符串表示去掉截止"),
                 "priority": { "type": "integer", "description": "0 普通 · 1 重要 · 2 紧急" },

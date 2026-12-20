@@ -541,6 +541,45 @@ fn occurrences(conn: &Connection, from: DateTime<Utc>, to: DateTime<Utc>) -> Res
     for (name, calendar) in subscribed(conn)? {
         collect(&calendar, Some(&name));
     }
+    if let Ok(synced) = crate::storage::sync_accounts::list_cached_items(conn, Some("event"), None) {
+        let from_ts = from.timestamp();
+        let to_ts = to.timestamp();
+        for ev in synced {
+            let Some(start_ts) = ev.start_ts else { continue };
+            let end_ts = ev.end_ts.unwrap_or(start_ts + 3600);
+            if end_ts < from_ts || start_ts >= to_ts {
+                continue;
+            }
+            let s_local = Local.timestamp_opt(start_ts, 0).single();
+            let e_local = Local.timestamp_opt(end_ts, 0).single();
+            let (start, end) = match (ev.all_day, s_local, e_local) {
+                (true, Some(s), e_opt) => {
+                    let sd = s.date_naive();
+                    let ed = e_opt.map(|e| e.date_naive()).unwrap_or(sd).max(sd);
+                    (Moment::Day(sd), Moment::Day(ed))
+                }
+                (false, Some(s), e_opt) => {
+                    let start_m = Moment::At(s.naive_local());
+                    let end_m = e_opt
+                        .map(|e| Moment::At(e.naive_local()))
+                        .unwrap_or_else(|| start_m.plus(Duration::hours(1)));
+                    (start_m, end_m)
+                }
+                _ => continue,
+            };
+            items.push(EventItem {
+                id: ev.remote_id,
+                title: ev.title,
+                start,
+                end,
+                start_at: start_ts,
+                repeat: None,
+                location: None,
+                notes: ev.notes,
+                calendar: Some(ev.provider.display_name().to_string()),
+            });
+        }
+    }
     items.sort_by_key(|e| (e.start_at, matches!(e.start, Moment::At(_))));
     Ok(items)
 }

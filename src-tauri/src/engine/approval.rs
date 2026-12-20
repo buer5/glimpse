@@ -138,9 +138,229 @@ pub fn execute_proposal(app: &tauri::AppHandle, conn: &Connection, proposal: &Ac
     }
 }
 
+use crate::engine::agent_tools::AgentMode;
+use crate::engine::assistant::Call;
+use crate::storage::config::{CrudAction, DomainPermissionsMatrix, PermDecision, PermissionDomain};
+use tauri::Manager;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DomainCheck {
+    pub domain: PermissionDomain,
+    pub action: CrudAction,
+    pub decision: PermDecision,
+}
+
+fn calendar_domain_for_source(source: &str) -> PermissionDomain {
+    match source.trim().to_ascii_lowercase().as_str() {
+        "google" => PermissionDomain::CalendarGoogle,
+        "outlook" => PermissionDomain::CalendarOutlook,
+        "icloud" => PermissionDomain::CalendarIcloud,
+        _ => PermissionDomain::CalendarLocal,
+    }
+}
+
+fn todo_domain_for_source(source: &str) -> PermissionDomain {
+    match source.trim().to_ascii_lowercase().as_str() {
+        "google" => PermissionDomain::TodoGoogle,
+        "outlook" => PermissionDomain::TodoOutlook,
+        "icloud" => PermissionDomain::TodoIcloud,
+        _ => PermissionDomain::TodoLocal,
+    }
+}
+
+/// Maps non-file/non-command assistant calls into `(PermissionDomain, CrudAction)`.
+/// Returns `None` for filesystem/command tools (which stay exclusively on `AgentMode`)
+/// or general utility tools not in the domain CRUD matrix.
+pub fn classify_assistant_call(
+    call: &Call,
+    default_cal_source: &str,
+    default_todo_source: &str,
+) -> Option<(PermissionDomain, CrudAction)> {
+    match (call.tool, call.action()) {
+        ("Agenda", _) => {
+            let src = call.str("source").unwrap_or("local");
+            Some((calendar_domain_for_source(src), CrudAction::Read))
+        }
+        ("Calendar", action) => {
+            let src = call.str("source").unwrap_or(default_cal_source);
+            let dom = calendar_domain_for_source(src);
+            let act = match action {
+                "list" => CrudAction::Read,
+                "add" => CrudAction::Create,
+                "update" => CrudAction::Update,
+                "delete" => CrudAction::Delete,
+                _ => return None,
+            };
+            Some((dom, act))
+        }
+        ("Todo", action) => {
+            let src = call.str("source").unwrap_or(default_todo_source);
+            let dom = todo_domain_for_source(src);
+            let act = match action {
+                "list" => CrudAction::Read,
+                "add" => CrudAction::Create,
+                "update" | "done" | "reopen" => CrudAction::Update,
+                "delete" => CrudAction::Delete,
+                _ => return None,
+            };
+            Some((dom, act))
+        }
+        ("Remind", action) => {
+            let act = match action {
+                "list" => CrudAction::Read,
+                "add" => CrudAction::Create,
+                "cancel" => CrudAction::Delete,
+                _ => return None,
+            };
+            Some((PermissionDomain::TodoLocal, act))
+        }
+        ("Life", action) => {
+            let act = match action {
+                "overview" => CrudAction::Read,
+                "add_habit" | "checkin" | "add_countdown" => CrudAction::Create,
+                "delete_habit" | "delete_countdown" => CrudAction::Delete,
+                _ => return None,
+            };
+            Some((PermissionDomain::Life, act))
+        }
+        ("Memory", action) => {
+            let act = match action {
+                "search" => CrudAction::Read,
+                "save" => CrudAction::Create,
+                "forget" => CrudAction::Delete,
+                _ => return None,
+            };
+            Some((PermissionDomain::Memory, act))
+        }
+        ("Knowledge", action) => {
+            let act = match action {
+                "search" | "read" => CrudAction::Read,
+                "clip" | "add" => CrudAction::Create,
+                "update" => CrudAction::Update,
+                "delete" => CrudAction::Delete,
+                _ => return None,
+            };
+            Some((PermissionDomain::Knowledge, act))
+        }
+        ("Routine", action) => {
+            let act = match action {
+                "list" => CrudAction::Read,
+                "add" => CrudAction::Create,
+                "update" | "pause" | "resume" => CrudAction::Update,
+                "delete" => CrudAction::Delete,
+                _ => return None,
+            };
+            Some((PermissionDomain::Routines, act))
+        }
+        ("Browser", action) => {
+            let act = match action {
+                "open" | "read" | "scroll" | "back" | "find" | "wait" | "screenshot" => CrudAction::Read,
+                "tabs" => match call.str("op").unwrap_or("list") {
+                    "close" => CrudAction::Delete,
+                    "new" => CrudAction::Create,
+                    _ => CrudAction::Read,
+                },
+                "click" | "type" => CrudAction::Create,
+                "download" | "clip" => CrudAction::Update,
+                _ => return None,
+            };
+            Some((PermissionDomain::Browser, act))
+        }
+        _ => None,
+    }
+}
+
+/// Upper bound imposed by a Bot's configured `AgentMode` on domain CRUD actions.
+pub fn bot_ceiling(mode: AgentMode, action: CrudAction) -> PermDecision {
+    match mode {
+        AgentMode::Plan | AgentMode::ReadOnly => match action {
+            CrudAction::Read => PermDecision::Allow,
+            CrudAction::Create | CrudAction::Update | CrudAction::Delete => PermDecision::Deny,
+        },
+        AgentMode::Default => match action {
+            CrudAction::Read => PermDecision::Allow,
+            CrudAction::Create | CrudAction::Update | CrudAction::Delete => PermDecision::Ask,
+        },
+        AgentMode::Auto | AgentMode::Turbo => PermDecision::Allow,
+    }
+}
+
+/// Computes the effective permission by intersecting the global matrix rule with an optional
+/// Bot ceiling (`Deny` > `Ask` > `Allow`).
+pub fn resolve_domain_permission(
+    matrix: &DomainPermissionsMatrix,
+    domain: PermissionDomain,
+    action: CrudAction,
+    bot_mode: Option<AgentMode>,
+) -> PermDecision {
+    let global = matrix.get(domain, action);
+    match bot_mode {
+        Some(mode) => PermDecision::stricter(global, bot_ceiling(mode, action)),
+        None => global,
+    }
+}
+
+/// Resolves the Bot `AgentMode` attached to `session_id`, if any.
+pub fn session_bot_mode(conn: &Connection, session_id: Option<&str>) -> Option<AgentMode> {
+    let sid = session_id?.trim();
+    if sid.is_empty() {
+        return None;
+    }
+    let bot_id: Option<String> = conn
+        .query_row("SELECT bot_id FROM sessions WHERE id = ?1", [sid], |r| r.get(0))
+        .ok()
+        .flatten();
+    let bot_id = bot_id?;
+    crate::storage::bots::get(conn, &bot_id).ok().map(|b| b.mode)
+}
+
+/// Enforces the domain tri-state permission matrix (with optional Bot intersection)
+/// for an assistant tool call.
+pub fn check_domain_permission(
+    app: &tauri::AppHandle,
+    session_id: Option<&str>,
+    call: &Call,
+) -> Option<DomainCheck> {
+    let st = app.state::<crate::state::AppState>();
+    let (matrix, default_cal, default_todo) = {
+        let rt = st.runtime.lock().unwrap();
+        (
+            rt.config.domain_permissions.clone(),
+            rt.config.default_calendar_source.clone(),
+            rt.config.default_todo_source.clone(),
+        )
+    };
+    let (domain, action) = classify_assistant_call(call, &default_cal, &default_todo)?;
+    let bot_mode = {
+        let conn = st.db.lock().unwrap();
+        session_bot_mode(&conn, session_id)
+    };
+    let decision = resolve_domain_permission(&matrix, domain, action, bot_mode);
+    Some(DomainCheck {
+        domain,
+        action,
+        decision,
+    })
+}
+
+pub fn domain_deny_message(domain: PermissionDomain, action: CrudAction) -> String {
+    let action_name = match action {
+        CrudAction::Read => "读取",
+        CrudAction::Create => "添加",
+        CrudAction::Update => "编辑",
+        CrudAction::Delete => "删除",
+    };
+    format!(
+        "用户已在设置中禁止「{}」的{}操作，无法继续执行。",
+        domain.display_name(),
+        action_name
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     #[test]
     fn parses_and_strips_action_line() {
@@ -159,5 +379,105 @@ mod tests {
         assert!(validate_http_url("http://localhost:1420").is_ok());
         assert!(validate_http_url("file:///C:/Windows/System32/cmd.exe").is_err());
         assert!(validate_http_url("javascript:alert(1)").is_err());
+    }
+
+    #[test]
+    fn domain_permission_matrix_and_bot_intersection() {
+        let mut matrix = DomainPermissionsMatrix::default_policy();
+        matrix.set(PermissionDomain::CalendarGoogle, CrudAction::Read, PermDecision::Allow);
+        matrix.set(PermissionDomain::CalendarGoogle, CrudAction::Create, PermDecision::Allow);
+        matrix.set(PermissionDomain::CalendarGoogle, CrudAction::Update, PermDecision::Ask);
+        matrix.set(PermissionDomain::CalendarGoogle, CrudAction::Delete, PermDecision::Deny);
+
+        // User / non-bot session follows global rules strictly
+        assert_eq!(
+            resolve_domain_permission(&matrix, PermissionDomain::CalendarGoogle, CrudAction::Read, None),
+            PermDecision::Allow
+        );
+        assert_eq!(
+            resolve_domain_permission(&matrix, PermissionDomain::CalendarGoogle, CrudAction::Create, None),
+            PermDecision::Allow
+        );
+        assert_eq!(
+            resolve_domain_permission(&matrix, PermissionDomain::CalendarGoogle, CrudAction::Update, None),
+            PermDecision::Ask
+        );
+        assert_eq!(
+            resolve_domain_permission(&matrix, PermissionDomain::CalendarGoogle, CrudAction::Delete, None),
+            PermDecision::Deny
+        );
+
+        // ReadOnly bot blocks Create/Update/Delete even if global says Allow
+        assert_eq!(
+            resolve_domain_permission(
+                &matrix,
+                PermissionDomain::CalendarGoogle,
+                CrudAction::Read,
+                Some(AgentMode::ReadOnly)
+            ),
+            PermDecision::Allow
+        );
+        assert_eq!(
+            resolve_domain_permission(
+                &matrix,
+                PermissionDomain::CalendarGoogle,
+                CrudAction::Create,
+                Some(AgentMode::ReadOnly)
+            ),
+            PermDecision::Deny
+        );
+
+        // Default bot narrows Create=Allow down to Ask, keeps Delete=Deny as Deny
+        assert_eq!(
+            resolve_domain_permission(
+                &matrix,
+                PermissionDomain::CalendarGoogle,
+                CrudAction::Create,
+                Some(AgentMode::Default)
+            ),
+            PermDecision::Ask
+        );
+        assert_eq!(
+            resolve_domain_permission(
+                &matrix,
+                PermissionDomain::CalendarGoogle,
+                CrudAction::Delete,
+                Some(AgentMode::Default)
+            ),
+            PermDecision::Deny
+        );
+
+        // Global Read=Deny cannot be relaxed by Auto/Turbo bot
+        matrix.set(PermissionDomain::TodoLocal, CrudAction::Read, PermDecision::Deny);
+        assert_eq!(
+            resolve_domain_permission(
+                &matrix,
+                PermissionDomain::TodoLocal,
+                CrudAction::Read,
+                Some(AgentMode::Turbo)
+            ),
+            PermDecision::Deny
+        );
+    }
+
+    #[test]
+    fn classifies_calendar_and_todo_by_source_or_default() {
+        let call = Call {
+            tool: "Calendar",
+            args: json!({"action": "delete", "source": "icloud", "id": "1"}),
+        };
+        assert_eq!(
+            classify_assistant_call(&call, "local", "local"),
+            Some((PermissionDomain::CalendarIcloud, CrudAction::Delete))
+        );
+
+        let todo_default = Call {
+            tool: "Todo",
+            args: json!({"action": "add", "title": "sync test"}),
+        };
+        assert_eq!(
+            classify_assistant_call(&todo_default, "local", "outlook"),
+            Some((PermissionDomain::TodoOutlook, CrudAction::Create))
+        );
     }
 }

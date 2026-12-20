@@ -36,6 +36,11 @@ pub fn life_updated(app: &AppHandle) -> tauri::Result<()> {
     app.emit(LIFE_UPDATED, envelope(None, ()))
 }
 
+/// Calendar events or external sync caches changed.
+pub fn calendar_updated(app: &AppHandle) -> tauri::Result<()> {
+    app.emit("glimpse://calendar-updated", envelope(None, ()))
+}
+
 /// A conversation's messages or details changed.
 pub fn session_updated(app: &AppHandle, session_id: impl Serialize + Clone) -> tauri::Result<()> {
     app.emit(SESSION_UPDATED, envelope(None, session_id))

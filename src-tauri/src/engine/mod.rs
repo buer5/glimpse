@@ -22,6 +22,7 @@ pub mod node;
 pub mod reminders;
 pub mod routines;
 pub mod scan_guard;
+pub mod sync_connectors;
 pub mod team;
 pub mod today;
 pub mod updater;

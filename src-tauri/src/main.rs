@@ -460,6 +460,7 @@ fn main() {
             engine::state_machine::spawn_proactive_engine(app_handle.clone());
             engine::reminders::spawn_reminder_loop(app_handle.clone());
             engine::calendar::spawn(app_handle.clone());
+            engine::sync_connectors::spawn_background_sync(app_handle.clone());
             engine::connectors::spawn(app_handle.clone());
             engine::routines::spawn(app_handle.clone());
             engine::node::spawn(app_handle.clone());
@@ -771,6 +772,19 @@ fn main() {
             commands::trigger_dry_run_overlay_preview,
             commands::clear_dry_run_overlay,
             commands::voice_rewrite_apply,
+            commands::list_sync_accounts,
+            commands::start_oauth_connect,
+            commands::connect_icloud_account,
+            commands::disconnect_sync_account,
+            commands::update_sync_selections,
+            commands::get_default_sync_targets,
+            commands::set_default_sync_targets,
+            commands::sync_external_account,
+            commands::sync_all_external_accounts,
+            commands::list_synced_tasks,
+            commands::get_domain_permissions,
+            commands::save_domain_permissions,
+            commands::set_mcp_server_crud_rules,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Glimpse")

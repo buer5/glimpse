@@ -562,6 +562,344 @@ pub struct AppConfig {
     /// Optional always-on 24/7 Linux node over LAN or Tailscale.
     #[serde(default)]
     pub node: NodeConfig,
+    /// Tri-state CRUD permission matrix for non-file/non-command tool domains.
+    #[serde(default)]
+    pub domain_permissions: DomainPermissionsMatrix,
+    /// Default target source for calendar operations when not explicitly specified (`local` | `google` | `outlook` | `icloud`).
+    #[serde(default = "default_sync_source")]
+    pub default_calendar_source: String,
+    /// Default target source for todo/task operations when not explicitly specified (`local` | `google` | `outlook` | `icloud`).
+    #[serde(default = "default_sync_source")]
+    pub default_todo_source: String,
+}
+
+fn default_sync_source() -> String {
+    "local".to_string()
+}
+
+/// Tri-state authorization policy for non-file/non-command tool domains.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PermDecision {
+    Deny,
+    Ask,
+    Allow,
+}
+
+impl PermDecision {
+    /// Returns the stricter decision (`Deny` > `Ask` > `Allow`).
+    pub fn stricter(a: Self, b: Self) -> Self {
+        match (a, b) {
+            (Self::Deny, _) | (_, Self::Deny) => Self::Deny,
+            (Self::Ask, _) | (_, Self::Ask) => Self::Ask,
+            (Self::Allow, Self::Allow) => Self::Allow,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Deny => "deny",
+            Self::Ask => "ask",
+            Self::Allow => "allow",
+        }
+    }
+}
+
+/// Standard CRUD action axis for capability domains.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CrudAction {
+    Read,
+    Create,
+    Update,
+    Delete,
+}
+
+impl CrudAction {
+    pub const ALL: [Self; 4] = [Self::Read, Self::Create, Self::Update, Self::Delete];
+}
+
+/// Non-file, non-command capability domains governed by the tri-state matrix.
+/// File system (`Read`/`List`/`Glob`/`Search`/`Write`/`Edit`) and terminal (`Command`)
+/// strictly remain on `AgentMode` (`agent_tools::decide`) and are never routed here.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PermissionDomain {
+    CalendarLocal,
+    CalendarGoogle,
+    CalendarOutlook,
+    CalendarIcloud,
+    TodoLocal,
+    TodoGoogle,
+    TodoOutlook,
+    TodoIcloud,
+    Life,
+    Memory,
+    Knowledge,
+    Routines,
+    Browser,
+}
+
+impl PermissionDomain {
+    pub const ALL: [Self; 13] = [
+        Self::CalendarLocal,
+        Self::CalendarGoogle,
+        Self::CalendarOutlook,
+        Self::CalendarIcloud,
+        Self::TodoLocal,
+        Self::TodoGoogle,
+        Self::TodoOutlook,
+        Self::TodoIcloud,
+        Self::Life,
+        Self::Memory,
+        Self::Knowledge,
+        Self::Routines,
+        Self::Browser,
+    ];
+
+    pub fn from_key(key: &str) -> Option<Self> {
+        match key.trim().to_ascii_lowercase().as_str() {
+            "calendar_local" => Some(Self::CalendarLocal),
+            "calendar_google" => Some(Self::CalendarGoogle),
+            "calendar_outlook" => Some(Self::CalendarOutlook),
+            "calendar_icloud" => Some(Self::CalendarIcloud),
+            "todo_local" => Some(Self::TodoLocal),
+            "todo_google" => Some(Self::TodoGoogle),
+            "todo_outlook" => Some(Self::TodoOutlook),
+            "todo_icloud" => Some(Self::TodoIcloud),
+            "life" => Some(Self::Life),
+            "memory" => Some(Self::Memory),
+            "knowledge" => Some(Self::Knowledge),
+            "routines" => Some(Self::Routines),
+            "browser" => Some(Self::Browser),
+            _ => None,
+        }
+    }
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::CalendarLocal => "calendar_local",
+            Self::CalendarGoogle => "calendar_google",
+            Self::CalendarOutlook => "calendar_outlook",
+            Self::CalendarIcloud => "calendar_icloud",
+            Self::TodoLocal => "todo_local",
+            Self::TodoGoogle => "todo_google",
+            Self::TodoOutlook => "todo_outlook",
+            Self::TodoIcloud => "todo_icloud",
+            Self::Life => "life",
+            Self::Memory => "memory",
+            Self::Knowledge => "knowledge",
+            Self::Routines => "routines",
+            Self::Browser => "browser",
+        }
+    }
+
+    pub fn display_name(self) -> &'static str {
+        match self {
+            Self::CalendarLocal => "本地日历",
+            Self::CalendarGoogle => "Google 日历",
+            Self::CalendarOutlook => "Outlook 日历",
+            Self::CalendarIcloud => "iCloud 日历",
+            Self::TodoLocal => "本地待办",
+            Self::TodoGoogle => "Google Tasks",
+            Self::TodoOutlook => "Outlook To Do",
+            Self::TodoIcloud => "iCloud 提醒事项",
+            Self::Life => "随手记 / 习惯 / 倒数日",
+            Self::Memory => "记忆本与项目记忆",
+            Self::Knowledge => "知识库",
+            Self::Routines => "例行任务与成品",
+            Self::Browser => "内置浏览器",
+        }
+    }
+
+    pub fn default_rule(self) -> DomainCrudRule {
+        match self {
+            Self::CalendarLocal | Self::TodoLocal | Self::Life | Self::Memory => DomainCrudRule {
+                read: PermDecision::Allow,
+                create: PermDecision::Allow,
+                update: PermDecision::Ask,
+                delete: PermDecision::Ask,
+            },
+            Self::CalendarGoogle
+            | Self::CalendarOutlook
+            | Self::CalendarIcloud
+            | Self::TodoGoogle
+            | Self::TodoOutlook
+            | Self::TodoIcloud => DomainCrudRule {
+                read: PermDecision::Allow,
+                create: PermDecision::Ask,
+                update: PermDecision::Ask,
+                delete: PermDecision::Ask,
+            },
+            Self::Knowledge => DomainCrudRule {
+                read: PermDecision::Allow,
+                create: PermDecision::Ask,
+                update: PermDecision::Ask,
+                delete: PermDecision::Deny,
+            },
+            Self::Routines | Self::Browser => DomainCrudRule {
+                read: PermDecision::Allow,
+                create: PermDecision::Ask,
+                update: PermDecision::Ask,
+                delete: PermDecision::Ask,
+            },
+        }
+    }
+}
+
+/// Four-action CRUD rule for a single capability domain.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DomainCrudRule {
+    pub read: PermDecision,
+    pub create: PermDecision,
+    pub update: PermDecision,
+    pub delete: PermDecision,
+}
+
+impl DomainCrudRule {
+    pub fn get(self, action: CrudAction) -> PermDecision {
+        match action {
+            CrudAction::Read => self.read,
+            CrudAction::Create => self.create,
+            CrudAction::Update => self.update,
+            CrudAction::Delete => self.delete,
+        }
+    }
+
+    pub fn set(&mut self, action: CrudAction, decision: PermDecision) {
+        match action {
+            CrudAction::Read => self.read = decision,
+            CrudAction::Create => self.create = decision,
+            CrudAction::Update => self.update = decision,
+            CrudAction::Delete => self.delete = decision,
+        }
+    }
+}
+
+/// Persistent tri-state CRUD matrix across all non-file/non-command capability domains.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DomainPermissionsMatrix {
+    #[serde(default = "default_rule_calendar_local")]
+    pub calendar_local: DomainCrudRule,
+    #[serde(default = "default_rule_cloud")]
+    pub calendar_google: DomainCrudRule,
+    #[serde(default = "default_rule_cloud")]
+    pub calendar_outlook: DomainCrudRule,
+    #[serde(default = "default_rule_cloud")]
+    pub calendar_icloud: DomainCrudRule,
+    #[serde(default = "default_rule_todo_local")]
+    pub todo_local: DomainCrudRule,
+    #[serde(default = "default_rule_cloud")]
+    pub todo_google: DomainCrudRule,
+    #[serde(default = "default_rule_cloud")]
+    pub todo_outlook: DomainCrudRule,
+    #[serde(default = "default_rule_cloud")]
+    pub todo_icloud: DomainCrudRule,
+    #[serde(default = "default_rule_life")]
+    pub life: DomainCrudRule,
+    #[serde(default = "default_rule_memory")]
+    pub memory: DomainCrudRule,
+    #[serde(default = "default_rule_knowledge")]
+    pub knowledge: DomainCrudRule,
+    #[serde(default = "default_rule_routines")]
+    pub routines: DomainCrudRule,
+    #[serde(default = "default_rule_browser")]
+    pub browser: DomainCrudRule,
+}
+
+fn default_rule_calendar_local() -> DomainCrudRule {
+    PermissionDomain::CalendarLocal.default_rule()
+}
+fn default_rule_todo_local() -> DomainCrudRule {
+    PermissionDomain::TodoLocal.default_rule()
+}
+fn default_rule_cloud() -> DomainCrudRule {
+    PermissionDomain::CalendarGoogle.default_rule()
+}
+fn default_rule_life() -> DomainCrudRule {
+    PermissionDomain::Life.default_rule()
+}
+fn default_rule_memory() -> DomainCrudRule {
+    PermissionDomain::Memory.default_rule()
+}
+fn default_rule_knowledge() -> DomainCrudRule {
+    PermissionDomain::Knowledge.default_rule()
+}
+fn default_rule_routines() -> DomainCrudRule {
+    PermissionDomain::Routines.default_rule()
+}
+fn default_rule_browser() -> DomainCrudRule {
+    PermissionDomain::Browser.default_rule()
+}
+
+impl Default for DomainPermissionsMatrix {
+    fn default() -> Self {
+        Self {
+            calendar_local: default_rule_calendar_local(),
+            calendar_google: default_rule_cloud(),
+            calendar_outlook: default_rule_cloud(),
+            calendar_icloud: default_rule_cloud(),
+            todo_local: default_rule_todo_local(),
+            todo_google: default_rule_cloud(),
+            todo_outlook: default_rule_cloud(),
+            todo_icloud: default_rule_cloud(),
+            life: default_rule_life(),
+            memory: default_rule_memory(),
+            knowledge: default_rule_knowledge(),
+            routines: default_rule_routines(),
+            browser: default_rule_browser(),
+        }
+    }
+}
+
+impl DomainPermissionsMatrix {
+    pub fn default_policy() -> Self {
+        Self::default()
+    }
+
+    pub fn rule(&self, domain: PermissionDomain) -> DomainCrudRule {
+        match domain {
+            PermissionDomain::CalendarLocal => self.calendar_local,
+            PermissionDomain::CalendarGoogle => self.calendar_google,
+            PermissionDomain::CalendarOutlook => self.calendar_outlook,
+            PermissionDomain::CalendarIcloud => self.calendar_icloud,
+            PermissionDomain::TodoLocal => self.todo_local,
+            PermissionDomain::TodoGoogle => self.todo_google,
+            PermissionDomain::TodoOutlook => self.todo_outlook,
+            PermissionDomain::TodoIcloud => self.todo_icloud,
+            PermissionDomain::Life => self.life,
+            PermissionDomain::Memory => self.memory,
+            PermissionDomain::Knowledge => self.knowledge,
+            PermissionDomain::Routines => self.routines,
+            PermissionDomain::Browser => self.browser,
+        }
+    }
+
+    pub fn rule_mut(&mut self, domain: PermissionDomain) -> &mut DomainCrudRule {
+        match domain {
+            PermissionDomain::CalendarLocal => &mut self.calendar_local,
+            PermissionDomain::CalendarGoogle => &mut self.calendar_google,
+            PermissionDomain::CalendarOutlook => &mut self.calendar_outlook,
+            PermissionDomain::CalendarIcloud => &mut self.calendar_icloud,
+            PermissionDomain::TodoLocal => &mut self.todo_local,
+            PermissionDomain::TodoGoogle => &mut self.todo_google,
+            PermissionDomain::TodoOutlook => &mut self.todo_outlook,
+            PermissionDomain::TodoIcloud => &mut self.todo_icloud,
+            PermissionDomain::Life => &mut self.life,
+            PermissionDomain::Memory => &mut self.memory,
+            PermissionDomain::Knowledge => &mut self.knowledge,
+            PermissionDomain::Routines => &mut self.routines,
+            PermissionDomain::Browser => &mut self.browser,
+        }
+    }
+
+    pub fn get(&self, domain: PermissionDomain, action: CrudAction) -> PermDecision {
+        self.rule(domain).get(action)
+    }
+
+    pub fn set(&mut self, domain: PermissionDomain, action: CrudAction, decision: PermDecision) {
+        self.rule_mut(domain).set(action, decision);
+    }
 }
 
 /// The retention choices the settings page offers; 0 keeps every conversation.
@@ -675,6 +1013,9 @@ impl Default for AppConfig {
             interaction_mode: InteractionMode::Fast,
             use_api: UseApiConfig::default(),
             node: NodeConfig::default(),
+            domain_permissions: DomainPermissionsMatrix::default(),
+            default_calendar_source: default_sync_source(),
+            default_todo_source: default_sync_source(),
         }
     }
 }
@@ -986,6 +1327,38 @@ pub fn save_config_to_disk(cfg: &AppConfig) -> Result<(), String> {
     fs::write(&path, json).map_err(|e| format!("Failed to write config: {e}"))
 }
 
+pub fn get_domain_permissions() -> DomainPermissionsMatrix {
+    load_config().domain_permissions
+}
+
+pub fn save_domain_permissions(matrix: DomainPermissionsMatrix) -> Result<DomainPermissionsMatrix, String> {
+    let mut cfg = load_config();
+    cfg.domain_permissions = matrix.clone();
+    save_config_to_disk(&cfg)?;
+    Ok(matrix)
+}
+
+pub fn set_default_sync_targets(
+    calendar_source: &str,
+    todo_source: &str,
+) -> Result<(String, String), String> {
+    fn normalize(s: &str) -> Result<String, String> {
+        let low = s.trim().to_ascii_lowercase();
+        match low.as_str() {
+            "" | "local" => Ok("local".into()),
+            "google" | "outlook" | "icloud" => Ok(low),
+            other => Err(format!("Unsupported sync target source: {other}")),
+        }
+    }
+    let cal = normalize(calendar_source)?;
+    let todo = normalize(todo_source)?;
+    let mut cfg = load_config();
+    cfg.default_calendar_source = cal.clone();
+    cfg.default_todo_source = todo.clone();
+    save_config_to_disk(&cfg)?;
+    Ok((cal, todo))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1129,5 +1502,25 @@ mod tests {
         let view = cfg.to_view();
         assert!(view.has_cloud_api_key);
         assert!(view.show_control_mode_debug);
+    }
+
+    #[test]
+    fn domain_permissions_defaults_and_stricter_precedence() {
+        let m = DomainPermissionsMatrix::default_policy();
+        assert_eq!(m.get(PermissionDomain::CalendarLocal, CrudAction::Read), PermDecision::Allow);
+        assert_eq!(m.get(PermissionDomain::CalendarLocal, CrudAction::Create), PermDecision::Allow);
+        assert_eq!(m.get(PermissionDomain::CalendarLocal, CrudAction::Update), PermDecision::Ask);
+        assert_eq!(m.get(PermissionDomain::CalendarLocal, CrudAction::Delete), PermDecision::Ask);
+
+        assert_eq!(m.get(PermissionDomain::CalendarGoogle, CrudAction::Read), PermDecision::Allow);
+        assert_eq!(m.get(PermissionDomain::CalendarGoogle, CrudAction::Create), PermDecision::Ask);
+        assert_eq!(m.get(PermissionDomain::TodoOutlook, CrudAction::Update), PermDecision::Ask);
+        assert_eq!(m.get(PermissionDomain::TodoIcloud, CrudAction::Delete), PermDecision::Ask);
+        assert_eq!(m.get(PermissionDomain::Knowledge, CrudAction::Delete), PermDecision::Deny);
+
+        assert_eq!(PermDecision::stricter(PermDecision::Deny, PermDecision::Allow), PermDecision::Deny);
+        assert_eq!(PermDecision::stricter(PermDecision::Allow, PermDecision::Ask), PermDecision::Ask);
+        assert_eq!(PermDecision::stricter(PermDecision::Ask, PermDecision::Deny), PermDecision::Deny);
+        assert_eq!(PermDecision::stricter(PermDecision::Allow, PermDecision::Allow), PermDecision::Allow);
     }
 }

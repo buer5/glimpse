@@ -16,5 +16,6 @@ pub mod profiles;
 pub mod projects;
 pub mod search;
 pub mod skills;
+pub mod sync_accounts;
 pub mod team;
 pub mod templates;

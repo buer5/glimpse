@@ -369,6 +369,86 @@ async fn run_call(turn: &Turn<'_>, call: Result<ChatCall, String>) -> Result<(To
         let task = call.args["task"].as_str().map(|_| assistant::agent_handoff(&call.args));
         return Ok((save(turn, card)?, task));
     }
+    if let Some(dc) = crate::engine::approval::check_domain_permission(turn.app, Some(turn.session_id), &call) {
+        use crate::storage::config::PermDecision;
+        match dc.decision {
+            PermDecision::Deny => {
+                card.status = "denied".into();
+                card.note = Some("权限设置已禁止".into());
+                card.output = Some(crate::engine::approval::domain_deny_message(dc.domain, dc.action));
+                return Ok((save(turn, card)?, None));
+            }
+            PermDecision::Allow => {
+                card.status = "running".into();
+                announce(turn, &card);
+                match assistant::run(turn.app, Some(turn.session_id), &call).await {
+                    Ok(out) => {
+                        card.status = "done".into();
+                        card.output = Some(out.output);
+                        card.undo = out.undo;
+                    }
+                    Err(e) => {
+                        card.status = "error".into();
+                        card.output = Some(e);
+                    }
+                }
+                return Ok((save(turn, card)?, None));
+            }
+            PermDecision::Ask => {
+                let prepared = if assistant::effect(&call) == Effect::Change {
+                    assistant::prepare(turn.app, &call)
+                } else {
+                    Ok((assistant::summary(&call), call.clone()))
+                };
+                let (what, pinned) = match prepared {
+                    Ok(pair) => pair,
+                    Err(e) => {
+                        card.output = Some(e);
+                        return Ok((save(turn, card)?, None));
+                    }
+                };
+                card.summary = what;
+                card.status = "pending".into();
+                card.confirm = Some(pinned.to_json());
+                if !turn.announce {
+                    return Ok((save(turn, card)?, None));
+                }
+                let mut kept = Kept::new(turn, &card)?;
+                let question = Question::ask(turn.app, &card.id, turn.session_id);
+                announce(turn, &ToolCard { confirm: None, ..card.clone() });
+                let answer = question.answer().await;
+                card.confirm = None;
+                if answer == Some(true) {
+                    card.status = "running".into();
+                    card.note = Some("你批准了".into());
+                } else {
+                    card.status = "denied".into();
+                    card.note = Some(if answer.is_some() { "你拒绝了" } else { "没有等到你的答复" }.into());
+                }
+                if !kept.claim(&card)? {
+                    card.status = "done".into();
+                    card.output = Some("用户在卡片上确认后，这个操作已经单独执行，结果显示在卡片上。".into());
+                    return Ok((card, None));
+                }
+                if card.status == "denied" {
+                    return Ok((kept.finish(card)?, None));
+                }
+                announce(turn, &card);
+                match assistant::run(turn.app, Some(turn.session_id), &pinned).await {
+                    Ok(out) => {
+                        card.status = "done".into();
+                        card.output = Some(out.output);
+                        card.undo = out.undo;
+                    }
+                    Err(e) => {
+                        card.status = "error".into();
+                        card.output = Some(e);
+                    }
+                }
+                return Ok((kept.finish(card)?, None));
+            }
+        }
+    }
     match assistant::effect(&call) {
         // Pinned to its target now, so the card says exactly what will change.
         Effect::Change => match assistant::prepare(turn.app, &call) {

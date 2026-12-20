@@ -802,6 +802,7 @@ export interface McpToolView {
   description: string;
   read_only: boolean;
   rule: McpToolRule;
+  crud_category?: CrudAction;
 }
 
 /** An MCP server the user connected. */
@@ -1372,4 +1373,69 @@ export interface MeetingMinutesResult {
   title: string;
   speakers: string[];
   todos_added: string[];
+}
+
+export type PermDecision = "deny" | "ask" | "allow";
+export type CrudAction = "read" | "create" | "update" | "delete";
+
+export type PermissionDomain =
+  | "calendar_local"
+  | "calendar_google"
+  | "calendar_outlook"
+  | "calendar_icloud"
+  | "todo_local"
+  | "todo_google"
+  | "todo_outlook"
+  | "todo_icloud"
+  | "life"
+  | "memory"
+  | "knowledge"
+  | "routines"
+  | "browser";
+
+export type DomainCrudRule = Record<CrudAction, PermDecision>;
+export type DomainPermissionsMatrix = Record<PermissionDomain, DomainCrudRule>;
+
+export type SyncProvider = "google" | "outlook" | "icloud";
+
+export interface SyncCollection {
+  id: string;
+  name: string;
+  kind: "calendar" | "tasks" | string;
+  read_only: boolean;
+  supports_vtodo: boolean;
+}
+
+export interface SyncAccountView {
+  id: string;
+  provider: SyncProvider;
+  label: string;
+  collections: SyncCollection[];
+  selected_calendar_ids: string[];
+  selected_task_list_ids: string[];
+  vtodo_supported: boolean;
+  vtodo_note: string | null;
+  last_synced_at: number | null;
+  sync_status: string;
+  last_error: string | null;
+  created_at: number;
+}
+
+export interface SyncedItem {
+  id: string;
+  account_id: string;
+  provider: SyncProvider;
+  item_kind: "event" | "task" | string;
+  list_id: string;
+  remote_id: string;
+  title: string;
+  notes: string | null;
+  start_ts: number | null;
+  end_ts: number | null;
+  all_day: boolean;
+  due_date: string | null;
+  done: boolean;
+  etag: string | null;
+  raw_url: string | null;
+  updated_at: number;
 }

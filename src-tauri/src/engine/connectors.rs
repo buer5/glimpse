@@ -901,7 +901,7 @@ fn save_server(conn: &Connection, cfg: &McpServerConfig) -> Result<(), String> {
     Ok(())
 }
 
-fn save_listing(conn: &Connection, server: &str, listing: &Listing) -> Result<(), String> {
+pub fn save_listing(conn: &Connection, server: &str, listing: &Listing) -> Result<(), String> {
     let tools = serde_json::to_string(&listing.tools).map_err(|e| e.to_string())?;
     conn.execute(
         "UPDATE mcp_servers SET tools = ?2, instructions = ?3 WHERE name = ?1",
@@ -1000,6 +1000,7 @@ pub struct ToolView {
     description: String,
     read_only: bool,
     rule: Rule,
+    crud_category: crate::storage::config::CrudAction,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -1053,6 +1054,7 @@ pub fn view(app: &AppHandle) -> Result<Vec<ServerView>, String> {
                         description: headline(&t.description),
                         read_only: t.read_only,
                         rule: rule_for(t, &s.rules),
+                        crud_category: infer_tool_crud(t),
                     })
                     .collect(),
                 tokens: chars / 4,
@@ -1294,6 +1296,56 @@ pub async fn remove(app: &AppHandle, server: &str) -> Result<(), String> {
 
 pub fn set_rule(app: &AppHandle, server: &str, tool: &str, rule: Rule) -> Result<(), String> {
     save_rule(&app.state::<AppState>().db.lock().unwrap(), server, tool, rule)
+}
+
+pub fn infer_tool_crud(tool: &McpTool) -> crate::storage::config::CrudAction {
+    use crate::storage::config::CrudAction;
+    if tool.read_only {
+        return CrudAction::Read;
+    }
+    let lower = tool.name.to_ascii_lowercase();
+    let has = |words: &[&str]| words.iter().any(|w| lower.starts_with(w) || lower.contains(&format!("_{w}")) || lower.contains(&format!("-{w}")));
+    if has(&["delete", "remove", "drop", "destroy", "purge", "clear", "close", "archive", "trash", "unlink", "revoke"]) {
+        CrudAction::Delete
+    } else if has(&["update", "edit", "modify", "patch", "rename", "move", "set", "toggle", "assign", "replace", "upsert", "complete", "reopen"]) {
+        CrudAction::Update
+    } else if has(&["read", "get", "list", "search", "find", "fetch", "query", "inspect", "describe", "view", "status", "check", "show", "lookup", "count"]) {
+        CrudAction::Read
+    } else {
+        CrudAction::Create
+    }
+}
+
+pub fn set_server_crud_rules_conn(
+    conn: &Connection,
+    server: &str,
+    category: crate::storage::config::CrudAction,
+    rule: Rule,
+) -> Result<usize, String> {
+    let mut s = stored(conn)?
+        .into_iter()
+        .find(|s| s.name == server)
+        .ok_or_else(|| format!("没有接入「{server}」"))?;
+    let mut changed_count = 0usize;
+    for t in s.tools.as_deref().unwrap_or_default() {
+        if infer_tool_crud(t) == category {
+            s.rules.insert(t.name.clone(), rule);
+            changed_count += 1;
+        }
+    }
+    let rules = serde_json::to_string(&s.rules).map_err(|e| e.to_string())?;
+    conn.execute("UPDATE mcp_servers SET rules = ?2 WHERE name = ?1", params![server, rules])
+        .map_err(|e| e.to_string())?;
+    Ok(changed_count)
+}
+
+pub fn set_server_crud_rules(
+    app: &AppHandle,
+    server: &str,
+    category: crate::storage::config::CrudAction,
+    rule: Rule,
+) -> Result<usize, String> {
+    set_server_crud_rules_conn(&app.state::<AppState>().db.lock().unwrap(), server, category, rule)
 }
 
 /// Lets the tool behind `exposed` run without asking from now on.
@@ -1665,5 +1717,66 @@ mod tests {
         clear_call_logs(&conn, None).unwrap();
         assert!(list_call_logs(&conn, None, 50).unwrap().is_empty());
         assert!(!catalog().is_empty());
+    }
+
+    #[test]
+    fn mcp_server_crud_batch_rules_respects_category() {
+        use crate::storage::config::CrudAction;
+        let conn = Connection::open_in_memory().unwrap();
+        init_schema(&conn).unwrap();
+        save_server(
+            &conn,
+            &McpServerConfig {
+                name: "demo".into(),
+                command: "echo".into(),
+                args: vec![],
+                env: BTreeMap::new(),
+                enabled: true,
+            },
+        )
+        .unwrap();
+        save_listing(
+            &conn,
+            "demo",
+            &Listing {
+                instructions: None,
+                tools: vec![
+                    McpTool {
+                        name: "list_items".into(),
+                        description: "list".into(),
+                        input_schema: json!({}),
+                        read_only: true,
+                    },
+                    McpTool {
+                        name: "create_item".into(),
+                        description: "create".into(),
+                        input_schema: json!({}),
+                        read_only: false,
+                    },
+                    McpTool {
+                        name: "update_item".into(),
+                        description: "update".into(),
+                        input_schema: json!({}),
+                        read_only: false,
+                    },
+                    McpTool {
+                        name: "delete_item".into(),
+                        description: "delete".into(),
+                        input_schema: json!({}),
+                        read_only: false,
+                    },
+                ],
+            },
+        )
+        .unwrap();
+
+        assert_eq!(set_server_crud_rules_conn(&conn, "demo", CrudAction::Read, Rule::Allow).unwrap(), 1);
+        assert_eq!(set_server_crud_rules_conn(&conn, "demo", CrudAction::Delete, Rule::Off).unwrap(), 1);
+        let s = stored(&conn).unwrap().into_iter().find(|x| x.name == "demo").unwrap();
+        let tools = s.tools.unwrap();
+        assert_eq!(rule_for(&tools[0], &s.rules), Rule::Allow);
+        assert_eq!(rule_for(&tools[1], &s.rules), Rule::Ask);
+        assert_eq!(rule_for(&tools[2], &s.rules), Rule::Ask);
+        assert_eq!(rule_for(&tools[3], &s.rules), Rule::Off);
     }
 }

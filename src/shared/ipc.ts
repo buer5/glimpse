@@ -93,6 +93,12 @@ import type {
   NodeView,
   OwnEvent,
   PanelTab,
+  PermDecision,
+  PermissionDomain,
+  CrudAction,
+  DomainPermissionsMatrix,
+  SyncAccountView,
+  SyncedItem,
   ReminderItem,
   ReminderRepeat,
   Routine,
@@ -1576,4 +1582,92 @@ export const api = {
     isTauriRuntime() ? safeListen<void>("glimpse://open-transcript", () => cb()) : Promise.resolve(() => {}),
   onNewChat: (cb: () => void): Promise<UnlistenFn> =>
     isTauriRuntime() ? safeListen<void>("glimpse://new-chat", () => cb()) : Promise.resolve(() => {}),
+  onCalendarUpdated: (cb: () => void): Promise<UnlistenFn> =>
+    isTauriRuntime() ? safeListen<void>("glimpse://calendar-updated", () => cb()) : Promise.resolve(() => {}),
+  listSyncAccounts: (): Promise<SyncAccountView[]> =>
+    isTauriRuntime() ? invoke<SyncAccountView[]>("list_sync_accounts") : Promise.resolve([]),
+  startOAuthConnect: (
+    provider: "google" | "outlook",
+    clientId: string,
+    clientSecret?: string,
+    label?: string,
+  ): Promise<SyncAccountView> =>
+    isTauriRuntime()
+      ? invoke<SyncAccountView>("start_oauth_connect", {
+          provider,
+          clientId,
+          clientSecret: clientSecret ?? null,
+          label: label ?? null,
+        })
+      : Promise.reject("请在桌面应用内连接外部日历账户"),
+  connectIcloudAccount: (
+    appleId: string,
+    appPassword: string,
+    caldavUrl?: string,
+    label?: string,
+  ): Promise<SyncAccountView> =>
+    isTauriRuntime()
+      ? invoke<SyncAccountView>("connect_icloud_account", {
+          appleId,
+          appPassword,
+          caldavUrl: caldavUrl ?? null,
+          label: label ?? null,
+        })
+      : Promise.reject("请在桌面应用内连接 iCloud / CalDAV"),
+  disconnectSyncAccount: (accountId: string): Promise<void> =>
+    isTauriRuntime() ? invoke<void>("disconnect_sync_account", { accountId }) : Promise.resolve(),
+  updateSyncSelections: (
+    accountId: string,
+    calendarIds: string[],
+    taskListIds: string[],
+  ): Promise<SyncAccountView> =>
+    isTauriRuntime()
+      ? invoke<SyncAccountView>("update_sync_selections", { accountId, calendarIds, taskListIds })
+      : Promise.reject("preview"),
+  getDefaultSyncTargets: (): Promise<[string, string]> =>
+    isTauriRuntime()
+      ? invoke<[string, string]>("get_default_sync_targets")
+      : Promise.resolve(["local", "local"]),
+  setDefaultSyncTargets: (calendarSource: string, todoSource: string): Promise<[string, string]> =>
+    isTauriRuntime()
+      ? invoke<[string, string]>("set_default_sync_targets", { calendarSource, todoSource })
+      : Promise.resolve([calendarSource, todoSource]),
+  syncExternalAccount: (accountId: string): Promise<SyncAccountView> =>
+    isTauriRuntime()
+      ? invoke<SyncAccountView>("sync_external_account", { accountId })
+      : Promise.reject("preview"),
+  syncAllExternalAccounts: (): Promise<SyncAccountView[]> =>
+    isTauriRuntime() ? invoke<SyncAccountView[]>("sync_all_external_accounts") : Promise.resolve([]),
+  listSyncedTasks: (): Promise<SyncedItem[]> =>
+    isTauriRuntime() ? invoke<SyncedItem[]>("list_synced_tasks") : Promise.resolve([]),
+  getDomainPermissions: (): Promise<DomainPermissionsMatrix> =>
+    isTauriRuntime()
+      ? invoke<DomainPermissionsMatrix>("get_domain_permissions")
+      : Promise.resolve({
+          calendar_local: { read: "allow", create: "allow", update: "ask", delete: "ask" },
+          calendar_google: { read: "allow", create: "ask", update: "ask", delete: "ask" },
+          calendar_outlook: { read: "allow", create: "ask", update: "ask", delete: "ask" },
+          calendar_icloud: { read: "allow", create: "ask", update: "ask", delete: "ask" },
+          todo_local: { read: "allow", create: "allow", update: "ask", delete: "ask" },
+          todo_google: { read: "allow", create: "ask", update: "ask", delete: "ask" },
+          todo_outlook: { read: "allow", create: "ask", update: "ask", delete: "ask" },
+          todo_icloud: { read: "allow", create: "ask", update: "ask", delete: "ask" },
+          life: { read: "allow", create: "allow", update: "ask", delete: "ask" },
+          memory: { read: "allow", create: "allow", update: "ask", delete: "ask" },
+          knowledge: { read: "allow", create: "ask", update: "ask", delete: "deny" },
+          routines: { read: "allow", create: "ask", update: "ask", delete: "ask" },
+          browser: { read: "allow", create: "ask", update: "ask", delete: "ask" },
+        } as Record<PermissionDomain, Record<CrudAction, PermDecision>>),
+  saveDomainPermissions: (matrix: DomainPermissionsMatrix): Promise<DomainPermissionsMatrix> =>
+    isTauriRuntime()
+      ? invoke<DomainPermissionsMatrix>("save_domain_permissions", { matrix })
+      : Promise.resolve(matrix),
+  setMcpServerCrudRules: (
+    server: string,
+    category: CrudAction,
+    rule: McpToolRule,
+  ): Promise<number> =>
+    isTauriRuntime()
+      ? invoke<number>("set_mcp_server_crud_rules", { server, category, rule })
+      : Promise.resolve(0),
 };

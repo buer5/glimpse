@@ -2111,9 +2111,25 @@ async fn run_subagent(ctx: &RunCtx<'_>, prompt: &str) -> Result<String, String> 
             let text = match call {
                 Ok(ToolCall::Assistant(call)) if crate::engine::assistant::effect(&call) == crate::engine::assistant::Effect::Read => {
                     let summary = crate::engine::assistant::summary(&call);
-                    match crate::engine::assistant::run(ctx.app, None, &call).await {
-                        Ok(out) => format!("[工具结果] {} {summary} · 成功\n{}", call.tool, out.output),
-                        Err(e) => format!("[工具结果] {} {summary} · 失败\n{e}", call.tool),
+                    match crate::engine::approval::check_domain_permission(ctx.app, Some(ctx.session_id), &call) {
+                        Some(dc) if dc.decision == crate::storage::config::PermDecision::Deny => {
+                            format!(
+                                "[工具结果] {} {summary} · 拒绝\n{}",
+                                call.tool,
+                                crate::engine::approval::domain_deny_message(dc.domain, dc.action)
+                            )
+                        }
+                        Some(dc) if dc.decision == crate::storage::config::PermDecision::Ask => {
+                            format!(
+                                "[工具结果] {} {summary} · 需要批准\n用户已设置「{}」的读取需要人工批准，请在主代理流程中请求确认。",
+                                call.tool,
+                                dc.domain.display_name()
+                            )
+                        }
+                        _ => match crate::engine::assistant::run(ctx.app, Some(ctx.session_id), &call).await {
+                            Ok(out) => format!("[工具结果] {} {summary} · 成功\n{}", call.tool, out.output),
+                            Err(e) => format!("[工具结果] {} {summary} · 失败\n{e}", call.tool),
+                        },
                     }
                 }
                 Ok(ToolCall::Connected(call)) => {
@@ -2404,8 +2420,19 @@ async fn run_tool(ctx: &RunCtx<'_>, call: ToolCall) -> ToolCard {
         }
         _ => None,
     };
-    let decision = match &call {
-        ToolCall::Connected(c) => decide_connected(mode, c),
+    let domain_check = match &call {
+        ToolCall::Assistant(ac) => crate::engine::approval::check_domain_permission(app, Some(session_id), ac),
+        _ => None,
+    };
+    let decision = match (&call, domain_check) {
+        (ToolCall::Connected(c), _) => decide_connected(mode, c),
+        (_, Some(dc)) => match dc.decision {
+            crate::storage::config::PermDecision::Deny => Decision::Deny,
+            crate::storage::config::PermDecision::Ask => Decision::Ask,
+            crate::storage::config::PermDecision::Allow => {
+                if risk.is_some() { Decision::Ask } else { Decision::Allow }
+            }
+        },
         _ => match decide(mode, call.class(), in_ws) {
             Decision::Allow if risk.is_some() => Decision::Ask,
             d => d,
@@ -2414,16 +2441,23 @@ async fn run_tool(ctx: &RunCtx<'_>, call: ToolCall) -> ToolCard {
     match decision {
         Decision::Deny => {
             card.status = "denied".into();
-            card.note = Some("只读模式自动拒绝".into());
+            if let Some(dc) = domain_check {
+                let msg = crate::engine::approval::domain_deny_message(dc.domain, dc.action);
+                card.note = Some("权限设置已禁止".into());
+                card.output = Some(msg);
+            } else {
+                card.note = Some("只读模式自动拒绝".into());
+            }
             show(&card);
             return card;
         }
         Decision::Allow => {
-            card.note = match (&call, mode, call.class()) {
-                (_, _, ToolClass::Read) => None,
-                (ToolCall::Connected(c), AgentMode::Turbo, _) if c.asks => Some("Turbo 自动通过".into()),
-                (ToolCall::Connected(_), _, _) => Some("已设为直接执行".into()),
-                (_, AgentMode::Auto, _) => Some("工作区内自动通过".into()),
+            card.note = match (&call, domain_check, mode, call.class()) {
+                (_, Some(_), _, _) => None,
+                (_, _, _, ToolClass::Read) => None,
+                (ToolCall::Connected(c), _, AgentMode::Turbo, _) if c.asks => Some("Turbo 自动通过".into()),
+                (ToolCall::Connected(_), _, _, _) => Some("已设为直接执行".into()),
+                (_, _, AgentMode::Auto, _) => Some("工作区内自动通过".into()),
                 _ => Some("Turbo 自动通过".into()),
             };
         }

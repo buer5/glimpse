@@ -3,7 +3,7 @@ import { CustomSelect } from "../../shared/CustomSelect";
 import { api } from "../../shared/ipc";
 import { ChatIcon, CheckIcon, ClockIcon, CloseIcon, EditIcon, RefreshIcon, TodayIcon } from "../../shared/icons";
 import { daysUntil, formatDaysLeft, shortMonthDay } from "../../shared/lifeParser";
-import type { AutoCareItem, EntryTargetKind, LifeNote, LifeOverview } from "../../shared/types";
+import type { AutoCareItem, EntryTargetKind, LifeNote, LifeOverview, SyncedItem } from "../../shared/types";
 import { useHost } from "../../shared/host";
 import { DateInput, TimeInput } from "../../shared/Pickers";
 
@@ -290,8 +290,10 @@ export function LifeTab({ layout = "panel" }: { layout?: "panel" | "studio" }) {
     return () => window.clearTimeout(t);
   }, [statusTip]);
 
+  const [syncedTasks, setSyncedTasks] = useState<SyncedItem[]>([]);
   const load = useCallback(() => {
     api.getLifeOverview().then(setOverview).catch(() => {});
+    api.listSyncedTasks().then(setSyncedTasks).catch(() => {});
   }, []);
 
   useEffect(() => {
@@ -575,6 +577,30 @@ export function LifeTab({ layout = "panel" }: { layout?: "panel" | "studio" }) {
                     </li>
                   ))}
                 </ul>
+              )}
+              {syncedTasks.length > 0 && (
+                <div className="mt-4 pt-3 border-t border-[var(--border-hairline)]">
+                  <div className="text-[11px] font-medium text-[var(--text-secondary)] mb-2">
+                    外部待办同步 · {syncedTasks.filter((t) => !t.done).length} 未完成 · 共 {syncedTasks.length}
+                  </div>
+                  <ul className="space-y-1">
+                    {syncedTasks.slice(0, 20).map((t) => (
+                      <li key={t.id} className="py-1 flex items-center justify-between gap-2 text-[12px]">
+                        <span className="flex items-center gap-2 min-w-0">
+                          <span className={`w-3.5 h-3.5 rounded-[3px] border flex items-center justify-center shrink-0 ${t.done ? "bg-[var(--accent)] border-[var(--accent)] text-white" : "border-[var(--border-hairline)]"}`}>
+                            {t.done && <CheckIcon className="w-2.5 h-2.5" />}
+                          </span>
+                          <span className={`truncate ${t.done ? "line-through text-[var(--text-muted)]" : "text-[var(--text-primary)]"}`}>
+                            {t.title}
+                          </span>
+                        </span>
+                        <span className="shrink-0 text-[10.5px] font-mono-num text-[var(--text-muted)]">
+                          {[t.provider.toUpperCase(), t.due_date].filter(Boolean).join(" · ")}
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
               )}
             </Section>
           </div>

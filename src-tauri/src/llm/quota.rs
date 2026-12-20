@@ -30,6 +30,28 @@ pub fn is_quota_exceeded(usage: &UsageSummary, token_limit: u64, call_limit: u32
         || (call_limit > 0 && usage.vision_calls >= call_limit)
 }
 
+/// Checks per-task safety caps for Computer Use (`control`) mode, preventing runaway vision loops.
+pub fn check_computer_use_budget(
+    steps_taken: u32,
+    max_steps: u32,
+    cost_micros: u64,
+    max_cost_usd: f64,
+) -> Option<String> {
+    if max_steps > 0 && steps_taken >= max_steps {
+        return Some(format!("操控任务已达步数上限（{steps_taken}/{max_steps} 步）"));
+    }
+    if max_cost_usd.is_finite() && max_cost_usd > 0.0 {
+        let cap_micros = (max_cost_usd * 1_000_000.0).round() as u64;
+        if cost_micros >= cap_micros {
+            return Some(format!(
+                "操控任务已达费用上限（${:.4}/${max_cost_usd:.2}）",
+                cost_micros as f64 / 1_000_000.0
+            ));
+        }
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -50,5 +72,13 @@ mod tests {
         assert_eq!(u2.total_tokens, 2300);
         assert_eq!(u2.vision_calls, 2);
         assert!(is_quota_exceeded(&u2, 2000, 5));
+    }
+
+    #[test]
+    fn computer_use_budget_stops_on_steps_or_cost() {
+        assert!(check_computer_use_budget(5, 30, 200_000, 1.0).is_none());
+        assert!(check_computer_use_budget(30, 30, 100_000, 1.0).unwrap().contains("步数上限"));
+        assert!(check_computer_use_budget(5, 30, 1_000_000, 1.0).unwrap().contains("费用上限"));
+        assert!(check_computer_use_budget(999, 0, 99_000_000, 0.0).is_none());
     }
 }

@@ -22,7 +22,7 @@ import {
   TrashIcon,
 } from "../shared/icons";
 import { api } from "../shared/ipc";
-import type { AgentCheckpoint, AgentMode, Bot, FileChange, MessageItem, Project, SessionItem, ThinkingLevel, ToolCard } from "../shared/types";
+import type { AgentCheckpoint, AgentMode, Bot, FileChange, InteractionMode, MessageItem, Project, SessionItem, ThinkingLevel, ToolCard } from "../shared/types";
 import {
   AgentModeMenu,
   ApprovalBar,
@@ -571,6 +571,39 @@ function ChatPane({
   const [notice, setNotice] = useState("");
   const [sending, setSending] = useState(false);
   const [useAgent, setUseAgent] = useState(false);
+  const [interactionMode, setInteractionModeState] = useState<InteractionMode>("fast");
+  const [showControlDebug, setShowControlDebug] = useState(false);
+  const selectMode = useCallback((mode: InteractionMode) => {
+    setInteractionModeState(mode);
+    setUseAgent(mode === "deep");
+    if (mode === "voice") {
+      void api.setVoiceDuplex(true).catch(() => {});
+    }
+    void api.setInteractionMode(mode).catch(() => {});
+  }, []);
+  useEffect(() => {
+    api
+      .getState()
+      .then((s) => {
+        if (s.interaction_mode) {
+          setInteractionModeState(s.interaction_mode);
+          setUseAgent(s.interaction_mode === "deep");
+        }
+        setShowControlDebug(Boolean(s.show_control_mode_debug));
+      })
+      .catch(() => {});
+    const unState = api.onState((s) => {
+      setShowControlDebug(Boolean(s.show_control_mode_debug));
+    });
+    const unMode = api.onInteractionMode((m) => {
+      setInteractionModeState(m);
+      setUseAgent(m === "deep");
+    });
+    return () => {
+      unState.then((fn) => fn());
+      unMode.then((fn) => fn());
+    };
+  }, []);
   const [agentMode, setAgentModeState] = useState<AgentMode>(defaultAgentMode);
   const setAgentMode = useCallback((m: AgentMode) => {
     setAgentModeState(m);
@@ -1463,25 +1496,48 @@ function ChatPane({
                 <button
                   type="button"
                   disabled={busy}
-                  onClick={() => setUseAgent(false)}
+                  onClick={() => selectMode("fast")}
+                  title="快速模式：低延迟轻量直答"
                   className={`h-6 px-2.5 rounded-full flex items-center gap-1 cursor-pointer transition-colors disabled:opacity-50 ${
-                    !useAgent ? "bg-[var(--bg-surface)] text-[var(--text-primary)] font-medium shadow-2xs" : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                    interactionMode === "fast" ? "bg-[var(--bg-surface)] text-[var(--text-primary)] font-medium shadow-2xs" : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
                   }`}
                 >
                   <ChatIcon className="w-3 h-3" />
-                  对话
+                  快速
                 </button>
                 <button
                   type="button"
                   disabled={busy}
-                  onClick={() => setUseAgent(true)}
+                  onClick={() => selectMode("deep")}
+                  title="深度模式：复杂推理 + 原生工具 + Worktree + 子代理"
                   className={`h-6 px-2.5 rounded-full flex items-center gap-1 cursor-pointer transition-colors disabled:opacity-50 ${
-                    useAgent ? "bg-[var(--bg-surface)] text-[var(--text-primary)] font-medium shadow-2xs" : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                    interactionMode === "deep" ? "bg-[var(--bg-surface)] text-[var(--text-primary)] font-medium shadow-2xs" : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
                   }`}
                 >
                   <AgentIcon className="w-3 h-3" />
-                  Agents
+                  深度
                 </button>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => selectMode("voice")}
+                  title="语音模式：实时可打断全双工语音"
+                  className={`h-6 px-2.5 rounded-full flex items-center gap-1 cursor-pointer transition-colors disabled:opacity-50 ${
+                    interactionMode === "voice" ? "bg-[var(--bg-surface)] text-[var(--text-primary)] font-medium shadow-2xs" : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                  }`}
+                >
+                  语音
+                </button>
+                {showControlDebug && (
+                  <button
+                    type="button"
+                    disabled
+                    title="操控模式（开发中 · 独立 UseAPI 通道已在设置就绪）"
+                    className="h-6 px-2.5 rounded-full flex items-center gap-1 text-[var(--text-muted)] opacity-60 cursor-not-allowed"
+                  >
+                    操控 · 开发中
+                  </button>
+                )}
               </div>
 
               {useAgent ? (

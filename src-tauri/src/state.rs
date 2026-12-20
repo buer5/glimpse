@@ -68,6 +68,8 @@ pub struct StateSnapshot {
     /// The conversations an agent is working in.
     pub agent_running_sessions: Vec<String>,
     pub agent_enabled: bool,
+    pub interaction_mode: crate::storage::config::InteractionMode,
+    pub show_control_mode_debug: bool,
     pub thinking_level: Option<crate::llm::provider::ThinkingLevel>,
     pub focus_until: Option<i64>,
     pub focus_label: Option<String>,
@@ -254,6 +256,8 @@ impl AppState {
             agent_status: rt.agent_status,
             agent_running_sessions: rt.agent_runs.keys().cloned().collect(),
             agent_enabled: rt.agent_enabled,
+            interaction_mode: rt.config.interaction_mode,
+            show_control_mode_debug: rt.config.use_api.show_control_mode_debug,
             thinking_level: rt.config.thinking_level,
             focus_until: rt.focus_until,
             focus_label: rt.focus_label.clone(),

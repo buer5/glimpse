@@ -23,6 +23,217 @@ pub enum ProviderKind {
     Claude,
 }
 
+/// First-class 4-mode interaction routing enum (`fast` / `deep` / `voice` / `control`).
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum InteractionMode {
+    #[default]
+    Fast,
+    Deep,
+    Voice,
+    Control,
+}
+
+impl InteractionMode {
+    /// Maps legacy `sessions.agent` (`false`/`true`) to the corresponding first-class mode.
+    pub fn from_legacy_agent(is_agent: bool) -> Self {
+        if is_agent { Self::Deep } else { Self::Fast }
+    }
+
+    pub fn is_deep(self) -> bool {
+        self == Self::Deep
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Fast => "fast",
+            Self::Deep => "deep",
+            Self::Voice => "voice",
+            Self::Control => "control",
+        }
+    }
+}
+
+/// Isolated backend type for Computer Use (`control` mode).
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum UseApiBackend {
+    #[default]
+    Cloud,
+    Local,
+}
+
+fn default_use_api_concurrency() -> u32 {
+    2
+}
+
+fn default_use_api_rpm() -> u32 {
+    30
+}
+
+fn default_use_api_local_url() -> String {
+    "http://127.0.0.1:11434/v1".to_string()
+}
+
+fn default_use_api_max_cost_usd() -> f64 {
+    1.0
+}
+
+fn default_use_api_max_steps() -> u32 {
+    30
+}
+
+fn default_provider() -> ProviderKind {
+    ProviderKind::OpenAiCompatible
+}
+
+/// Dedicated `UseAPI` configuration channel, decoupled from the main chat/agent API.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct UseApiConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub backend: UseApiBackend,
+    #[serde(default = "default_provider")]
+    pub cloud_provider: ProviderKind,
+    #[serde(default)]
+    pub cloud_base_url: String,
+    #[serde(default)]
+    pub cloud_model: String,
+    /// Encrypted independently via Windows DPAPI (`win::crypto::encrypt_secret`).
+    #[serde(default)]
+    pub cloud_api_key_encrypted: Option<String>,
+    #[serde(default = "default_use_api_concurrency")]
+    pub cloud_concurrency: u32,
+    #[serde(default = "default_use_api_rpm")]
+    pub cloud_rate_limit_rpm: u32,
+    #[serde(default = "default_use_api_local_url")]
+    pub local_base_url: String,
+    #[serde(default)]
+    pub local_model: String,
+    #[serde(default = "default_use_api_max_cost_usd")]
+    pub max_cost_usd_per_task: f64,
+    #[serde(default = "default_use_api_max_steps")]
+    pub max_steps_per_task: u32,
+    /// Controls whether the reserved `control` mode entry is visible (marked as in-development).
+    #[serde(default)]
+    pub show_control_mode_debug: bool,
+}
+
+impl Default for UseApiConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            backend: UseApiBackend::Cloud,
+            cloud_provider: ProviderKind::OpenAiCompatible,
+            cloud_base_url: String::new(),
+            cloud_model: String::new(),
+            cloud_api_key_encrypted: None,
+            cloud_concurrency: default_use_api_concurrency(),
+            cloud_rate_limit_rpm: default_use_api_rpm(),
+            local_base_url: default_use_api_local_url(),
+            local_model: String::new(),
+            max_cost_usd_per_task: default_use_api_max_cost_usd(),
+            max_steps_per_task: default_use_api_max_steps(),
+            show_control_mode_debug: false,
+        }
+    }
+}
+
+/// Safe DTO exposed to the frontend (never leaks raw encrypted or plaintext API key).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UseApiConfigView {
+    pub enabled: bool,
+    pub backend: UseApiBackend,
+    pub cloud_provider: ProviderKind,
+    pub cloud_base_url: String,
+    pub cloud_model: String,
+    pub has_cloud_api_key: bool,
+    pub cloud_api_key_masked: Option<String>,
+    pub cloud_concurrency: u32,
+    pub cloud_rate_limit_rpm: u32,
+    pub local_base_url: String,
+    pub local_model: String,
+    pub max_cost_usd_per_task: f64,
+    pub max_steps_per_task: u32,
+    pub show_control_mode_debug: bool,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct SaveUseApiInput {
+    pub enabled: bool,
+    pub backend: UseApiBackend,
+    pub cloud_provider: ProviderKind,
+    pub cloud_base_url: String,
+    pub cloud_model: String,
+    /// `Some(non_empty)` replaces the DPAPI-encrypted key; `None`/empty preserves it.
+    pub cloud_api_key: Option<String>,
+    pub clear_cloud_api_key: Option<bool>,
+    pub cloud_concurrency: u32,
+    pub cloud_rate_limit_rpm: u32,
+    pub local_base_url: String,
+    pub local_model: String,
+    pub max_cost_usd_per_task: f64,
+    pub max_steps_per_task: u32,
+    pub show_control_mode_debug: bool,
+}
+
+impl UseApiConfig {
+    pub fn to_view(&self) -> UseApiConfigView {
+        let masked = self
+            .cloud_api_key_encrypted
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .and_then(|enc| decrypt_secret(enc).ok())
+            .map(|plain| mask_secret(&plain));
+        UseApiConfigView {
+            enabled: self.enabled,
+            backend: self.backend,
+            cloud_provider: self.cloud_provider,
+            cloud_base_url: self.cloud_base_url.clone(),
+            cloud_model: self.cloud_model.clone(),
+            has_cloud_api_key: masked.is_some(),
+            cloud_api_key_masked: masked,
+            cloud_concurrency: self.cloud_concurrency,
+            cloud_rate_limit_rpm: self.cloud_rate_limit_rpm,
+            local_base_url: self.local_base_url.clone(),
+            local_model: self.local_model.clone(),
+            max_cost_usd_per_task: self.max_cost_usd_per_task,
+            max_steps_per_task: self.max_steps_per_task,
+            show_control_mode_debug: self.show_control_mode_debug,
+        }
+    }
+
+    pub fn apply_input(&mut self, input: SaveUseApiInput) -> Result<(), String> {
+        self.enabled = input.enabled;
+        self.backend = input.backend;
+        self.cloud_provider = input.cloud_provider;
+        self.cloud_base_url = input.cloud_base_url.trim().trim_end_matches('/').to_string();
+        self.cloud_model = input.cloud_model.trim().to_string();
+        self.cloud_concurrency = input.cloud_concurrency.clamp(1, 16);
+        self.cloud_rate_limit_rpm = input.cloud_rate_limit_rpm.clamp(1, 600);
+        self.local_base_url = input.local_base_url.trim().trim_end_matches('/').to_string();
+        self.local_model = input.local_model.trim().to_string();
+        self.max_cost_usd_per_task = if input.max_cost_usd_per_task.is_finite() && input.max_cost_usd_per_task > 0.0 {
+            input.max_cost_usd_per_task.min(100.0)
+        } else {
+            0.0
+        };
+        self.max_steps_per_task = input.max_steps_per_task.min(500);
+        self.show_control_mode_debug = input.show_control_mode_debug;
+
+        if input.clear_cloud_api_key.unwrap_or(false) {
+            self.cloud_api_key_encrypted = None;
+        } else if let Some(raw_key) = input.cloud_api_key {
+            let trimmed = raw_key.trim();
+            if !trimmed.is_empty() {
+                self.cloud_api_key_encrypted = Some(encrypt_secret(trimmed)?);
+            }
+        }
+        Ok(())
+    }
+}
+
 /// A city picked in Settings for Today and weather lookups.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Place {
@@ -338,6 +549,12 @@ pub struct AppConfig {
     /// OTA update channel: `"stable"` (default) or `"beta"` (includes GitHub Pre-releases).
     #[serde(default = "default_update_channel")]
     pub update_channel: String,
+    /// Last active 4-mode interaction routing state (`fast` / `deep` / `voice` / `control`).
+    #[serde(default)]
+    pub interaction_mode: InteractionMode,
+    /// Isolated `UseAPI` configuration channel for Computer Use (`control` mode).
+    #[serde(default)]
+    pub use_api: UseApiConfig,
     /// Optional always-on 24/7 Linux node over LAN or Tailscale.
     #[serde(default)]
     pub node: NodeConfig,
@@ -451,6 +668,8 @@ impl Default for AppConfig {
             history_retention_days: default_history_retention_days(),
             calendar_alert_minutes: default_calendar_alert_minutes(),
             update_channel: default_update_channel(),
+            interaction_mode: InteractionMode::Fast,
+            use_api: UseApiConfig::default(),
             node: NodeConfig::default(),
         }
     }
@@ -820,6 +1039,7 @@ mod tests {
             scan_other_desktops: cfg.scan_other_desktops,
             scan_saver: cfg.scan_saver,
             battery_saver: cfg.battery_saver,
+            update_channel: cfg.update_channel.clone(),
         };
         cfg.apply_input(input).unwrap();
         let view = cfg.to_view();
@@ -870,5 +1090,40 @@ mod tests {
         assert_eq!(cfg.effective_voice_model(), "gpt-4o-mini");
         cfg.voice_model = "  gpt-4o-realtime-preview  ".to_string();
         assert_eq!(cfg.effective_voice_model(), "gpt-4o-realtime-preview");
+    }
+
+    #[test]
+    fn use_api_dpapi_and_four_mode_legacy_upgrade() {
+        let legacy: AppConfig = serde_json::from_str(r#"{"mode":"NormalScan","model_tier":"Light","provider":"OpenAiCompatible","base_url":"","light_model":"m","deep_model":"d","daily_token_limit":0,"daily_call_limit":0,"auto_downgrade_on_limit":false,"hotkey_summon":"Alt+Shift+G","hotkey_stealth":"Alt+Shift+H","autostart_silent":false,"exclude_from_capture":false,"theme":"dark","blacklist_processes":[],"blacklist_keywords":[]}"#).unwrap();
+        assert_eq!(legacy.interaction_mode, InteractionMode::Fast);
+        assert_eq!(legacy.use_api.backend, UseApiBackend::Cloud);
+        assert_eq!(InteractionMode::from_legacy_agent(true), InteractionMode::Deep);
+        assert_eq!(InteractionMode::from_legacy_agent(false), InteractionMode::Fast);
+
+        let mut cfg = legacy.use_api;
+        cfg.apply_input(SaveUseApiInput {
+            enabled: true,
+            backend: UseApiBackend::Cloud,
+            cloud_provider: ProviderKind::OpenAiCompatible,
+            cloud_base_url: "https://api.example.com/v1/".into(),
+            cloud_model: "computer-use-preview".into(),
+            cloud_api_key: Some("sk-test-useapi-1234567890".into()),
+            clear_cloud_api_key: None,
+            cloud_concurrency: 99,
+            cloud_rate_limit_rpm: 0,
+            local_base_url: "http://127.0.0.1:11434/v1/".into(),
+            local_model: "ui-tars".into(),
+            max_cost_usd_per_task: 2.5,
+            max_steps_per_task: 40,
+            show_control_mode_debug: true,
+        })
+        .unwrap();
+        assert_eq!(cfg.cloud_base_url, "https://api.example.com/v1");
+        assert_eq!(cfg.cloud_concurrency, 16);
+        assert_eq!(cfg.cloud_rate_limit_rpm, 1);
+        assert!(cfg.cloud_api_key_encrypted.as_deref().unwrap() != "sk-test-useapi-1234567890");
+        let view = cfg.to_view();
+        assert!(view.has_cloud_api_key);
+        assert!(view.show_control_mode_debug);
     }
 }

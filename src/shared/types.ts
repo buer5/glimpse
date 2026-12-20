@@ -282,6 +282,43 @@ export interface ActionProposal {
   expires_at: number;
 }
 
+export type InteractionMode = "fast" | "deep" | "voice" | "control";
+export type UseApiBackend = "cloud" | "local";
+
+export interface UseApiConfigView {
+  enabled: boolean;
+  backend: UseApiBackend;
+  cloud_provider: ProviderKind;
+  cloud_base_url: string;
+  cloud_model: string;
+  has_cloud_api_key: boolean;
+  cloud_api_key_masked: string | null;
+  cloud_concurrency: number;
+  cloud_rate_limit_rpm: number;
+  local_base_url: string;
+  local_model: string;
+  max_cost_usd_per_task: number;
+  max_steps_per_task: number;
+  show_control_mode_debug: boolean;
+}
+
+export interface SaveUseApiInput {
+  enabled: boolean;
+  backend: UseApiBackend;
+  cloud_provider: ProviderKind;
+  cloud_base_url: string;
+  cloud_model: string;
+  cloud_api_key: string | null;
+  clear_cloud_api_key?: boolean;
+  cloud_concurrency: number;
+  cloud_rate_limit_rpm: number;
+  local_base_url: string;
+  local_model: string;
+  max_cost_usd_per_task: number;
+  max_steps_per_task: number;
+  show_control_mode_debug: boolean;
+}
+
 export interface StateSnapshot {
   mode: AppMode;
   model_tier: ModelTier;
@@ -306,6 +343,10 @@ export interface StateSnapshot {
   agent_running_sessions: string[];
   /** Agents mode is switched on in the panel (the orb keeps its agent look meanwhile). */
   agent_enabled: boolean;
+  /** Unified 4-mode interaction routing state (`fast` / `deep` / `voice` / `control`). */
+  interaction_mode?: InteractionMode;
+  /** Whether the reserved `control` mode entry is shown for debugging. */
+  show_control_mode_debug?: boolean;
   /** Thinking depth for chat and agent replies; null leaves the model's default. */
   thinking_level: ThinkingLevel | null;
   focus_until?: number | null;

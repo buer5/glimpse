@@ -709,6 +709,10 @@ fn main() {
             commands::set_orb_anchor,
             commands::move_capsule_free,
             commands::snap_capsule_corner,
+            commands::set_interaction_mode,
+            commands::get_use_api_config,
+            commands::save_use_api_config,
+            commands::test_use_api_connection,
             commands::voice_rewrite_apply,
         ])
         .build(tauri::generate_context!())

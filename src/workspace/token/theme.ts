@@ -43,53 +43,53 @@ export function hudTheme(light: boolean): HudTheme {
   return light
     ? {
         light: true,
-        ground: "#f5f5f7",
-        text: "#1d1d1f",
-        secondary: "#6e6e73",
-        tertiary: "#8e8e93",
+        ground: "#f8f8f7",
+        text: "#18181b",
+        secondary: "#52525b",
+        tertiary: "#71717a",
         card: "#ffffff",
-        border: "rgba(0,0,0,.06)",
-        divider: "rgba(0,0,0,.08)",
-        track: "rgba(0,0,0,.10)",
-        segment: "rgba(0,0,0,.08)",
+        border: "rgba(15,15,20,.08)",
+        divider: "rgba(15,15,20,.08)",
+        track: "rgba(15,15,20,.09)",
+        segment: "rgba(15,15,20,.06)",
         selected: "#ffffff",
         surface: "#ffffff",
-        input: "#398ad6",
-        output: "#c26e12",
-        cache: "#00a091",
-        cacheWrite: "#9470cd",
-        reasoning: "#c35f92",
-        accent: "#1f9d55",
-        warning: "#b7791f",
+        input: "#2563eb",
+        output: "#d97706",
+        cache: "#0d9488",
+        cacheWrite: "#6366f1",
+        reasoning: "#db2777",
+        accent: "#2563eb",
+        warning: "#b45309",
         compaction: "#d97706",
-        action: "#0a6cdf",
-        pick: "rgba(0,0,0,.05)",
-        heat: ["rgba(0,0,0,.06)", "#c2e7cb", "#7ccb92", "#3a9d57", "#1d6b35"],
+        action: "#2563eb",
+        pick: "rgba(37,99,235,.07)",
+        heat: ["rgba(15,15,20,.06)", "#dbeafe", "#93c5fd", "#3b82f6", "#1d4ed8"],
       }
     : {
         light: false,
-        ground: "#282828",
-        text: "#f5f5f7",
-        secondary: "#98989d",
-        tertiary: "#6e6e73",
-        card: "rgba(255,255,255,.05)",
-        border: "rgba(255,255,255,.12)",
-        divider: "rgba(255,255,255,.10)",
-        track: "rgba(255,255,255,.12)",
-        segment: "rgba(255,255,255,.08)",
-        selected: "rgba(255,255,255,.24)",
-        surface: "#333333",
-        input: "#6db0f4",
-        output: "#e29858",
-        cache: "#31c3b5",
-        cacheWrite: "#b699eb",
-        reasoning: "#e38ab5",
-        accent: "#4ade80",
-        warning: "#eab308",
+        ground: "#0d0d0f",
+        text: "#f4f4f5",
+        secondary: "#c4c4cc",
+        tertiary: "#8e8e98",
+        card: "#141417",
+        border: "rgba(255,255,255,.09)",
+        divider: "rgba(255,255,255,.08)",
+        track: "rgba(255,255,255,.10)",
+        segment: "rgba(255,255,255,.07)",
+        selected: "#1f1f24",
+        surface: "#1a1a1f",
+        input: "#3b82f6",
+        output: "#f59e0b",
+        cache: "#14b8a6",
+        cacheWrite: "#818cf8",
+        reasoning: "#ec4899",
+        accent: "#3b82f6",
+        warning: "#f59e0b",
         compaction: "#f59e0b",
-        action: "#0a84ff",
-        pick: "rgba(255,255,255,.07)",
-        heat: ["rgba(255,255,255,.06)", "#0e4429", "#006d32", "#26a641", "#39d353"],
+        action: "#3b82f6",
+        pick: "rgba(59,130,246,.12)",
+        heat: ["rgba(255,255,255,.06)", "#172554", "#1d4ed8", "#3b82f6", "#93c5fd"],
       };
 }
 
@@ -108,15 +108,15 @@ export function kindColor(t: HudTheme, k: TokenKindKey): string {
   }
 }
 
-const PALETTE = ["#c084fc", "#60a5fa", "#2dd4bf", "#fb923c", "#f472b6", "#a3e635"];
+const PALETTE = ["#3b82f6", "#14b8a6", "#6366f1", "#f59e0b", "#ec4899", "#64748b"];
 
 export function seriesColor(id: string): string {
   const lower = id.toLowerCase();
-  if (lower.includes("claude") || lower.includes("fable")) return "#d18b68";
-  if (lower.includes("gpt") || lower.includes("openai")) return "#10a37f";
-  if (lower.includes("gemini") || lower.includes("google")) return "#8e75ff";
+  if (lower.includes("claude") || lower.includes("fable")) return "#818cf8";
+  if (lower.includes("gpt") || lower.includes("openai")) return "#14b8a6";
+  if (lower.includes("gemini") || lower.includes("google")) return "#3b82f6";
   if (lower.includes("deepseek")) return "#60a5fa";
-  if (lower.includes("swe")) return "#2dd4bf";
+  if (lower.includes("swe")) return "#0ea5e9";
   let hash = 0;
   for (const ch of id) hash = ((hash << 5) - hash + ch.charCodeAt(0)) | 0;
   return PALETTE[(hash >>> 0) % PALETTE.length];

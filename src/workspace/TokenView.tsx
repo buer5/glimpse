@@ -16,7 +16,7 @@ function useIsLightTheme(): boolean {
   return light;
 }
 
-/** Token statistics page ported from agent-hud-open (original visual style, solid surfaces). */
+/** Token statistics page (Glimpse palette, Usage & Sessions drill-down). */
 export function TokenView() {
   const [tab, setTab] = useState<TabId>("usage");
   const light = useIsLightTheme();

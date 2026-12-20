@@ -82,6 +82,15 @@ const STEPS: &[(&str, Step)] = &[
         crate::engine::connectors::init_call_logs_sql(c)
     }),
     ("screen_scan_summaries", |c| crate::storage::activity::init_summaries_sql(c)),
+    ("sessions.interaction_mode", |c| {
+        if has_column(c, "sessions", "interaction_mode")? {
+            return Ok(());
+        }
+        c.execute_batch(
+            "ALTER TABLE sessions ADD COLUMN interaction_mode TEXT NOT NULL DEFAULT 'fast';
+             UPDATE sessions SET interaction_mode = 'deep' WHERE agent = 1;",
+        )
+    }),
 ];
 
 pub const LATEST: u32 = STEPS.len() as u32;

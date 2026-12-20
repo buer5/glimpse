@@ -120,6 +120,9 @@ import type {
   TodayBrief,
   TodayInsight,
   UpdateCheckInfo,
+  InteractionMode,
+  UseApiConfigView,
+  SaveUseApiInput,
   LiveTranscriptLine,
   MicCalibrationResult,
   VoiceBriefEvent,
@@ -1456,6 +1459,45 @@ export const api = {
     isTauriRuntime() ? invoke<void>("move_capsule_free", { x, y }) : Promise.resolve(),
   snapCapsuleCorner: (x: number, y: number): Promise<string> =>
     isTauriRuntime() ? invoke<string>("snap_capsule_corner", { x, y }) : Promise.resolve("bottom-left"),
+  setInteractionMode: (mode: InteractionMode): Promise<StateSnapshot> =>
+    isTauriRuntime()
+      ? invoke<StateSnapshot>("set_interaction_mode", { mode })
+      : Promise.reject("preview"),
+  onInteractionMode: (cb: (mode: InteractionMode) => void): Promise<UnlistenFn> =>
+    isTauriRuntime()
+      ? safeListen<InteractionMode>("glimpse://interaction-mode", cb)
+      : Promise.resolve(() => {}),
+  getUseApiConfig: (): Promise<UseApiConfigView> =>
+    isTauriRuntime()
+      ? invoke<UseApiConfigView>("get_use_api_config")
+      : Promise.resolve({
+          enabled: false,
+          backend: "cloud",
+          cloud_provider: "OpenAiCompatible",
+          cloud_base_url: "",
+          cloud_model: "",
+          has_cloud_api_key: false,
+          cloud_api_key_masked: null,
+          cloud_concurrency: 2,
+          cloud_rate_limit_rpm: 30,
+          local_base_url: "http://127.0.0.1:11434/v1",
+          local_model: "",
+          max_cost_usd_per_task: 1.0,
+          max_steps_per_task: 30,
+          show_control_mode_debug: false,
+        }),
+  saveUseApiConfig: (input: SaveUseApiInput): Promise<UseApiConfigView> =>
+    isTauriRuntime()
+      ? invoke<UseApiConfigView>("save_use_api_config", { input })
+      : Promise.resolve({
+          ...input,
+          has_cloud_api_key: Boolean(input.cloud_api_key),
+          cloud_api_key_masked: input.cloud_api_key ? "sk-••••" : null,
+        }),
+  testUseApiConnection: (): Promise<string> =>
+    isTauriRuntime()
+      ? invoke<string>("test_use_api_connection")
+      : Promise.resolve("预览模式：UseAPI 连通性检测通过"),
   voiceRewriteApply: (text: string): Promise<void> =>
     isTauriRuntime() ? invoke<void>("voice_rewrite_apply", { text }) : Promise.resolve(),
   onLiveTranscript: (cb: (ev: LiveTranscriptLine) => void): Promise<UnlistenFn> =>

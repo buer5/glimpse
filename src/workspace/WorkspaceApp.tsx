@@ -44,6 +44,15 @@ function useTheme() {
   }, [theme]);
 }
 
+const NAV_ITEMS = [
+  { id: "home", label: "首页", Icon: HomeIcon, matches: (m: ModuleId) => m === "home" },
+  { id: "chat", label: "对话", Icon: ChatIcon, matches: (m: ModuleId) => m === "chat" },
+  { id: "schedule", label: "规划", Icon: TodayIcon, matches: (m: ModuleId) => m === "schedule" || m === "life" },
+  { id: "memory", label: "知识", Icon: BrainIcon, matches: (m: ModuleId) => m === "memory" || m === "projects" },
+  { id: "bots", label: "Bots", Icon: AgentIcon, matches: (m: ModuleId) => m === "bots" },
+  { id: "ecosystem", label: "生态", Icon: PlugIcon, matches: (m: ModuleId) => m === "ecosystem" || m === "node" || m === "token" },
+] as const;
+
 const MODULES = [
   { id: "home", label: "首页", Icon: HomeIcon },
   { id: "chat", label: "对话", Icon: ChatIcon },
@@ -58,6 +67,37 @@ const MODULES = [
 ] as const;
 
 type ModuleId = (typeof MODULES)[number]["id"] | "settings";
+
+function SubTabs<T extends string>({
+  items,
+  active,
+  onChange,
+}: {
+  items: { id: T; label: string }[];
+  active: T;
+  onChange: (id: T) => void;
+}) {
+  return (
+    <div className="shrink-0 h-11 px-6 border-b border-[var(--border-hairline)] flex items-center gap-1">
+      <div className="inline-flex items-center rounded-lg bg-[var(--bg-subtle)] p-0.5 text-[12px]">
+        {items.map((item) => (
+          <button
+            key={item.id}
+            type="button"
+            onClick={() => onChange(item.id)}
+            className={`h-7 px-3 rounded-md cursor-pointer transition-colors ${
+              active === item.id
+                ? "bg-[var(--bg-surface)] text-[var(--text-primary)] font-medium shadow-2xs"
+                : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+            }`}
+          >
+            {item.label}
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
 
 /** Glimpse Studio, the big window. */
 export function WorkspaceApp() {
@@ -306,45 +346,33 @@ export function WorkspaceApp() {
   return (
     <HostProvider value={host}>
       <div className="h-full flex text-[var(--text-primary)]">
-        <aside className="w-[68px] shrink-0 border-r border-[var(--border-hairline)] flex flex-col items-center gap-1 py-3">
+        <aside className="w-[68px] shrink-0 border-r border-[var(--border-hairline)] flex flex-col items-center gap-1 pt-3 pb-4">
           <div title="Glimpse Studio" className="mb-4 mt-1 w-8 h-8 select-none">
             <MorphOrb agent={null} />
           </div>
           <nav aria-label="主导航" className="flex flex-col items-center gap-1">
-            {MODULES.map(({ id, label, Icon }) => (
-              <button
-                key={id}
-                type="button"
-                aria-label={label}
-                aria-current={active === id ? "page" : undefined}
-                onClick={() => setActive(id)}
-                className={`w-[56px] py-1.5 rounded-lg flex flex-col items-center gap-1 cursor-pointer ${
-                  active === id
-                    ? "bg-[var(--bg-subtle)] text-[var(--text-primary)]"
-                    : "text-[var(--text-muted)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]"
-                }`}
-              >
-                <Icon className="w-[18px] h-[18px]" />
-                <span className={`text-[10.5px] ${active === id ? "font-medium" : ""}`}>{label}</span>
-              </button>
-            ))}
+            {NAV_ITEMS.map(({ id, label, Icon, matches }) => {
+              const on = matches(active);
+              return (
+                <button
+                  key={id}
+                  type="button"
+                  aria-label={label}
+                  aria-current={on ? "page" : undefined}
+                  onClick={() => setActive(id)}
+                  className={`w-[56px] py-1.5 rounded-lg flex flex-col items-center gap-1 cursor-pointer ${
+                    on
+                      ? "bg-[var(--bg-subtle)] text-[var(--text-primary)]"
+                      : "text-[var(--text-muted)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]"
+                  }`}
+                >
+                  <Icon className="w-[18px] h-[18px]" />
+                  <span className={`text-[10.5px] ${on ? "font-medium" : ""}`}>{label}</span>
+                </button>
+              );
+            })}
           </nav>
           <div className="mt-auto flex flex-col items-center gap-1">
-            <button
-              type="button"
-              aria-label={duplex.active ? "结束实时语音对话" : "开启实时语音对话"}
-              aria-pressed={duplex.active}
-              title={duplex.active ? "结束实时语音对话" : "开启实时语音对话（支持回声消除与随时打断）"}
-              onClick={toggleDuplex}
-              className={`w-[56px] py-1.5 rounded-lg flex flex-col items-center gap-1 cursor-pointer ${
-                duplex.active
-                  ? "bg-[var(--accent-soft)] text-[var(--accent)]"
-                  : "text-[var(--text-muted)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]"
-              }`}
-            >
-              <MicIcon className="w-[18px] h-[18px]" />
-              <span className={`text-[10.5px] ${duplex.active ? "font-medium" : ""}`}>语音</span>
-            </button>
             <button
               type="button"
               aria-label="设置"
@@ -438,48 +466,91 @@ export function WorkspaceApp() {
               onToggleBrowser={() => (browsing ? closeBrowser() : setBrowsing(true))}
             />
           )}
-          {active === "schedule" && <ScheduleTab layout="studio" />}
-          {active === "life" && <LifeTab layout="studio" />}
-          {active === "memory" && (
-            <div className="max-w-[1120px] mx-auto px-10 py-8 space-y-6">
-              <header className="flex items-center justify-between gap-4 border-b border-[var(--border-hairline)] pb-4">
-                <h1 className="text-[18px] font-semibold tracking-tight">记忆、知识库与工具调试</h1>
-                <div className="inline-flex items-center rounded-lg bg-[var(--bg-subtle)] p-0.5 text-[12px]">
-                  {[
-                    { id: "base" as const, label: "记忆本与来源" },
-                    { id: "kb-debug" as const, label: "知识库检索台" },
-                    { id: "mcp-debug" as const, label: "MCP 调试台" },
-                  ].map((tab) => (
-                    <button
-                      key={tab.id}
-                      type="button"
-                      onClick={() => setMemorySub(tab.id)}
-                      className={`h-7 px-3 rounded-md cursor-pointer transition-colors ${
-                        memorySub === tab.id
-                          ? "bg-[var(--bg-surface)] text-[var(--text-primary)] font-medium shadow-2xs"
-                          : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-                      }`}
-                    >
-                      {tab.label}
-                    </button>
-                  ))}
-                </div>
-              </header>
-              {memorySub === "base" && (
-                <div className="grid grid-cols-[minmax(0,1fr)_340px] gap-8 items-start">
-                  <MemoryTab />
-                  <KnowledgeGroup />
-                </div>
-              )}
-              {memorySub === "kb-debug" && <KnowledgeDebugView />}
-              {memorySub === "mcp-debug" && <McpDebugView />}
+          {(active === "schedule" || active === "life") && (
+            <div className="h-full flex flex-col min-h-0">
+              <SubTabs
+                items={[
+                  { id: "schedule", label: "日程" },
+                  { id: "life", label: "待办" },
+                ]}
+                active={active}
+                onChange={setActive}
+              />
+              <div className="flex-1 min-h-0 overflow-y-auto glass-scroll">
+                {active === "schedule" ? <ScheduleTab layout="studio" /> : <LifeTab layout="studio" />}
+              </div>
             </div>
           )}
-          {active === "projects" && <ProjectsView request={projectRequest} onStartTeam={(pid) => openTeam("", pid)} />}
+          {(active === "memory" || active === "projects") && (
+            <div className="h-full flex flex-col min-h-0">
+              <SubTabs
+                items={[
+                  { id: "memory", label: "记忆本与知识库" },
+                  { id: "projects", label: "项目" },
+                ]}
+                active={active}
+                onChange={setActive}
+              />
+              <div className={`flex-1 min-h-0 ${active === "projects" ? "overflow-hidden" : "overflow-y-auto glass-scroll"}`}>
+                {active === "projects" ? (
+                  <ProjectsView request={projectRequest} onStartTeam={(pid) => openTeam("", pid)} />
+                ) : (
+                  <div className="max-w-[1120px] mx-auto px-10 py-8 space-y-6">
+                    <header className="flex items-center justify-between gap-4 border-b border-[var(--border-hairline)] pb-4">
+                      <h1 className="text-[18px] font-semibold tracking-tight">记忆、知识库与工具调试</h1>
+                      <div className="inline-flex items-center rounded-lg bg-[var(--bg-subtle)] p-0.5 text-[12px]">
+                        {[
+                          { id: "base" as const, label: "记忆本与来源" },
+                          { id: "kb-debug" as const, label: "知识库检索台" },
+                          { id: "mcp-debug" as const, label: "MCP 调试台" },
+                        ].map((tab) => (
+                          <button
+                            key={tab.id}
+                            type="button"
+                            onClick={() => setMemorySub(tab.id)}
+                            className={`h-7 px-3 rounded-md cursor-pointer transition-colors ${
+                              memorySub === tab.id
+                                ? "bg-[var(--bg-surface)] text-[var(--text-primary)] font-medium shadow-2xs"
+                                : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                            }`}
+                          >
+                            {tab.label}
+                          </button>
+                        ))}
+                      </div>
+                    </header>
+                    {memorySub === "base" && (
+                      <div className="grid grid-cols-[minmax(0,1fr)_340px] gap-8 items-start">
+                        <MemoryTab />
+                        <KnowledgeGroup />
+                      </div>
+                    )}
+                    {memorySub === "kb-debug" && <KnowledgeDebugView />}
+                    {memorySub === "mcp-debug" && <McpDebugView />}
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
           {active === "bots" && <BotsView request={botRequest} />}
-          {active === "ecosystem" && <EcosystemView tabRequest={ecosystemRequest} />}
-          {active === "node" && <NodeView onOpenChat={() => setActive("chat")} />}
-          {active === "token" && <TokenView />}
+          {(active === "ecosystem" || active === "node" || active === "token") && (
+            <div className="h-full flex flex-col min-h-0">
+              <SubTabs
+                items={[
+                  { id: "ecosystem", label: "技能与 MCP" },
+                  { id: "node", label: "常开节点" },
+                  { id: "token", label: "Token 统计" },
+                ]}
+                active={active}
+                onChange={setActive}
+              />
+              <div className={`flex-1 min-h-0 ${active === "token" ? "overflow-y-auto glass-scroll" : "overflow-hidden"}`}>
+                {active === "ecosystem" && <EcosystemView tabRequest={ecosystemRequest} />}
+                {active === "node" && <NodeView onOpenChat={() => setActive("chat")} />}
+                {active === "token" && <TokenView />}
+              </div>
+            </div>
+          )}
           {active === "settings" && <SettingsTab layout="studio" sectionRequest={settingsRequest} />}
           </main>
         </div>

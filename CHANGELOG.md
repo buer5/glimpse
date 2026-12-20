@@ -1,5 +1,13 @@
 # Changelog
 
+## 3.13.0-beta.1
+
+-   **Token 统计页配色对齐 Glimpse**：将 `src/workspace/token/theme.ts` 的深/浅主题背景、卡片、分隔线、焦点蓝（`#2563eb` / `#3b82f6`）、五类 Token 与热力图色阶调整为 Glimpse 纸面灰/深炭 + 克莱因蓝体系，完整保留全部图表、热力图、会话钻取组件与交互功能。
+-   **四模式统一状态与路由抽象**：新增一等枚举 `InteractionMode`（`fast` 快速 / `deep` 深度 / `voice` 语音 / `control` 操控预留），通过 `sessions.interaction_mode` 迁移无损兼容旧 `agent` 字段；大小窗模式栏统一接入 `set_interaction_mode` 与 `glimpse://interaction-mode` 实时同步，`control` 默认隐藏、仅在调试开关开启时标记「开发中」。
+-   **独立 `UseAPI` 配置通道**：`AppConfig` 新增完全解耦的 `use_api` 配置节（支持 `cloud` 独立 Endpoint/协议/模型/Windows DPAPI 加密 Key/并发/RPM 与 `local` 本地服务地址/模型 ID），并在大窗「设置 → 模型」新增「操控模式（UseAPI）」独立配置卡及 `test_use_api_connection` 连通性测试。
+-   **`computer_use` 账本分桶与安全预算**：`storage/ledger.rs` 与前端 `SOURCE_LABEL` 新增 `computer_use`（操控模式）独立统计分桶；`llm/quota.rs` 新增 `check_computer_use_budget` 单任务步数/花费上限保护。
+-   **精简大窗侧栏**：左侧导航由 12 个按钮收口为 7 个（`首页` / `对话` / `规划` / `知识` / `Bots` / `生态` + 底部 `设置`），通过页面顶部标签栏无损切换 `日程/待办`、`记忆本与知识库/项目`、`技能与 MCP/常开节点/Token 统计`，彻底避免侧栏溢出与底部重叠。
+
 ## 3.12.2-beta.3
 
 -   **OTA 更新源切换（正式版 / 预览版）**：在 `AppConfig`、`Settings → 外观与自测` 新增 `update_channel` 设置项；选择「预览版」时检查 GitHub `releases` 列表并按 SemVer 预发布规则抓取最高非草稿版本（含 Pre-release），选择「正式版」保持读取 `releases/latest`；切换后立即保存并重置更新状态提示。

@@ -1,6 +1,7 @@
 import { formatM } from "../../shared/format";
 import { BackupGroup } from "./BackupSettings";
 import { ProjectsGroup } from "./ProjectSettings";
+import { UseApiSettings } from "./UseApiSettings";
 import { useEffect, useState } from "react";
 import { getVersion } from "@tauri-apps/api/app";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
@@ -1667,6 +1668,7 @@ export function SettingsTab({
             </Group>
 
             <PricingGroup />
+            <UseApiSettings />
           </>
         )}
 

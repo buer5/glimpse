@@ -3587,6 +3587,96 @@ pub fn snap_capsule_corner(
     set_orb_anchor(app, state, corner)
 }
 
+/// Switches the active 4-mode interaction routing (`fast` / `deep` / `voice` / `control`)
+/// and keeps legacy `agent_enabled` plus both windows synchronized.
+#[tauri::command]
+pub fn set_interaction_mode(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    mode: crate::storage::config::InteractionMode,
+) -> Result<StateSnapshot, String> {
+    {
+        let mut rt = state.runtime.lock().unwrap();
+        rt.config.interaction_mode = mode;
+        rt.agent_enabled = mode.is_deep();
+        save_config_to_disk(&rt.config)?;
+    }
+    let _ = app.emit("glimpse://interaction-mode", mode);
+    crate::state::emit_state(&app);
+    Ok(state.snapshot())
+}
+
+#[tauri::command]
+pub fn get_use_api_config(state: State<'_, AppState>) -> crate::storage::config::UseApiConfigView {
+    state.runtime.lock().unwrap().config.use_api.to_view()
+}
+
+#[tauri::command]
+pub fn save_use_api_config(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    input: crate::storage::config::SaveUseApiInput,
+) -> Result<crate::storage::config::UseApiConfigView, String> {
+    let view = {
+        let mut rt = state.runtime.lock().unwrap();
+        rt.config.use_api.apply_input(input)?;
+        save_config_to_disk(&rt.config)?;
+        rt.config.use_api.to_view()
+    };
+    crate::state::emit_state(&app);
+    Ok(view)
+}
+
+/// Lightweight connectivity probe for the isolated `UseAPI` channel (cloud or local).
+#[tauri::command]
+pub async fn test_use_api_connection(state: State<'_, AppState>) -> Result<String, String> {
+    use crate::storage::config::UseApiBackend;
+    let cfg = state.runtime.lock().unwrap().config.use_api.clone();
+    let client = crate::engine::agent_tools::proxied_client(std::time::Duration::from_secs(12));
+    let (base, model, api_key) = match cfg.backend {
+        UseApiBackend::Local => (cfg.local_base_url, cfg.local_model, None),
+        UseApiBackend::Cloud => {
+            let key = cfg
+                .cloud_api_key_encrypted
+                .as_deref()
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| "请先填写并保存 UseAPI 云端密钥".to_string())
+                .and_then(crate::win::crypto::decrypt_secret)?;
+            (cfg.cloud_base_url, cfg.cloud_model, Some(key))
+        }
+    };
+    let base = base.trim().trim_end_matches('/');
+    if base.is_empty() {
+        return Err("请先填写 UseAPI 服务地址".to_string());
+    }
+    let models_url = if base.ends_with("/models") { base.to_string() } else { format!("{base}/models") };
+    let started = std::time::Instant::now();
+    let mut req = client.get(&models_url);
+    if let Some(key) = api_key {
+        req = match cfg.cloud_provider {
+            crate::storage::config::ProviderKind::Claude => req.header("x-api-key", key),
+            crate::storage::config::ProviderKind::Gemini => req.header("x-goog-api-key", key),
+            crate::storage::config::ProviderKind::OpenAiCompatible => req.bearer_auth(key),
+        };
+    }
+    let resp = req
+        .send()
+        .await
+        .map_err(|e| format!("无法连接 UseAPI 服务（{models_url}）：{e}"))?;
+    let status = resp.status();
+    let ms = started.elapsed().as_millis();
+    if status.is_success() || status.as_u16() == 404 {
+        let label = match cfg.backend {
+            UseApiBackend::Local => "本地服务",
+            UseApiBackend::Cloud => "云端服务",
+        };
+        let model_note = if model.trim().is_empty() { String::new() } else { format!(" · 模型 {}", model.trim()) };
+        Ok(format!("{label}连通正常（HTTP {} · {ms}ms{model_note}）", status.as_u16()))
+    } else {
+        Err(format!("UseAPI 返回异常状态 HTTP {}", status.as_u16()))
+    }
+}
+
 #[tauri::command]
 pub fn voice_rewrite_apply(text: String) -> Result<(), String> {
     crate::win::audio_tools::paste_text_into_active_window(&text)

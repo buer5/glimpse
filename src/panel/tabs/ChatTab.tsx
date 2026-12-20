@@ -29,7 +29,7 @@ import { MarkdownView } from "../../shared/MarkdownView";
 import { useCopyFeedback } from "../../shared/useCopyFeedback";
 import { daysUntil, formatDaysLeft, todayKey } from "../../shared/lifeParser";
 import { isAllDay, useCalendarEvents } from "../../shared/schedule";
-import type { LifeOverview, PendingCard, ToolCard } from "../../shared/types";
+import type { InteractionMode, LifeOverview, PendingCard, ToolCard } from "../../shared/types";
 import { AutoHeight } from "../../shared/Motion";
 import { Attachments } from "./Attachments";
 import { reminderTime, useReminders } from "./RemindersView";
@@ -382,6 +382,25 @@ export function ChatTab() {
   // itself; in chat they are staged like a drop on the orb (content, image, paths).
   const draftRef = useRef(draft);
   draftRef.current = draft;
+  const [modeSynced, setModeSynced] = useState<InteractionMode>(snap?.interaction_mode ?? "fast");
+  useEffect(() => {
+    if (snap?.interaction_mode) setModeSynced(snap.interaction_mode);
+  }, [snap?.interaction_mode]);
+  useEffect(() => {
+    const un = api.onInteractionMode((m) => {
+      setModeSynced(m);
+      setAgentEnabled(m === "deep");
+    });
+    return () => {
+      un.then((fn) => fn());
+    };
+  }, [setAgentEnabled]);
+  const pickPanelMode = (m: InteractionMode) => {
+    setModeSynced(m);
+    setAgentEnabled(m === "deep");
+    if (m === "voice") void api.setVoiceDuplex(true).catch(() => {});
+    void api.setInteractionMode(m).catch(() => {});
+  };
   const agentEnabledRef = useRef(agentEnabled);
   agentEnabledRef.current = agentEnabled;
   const stagedFilesRef = useRef<string[]>([]);
@@ -1536,21 +1555,52 @@ export function ChatTab() {
           />
           <div className="flex items-center justify-between gap-2 px-2 pb-2">
             <div className="flex items-center gap-1">
-              <button
-                type="button"
-                aria-pressed={agentEnabled}
-                disabled={streaming}
-                title={agentEnabled ? "退出 Agents 模式" : "Agents 模式：读写文件、运行命令并遵循对应权限边界"}
-                onClick={() => setAgentEnabled(!agentEnabled)}
-                className={`h-7 px-2.5 rounded-full flex items-center gap-1 text-[11.5px] transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-default ${
-                  agentEnabled
-                    ? "bg-[var(--accent)] text-white font-medium"
-                    : "text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]"
-                }`}
-              >
-                <AgentIcon className="w-3.5 h-3.5" />
-                <span>Agents</span>
-              </button>
+              <div className="flex items-center rounded-full bg-[var(--bg-subtle)] p-0.5 text-[11px]">
+                <button
+                  type="button"
+                  disabled={streaming}
+                  title="快速模式：低延迟轻量直答"
+                  onClick={() => pickPanelMode("fast")}
+                  className={`h-6 px-2 rounded-full cursor-pointer transition-colors disabled:opacity-50 ${
+                    modeSynced === "fast" && !agentEnabled ? "bg-[var(--bg-surface)] text-[var(--text-primary)] font-medium" : "text-[var(--text-muted)]"
+                  }`}
+                >
+                  快速
+                </button>
+                <button
+                  type="button"
+                  disabled={streaming}
+                  title="深度模式：复杂推理、工具调用与 Worktree"
+                  onClick={() => pickPanelMode("deep")}
+                  className={`h-6 px-2 rounded-full flex items-center gap-1 cursor-pointer transition-colors disabled:opacity-50 ${
+                    agentEnabled ? "bg-[var(--accent)] text-white font-medium" : "text-[var(--text-muted)]"
+                  }`}
+                >
+                  <AgentIcon className="w-3 h-3" />
+                  深度
+                </button>
+                <button
+                  type="button"
+                  disabled={streaming}
+                  title="语音模式：实时可打断全双工语音"
+                  onClick={() => pickPanelMode("voice")}
+                  className={`h-6 px-2 rounded-full cursor-pointer transition-colors disabled:opacity-50 ${
+                    modeSynced === "voice" && !agentEnabled ? "bg-[var(--bg-surface)] text-[var(--text-primary)] font-medium" : "text-[var(--text-muted)]"
+                  }`}
+                >
+                  语音
+                </button>
+                {snap?.show_control_mode_debug && (
+                  <button
+                    type="button"
+                    disabled
+                    title="操控模式（开发中）"
+                    className="h-6 px-2 rounded-full text-[var(--text-muted)] opacity-60 cursor-not-allowed"
+                  >
+                    操控
+                  </button>
+                )}
+              </div>
               {!agentEnabled && (
                 <button
                   type="button"

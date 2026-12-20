@@ -20,6 +20,8 @@ pub mod source {
     pub const SCAN: &str = "scan";
     pub const VOICE: &str = "voice";
     pub const ROUTINE: &str = "routine";
+    /// Computer-use / control mode runs isolated on the dedicated `UseAPI` channel.
+    pub const COMPUTER_USE: &str = "computer_use";
     /// Titles, summaries, memory and other bookkeeping.
     pub const UPKEEP: &str = "upkeep";
 }

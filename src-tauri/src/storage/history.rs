@@ -423,7 +423,11 @@ pub fn is_recent_chat_session(conn: &Connection, session_id: &str, since: i64) -
 }
 
 pub fn set_session_agent(conn: &Connection, session_id: &str, agent: bool) -> Result<(), String> {
-    conn.execute("UPDATE sessions SET agent = ?1 WHERE id = ?2", rusqlite::params![agent as i64, session_id])
+    let mode = if agent { "deep" } else { "fast" };
+    conn.execute(
+        "UPDATE sessions SET agent = ?1, interaction_mode = ?2 WHERE id = ?3",
+        rusqlite::params![agent as i64, mode, session_id],
+    )
         .map(|_| ())
         .map_err(|e| format!("Failed to save session mode: {e}"))
 }

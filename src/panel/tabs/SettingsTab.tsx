@@ -1230,6 +1230,7 @@ function snapshotConfig(c: ConfigView, procText: string, kwText: string): string
     scan_other_desktops: c.scan_other_desktops,
     scan_saver: c.scan_saver,
     battery_saver: c.battery_saver,
+    update_channel: c.update_channel ?? "stable",
   });
 }
 
@@ -1452,6 +1453,7 @@ export function SettingsTab({
         scan_other_desktops: cfg.scan_other_desktops,
         scan_saver: cfg.scan_saver,
         battery_saver: cfg.battery_saver,
+        update_channel: cfg.update_channel ?? "stable",
       });
       const p = saved.blacklist_processes.join(", ");
       const k = saved.blacklist_keywords.join(", ");
@@ -1947,31 +1949,71 @@ export function SettingsTab({
                   ))}
                 </div>
               </Row>
-              <Row title="更新源" desc="选择正式版，或抓取 GitHub 预览版（Pre-release）">
-                <div className="ui-seg">
-                  {(
-                    [
-                      { v: "stable" as const, label: "正式版" },
-                      { v: "beta" as const, label: "预览版" },
-                    ]
-                  ).map((opt) => (
-                    <button
-                      key={opt.v}
-                      type="button"
-                      data-active={(cfg.update_channel ?? "stable") === opt.v}
-                      onClick={() => {
-                        const next = { ...cfg, update_channel: opt.v };
-                        setCfg(next);
-                        setUpdate(null);
-                        setUpdateMsg("");
-                        void api.saveConfig({ ...next, api_key: null }).catch(() => {});
-                      }}
-                    >
-                      {opt.label}
-                    </button>
-                  ))}
-                </div>
-              </Row>
+            </Group>
+            <Group title="更新">
+              <FluentToggle
+                label="开启预览版更新"
+                desc="开启后抓取 GitHub 预览版（Pre-release，如 x.x.x-beta.x）"
+                checked={(cfg.update_channel ?? "stable") === "beta"}
+                onChange={async (on) => {
+                  const channel = on ? "beta" : "stable";
+                  const next = { ...cfg, update_channel: channel as "stable" | "beta" };
+                  setCfg(next);
+                  setUpdate(null);
+                  setUpdateBusy(true);
+                  setUpdateMsg(on ? "已开启预览版更新，正在检查…" : "已切回正式版更新，正在检查…");
+                  try {
+                    const saved = await api.saveConfig({
+                      mode: next.mode,
+                      model_tier: next.model_tier,
+                      provider: next.provider,
+                      base_url: next.base_url,
+                      light_model: next.light_model,
+                      deep_model: next.deep_model,
+                      voice_model: (next.voice_model ?? "").trim(),
+                      api_key: null,
+                      daily_token_limit: Number(next.daily_token_limit) || 200000,
+                      daily_call_limit: Number(next.daily_call_limit) || 120,
+                      auto_downgrade_on_limit: next.auto_downgrade_on_limit,
+                      hotkey_summon: next.hotkey_summon,
+                      hotkey_stealth: next.hotkey_stealth,
+                      autostart_silent: next.autostart_silent,
+                      exclude_from_capture: next.exclude_from_capture,
+                      theme: next.theme,
+                      blacklist_processes: procText.split(",").map((s) => s.trim()).filter(Boolean),
+                      blacklist_keywords: kwText.split(",").map((s) => s.trim()).filter(Boolean),
+                      pause_trigger_secs: Number(next.pause_trigger_secs) || 4,
+                      proactive_cooldown_secs: Number(next.proactive_cooldown_secs) || 30,
+                      sound_enabled: next.sound_enabled,
+                      auto_memory_extract: next.auto_memory_extract,
+                      chat_per_hour: next.chat_per_hour,
+                      agent_workspace: next.agent_workspace.trim(),
+                      agent_worktree_isolation: next.agent_worktree_isolation,
+                      agent_max_tokens_per_run: Math.max(0, Math.round(Number(next.agent_max_tokens_per_run) || 0)),
+                      agent_max_cost_usd_per_run: Math.max(0, Number(next.agent_max_cost_usd_per_run) || 0),
+                      auto_agent_on_repeat: next.auto_agent_on_repeat,
+                      history_retention_days: next.history_retention_days,
+                      scan_other_desktops: next.scan_other_desktops,
+                      scan_saver: next.scan_saver,
+                      battery_saver: next.battery_saver,
+                      update_channel: channel,
+                    });
+                    setCfg(saved);
+                    const info = await api.checkUpdate();
+                    setUpdate(info);
+                    setUpdateMsg(
+                      info.newer
+                        ? `新版本 ${info.latest}${info.is_prerelease ? "（预览版）" : ""} 可以安装`
+                        : `已是最新版本 ${info.current}`
+                    );
+                    await panelStore?.refreshUpdateCheck();
+                  } catch (e) {
+                    setUpdateMsg(String(e));
+                  } finally {
+                    setUpdateBusy(false);
+                  }
+                }}
+              />
               <Row title="版本" desc={updateMsg || undefined}>
                 <div className="flex items-center gap-1.5">
                   <span className="font-mono-num text-[12px] text-[var(--text-secondary)]">{version}</span>
@@ -2005,6 +2047,8 @@ export function SettingsTab({
                   )}
                 </div>
               </Row>
+            </Group>
+            <Group title="快捷键">
               <Row title="快捷键速查" desc="常用面板与全局操作键位">
                 <button
                   type="button"

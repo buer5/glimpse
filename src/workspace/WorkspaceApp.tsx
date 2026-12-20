@@ -298,6 +298,14 @@ export function WorkspaceApp() {
         run: () => openSettings("shortcuts"),
       },
       {
+        id: "go:updates",
+        group: "前往",
+        label: "更新与预览版通道",
+        keywords: "update beta prerelease 更新 预览版 ota",
+        icon: <SettingsIcon className="w-4 h-4" />,
+        run: () => openSettings("lab"),
+      },
+      {
         id: "open:onboarding",
         group: "操作",
         label: "使用引导",

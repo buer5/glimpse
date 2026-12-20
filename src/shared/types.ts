@@ -41,7 +41,7 @@ export interface VoiceConfigPayload {
   hotkey_rewrite?: string;
   hotkey_duplex?: string;
   hotkey_transcript?: string;
-  orb_anchor?: "bottom-left" | "bottom-right" | "mid-left" | string;
+  orb_anchor?: "bottom-left" | "bottom-right" | "top-left" | "top-right" | "mid-left" | string;
 }
 
 export interface VoiceModelEntry {
@@ -442,6 +442,8 @@ export interface ConfigView {
   scan_saver: boolean;
   /** On the battery, background scans space out, and stop when the charge runs low. */
   battery_saver: boolean;
+  /** OTA update channel: `"stable"` or `"beta"` (includes GitHub Pre-releases). */
+  update_channel?: "stable" | "beta";
 }
 
 export interface SaveConfigInput {
@@ -483,6 +485,8 @@ export interface SaveConfigInput {
   scan_saver: boolean;
   /** On the battery, background scans space out, and stop when the charge runs low. */
   battery_saver: boolean;
+  /** OTA update channel: `"stable"` or `"beta"`. */
+  update_channel?: "stable" | "beta";
 }
 
 /** "user": chats, double-click scans, deep tasks · "auto": background scan tips and small talk. */
@@ -810,6 +814,8 @@ export interface UpdateCheckInfo {
   page_url: string;
   notes: string;
   installer_url: string | null;
+  channel?: "stable" | "beta";
+  is_prerelease?: boolean;
 }
 
 export type EntryTargetKind = "auto" | "event" | "note" | "habit" | "countdown" | "reminder" | "routine" | "project";

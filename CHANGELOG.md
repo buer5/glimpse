@@ -1,5 +1,10 @@
 # Changelog
 
+## 3.12.2-beta.3
+
+-   **OTA 更新源切换（正式版 / 预览版）**：在 `AppConfig`、`Settings → 外观与自测` 新增 `update_channel` 设置项；选择「预览版」时检查 GitHub `releases` 列表并按 SemVer 预发布规则抓取最高非草稿版本（含 Pre-release），选择「正式版」保持读取 `releases/latest`；切换后立即保存并重置更新状态提示。
+-   **悬浮小球支持拖拽吸附到任意屏幕角落**：按住小球拖动超过 6px 可自由拖动窗口并在松手时自动吸附到最近的四角（左上 / 右上 / 左下 / 右下），位置持久化至 `orb_anchor`；小窗展开位置、弧形快捷菜单、右键菜单、提示气泡与语音岛全部自动镜像适配四角方向；右键菜单「打开设置」同步改为直达大窗设置页。
+
 ## 3.12.2-beta.2
 
 -   **修复打开大窗死锁与小窗窗口管理崩坏**：将 `open_workspace_settings` 与 `open_panel_settings` 改为异步命令（`async fn`），避免在 Windows 主线程 IPC 回调内建窗导致 WebView2 事件循环死锁（大窗打不开、小窗卡死无法关闭）；托盘与手动扫屏缺密钥跳转也改为异步唤起大窗设置页；`window_coordinator::open_workspace` 增加 `BUILD_LOCK` 防止并发竞态建窗，并在建窗/显示后派发 handoff 事件；小窗增加 `CloseRequested` 保护，改为隐藏回收而非销毁窗口。

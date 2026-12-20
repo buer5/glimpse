@@ -335,6 +335,9 @@ pub struct AppConfig {
     /// Calendar events are announced this many minutes before they start; negative turns it off.
     #[serde(default = "default_calendar_alert_minutes")]
     pub calendar_alert_minutes: i64,
+    /// OTA update channel: `"stable"` (default) or `"beta"` (includes GitHub Pre-releases).
+    #[serde(default = "default_update_channel")]
+    pub update_channel: String,
     /// Optional always-on 24/7 Linux node over LAN or Tailscale.
     #[serde(default)]
     pub node: NodeConfig,
@@ -363,6 +366,18 @@ fn default_history_retention_days() -> u32 {
 
 fn default_calendar_alert_minutes() -> i64 {
     10
+}
+
+pub fn normalize_update_channel(raw: &str) -> &'static str {
+    if raw.trim().eq_ignore_ascii_case("beta") {
+        "beta"
+    } else {
+        "stable"
+    }
+}
+
+fn default_update_channel() -> String {
+    "stable".to_string()
 }
 
 fn default_pause_secs() -> u32 {
@@ -435,6 +450,7 @@ impl Default for AppConfig {
             voice: VoiceConfig::default(),
             history_retention_days: default_history_retention_days(),
             calendar_alert_minutes: default_calendar_alert_minutes(),
+            update_channel: default_update_channel(),
             node: NodeConfig::default(),
         }
     }
@@ -492,6 +508,8 @@ pub struct ConfigView {
     pub scan_saver: bool,
     #[serde(default = "default_true")]
     pub battery_saver: bool,
+    #[serde(default = "default_update_channel")]
+    pub update_channel: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -546,6 +564,8 @@ pub struct SaveConfigInput {
     pub scan_saver: bool,
     #[serde(default = "default_true")]
     pub battery_saver: bool,
+    #[serde(default = "default_update_channel")]
+    pub update_channel: String,
 }
 
 impl AppConfig {
@@ -601,6 +621,7 @@ impl AppConfig {
             scan_other_desktops: self.scan_other_desktops,
             scan_saver: self.scan_saver,
             battery_saver: self.battery_saver,
+            update_channel: normalize_update_channel(&self.update_channel).to_string(),
         }
     }
 
@@ -631,6 +652,7 @@ impl AppConfig {
         self.scan_other_desktops = input.scan_other_desktops;
         self.scan_saver = input.scan_saver;
         self.battery_saver = input.battery_saver;
+        self.update_channel = normalize_update_channel(&input.update_channel).to_string();
         if !HISTORY_RETENTION_CHOICES.contains(&input.history_retention_days) {
             return Err(format!("不支持的历史保留天数：{}", input.history_retention_days));
         }

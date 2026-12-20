@@ -3551,11 +3551,7 @@ pub fn set_orb_anchor(
     state: State<'_, AppState>,
     anchor: String,
 ) -> Result<String, String> {
-    let normalized = match anchor.trim() {
-        "bottom-right" => "bottom-right".to_string(),
-        "mid-left" => "mid-left".to_string(),
-        _ => "bottom-left".to_string(),
-    };
+    let normalized = crate::win::overlay::normalize_orb_anchor(&anchor).to_string();
     let docked = {
         let mut rt = state.runtime.lock().unwrap();
         rt.config.voice.orb_anchor = normalized.clone();
@@ -3571,6 +3567,24 @@ pub fn set_orb_anchor(
     }
     crate::state::emit_state(&app);
     Ok(normalized)
+}
+
+#[tauri::command]
+pub fn move_capsule_free(app: AppHandle, x: i32, y: i32) {
+    if let Some(capsule) = app.get_webview_window("capsule") {
+        crate::win::overlay::move_capsule_free_to(&capsule, x, y);
+    }
+}
+
+#[tauri::command]
+pub fn snap_capsule_corner(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    x: i32,
+    y: i32,
+) -> Result<String, String> {
+    let corner = crate::win::overlay::nearest_corner_for_point(x, y).to_string();
+    set_orb_anchor(app, state, corner)
 }
 
 #[tauri::command]

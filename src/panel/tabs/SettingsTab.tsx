@@ -1307,7 +1307,11 @@ export function SettingsTab({
     try {
       const info = await api.checkUpdate();
       setUpdate(info);
-      setUpdateMsg(info.newer ? `新版本 ${info.latest} 可以安装` : `已是最新版本 ${info.current}`);
+      setUpdateMsg(
+        info.newer
+          ? `新版本 ${info.latest}${info.is_prerelease ? "（预览版）" : ""} 可以安装`
+          : `已是最新版本 ${info.current}`
+      );
       await panelStore?.refreshUpdateCheck();
     } catch (e) {
       setUpdateMsg(String(e));
@@ -1935,6 +1939,31 @@ export function SettingsTab({
                       type="button"
                       data-active={cfg.theme === opt.v}
                       onClick={() => setCfg({ ...cfg, theme: opt.v })}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              </Row>
+              <Row title="更新源" desc="选择正式版，或抓取 GitHub 预览版（Pre-release）">
+                <div className="ui-seg">
+                  {(
+                    [
+                      { v: "stable" as const, label: "正式版" },
+                      { v: "beta" as const, label: "预览版" },
+                    ]
+                  ).map((opt) => (
+                    <button
+                      key={opt.v}
+                      type="button"
+                      data-active={(cfg.update_channel ?? "stable") === opt.v}
+                      onClick={() => {
+                        const next = { ...cfg, update_channel: opt.v };
+                        setCfg(next);
+                        setUpdate(null);
+                        setUpdateMsg("");
+                        void api.saveConfig({ ...next, api_key: null }).catch(() => {});
+                      }}
                     >
                       {opt.label}
                     </button>

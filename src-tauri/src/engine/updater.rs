@@ -6,6 +6,7 @@ use serde_json::Value;
 use tauri::{AppHandle, Emitter};
 
 const RELEASES_API: &str = "https://api.github.com/repos/buer5/glimpse/releases/latest";
+const RELEASES_LIST_API: &str = "https://api.github.com/repos/buer5/glimpse/releases?per_page=20";
 /// Installers are only taken from this repository's release downloads.
 const ASSET_PREFIX: &str = "https://github.com/buer5/glimpse/releases/download/";
 
@@ -19,6 +20,9 @@ pub struct UpdateInfo {
     pub notes: String,
     /// The `*-setup.exe` asset, when the release has one.
     pub installer_url: Option<String>,
+    /// Active update channel: `"stable"` or `"beta"`.
+    pub channel: String,
+    pub is_prerelease: bool,
 }
 
 /// `v0.2.0` / `0.2.0` / `3.12.2-beta.1` ordered by SemVer: stable beats prerelease for the same
@@ -63,10 +67,27 @@ fn client(timeout_secs: u64) -> reqwest::Client {
     crate::engine::agent_tools::proxied_client(std::time::Duration::from_secs(timeout_secs))
 }
 
+pub(crate) fn pick_release<'a>(releases: &'a [Value], channel: &str) -> Option<&'a Value> {
+    let allow_pre = crate::storage::config::normalize_update_channel(channel) == "beta";
+    releases
+        .iter()
+        .filter(|r| !r["draft"].as_bool().unwrap_or(false))
+        .filter(|r| allow_pre || !r["prerelease"].as_bool().unwrap_or(false))
+        .filter(|r| !r["tag_name"].as_str().unwrap_or_default().trim().is_empty())
+        .max_by_key(|r| parse_version(r["tag_name"].as_str().unwrap_or_default()))
+}
+
 pub async fn check(app: &AppHandle) -> Result<UpdateInfo, String> {
+    use tauri::Manager;
     let current = app.package_info().version.to_string();
+    let channel = {
+        let st = app.state::<crate::state::AppState>();
+        let raw = st.runtime.lock().unwrap().config.update_channel.clone();
+        crate::storage::config::normalize_update_channel(&raw).to_string()
+    };
+    let url = if channel == "beta" { RELEASES_LIST_API } else { RELEASES_API };
     let resp = client(20)
-        .get(RELEASES_API)
+        .get(url)
         .header("User-Agent", "Glimpse-updater")
         .header("Accept", "application/vnd.github+json")
         .send()
@@ -75,8 +96,15 @@ pub async fn check(app: &AppHandle) -> Result<UpdateInfo, String> {
     if !resp.status().is_success() {
         return Err(format!("GitHub 返回 {}", resp.status()));
     }
-    let release: Value = resp.json().await.map_err(|e| format!("读取版本信息失败：{e}"))?;
+    let payload: Value = resp.json().await.map_err(|e| format!("读取版本信息失败：{e}"))?;
+    let release = if channel == "beta" {
+        let list = payload.as_array().ok_or_else(|| "版本列表格式不正确".to_string())?;
+        pick_release(list, "beta").cloned().ok_or_else(|| "暂未找到可用预览版本".to_string())?
+    } else {
+        payload
+    };
     let latest = release["tag_name"].as_str().unwrap_or_default().trim_start_matches(['v', 'V']).to_string();
+    let is_prerelease = release["prerelease"].as_bool().unwrap_or(false);
     let installer_url = release["assets"].as_array().and_then(|assets| {
         assets.iter().find_map(|a| {
             let name = a["name"].as_str()?;
@@ -91,6 +119,8 @@ pub async fn check(app: &AppHandle) -> Result<UpdateInfo, String> {
         page_url: release["html_url"].as_str().unwrap_or_default().to_string(),
         notes: release["body"].as_str().unwrap_or_default().chars().take(4000).collect(),
         installer_url,
+        channel,
+        is_prerelease,
     })
 }
 
@@ -167,5 +197,17 @@ mod tests {
         assert!(parse_version("v3.12.2") > parse_version("v3.12.2-beta.9"));
         assert!(parse_version("v3.12.2-beta.1") > parse_version("v3.12.2-alpha.9"));
         assert_eq!(parse_version("v1.2"), parse_version("1.2.0"));
+    }
+
+    #[test]
+    fn pick_release_respects_channel_and_skips_drafts() {
+        let releases = vec![
+            serde_json::json!({ "tag_name": "v3.12.3-beta.1", "draft": true, "prerelease": true }),
+            serde_json::json!({ "tag_name": "v3.12.2-beta.3", "draft": false, "prerelease": true }),
+            serde_json::json!({ "tag_name": "v3.12.2-beta.1", "draft": false, "prerelease": true }),
+            serde_json::json!({ "tag_name": "v3.12.1", "draft": false, "prerelease": false }),
+        ];
+        assert_eq!(super::pick_release(&releases, "stable").unwrap()["tag_name"], "v3.12.1");
+        assert_eq!(super::pick_release(&releases, "beta").unwrap()["tag_name"], "v3.12.2-beta.3");
     }
 }

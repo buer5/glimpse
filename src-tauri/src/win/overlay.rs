@@ -47,13 +47,63 @@ fn orb_anchor_store() -> &'static Mutex<String> {
     ORB_ANCHOR.get_or_init(|| Mutex::new("bottom-left".to_string()))
 }
 
-pub fn set_orb_anchor_mode(anchor: &str) {
-    let normalized = match anchor.trim() {
+pub fn normalize_orb_anchor(anchor: &str) -> &'static str {
+    match anchor.trim() {
         "bottom-right" => "bottom-right",
+        "top-left" => "top-left",
+        "top-right" => "top-right",
         "mid-left" => "mid-left",
         _ => "bottom-left",
-    };
-    *orb_anchor_store().lock().unwrap() = normalized.to_string();
+    }
+}
+
+pub fn set_orb_anchor_mode(anchor: &str) {
+    *orb_anchor_store().lock().unwrap() = normalize_orb_anchor(anchor).to_string();
+}
+
+/// Maps a physical screen point to the nearest of the four work-area corners.
+pub fn corner_for_point(x: i32, y: i32, work_area: (i32, i32, i32, i32)) -> &'static str {
+    let (left, top, right, bottom) = work_area;
+    let is_right = x >= (left + right) / 2;
+    let is_top = y < (top + bottom) / 2;
+    match (is_top, is_right) {
+        (true, false) => "top-left",
+        (true, true) => "top-right",
+        (false, true) => "bottom-right",
+        (false, false) => "bottom-left",
+    }
+}
+
+/// Moves the capsule window freely while the user drags it, clamped inside the primary work area.
+pub fn move_capsule_free_to(window: &WebviewWindow, x: i32, y: i32) {
+    #[cfg(windows)]
+    if let Some(hwnd) = hwnd_from_window(window) {
+        let (left, top, right, bottom) = primary_work_area();
+        let mut rect = RECT::default();
+        let (w, h) = if unsafe { GetWindowRect(hwnd, &mut rect).is_ok() } {
+            ((rect.right - rect.left).max(1), (rect.bottom - rect.top).max(1))
+        } else {
+            (84, 88)
+        };
+        let cx = x.clamp(left, (right - w).max(left));
+        let cy = y.clamp(top, (bottom - h).max(top));
+        let _ = window.set_position(PhysicalPosition::new(cx, cy));
+        return;
+    }
+    let _ = (window, x, y);
+}
+
+/// Picks the nearest screen corner for the window's current center (or given physical point).
+pub fn nearest_corner_for_point(x: i32, y: i32) -> &'static str {
+    #[cfg(windows)]
+    {
+        return corner_for_point(x, y, primary_work_area());
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (x, y);
+        "bottom-left"
+    }
 }
 
 pub fn get_orb_anchor_mode() -> String {
@@ -408,6 +458,8 @@ pub fn resize_and_anchor_capsule(window: &WebviewWindow, logical_w: f64, logical
         let anchor = get_orb_anchor_mode();
         let (x, y) = match anchor.as_str() {
             "bottom-right" => (right - w_px as i32, bottom - h_px as i32),
+            "top-left" => (left, top),
+            "top-right" => (right - w_px as i32, top),
             "mid-left" => (left, top + ((bottom - top - h_px as i32) / 2).max(0)),
             _ => (left, bottom - h_px as i32),
         };
@@ -533,12 +585,14 @@ pub fn position_panel_above_capsule(window: &WebviewWindow) {
         let margin = (12.0 * scale).round() as i32;
 
         let anchor = get_orb_anchor_mode();
-        let x = if anchor == "bottom-right" {
-            (right - width_px - margin).max(left + margin)
-        } else {
-            left + margin
+        let x = match anchor.as_str() {
+            "bottom-right" | "top-right" => (right - width_px - margin).max(left + margin),
+            _ => left + margin,
         };
-        let y = (bottom - height_px - margin).max(top + margin);
+        let y = match anchor.as_str() {
+            "top-left" | "top-right" => top + margin,
+            _ => (bottom - height_px - margin).max(top + margin),
+        };
         let _ = window.set_size(PhysicalSize::new(width_px as u32, height_px as u32));
         let _ = window.set_position(PhysicalPosition::new(x, y));
         return;
@@ -633,4 +687,21 @@ pub fn spawn_hit_test_loop(
             tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn corner_for_point_snaps_to_all_four_quadrants() {
+        let area = (0, 0, 1920, 1080);
+        assert_eq!(corner_for_point(100, 100, area), "top-left");
+        assert_eq!(corner_for_point(1800, 100, area), "top-right");
+        assert_eq!(corner_for_point(100, 900, area), "bottom-left");
+        assert_eq!(corner_for_point(1800, 900, area), "bottom-right");
+        assert_eq!(normalize_orb_anchor("top-right"), "top-right");
+        assert_eq!(normalize_orb_anchor("top-left"), "top-left");
+        assert_eq!(normalize_orb_anchor("unknown"), "bottom-left");
+    }
 }

@@ -958,9 +958,7 @@ export const api = {
   detectPlace: () => invoke<PlaceInfo>("detect_place"),
   checkUpdate: () =>
     isTauriRuntime()
-      ? invoke<{ current: string; latest: string; newer: boolean; page_url: string; notes: string; installer_url: string | null }>(
-          "check_update"
-        )
+      ? invoke<UpdateCheckInfo>("check_update")
       : Promise.resolve(getPreviewUpdate()),
   installUpdate: (url: string) =>
     isTauriRuntime() ? invoke<void>("install_update", { url }) : Promise.resolve(),
@@ -1454,6 +1452,10 @@ export const api = {
     isTauriRuntime() ? invoke<string | null>("read_clipboard_text") : Promise.resolve(null),
   setOrbAnchor: (anchor: string): Promise<string> =>
     isTauriRuntime() ? invoke<string>("set_orb_anchor", { anchor }) : Promise.resolve(anchor),
+  moveCapsuleFree: (x: number, y: number): Promise<void> =>
+    isTauriRuntime() ? invoke<void>("move_capsule_free", { x, y }) : Promise.resolve(),
+  snapCapsuleCorner: (x: number, y: number): Promise<string> =>
+    isTauriRuntime() ? invoke<string>("snap_capsule_corner", { x, y }) : Promise.resolve("bottom-left"),
   voiceRewriteApply: (text: string): Promise<void> =>
     isTauriRuntime() ? invoke<void>("voice_rewrite_apply", { text }) : Promise.resolve(),
   onLiveTranscript: (cb: (ev: LiveTranscriptLine) => void): Promise<UnlistenFn> =>

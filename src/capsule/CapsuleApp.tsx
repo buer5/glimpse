@@ -58,41 +58,51 @@ function fullRect(w: number, h: number): LogicalRect[] {
   return [{ x: 0, y: 0, width: w, height: h }];
 }
 
-function orbRect(w: number, h: number, isRight: boolean): LogicalRect[] {
-  return [{ x: isRight ? w - MARGIN - ORB - 4 : MARGIN - 4, y: h - MARGIN - ORB - 4, width: ORB + 8, height: ORB + 8 }];
+function orbRect(w: number, h: number, isRight: boolean, isTop: boolean): LogicalRect[] {
+  return [
+    {
+      x: isRight ? w - MARGIN - ORB - 4 : MARGIN - 4,
+      y: isTop ? MARGIN - 4 : h - MARGIN - ORB - 4,
+      width: ORB + 8,
+      height: ORB + 8,
+    },
+  ];
 }
 
 const ARC_ANGLES_RIGHT = [96, 128, 160, 180];
 
-function arcPoint(idx: number, w: number, h: number, isRight: boolean) {
+function arcPoint(idx: number, w: number, h: number, isRight: boolean, isTop: boolean) {
   const angle = isRight ? ARC_ANGLES_RIGHT[idx] : ARC_ANGLES[idx];
   const rad = (angle * Math.PI) / 180;
   const cx = isRight ? w - MARGIN - ORB / 2 : ORB_CENTER_X;
-  const cy = h - MARGIN - ORB / 2;
+  const cy = isTop ? MARGIN + ORB / 2 : h - MARGIN - ORB / 2;
+  const dySign = isTop ? 1 : -1;
   return {
     x: cx + ARC_RADIUS * Math.cos(rad),
-    y: cy - ARC_RADIUS * Math.sin(rad),
+    y: cy + dySign * ARC_RADIUS * Math.sin(rad),
     dx: -ARC_RADIUS * Math.cos(rad),
-    dy: ARC_RADIUS * Math.sin(rad),
+    dy: -dySign * ARC_RADIUS * Math.sin(rad),
   };
 }
 
 // Label sits just beyond the action, pushed outward along the same ray so it never covers a neighbour.
-function tipPlacement(idx: number, w: number, h: number, isRight: boolean): { left: number; top: number; transform: string } {
+function tipPlacement(idx: number, w: number, h: number, isRight: boolean, isTop: boolean): { left: number; top: number; transform: string } {
   const angle = isRight ? ARC_ANGLES_RIGHT[idx] : ARC_ANGLES[idx];
   const rad = (angle * Math.PI) / 180;
   const r = ARC_RADIUS + ACTION / 2 + 6;
   const cx = isRight ? w - MARGIN - ORB / 2 : ORB_CENTER_X;
+  const cy = isTop ? MARGIN + ORB / 2 : h - MARGIN - ORB / 2;
   const left = cx + r * Math.cos(rad);
-  const top = h - MARGIN - ORB / 2 - r * Math.sin(rad);
+  const top = cy + (isTop ? 1 : -1) * r * Math.sin(rad);
+  const vShift = isTop ? "0%" : "-100%";
   if (isRight) {
-    if (angle <= 100) return { left, top, transform: "translate(-50%, -100%)" };
+    if (angle <= 100) return { left, top, transform: `translate(-50%, ${vShift})` };
     if (angle >= 170) return { left, top, transform: "translate(-100%, -50%)" };
-    return { left, top, transform: "translate(-100%, -70%)" };
+    return { left, top, transform: `translate(-100%, ${isTop ? "-30%" : "-70%"})` };
   }
-  if (angle >= 80) return { left, top, transform: "translate(-50%, -100%)" };
+  if (angle >= 80) return { left, top, transform: `translate(-50%, ${vShift})` };
   if (angle <= 10) return { left, top, transform: "translate(0, -50%)" };
-  return { left, top, transform: "translate(0, -70%)" };
+  return { left, top, transform: `translate(0, ${isTop ? "-30%" : "-70%"})` };
 }
 
 function moodOf(snap: StateSnapshot): OrbMood {
@@ -176,6 +186,18 @@ export function CapsuleApp() {
   const closeAnimTimerRef = useRef<number | null>(null);
   const rafRef = useRef<number | null>(null);
   const clickTimerRef = useRef<number | null>(null);
+  const dragRef = useRef<{
+    pointerId: number;
+    startScreenX: number;
+    startScreenY: number;
+    offsetX: number;
+    offsetY: number;
+    dragging: boolean;
+    lastX: number;
+    lastY: number;
+  } | null>(null);
+  const dragMovedRef = useRef(false);
+  const dragRafRef = useRef<number | null>(null);
 
   useEffect(() => {
     api.getState().then(setSnap).catch(() => {});
@@ -200,7 +222,8 @@ export function CapsuleApp() {
   const hasSide = Boolean(displayPhrase || approval) && !voiceOn;
   const hidden = !snap || snap.stealth_hidden || Boolean(snap.auto_stealth_reason) || snap.game_suppressed;
 
-  const isRight = orbAnchor === "bottom-right";
+  const isRight = orbAnchor === "bottom-right" || orbAnchor === "top-right";
+  const isTop = orbAnchor === "top-left" || orbAnchor === "top-right";
 
   const computeLayout = useCallback((): Layout | null => {
     if (!snap || hidden) return null;
@@ -223,8 +246,8 @@ export function CapsuleApp() {
     if (arcActive) {
       return { w: ARC_SIZE[0], h: ARC_SIZE[1], rects: fullRect(ARC_SIZE[0], ARC_SIZE[1]) };
     }
-    return { w: REST_SIZE[0], h: REST_SIZE[1], rects: orbRect(REST_SIZE[0], REST_SIZE[1], isRight) };
-  }, [snap, hidden, island, dockPeek, menuOpen, hasSide, displayPhrase, approval, arcActive, isRight]);
+    return { w: REST_SIZE[0], h: REST_SIZE[1], rects: orbRect(REST_SIZE[0], REST_SIZE[1], isRight, isTop) };
+  }, [snap, hidden, island, dockPeek, menuOpen, hasSide, displayPhrase, approval, arcActive, isRight, isTop]);
 
   useLayoutEffect(() => {
     const layout = computeLayout();
@@ -311,7 +334,80 @@ export function CapsuleApp() {
     }, 220);
   };
 
+  const handleOrbPointerDown = (e: React.PointerEvent<HTMLButtonElement>) => {
+    if (e.button !== 0 || voiceOn) return;
+    const dpr = window.devicePixelRatio || 1;
+    const sx = e.screenX * dpr;
+    const sy = e.screenY * dpr;
+    dragMovedRef.current = false;
+    dragRef.current = {
+      pointerId: e.pointerId,
+      startScreenX: sx,
+      startScreenY: sy,
+      offsetX: e.clientX * dpr,
+      offsetY: e.clientY * dpr,
+      dragging: false,
+      lastX: sx,
+      lastY: sy,
+    };
+    e.currentTarget.setPointerCapture(e.pointerId);
+  };
+
+  const handleOrbPointerMove = (e: React.PointerEvent<HTMLButtonElement>) => {
+    const drag = dragRef.current;
+    if (!drag || drag.pointerId !== e.pointerId) return;
+    const dpr = window.devicePixelRatio || 1;
+    const sx = e.screenX * dpr;
+    const sy = e.screenY * dpr;
+    drag.lastX = sx;
+    drag.lastY = sy;
+    if (!drag.dragging) {
+      if (Math.hypot(sx - drag.startScreenX, sy - drag.startScreenY) < 6 * dpr) return;
+      drag.dragging = true;
+      dragMovedRef.current = true;
+      clearTimers();
+      if (clickTimerRef.current) {
+        window.clearTimeout(clickTimerRef.current);
+        clickTimerRef.current = null;
+      }
+      setMenuOpen(false);
+      setArcStage("rest");
+      setHoveredIdx(null);
+    }
+    const targetX = Math.round(sx - drag.offsetX);
+    const targetY = Math.round(sy - drag.offsetY);
+    if (dragRafRef.current === null) {
+      dragRafRef.current = window.requestAnimationFrame(() => {
+        dragRafRef.current = null;
+        api.moveCapsuleFree(targetX, targetY).catch(() => {});
+      });
+    }
+  };
+
+  const handleOrbPointerUp = (e: React.PointerEvent<HTMLButtonElement>) => {
+    const drag = dragRef.current;
+    if (!drag || drag.pointerId !== e.pointerId) return;
+    dragRef.current = null;
+    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    }
+    if (dragRafRef.current !== null) {
+      window.cancelAnimationFrame(dragRafRef.current);
+      dragRafRef.current = null;
+    }
+    if (drag.dragging) {
+      api
+        .snapCapsuleCorner(Math.round(drag.lastX), Math.round(drag.lastY))
+        .then((corner) => setLocalAnchor(corner))
+        .catch(() => {});
+    }
+  };
+
   const handleOrbClick = () => {
+    if (dragMovedRef.current) {
+      dragMovedRef.current = false;
+      return;
+    }
     // While it listens, a click on the orb means "that's all, send it".
     if (voice.phase === "listening" && voice.target === "assistant") {
       api.voiceFinish().catch(() => {});
@@ -372,7 +468,7 @@ export function CapsuleApp() {
     <div
       style={{
         ...(isRight ? { right: MARGIN - ISLAND_PAD } : { left: MARGIN - ISLAND_PAD }),
-        bottom: MARGIN - ISLAND_PAD,
+        ...(isTop ? { top: MARGIN - ISLAND_PAD } : { bottom: MARGIN - ISLAND_PAD }),
         display: !snap || hidden ? "none" : undefined,
       }}
       className="absolute z-10"
@@ -393,7 +489,11 @@ export function CapsuleApp() {
     return (
       <>
         {voiceLayer}
-        <div className={`w-full h-full flex items-end pb-2 ${isRight ? "justify-end" : "justify-start"}`}>
+        <div
+          className={`w-full h-full flex ${isTop ? "items-start pt-2" : "items-end pb-2"} ${
+            isRight ? "justify-end" : "justify-start"
+          }`}
+        >
           <button
             type="button"
             aria-label="展开 Glimpse"
@@ -492,9 +592,18 @@ export function CapsuleApp() {
       key: "anchor",
       icon: <ChevronRightIcon className="w-3.5 h-3.5" />,
       label: "切换悬浮位置",
-      hint: orbAnchor === "bottom-right" ? "右下" : orbAnchor === "mid-left" ? "左中" : "左下",
+      hint:
+        orbAnchor === "bottom-right"
+          ? "右下"
+          : orbAnchor === "top-right"
+            ? "右上"
+            : orbAnchor === "top-left"
+              ? "左上"
+              : orbAnchor === "mid-left"
+                ? "左中"
+                : "左下",
       onClick: () => {
-        const order = ["bottom-left", "bottom-right", "mid-left"];
+        const order = ["bottom-left", "bottom-right", "top-right", "top-left"];
         const next = order[(order.indexOf(orbAnchor) + 1) % order.length];
         setLocalAnchor(next);
         api.setOrbAnchor(next).catch(() => {});
@@ -505,7 +614,9 @@ export function CapsuleApp() {
       icon: <SettingsIcon className="w-3.5 h-3.5" />,
       label: "打开设置",
       hint: null,
-      onClick: () => api.togglePanel("settings"),
+      onClick: () => {
+        api.openWorkspaceSettings("model").catch(() => {});
+      },
     },
   ];
 
@@ -525,7 +636,10 @@ export function CapsuleApp() {
       {menuOpen && (
         <div
           role="menu"
-          style={{ ...(isRight ? { right: MARGIN } : { left: MARGIN }), bottom: MARGIN + ORB + 8 }}
+          style={{
+            ...(isRight ? { right: MARGIN } : { left: MARGIN }),
+            ...(isTop ? { top: MARGIN + ORB + 8 } : { bottom: MARGIN + ORB + 8 }),
+          }}
           className="orb-surface orb-pop-up absolute w-[184px] rounded-[10px] p-1 text-[12px]"
         >
           {menuItems.map((item, i) => (
@@ -554,7 +668,7 @@ export function CapsuleApp() {
         <div
           style={{
             ...(isRight ? { right: SIDE_LEFT } : { left: SIDE_LEFT }),
-            bottom: MARGIN,
+            ...(isTop ? { top: MARGIN } : { bottom: MARGIN }),
             maxWidth: SIDE_WIDTH - SIDE_LEFT - 8,
           }}
           className={`absolute flex flex-col gap-2 ${isRight ? "items-end" : "items-start"}`}
@@ -605,11 +719,11 @@ export function CapsuleApp() {
         !hasSide &&
         !voiceOn &&
         actions.map((a, idx) => {
-          const p = arcPoint(idx, winW, winH, isRight);
+          const p = arcPoint(idx, winW, winH, isRight, isTop);
           return (
             <div key={a.title}>
               {hoveredIdx === idx && arcOpen && (
-                <div style={tipPlacement(idx, winW, winH, isRight)} className="orb-tip absolute pointer-events-none">
+                <div style={tipPlacement(idx, winW, winH, isRight, isTop)} className="orb-tip absolute pointer-events-none">
                   {a.title}
                 </div>
               )}
@@ -635,17 +749,22 @@ export function CapsuleApp() {
           );
         })}
 
-      {/* The orb itself */}
+      {/* The orb itself (drag to any of the 4 screen corners) */}
       <button
         type="button"
         aria-label="Glimpse 助手"
+        onPointerDown={handleOrbPointerDown}
+        onPointerMove={handleOrbPointerMove}
+        onPointerUp={handleOrbPointerUp}
+        onPointerCancel={handleOrbPointerUp}
         onClick={handleOrbClick}
         onContextMenu={handleContextMenu}
         style={{
           ...(isRight ? { right: MARGIN } : { left: MARGIN }),
-          bottom: MARGIN,
+          ...(isTop ? { top: MARGIN } : { bottom: MARGIN }),
           width: ORB,
           height: ORB,
+          touchAction: "none",
           // The orb breathes with the voice while it listens.
           transform: voiceOn && voice.phase === "listening" ? `scale(${1 + Math.min(1, voice.level) * 0.22})` : undefined,
         }}

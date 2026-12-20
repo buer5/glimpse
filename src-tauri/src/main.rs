@@ -707,6 +707,8 @@ fn main() {
             commands::stop_live_transcript,
             commands::read_clipboard_text,
             commands::set_orb_anchor,
+            commands::move_capsule_free,
+            commands::snap_capsule_corner,
             commands::voice_rewrite_apply,
         ])
         .build(tauri::generate_context!())

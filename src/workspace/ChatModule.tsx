@@ -317,17 +317,17 @@ function ConversationList({
                   <button
                     type="button"
                     onClick={() => onPick(s.id)}
-                    className="w-full px-2.5 py-1.5 pr-16 text-left cursor-pointer"
+                    className="w-full px-2.5 py-1.5 text-left cursor-pointer"
                   >
                     <div className="flex items-center gap-1.5">
                       {s.pinned && <PinIcon className="w-3 h-3 shrink-0 text-[var(--text-muted)]" />}
                       <span className="min-w-0 flex-1 text-[13px] truncate">{s.title}</span>
                     </div>
-                    <div className="text-[11px] text-[var(--text-muted)] truncate">
+                    <div className="text-[11px] text-[var(--text-muted)] truncate pr-16">
                       {[isRunning ? "运行中" : null, s.project, formatWhen(s.updated_at)].filter(Boolean).join(" · ")}
                     </div>
                   </button>
-                  <div className="absolute right-1.5 top-1/2 -translate-y-1/2 hidden group-hover:flex items-center gap-0.5 bg-[var(--bg-subtle)] rounded-md pl-1">
+                  <div className="absolute right-1.5 bottom-1 flex items-center gap-0.5 opacity-0 pointer-events-none group-hover:opacity-100 group-hover:pointer-events-auto group-focus-within:opacity-100 group-focus-within:pointer-events-auto transition-opacity duration-150">
                     <button
                       type="button"
                       title={s.pinned ? "取消置顶" : "置顶"}
@@ -335,7 +335,7 @@ function ConversationList({
                         e.stopPropagation();
                         onPin(s.id);
                       }}
-                      className={`w-6 h-6 rounded flex items-center justify-center cursor-pointer hover:bg-[var(--bg-surface)] ${
+                      className={`w-5 h-5 rounded flex items-center justify-center cursor-pointer transition-colors ${
                         s.pinned ? "text-[var(--accent)]" : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
                       }`}
                     >
@@ -349,7 +349,7 @@ function ConversationList({
                         setRenaming(s.id);
                         setRenameText(s.title);
                       }}
-                      className="w-6 h-6 rounded flex items-center justify-center text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-surface)] cursor-pointer"
+                      className="w-5 h-5 rounded flex items-center justify-center text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer transition-colors"
                     >
                       <EditIcon className="w-3 h-3" />
                     </button>
@@ -360,7 +360,7 @@ function ConversationList({
                         e.stopPropagation();
                         onDelete(s.id, s.title);
                       }}
-                      className="w-6 h-6 rounded flex items-center justify-center text-[var(--text-muted)] hover:text-[var(--danger)] hover:bg-[var(--bg-surface)] cursor-pointer"
+                      className="w-5 h-5 rounded flex items-center justify-center text-[var(--text-muted)] hover:text-[var(--danger)] cursor-pointer transition-colors"
                     >
                       <TrashIcon className="w-3 h-3" />
                     </button>
@@ -621,7 +621,6 @@ function ChatPane({
     }
   }, []);
   const [attachScreen, setAttachScreen] = useState(false);
-  const [attachRecentScans, setAttachRecentScans] = useState(false);
   const [visibleLimit, setVisibleLimit] = useState(80);
   const [images, setImages] = useState<EncodedImage[]>([]);
   const [editingIndex, setEditingIndex] = useState<number | null>(null);
@@ -939,10 +938,8 @@ function ChatPane({
     setSending(true);
     const attachedImages = images;
     const withScreen = attachScreen;
-    const withScans = attachRecentScans;
     setImages([]);
     setAttachScreen(false);
-    setAttachRecentScans(false);
     try {
       if (editingIndex !== null && sessionId) {
         await api.truncateSessionFrom(sessionId, editingIndex);
@@ -953,7 +950,6 @@ function ChatPane({
         session_id: sessionId,
         text: text || "看看这张图",
         attach_screen: withScreen,
-        attach_recent_scans: withScans,
         allow_web: true,
         image_base64: merged?.base64 ?? null,
         image_mime: merged?.mime ?? null,
@@ -965,7 +961,6 @@ function ChatPane({
       setDraft(text);
       setImages(attachedImages);
       setAttachScreen(withScreen);
-      setAttachRecentScans(withScans);
       setError(String(e));
     } finally {
       setSending(false);
@@ -1539,33 +1534,12 @@ function ChatPane({
                   <button
                     type="button"
                     disabled
-                    title="操控模式（开发中 · 独立 UseAPI 通道已在设置就绪）"
+                    title="操控模式（预览 · 可在设置中配置独立通道）"
                     className="h-6 px-2.5 rounded-full flex items-center gap-1 text-[var(--text-muted)] opacity-60 cursor-not-allowed"
                   >
-                    操控 · 开发中
+                    操控 · 预览
                   </button>
                 )}
-              </div>
-
-              <div className="inline-flex items-center rounded-full bg-[var(--bg-subtle)] p-0.5 text-[11px]" title="模型档位（可与任意模式自由组合）">
-                {(
-                  [
-                    ["Light", "快速档"],
-                    ["Deep", "深度档"],
-                  ] as const
-                ).map(([tier, label]) => (
-                  <button
-                    key={tier}
-                    type="button"
-                    disabled={busy}
-                    onClick={() => selectTier(tier)}
-                    className={`h-6 px-2 rounded-full cursor-pointer transition-colors disabled:opacity-50 ${
-                      modelTier === tier ? "bg-[var(--bg-surface)] text-[var(--text-primary)] font-medium shadow-2xs" : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-                    }`}
-                  >
-                    {label}
-                  </button>
-                ))}
               </div>
 
               {useAgent ? (
@@ -1612,26 +1586,18 @@ function ChatPane({
                     <ScanIcon className="w-3.5 h-3.5" />
                     <span>看屏幕</span>
                   </button>
-                  <button
-                    type="button"
-                    disabled={busy}
-                    title="随本次请求附带最近后台扫屏摘要（注入会话层，不影响前 3 层缓存）"
-                    aria-pressed={attachRecentScans}
-                    onClick={() => setAttachRecentScans((v) => !v)}
-                    className={`h-7 px-2 rounded-full flex items-center gap-1 text-[11.5px] cursor-pointer disabled:opacity-50 ${
-                      attachRecentScans
-                        ? "text-[var(--accent)] bg-[var(--accent-soft)]"
-                        : "text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]"
-                    }`}
-                  >
-                    <span>附带最近扫屏摘要</span>
-                  </button>
                 </>
               )}
             </div>
 
             <div className="flex items-center gap-1.5 shrink-0">
-              <ThinkingMenu level={thinkingLevel} disabled={busy} onChange={onThinkingChange} />
+              <ThinkingMenu
+                level={thinkingLevel}
+                disabled={busy}
+                onChange={onThinkingChange}
+                tier={modelTier}
+                onChangeTier={selectTier}
+              />
               {busy ? (
                 <>
                   <button type="button" onClick={stop} className="h-7 px-3 win-btn text-[12px] cursor-pointer shrink-0">

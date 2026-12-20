@@ -77,6 +77,198 @@ pub fn hamming_distance(a: u64, b: u64) -> u32 {
     (a ^ b).count_ones()
 }
 
+/// Result of a low-latency control-mode frame capture.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct ControlFrameResult {
+    pub width: u32,
+    pub height: u32,
+    pub skipped: bool,
+    pub diff_ratio: f32,
+    pub capture_ms: f64,
+    pub encode_ms: f64,
+    pub bytes_len: usize,
+    pub block_hashes: Vec<u64>,
+    pub jpeg_base64: Option<String>,
+}
+
+/// Computes an 8×8 grid of lightweight luminance checksums for fast block-level diff detection.
+pub fn compute_block_hashes(img: &RgbImage) -> Vec<u64> {
+    const GRID: u32 = 8;
+    let w = img.width().max(1);
+    let h = img.height().max(1);
+    let mut out = Vec::with_capacity((GRID * GRID) as usize);
+    for gy in 0..GRID {
+        for gx in 0..GRID {
+            let x0 = gx * w / GRID;
+            let x1 = ((gx + 1) * w / GRID).max(x0 + 1);
+            let y0 = gy * h / GRID;
+            let y1 = ((gy + 1) * h / GRID).max(y0 + 1);
+            let step_x = ((x1 - x0) / 4).max(1);
+            let step_y = ((y1 - y0) / 4).max(1);
+            let mut acc: u64 = 14695981039346656037;
+            let mut y = y0;
+            while y < y1 {
+                let mut x = x0;
+                while x < x1 {
+                    let p = img.get_pixel(x.min(w - 1), y.min(h - 1)).0;
+                    let lum = ((p[0] as u64 * 299 + p[1] as u64 * 587 + p[2] as u64 * 114) / 1000) >> 2;
+                    acc ^= lum;
+                    acc = acc.wrapping_mul(1099511628211);
+                    x += step_x;
+                }
+                y += step_y;
+            }
+            out.push(acc);
+        }
+    }
+    out
+}
+
+/// Fraction of differing blocks between two equal-sized block-hash grids (`0.0..=1.0`).
+pub fn block_diff_ratio(prev: &[u64], cur: &[u64]) -> f32 {
+    if prev.len() != cur.len() || cur.is_empty() {
+        return 1.0;
+    }
+    let changed = prev.iter().zip(cur.iter()).filter(|(a, b)| a != b).count();
+    changed as f32 / cur.len() as f32
+}
+
+/// Encodes a control frame with block-level change detection, skipping JPEG encoding when static.
+pub fn encode_control_frame(
+    img: &RgbImage,
+    target_width: u32,
+    prev_blocks: Option<&[u64]>,
+    quality: u8,
+    min_diff: f32,
+    capture_ms: f64,
+) -> ControlFrameResult {
+    let cur_blocks = compute_block_hashes(img);
+    let diff = prev_blocks.map_or(1.0, |p| block_diff_ratio(p, &cur_blocks));
+    if prev_blocks.is_some() && diff < min_diff {
+        return ControlFrameResult {
+            width: img.width(),
+            height: img.height(),
+            skipped: true,
+            diff_ratio: diff,
+            capture_ms,
+            encode_ms: 0.0,
+            bytes_len: 0,
+            block_hashes: cur_blocks,
+            jpeg_base64: None,
+        };
+    }
+    let t_enc = std::time::Instant::now();
+    let scaled = if target_width > 0 && img.width() > target_width {
+        let th = ((img.height() as f64 * target_width as f64) / img.width() as f64).round().max(1.0) as u32;
+        image::imageops::resize(img, target_width, th, FilterType::Triangle)
+    } else {
+        img.clone()
+    };
+    let mut buf = Vec::with_capacity(64 * 1024);
+    let mut enc = JpegEncoder::new_with_quality(&mut buf, quality.clamp(35, 92));
+    let _ = enc.encode_image(&scaled);
+    let encode_ms = t_enc.elapsed().as_secs_f64() * 1000.0;
+    let bytes_len = buf.len();
+    ControlFrameResult {
+        width: scaled.width(),
+        height: scaled.height(),
+        skipped: false,
+        diff_ratio: diff,
+        capture_ms,
+        encode_ms,
+        bytes_len,
+        block_hashes: cur_blocks,
+        jpeg_base64: Some(B64.encode(&buf)),
+    }
+}
+
+/// Captures the primary monitor (or a target window) for low-latency control mode and logs timings.
+pub fn capture_control_frame(
+    target_width: u32,
+    prev_blocks: Option<&[u64]>,
+    quality: u8,
+) -> Result<ControlFrameResult, String> {
+    let t0 = std::time::Instant::now();
+    let img = capture_primary_rgb()?;
+    let capture_ms = t0.elapsed().as_secs_f64() * 1000.0;
+    let res = encode_control_frame(&img, target_width, prev_blocks, quality, 0.02, capture_ms);
+    crate::storage::logs::append(
+        "control",
+        &format!(
+            "frame {}x{} cap={:.1}ms enc={:.1}ms diff={:.2} skipped={} bytes={}",
+            res.width, res.height, res.capture_ms, res.encode_ms, res.diff_ratio, res.skipped, res.bytes_len
+        ),
+    );
+    Ok(res)
+}
+
+#[cfg(windows)]
+fn capture_primary_rgb() -> Result<RgbImage, String> {
+    unsafe {
+        let hdc_screen = GetDC(None);
+        if hdc_screen.0.is_null() {
+            return Err("无法获取屏幕 DC".to_string());
+        }
+        let mut mi = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        let mon = MonitorFromPoint(windows::Win32::Foundation::POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY);
+        let (left, top, w, h) = if GetMonitorInfoW(mon, &mut mi).as_bool() {
+            let r = mi.rcMonitor;
+            (r.left, r.top, (r.right - r.left).max(1), (r.bottom - r.top).max(1))
+        } else {
+            let _ = ReleaseDC(None, hdc_screen);
+            return Err("无法获取主显示器尺寸".to_string());
+        };
+        let hdc_mem = CreateCompatibleDC(hdc_screen);
+        let hbm = CreateCompatibleBitmap(hdc_screen, w, h);
+        let old = SelectObject(hdc_mem, hbm);
+        let _ = BitBlt(hdc_mem, 0, 0, w, h, hdc_screen, left, top, SRCCOPY);
+        let mut bmi = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: w,
+                biHeight: -h,
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB.0,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut bgra = vec![0u8; (w * h * 4) as usize];
+        let copied = GetDIBits(
+            hdc_mem,
+            hbm,
+            0,
+            h as u32,
+            Some(bgra.as_mut_ptr() as *mut _),
+            &mut bmi,
+            DIB_RGB_COLORS,
+        );
+        SelectObject(hdc_mem, old);
+        let _ = DeleteObject(hbm);
+        let _ = DeleteDC(hdc_mem);
+        let _ = ReleaseDC(None, hdc_screen);
+        if copied == 0 {
+            return Err("读取屏幕像素失败".to_string());
+        }
+        let mut rgb = Vec::with_capacity((w * h * 3) as usize);
+        for px in bgra.chunks_exact(4) {
+            rgb.push(px[2]);
+            rgb.push(px[1]);
+            rgb.push(px[0]);
+        }
+        RgbImage::from_raw(w as u32, h as u32, rgb).ok_or_else(|| "构造帧缓冲失败".to_string())
+    }
+}
+
+#[cfg(not(windows))]
+fn capture_primary_rgb() -> Result<RgbImage, String> {
+    Err("仅支持 Windows 屏幕采集".to_string())
+}
+
 impl CapturedFrame {
     /// Immediately scrubs the in-memory base64 image buffer after use (burn-after-reading).
     pub fn burn(&mut self) {
@@ -679,5 +871,22 @@ mod tests {
         assert!(is_system_shell_window("TextInputHost.exe", "Windows Input Experience"));
         assert!(is_system_shell_window("Code.exe", "   "));
         assert!(!is_system_shell_window("Code.exe", "main.rs - glimpse"));
+    }
+
+    #[test]
+    fn control_frame_skips_unchanged_1080p_and_encodes_changes() {
+        let img = RgbImage::from_pixel(1920, 1080, image::Rgb([24, 32, 48]));
+        let first = encode_control_frame(&img, 1280, None, 70, 0.02, 0.0);
+        assert!(!first.skipped && first.width == 1280 && first.jpeg_base64.is_some());
+        let second = encode_control_frame(&img, 1280, Some(&first.block_hashes), 70, 0.02, 0.0);
+        assert!(second.skipped && second.jpeg_base64.is_none());
+        let mut changed = img.clone();
+        for y in 100..400 {
+            for x in 100..600 {
+                changed.put_pixel(x, y, image::Rgb([240, 120, 40]));
+            }
+        }
+        let third = encode_control_frame(&changed, 1280, Some(&first.block_hashes), 70, 0.02, 0.0);
+        assert!(!third.skipped && third.diff_ratio >= 0.02 && third.bytes_len > 0);
     }
 }

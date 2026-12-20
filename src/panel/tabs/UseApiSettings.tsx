@@ -1,8 +1,17 @@
 import { useEffect, useState } from "react";
+import { CustomSelect } from "../../shared/CustomSelect";
 import { api } from "../../shared/ipc";
+import { NumberInput } from "../../shared/Pickers";
 import type { ProviderKind, UseApiConfigView } from "../../shared/types";
+import { Switch } from "./settingsUi";
 
-/** Isolated UseAPI configuration cleanly nested inside the main API config box. */
+const USE_API_PROVIDERS = [
+  { value: "OpenAiCompatible", label: "OpenAI 兼容" },
+  { value: "Claude", label: "Claude" },
+  { value: "Gemini", label: "Gemini" },
+];
+
+/** Control-tier model input matching the main tier fields, with optional independent UseAPI overrides. */
 export function UseApiSettings() {
   const [cfg, setCfg] = useState<UseApiConfigView | null>(null);
   const [expanded, setExpanded] = useState(false);
@@ -17,31 +26,39 @@ export function UseApiSettings() {
 
   if (!cfg) return null;
 
-  const activeModel = cfg.backend === "local" ? cfg.local_model : cfg.cloud_model;
+  const isLocal = cfg.backend === "local";
+  const activeModel = isLocal ? cfg.local_model : cfg.cloud_model;
 
-  const save = async (clearKey = false) => {
+  const setActiveModel = (val: string) => {
+    setCfg((prev) => {
+      if (!prev) return prev;
+      return prev.backend === "local" ? { ...prev, local_model: val } : { ...prev, cloud_model: val };
+    });
+  };
+
+  const save = async (next: UseApiConfigView = cfg, clearKey = false) => {
     setSaving(true);
     setStatusMsg("");
     try {
       const saved = await api.saveUseApiConfig({
-        enabled: cfg.enabled,
-        backend: cfg.backend,
-        cloud_provider: cfg.cloud_provider,
-        cloud_base_url: cfg.cloud_base_url,
-        cloud_model: cfg.cloud_model,
+        enabled: next.enabled,
+        backend: next.backend,
+        cloud_provider: next.cloud_provider,
+        cloud_base_url: next.cloud_base_url,
+        cloud_model: next.cloud_model,
         cloud_api_key: clearKey ? null : keyInput.trim() || null,
         clear_cloud_api_key: clearKey || undefined,
-        cloud_concurrency: cfg.cloud_concurrency,
-        cloud_rate_limit_rpm: cfg.cloud_rate_limit_rpm,
-        local_base_url: cfg.local_base_url,
-        local_model: cfg.local_model,
-        max_cost_usd_per_task: cfg.max_cost_usd_per_task,
-        max_steps_per_task: cfg.max_steps_per_task,
-        show_control_mode_debug: cfg.show_control_mode_debug,
+        cloud_concurrency: next.cloud_concurrency,
+        cloud_rate_limit_rpm: next.cloud_rate_limit_rpm,
+        local_base_url: next.local_base_url,
+        local_model: next.local_model,
+        max_cost_usd_per_task: next.max_cost_usd_per_task,
+        max_steps_per_task: next.max_steps_per_task,
+        show_control_mode_debug: next.show_control_mode_debug,
       });
       setCfg(saved);
       setKeyInput("");
-      setStatusMsg(clearKey ? "已清除独立密钥并保存" : "已保存（独立 DPAPI 密钥）");
+      setStatusMsg(clearKey ? "已清除独立密钥并保存" : "已保存");
     } catch (e) {
       setStatusMsg(String(e));
     } finally {
@@ -63,38 +80,42 @@ export function UseApiSettings() {
   };
 
   return (
-    <div className="ui-block space-y-2.5">
-      <div className="flex items-center justify-between gap-2">
-        <div className="min-w-0 flex-1">
-          <div className="text-[11px] text-[var(--text-secondary)]">
-            操控档模型（UseAPI · 独立通道）
-          </div>
-          <div className="text-[10.5px] text-[var(--text-muted)] truncate">
-            {cfg.enabled
-              ? `${cfg.backend === "local" ? "本地" : "云端"}${activeModel ? ` · ${activeModel}` : ""}`
-              : "未启用 · 供 4.0.0 操控模式独立配置"}
-          </div>
+    <div className="space-y-2.5">
+      <label className="block">
+        <div className="flex items-center justify-between gap-2 mb-1">
+          <span className="ui-label !mb-0">操控档模型</span>
+          <button
+            type="button"
+            onClick={() => setExpanded((v) => !v)}
+            className="text-[11px] text-[var(--accent)] hover:underline cursor-pointer shrink-0"
+          >
+            {expanded ? "收起通道设置" : "独立通道设置"}
+          </button>
         </div>
-        <button
-          type="button"
-          onClick={() => setExpanded((v) => !v)}
-          className="h-6 px-2.5 win-btn text-[11px] text-[var(--text-primary)] cursor-pointer shrink-0"
-        >
-          {expanded ? "收起配置" : "配置 UseAPI"}
-        </button>
-      </div>
+        <input
+          type="text"
+          spellCheck={false}
+          value={activeModel}
+          onChange={(e) => setActiveModel(e.target.value)}
+          onBlur={() => void save(cfg)}
+          placeholder="留空待配 · 可选独立 Endpoint、DPAPI 密钥或本地服务"
+          className="ui-input font-mono-num"
+        />
+      </label>
 
       {expanded && (
-        <div className="pt-2 border-t border-[var(--border-hairline)] space-y-2.5 text-[12px]">
+        <div className="pt-2.5 border-t border-[var(--border-hairline)] space-y-2.5 text-[12px] ui-pop">
           <div className="flex items-center justify-between gap-2">
-            <label className="inline-flex items-center gap-1.5 text-[11.5px] cursor-pointer">
-              <input
-                type="checkbox"
-                checked={cfg.enabled}
-                onChange={(e) => setCfg({ ...cfg, enabled: e.target.checked })}
-              />
-              <span>启用独立通道</span>
-            </label>
+            <span className="text-[11.5px] text-[var(--text-secondary)]">启用独立通道</span>
+            <Switch
+              label="启用独立通道"
+              checked={cfg.enabled}
+              onChange={(v) => setCfg({ ...cfg, enabled: v })}
+            />
+          </div>
+
+          <div className="flex items-center justify-between gap-2">
+            <span className="ui-label !mb-0">后端类型</span>
             <div className="ui-seg">
               {(
                 [
@@ -114,28 +135,29 @@ export function UseApiSettings() {
             </div>
           </div>
 
-          {cfg.backend === "cloud" ? (
+          {!isLocal ? (
             <>
               <div className="grid grid-cols-2 gap-2">
-                <label className="space-y-1">
+                <div className="space-y-1">
                   <span className="ui-label">协议</span>
-                  <select
+                  <CustomSelect
+                    ariaLabel="操控通道协议"
                     value={cfg.cloud_provider}
-                    onChange={(e) => setCfg({ ...cfg, cloud_provider: e.target.value as ProviderKind })}
-                    className="ui-input w-full"
-                  >
-                    <option value="OpenAiCompatible">OpenAI 兼容</option>
-                    <option value="Claude">Claude</option>
-                    <option value="Gemini">Gemini</option>
-                  </select>
-                </label>
+                    options={USE_API_PROVIDERS}
+                    onChange={(v) => setCfg({ ...cfg, cloud_provider: v as ProviderKind })}
+                    className="w-full"
+                  />
+                </div>
                 <label className="space-y-1">
-                  <span className="ui-label">操控模型</span>
-                  <input
-                    value={cfg.cloud_model}
-                    onChange={(e) => setCfg({ ...cfg, cloud_model: e.target.value })}
-                    placeholder="computer-use-preview"
-                    className="ui-input font-mono-num w-full"
+                  <span className="ui-label">并发上限</span>
+                  <NumberInput
+                    ariaLabel="并发上限"
+                    min={1}
+                    max={16}
+                    step={1}
+                    value={cfg.cloud_concurrency}
+                    onChange={(v) => setCfg({ ...cfg, cloud_concurrency: Math.max(1, Number(v) || 1) })}
+                    className="w-full"
                   />
                 </label>
               </div>
@@ -157,7 +179,7 @@ export function UseApiSettings() {
                   {cfg.has_cloud_api_key && (
                     <button
                       type="button"
-                      onClick={() => void save(true)}
+                      onClick={() => void save(cfg, true)}
                       className="text-[var(--danger)] hover:underline cursor-pointer"
                     >
                       清除
@@ -174,25 +196,27 @@ export function UseApiSettings() {
               </div>
               <div className="grid grid-cols-2 gap-2">
                 <label className="space-y-1">
-                  <span className="ui-label">并发上限</span>
-                  <input
-                    type="number"
+                  <span className="ui-label">速率限制（RPM）</span>
+                  <NumberInput
+                    ariaLabel="速率限制"
                     min={1}
-                    max={16}
-                    value={cfg.cloud_concurrency}
-                    onChange={(e) => setCfg({ ...cfg, cloud_concurrency: Number(e.target.value) || 1 })}
-                    className="ui-input font-mono-num w-full"
+                    max={600}
+                    step={5}
+                    value={cfg.cloud_rate_limit_rpm}
+                    onChange={(v) => setCfg({ ...cfg, cloud_rate_limit_rpm: Math.max(1, Number(v) || 1) })}
+                    className="w-full"
                   />
                 </label>
                 <label className="space-y-1">
-                  <span className="ui-label">速率限制（RPM）</span>
-                  <input
-                    type="number"
-                    min={1}
-                    max={600}
-                    value={cfg.cloud_rate_limit_rpm}
-                    onChange={(e) => setCfg({ ...cfg, cloud_rate_limit_rpm: Number(e.target.value) || 1 })}
-                    className="ui-input font-mono-num w-full"
+                  <span className="ui-label">单任务步数上限</span>
+                  <NumberInput
+                    ariaLabel="单任务步数上限"
+                    min={0}
+                    max={500}
+                    step={5}
+                    value={cfg.max_steps_per_task}
+                    onChange={(v) => setCfg({ ...cfg, max_steps_per_task: Math.max(0, Number(v) || 0) })}
+                    className="w-full"
                   />
                 </label>
               </div>
@@ -209,50 +233,41 @@ export function UseApiSettings() {
                 />
               </label>
               <label className="space-y-1">
-                <span className="ui-label">本地模型 ID</span>
-                <input
-                  value={cfg.local_model}
-                  onChange={(e) => setCfg({ ...cfg, local_model: e.target.value })}
-                  placeholder="ui-tars"
-                  className="ui-input font-mono-num w-full"
+                <span className="ui-label">单任务步数上限</span>
+                <NumberInput
+                  ariaLabel="单任务步数上限"
+                  min={0}
+                  max={500}
+                  step={5}
+                  value={cfg.max_steps_per_task}
+                  onChange={(v) => setCfg({ ...cfg, max_steps_per_task: Math.max(0, Number(v) || 0) })}
+                  className="w-full"
                 />
               </label>
             </div>
           )}
 
-          <div className="grid grid-cols-2 gap-2">
+          <div className="grid grid-cols-2 gap-2 items-end">
             <label className="space-y-1">
               <span className="ui-label">单任务花费上限（USD）</span>
-              <input
-                type="number"
+              <NumberInput
+                ariaLabel="单任务花费上限"
                 min={0}
                 step={0.1}
                 value={cfg.max_cost_usd_per_task}
-                onChange={(e) => setCfg({ ...cfg, max_cost_usd_per_task: Number(e.target.value) || 0 })}
-                className="ui-input font-mono-num w-full"
+                onChange={(v) => setCfg({ ...cfg, max_cost_usd_per_task: Math.max(0, Number(v) || 0) })}
+                className="w-full"
               />
             </label>
-            <label className="space-y-1">
-              <span className="ui-label">单任务步数上限</span>
-              <input
-                type="number"
-                min={0}
-                max={500}
-                value={cfg.max_steps_per_task}
-                onChange={(e) => setCfg({ ...cfg, max_steps_per_task: Number(e.target.value) || 0 })}
-                className="ui-input font-mono-num w-full"
+            <div className="flex items-center justify-between gap-2 h-8 text-[11.5px] text-[var(--text-secondary)]">
+              <span className="truncate">显示操控模式入口</span>
+              <Switch
+                label="显示操控模式入口"
+                checked={cfg.show_control_mode_debug}
+                onChange={(v) => setCfg({ ...cfg, show_control_mode_debug: v })}
               />
-            </label>
+            </div>
           </div>
-
-          <label className="flex items-center justify-between gap-2 text-[11.5px] text-[var(--text-secondary)] cursor-pointer">
-            <span>在对话模式栏显示「操控」入口（开发中）</span>
-            <input
-              type="checkbox"
-              checked={cfg.show_control_mode_debug}
-              onChange={(e) => setCfg({ ...cfg, show_control_mode_debug: e.target.checked })}
-            />
-          </label>
 
           <div className="flex items-center justify-between gap-2 pt-1">
             <span className="text-[11px] text-[var(--text-muted)] truncate">{statusMsg}</span>
@@ -268,7 +283,7 @@ export function UseApiSettings() {
               <button
                 type="button"
                 disabled={saving}
-                onClick={() => void save(false)}
+                onClick={() => void save(cfg, false)}
                 className="ui-btn-primary !h-7 px-3 disabled:opacity-50"
               >
                 保存

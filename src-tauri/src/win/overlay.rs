@@ -128,7 +128,20 @@ pub fn nearest_edge_for_point(x: i32, y: i32) -> (&'static str, f64) {
     }
 }
 
+/// Returns the current physical OS cursor position when available.
+pub fn current_cursor_pos() -> Option<(i32, i32)> {
+    #[cfg(windows)]
+    {
+        let mut pt = POINT::default();
+        if unsafe { GetCursorPos(&mut pt).is_ok() } {
+            return Some((pt.x, pt.y));
+        }
+    }
+    None
+}
+
 /// Moves the capsule window freely while the user drags it, clamped inside the primary work area.
+/// Uses direct `SetWindowPos` to stay 1:1 responsive with the mouse pointer.
 pub fn move_capsule_free_to(window: &WebviewWindow, x: i32, y: i32) {
     #[cfg(windows)]
     if let Some(hwnd) = hwnd_from_window(window) {
@@ -141,10 +154,19 @@ pub fn move_capsule_free_to(window: &WebviewWindow, x: i32, y: i32) {
         };
         let cx = x.clamp(left, (right - w).max(left));
         let cy = y.clamp(top, (bottom - h).max(top));
-        let _ = window.set_position(PhysicalPosition::new(cx, cy));
+        unsafe {
+            let _ = SetWindowPos(hwnd, HWND_TOPMOST, cx, cy, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE);
+        }
         return;
     }
     let _ = (window, x, y);
+}
+
+/// Moves the capsule directly to the live OS cursor minus the grab offset inside the window.
+pub fn move_capsule_to_cursor(window: &WebviewWindow, grab_x: i32, grab_y: i32) {
+    if let Some((cx, cy)) = current_cursor_pos() {
+        move_capsule_free_to(window, cx - grab_x, cy - grab_y);
+    }
 }
 
 /// Picks the nearest screen corner for the window's current center (or given physical point).
@@ -513,22 +535,50 @@ pub fn resize_and_anchor_capsule(window: &WebviewWindow, logical_w: f64, logical
         let edge_pos = get_orb_edge_pos();
         let max_x = (right - w_px as i32).max(left);
         let max_y = (bottom - h_px as i32).max(top);
+        let rest_w = (CAPSULE_IDLE_WIDTH * scale).round() as i32;
+        let rest_h = (CAPSULE_IDLE_HEIGHT * scale).round() as i32;
+        let work_w = (right - left).max(1) as f64;
+        let work_h = (bottom - top).max(1) as f64;
         let (x, y) = match anchor.as_str() {
             "left" => {
                 let p = edge_pos.unwrap_or(1.0);
-                (left, (top + ((max_y - top) as f64 * p).round() as i32).clamp(top, max_y))
+                let cy = top + (work_h * p).round() as i32;
+                let y = if p < 0.45 {
+                    (cy - rest_h / 2).clamp(top, max_y)
+                } else {
+                    (cy + rest_h / 2 - h_px as i32).clamp(top, max_y)
+                };
+                (left, y)
             }
             "right" => {
                 let p = edge_pos.unwrap_or(1.0);
-                (max_x, (top + ((max_y - top) as f64 * p).round() as i32).clamp(top, max_y))
+                let cy = top + (work_h * p).round() as i32;
+                let y = if p < 0.45 {
+                    (cy - rest_h / 2).clamp(top, max_y)
+                } else {
+                    (cy + rest_h / 2 - h_px as i32).clamp(top, max_y)
+                };
+                (max_x, y)
             }
             "top" => {
                 let p = edge_pos.unwrap_or(0.0);
-                ((left + ((max_x - left) as f64 * p).round() as i32).clamp(left, max_x), top)
+                let cx = left + (work_w * p).round() as i32;
+                let x = if p > 0.55 {
+                    (cx + rest_w / 2 - w_px as i32).clamp(left, max_x)
+                } else {
+                    (cx - rest_w / 2).clamp(left, max_x)
+                };
+                (x, top)
             }
             "bottom" => {
                 let p = edge_pos.unwrap_or(0.0);
-                ((left + ((max_x - left) as f64 * p).round() as i32).clamp(left, max_x), max_y)
+                let cx = left + (work_w * p).round() as i32;
+                let x = if p > 0.55 {
+                    (cx + rest_w / 2 - w_px as i32).clamp(left, max_x)
+                } else {
+                    (cx - rest_w / 2).clamp(left, max_x)
+                };
+                (x, max_y)
             }
             "bottom-right" => (max_x, max_y),
             "top-left" => (left, top),

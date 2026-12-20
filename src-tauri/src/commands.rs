@@ -1439,6 +1439,39 @@ pub fn list_backups() -> Result<Vec<crate::storage::backup::Backup>, String> {
 }
 
 #[tauri::command]
+pub fn delete_backup(name: String) -> Result<(), String> {
+    crate::storage::backup::delete(&name)
+}
+
+#[tauri::command]
+pub fn detect_hardware() -> crate::engine::model_manager::HardwareProfile {
+    crate::engine::model_manager::detect_hardware()
+}
+
+#[tauri::command]
+pub fn list_local_models() -> Vec<crate::engine::model_manager::LocalModelSpec> {
+    crate::engine::model_manager::builtin_catalog()
+}
+
+#[tauri::command]
+pub async fn probe_local_model_endpoints() -> Vec<crate::engine::model_manager::LocalEndpointProbe> {
+    crate::engine::model_manager::probe_local_endpoints().await
+}
+
+#[tauri::command]
+pub fn capture_control_frame_cmd(
+    target_width: Option<u32>,
+    quality: Option<u8>,
+) -> Result<crate::win::capture::ControlFrameResult, String> {
+    crate::win::capture::capture_control_frame(target_width.unwrap_or(1280), None, quality.unwrap_or(72))
+}
+
+#[tauri::command]
+pub fn read_ui_elements_cmd(hwnd: isize, max_elements: Option<usize>) -> Vec<crate::win::ui_text::UiElementNode> {
+    crate::win::ui_text::read_ui_elements(hwnd, max_elements.unwrap_or(80), std::time::Duration::from_secs(3))
+}
+
+#[tauri::command]
 pub fn create_backup(app: AppHandle, state: State<'_, AppState>) -> Result<String, String> {
     let name = crate::storage::backup::create(&state.db.lock().unwrap(), crate::storage::backup::reason::MANUAL)?;
     crate::engine::node::spawn_backup_sync_if_enabled(app);
@@ -3572,9 +3605,19 @@ pub fn set_orb_anchor(
 }
 
 #[tauri::command]
-pub fn move_capsule_free(app: AppHandle, x: i32, y: i32) {
+pub fn move_capsule_free(
+    app: AppHandle,
+    x: i32,
+    y: i32,
+    grab_x: Option<i32>,
+    grab_y: Option<i32>,
+) {
     if let Some(capsule) = app.get_webview_window("capsule") {
-        crate::win::overlay::move_capsule_free_to(&capsule, x, y);
+        if let (Some(gx), Some(gy)) = (grab_x, grab_y) {
+            crate::win::overlay::move_capsule_to_cursor(&capsule, gx, gy);
+        } else {
+            crate::win::overlay::move_capsule_free_to(&capsule, x, y);
+        }
     }
 }
 
@@ -3585,7 +3628,8 @@ pub fn snap_capsule_corner(
     x: i32,
     y: i32,
 ) -> Result<String, String> {
-    let (edge, pos) = crate::win::overlay::nearest_edge_for_point(x, y);
+    let (sx, sy) = crate::win::overlay::current_cursor_pos().unwrap_or((x, y));
+    let (edge, pos) = crate::win::overlay::nearest_edge_for_point(sx, sy);
     let normalized = edge.to_string();
     let docked = {
         let mut rt = state.runtime.lock().unwrap();

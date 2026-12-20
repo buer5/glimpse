@@ -1601,15 +1601,6 @@ export function ChatTab() {
                   </button>
                 )}
               </div>
-              <button
-                type="button"
-                disabled={streaming}
-                title="点击切换快速档 / 深度档模型（与模式自由组合）"
-                onClick={() => api.setModelTier(snap?.model_tier === "Deep" ? "Light" : "Deep").catch(() => {})}
-                className="h-6 px-2 rounded-full border border-[var(--border-hairline)] text-[10.5px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer disabled:opacity-50"
-              >
-                {snap?.model_tier === "Deep" ? "深度档" : "快速档"}
-              </button>
               {!agentEnabled && (
                 <button
                   type="button"
@@ -1643,6 +1634,8 @@ export function ChatTab() {
               level={snap?.thinking_level ?? null}
               disabled={streaming}
               onChange={(l) => api.setThinkingLevel(l).catch(() => {})}
+              tier={snap?.model_tier === "Deep" ? "Deep" : "Light"}
+              onChangeTier={(t) => api.setModelTier(t).catch(() => {})}
             />
             {agentEnabled && <AgentModeMenu mode={agentMode} disabled={streaming} onChange={setAgentMode} />}
             <button

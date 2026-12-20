@@ -9,6 +9,135 @@ use std::time::Duration;
 const MAX_NODES: usize = 1500;
 const MAX_DEPTH: usize = 40;
 
+/// Interactive UI element exported for coordinate-accurate control mode actions.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct UiElementNode {
+    pub name: String,
+    pub role: String,
+    /// `[x, y, width, height]` in screen physical pixels.
+    pub bounding_box: [i32; 4],
+}
+
+/// Reads interactive UI Automation controls (buttons, inputs, links, tabs, menus) with screen
+/// bounding boxes on a dedicated COM thread bounded by `timeout`.
+pub fn read_ui_elements(hwnd: isize, max_elements: usize, timeout: Duration) -> Vec<UiElementNode> {
+    if hwnd == 0 || max_elements == 0 {
+        return Vec::new();
+    }
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(read_elements_blocking(hwnd, max_elements));
+    });
+    rx.recv_timeout(timeout).unwrap_or_default()
+}
+
+#[cfg(not(windows))]
+fn read_elements_blocking(_hwnd: isize, _max_elements: usize) -> Vec<UiElementNode> {
+    Vec::new()
+}
+
+#[cfg(windows)]
+fn read_elements_blocking(hwnd: isize, max_elements: usize) -> Vec<UiElementNode> {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::System::Com::{
+        CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER,
+        COINIT_MULTITHREADED,
+    };
+    use windows::Win32::UI::Accessibility::{
+        CUIAutomation, IUIAutomation, UIA_ButtonControlTypeId, UIA_CheckBoxControlTypeId,
+        UIA_ComboBoxControlTypeId, UIA_EditControlTypeId, UIA_HyperlinkControlTypeId,
+        UIA_ListItemControlTypeId, UIA_MenuItemControlTypeId, UIA_RadioButtonControlTypeId,
+        UIA_TabItemControlTypeId,
+    };
+
+    unsafe fn walk(
+        walker: &windows::Win32::UI::Accessibility::IUIAutomationTreeWalker,
+        el: windows::Win32::UI::Accessibility::IUIAutomationElement,
+        depth: usize,
+        visited: &mut usize,
+        max_elements: usize,
+        out: &mut Vec<UiElementNode>,
+    ) {
+        if *visited >= MAX_NODES || out.len() >= max_elements || depth > MAX_DEPTH {
+            return;
+        }
+        *visited += 1;
+        if el.CurrentIsPassword().map(|b| b.as_bool()).unwrap_or(false) {
+            return;
+        }
+        if el.CurrentIsOffscreen().map(|b| b.as_bool()).unwrap_or(false) {
+            return;
+        }
+        if let Ok(ctype) = el.CurrentControlType() {
+            let role = if ctype == UIA_ButtonControlTypeId {
+                Some("button")
+            } else if ctype == UIA_EditControlTypeId {
+                Some("input")
+            } else if ctype == UIA_HyperlinkControlTypeId {
+                Some("link")
+            } else if ctype == UIA_ComboBoxControlTypeId {
+                Some("select")
+            } else if ctype == UIA_CheckBoxControlTypeId {
+                Some("checkbox")
+            } else if ctype == UIA_RadioButtonControlTypeId {
+                Some("radio")
+            } else if ctype == UIA_TabItemControlTypeId {
+                Some("tab")
+            } else if ctype == UIA_MenuItemControlTypeId {
+                Some("menuitem")
+            } else if ctype == UIA_ListItemControlTypeId {
+                Some("listitem")
+            } else {
+                None
+            };
+            if let Some(role) = role {
+                if let Ok(r) = el.CurrentBoundingRectangle() {
+                    let w = r.right - r.left;
+                    let h = r.bottom - r.top;
+                    if w > 4 && h > 4 {
+                        let name = el.CurrentName().map(|s| s.to_string()).unwrap_or_default();
+                        let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
+                        if !name.is_empty() {
+                            out.push(UiElementNode {
+                                name: name.chars().take(80).collect(),
+                                role: role.to_string(),
+                                bounding_box: [r.left, r.top, w, h],
+                            });
+                        }
+                    }
+                }
+            }
+        }
+        let mut child = walker.GetFirstChildElement(&el).ok();
+        while let Some(c) = child {
+            if *visited >= MAX_NODES || out.len() >= max_elements {
+                break;
+            }
+            let next = walker.GetNextSiblingElement(&c).ok();
+            walk(walker, c, depth + 1, visited, max_elements, out);
+            child = next;
+        }
+    }
+
+    unsafe {
+        let inited = CoInitializeEx(None, COINIT_MULTITHREADED).is_ok();
+        let out = (|| {
+            let uia: IUIAutomation = CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).ok()?;
+            let root = uia.ElementFromHandle(HWND(hwnd as *mut _)).ok()?;
+            let walker = uia.ControlViewWalker().ok()?;
+            let mut visited = 0usize;
+            let mut elements = Vec::new();
+            walk(&walker, root, 0, &mut visited, max_elements, &mut elements);
+            Some(elements)
+        })()
+        .unwrap_or_default();
+        if inited {
+            CoUninitialize();
+        }
+        out
+    }
+}
+
 /// Reads `hwnd`'s text on a dedicated COM thread. A target that does not answer within
 /// `timeout` (hung app, huge tree) yields `None` rather than blocking the caller.
 pub fn read_window_text(hwnd: isize, max_chars: usize, timeout: Duration) -> Option<String> {

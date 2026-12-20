@@ -1,5 +1,6 @@
 import { formatM } from "../../shared/format";
 import { BackupGroup } from "./BackupSettings";
+import { LocalModelsGroup } from "./LocalModelsSettings";
 import { ProjectsGroup } from "./ProjectSettings";
 import { UseApiSettings } from "./UseApiSettings";
 import { useEffect, useState } from "react";
@@ -30,7 +31,6 @@ import type {
   ProviderKind,
   StateSnapshot,
   UsageSummary,
-  VisualState,
   VoiceConfigPayload,
   VoiceModelEntry,
   VoiceStatusView,
@@ -58,15 +58,6 @@ const PROVIDER_DEFAULT_URLS: Record<ProviderKind, string> = {
 
 const BUILTIN_URLS = new Set(Object.values(PROVIDER_DEFAULT_URLS));
 
-const PREVIEW_STATES: { state: VisualState; label: string; phrase: string | null }[] = [
-  { state: "Idle", label: "待机流光", phrase: null },
-  { state: "Scanning", label: "扫屏思考", phrase: "分析上下文" },
-  { state: "UnreadResult", label: "未读脉冲", phrase: "发现报错线索" },
-  { state: "Chatting", label: "闲聊", phrase: "这段终于跑通了，歇口气？" },
-  { state: "PrivacyClosed", label: "闭眼隐私", phrase: null },
-  { state: "Sleep", label: "休眠", phrase: null },
-];
-
 const PROVIDER_OPTIONS = [
   { v: "OpenAiCompatible", label: "OpenAI 兼容" },
   { v: "Gemini", label: "Gemini" },
@@ -86,7 +77,7 @@ const SECTIONS = [
   { id: "agents", label: "Agents", studioLabel: "Agents 与项目", desc: "权限模式、工作区与项目" },
   { id: "connections", label: "连接", studioLabel: "连接与知识库", desc: "日历订阅、MCP 与本地知识库" },
   { id: "shortcuts", label: "快捷键", studioLabel: "快捷键", desc: "全局热键自定义、冲突检测与恢复默认" },
-  { id: "lab", label: "外观", studioLabel: "外观与备份", desc: "主题、备份恢复与更新" },
+  { id: "lab", label: "外观", studioLabel: "外观", desc: "主题与版本更新" },
 ] as const;
 
 const DEFAULT_HOTKEYS = {
@@ -1180,7 +1171,7 @@ export function SettingsTab({
   const [releasesLoading, setReleasesLoading] = useState(false);
   const [releasesError, setReleasesError] = useState("");
   const [expandedVersions, setExpandedVersions] = useState<Record<string, boolean>>({});
-  const [drawer, setDrawer] = useState<"update" | "shortcuts" | null>(null);
+  const [drawer, setDrawer] = useState<"update" | null>(null);
   const openReleasesDrawer = async () => {
     setDrawer("update");
     setReleasesLoading(true);
@@ -1506,17 +1497,20 @@ export function SettingsTab({
                   </label>
                 </div>
 
-                <label className="block">
-                  <span className="ui-label">语音档模型</span>
-                  <input
-                    type="text"
-                    spellCheck={false}
-                    value={cfg.voice_model ?? ""}
-                    onChange={(e) => setCfg({ ...cfg, voice_model: e.target.value })}
-                    placeholder="留空默认沿用轻量档 · 专用于语音唤起回答与改写"
-                    className="ui-input font-mono-num"
-                  />
-                </label>
+                <div className="grid grid-cols-2 gap-2 items-start">
+                  <label className="block">
+                    <span className="ui-label">语音档模型</span>
+                    <input
+                      type="text"
+                      spellCheck={false}
+                      value={cfg.voice_model ?? ""}
+                      onChange={(e) => setCfg({ ...cfg, voice_model: e.target.value })}
+                      placeholder="留空默认沿用轻量档"
+                      className="ui-input font-mono-num"
+                    />
+                  </label>
+                  <UseApiSettings />
+                </div>
               </div>
 
               <div className="ui-block">
@@ -1545,9 +1539,9 @@ export function SettingsTab({
                   className="ui-input font-mono-num"
                 />
               </div>
-
-              <UseApiSettings />
             </Group>
+
+            <LocalModelsGroup />
 
             <Group
               title="每日用量保护"
@@ -1796,7 +1790,7 @@ export function SettingsTab({
             <Group title="并行隔离与单次预算">
               <FluentToggle
                 label="并行 Git Worktree 隔离"
-                desc="每个可写 Agent 运行在独立 Git worktree 分支中，做完后自动合并回主工作区；并行改代码互不打架，遇冲突保留分支不损主目录"
+                desc="每个可写 Agent 运行在独立 Git worktree 分支中，完成后自动合并回主工作区；遇冲突时保留独立分支并维持主目录原状"
                 checked={cfg.agent_worktree_isolation}
                 onChange={(v) => setCfg({ ...cfg, agent_worktree_isolation: v })}
               />
@@ -1804,26 +1798,26 @@ export function SettingsTab({
                 title="单次 Token 上限"
                 desc="达到上限自动保存断点并暂停（0 为不限）；也可在对话前加 /budget 50k 临时指定"
               >
-                <input
-                  type="number"
+                <NumberInput
+                  ariaLabel="单次 Token 上限"
                   min={0}
                   step={10000}
                   value={cfg.agent_max_tokens_per_run}
-                  onChange={(e) => setCfg({ ...cfg, agent_max_tokens_per_run: Math.max(0, Number(e.target.value) || 0) })}
-                  className="ui-input !w-[120px] font-mono-num text-right"
+                  onChange={(v) => setCfg({ ...cfg, agent_max_tokens_per_run: Math.max(0, Number(v) || 0) })}
+                  className="!w-[120px]"
                 />
               </Row>
               <Row
                 title="单次花费上限（USD）"
                 desc="按模型单价实时累计，达到上限自动保存断点并暂停（0 为不限）；也可加 /budget $0.5 临时指定"
               >
-                <input
-                  type="number"
+                <NumberInput
+                  ariaLabel="单次花费上限"
                   min={0}
                   step={0.1}
                   value={cfg.agent_max_cost_usd_per_run}
-                  onChange={(e) => setCfg({ ...cfg, agent_max_cost_usd_per_run: Math.max(0, Number(e.target.value) || 0) })}
-                  className="ui-input !w-[120px] font-mono-num text-right"
+                  onChange={(v) => setCfg({ ...cfg, agent_max_cost_usd_per_run: Math.max(0, Number(v) || 0) })}
+                  className="!w-[120px]"
                 />
               </Row>
             </Group>
@@ -1939,7 +1933,7 @@ export function SettingsTab({
                 }}
               />
               <Row title="版本" desc={updateMsg || undefined}>
-                <div className="flex items-center gap-1.5">
+                <div className="flex items-center gap-2.5">
                   <span className="font-mono-num text-[12px] text-[var(--text-secondary)]">{version}</span>
                   <button
                     type="button"
@@ -1952,54 +1946,11 @@ export function SettingsTab({
                   <button
                     type="button"
                     onClick={() => void openReleasesDrawer()}
-                    className={`h-7 px-3 rounded-[6px] text-[12px] cursor-pointer ${
-                      update?.newer
-                        ? "bg-[var(--accent)] text-[var(--accent-fg)] font-medium"
-                        : "win-btn text-[var(--text-primary)]"
-                    }`}
+                    className="text-[11.5px] text-[var(--accent)] hover:underline cursor-pointer shrink-0"
                   >
                     {update?.newer ? "版本列表 · 有更新" : "版本列表"}
                   </button>
                 </div>
-              </Row>
-            </Group>
-            <Group title="快捷键">
-              <Row title="快捷键速查" desc="常用面板与全局操作键位">
-                <button
-                  type="button"
-                  onClick={() => setDrawer("shortcuts")}
-                  className="h-7 px-2.5 win-btn text-[12px] text-[var(--text-primary)] cursor-pointer"
-                >
-                  查看
-                </button>
-              </Row>
-            </Group>
-
-            <Group
-              title="液态边缘状态自测"
-              aside={<span className="font-normal text-[10.5px] text-[var(--text-muted)]">点击时保留当前窗口焦点</span>}
-            >
-              <div className="ui-block flex flex-wrap gap-1">
-                {PREVIEW_STATES.map((item) => (
-                  <button
-                    key={item.state}
-                    type="button"
-                    data-active={snap?.visual_state === item.state}
-                    onClick={() => api.previewCapsuleState(item.state, item.phrase)}
-                    className="ui-chip"
-                  >
-                    {item.label}
-                  </button>
-                ))}
-              </div>
-              <Row title="审批胶囊" desc="在液态边缘弹出一条模拟的批准 / 拒绝请求">
-                <button
-                  type="button"
-                  onClick={() => api.previewApprovalProposal()}
-                  className="h-7 px-3 win-btn text-[11px] text-[var(--text-primary)] cursor-pointer"
-                >
-                  发起测试
-                </button>
               </Row>
             </Group>
           </>
@@ -2043,9 +1994,7 @@ export function SettingsTab({
           <div className="today-drawer max-h-[78%] flex flex-col rounded-t-[10px] border-t border-[var(--border-hairline)]">
             <div className="h-11 shrink-0 pl-5 pr-2 flex items-center justify-between border-b border-[var(--border-hairline)]">
               <span className="text-[13px] font-semibold">
-                {drawer === "update"
-                  ? `版本列表（${(cfg.update_channel ?? "stable") === "beta" ? "含预览版" : "仅正式版"}）`
-                  : "快捷键速查"}
+                {`版本列表（${(cfg.update_channel ?? "stable") === "beta" ? "含预览版" : "仅正式版"}）`}
               </span>
               <button
                 type="button"
@@ -2057,7 +2006,6 @@ export function SettingsTab({
               </button>
             </div>
             <div className="flex-1 min-h-0 overflow-y-auto glass-scroll px-5 py-3">
-              {drawer === "update" ? (
                 <div className="space-y-2.5">
                   {releasesLoading && (
                     <p className="py-6 text-center text-[12px] text-[var(--text-muted)]">正在加载版本列表…</p>
@@ -2155,24 +2103,6 @@ export function SettingsTab({
                       );
                     })}
                 </div>
-              ) : (
-                <ul className="divide-y divide-[var(--border-hairline)] text-[12px]">
-                  {[
-                    ["Ctrl+K", "打开全局快速搜索与指令面板"],
-                    ["Ctrl+N", "新建对话"],
-                    ["↑ / ↓", "空输入栏回溯历史提问"],
-                    ["Shift+Enter", "输入框内换行"],
-                    ["Esc", "逐层收起抽屉或面板"],
-                    [cfg.hotkey_summon, "全局唤起或收起 Glimpse"],
-                    [cfg.hotkey_stealth, "应急隐身切换"],
-                  ].map(([k, desc]) => (
-                    <li key={k} className="py-2 flex items-center justify-between gap-3">
-                      <span className="font-mono-num text-[11.5px] text-[var(--text-primary)]">{k}</span>
-                      <span className="text-[var(--text-secondary)] text-right">{desc}</span>
-                    </li>
-                  ))}
-                </ul>
-              )}
             </div>
           </div>
         </div>

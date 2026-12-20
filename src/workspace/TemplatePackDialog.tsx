@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { CloseIcon, DownloadIcon, UploadIcon } from "../shared/icons";
+import { Switch } from "../panel/tabs/settingsUi";
 import { api } from "../shared/ipc";
 import type { TemplateImportReport } from "../shared/types";
 
@@ -92,15 +93,10 @@ export function TemplatePackDialog({ onClose, onImported }: { onClose: () => voi
                 { label: "项目模板（名称、说明与项目记忆，不含本机路径）", checked: includeProjects, set: setIncludeProjects },
                 { label: "例行任务规则（不含本地文件夹监听任务）", checked: includeRoutines, set: setIncludeRoutines },
               ].map((item) => (
-                <label key={item.label} className="flex items-center gap-2 cursor-pointer select-none">
-                  <input
-                    type="checkbox"
-                    checked={item.checked}
-                    onChange={(e) => item.set(e.target.checked)}
-                    className="accent-[var(--accent)]"
-                  />
+                <div key={item.label} className="flex items-center justify-between gap-3 py-0.5 select-none">
                   <span>{item.label}</span>
-                </label>
+                  <Switch label={item.label} checked={item.checked} onChange={item.set} />
+                </div>
               ))}
             </div>
             <div className="pt-1">

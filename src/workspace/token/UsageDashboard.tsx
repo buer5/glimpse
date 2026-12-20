@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { CustomSelect } from "../../shared/CustomSelect";
 import { usdToCny } from "../../shared/currency";
 import { SOURCE_LABEL } from "../../shared/format";
 import { api } from "../../shared/ipc";
@@ -640,24 +641,16 @@ export function UsageDashboard({ theme }: { theme: HudTheme }) {
           ))}
         </div>
 
-        <select
-          aria-label="用途筛选"
+        <CustomSelect
+          ariaLabel="用途筛选"
           value={source}
-          onChange={(e) => setSource(e.target.value)}
-          className="h-8 px-2.5 rounded-md text-[12px] cursor-pointer"
-          style={{
-            background: theme.card,
-            color: theme.text,
-            border: `1px solid ${theme.border}`,
-          }}
-        >
-          <option value="">全部用途</option>
-          {Object.entries(SOURCE_LABEL).map(([val, lbl]) => (
-            <option key={val} value={val}>
-              {lbl}
-            </option>
-          ))}
-        </select>
+          onChange={setSource}
+          options={[
+            { value: "", label: "全部用途" },
+            ...Object.entries(SOURCE_LABEL).map(([val, lbl]) => ({ value: val, label: lbl })),
+          ]}
+          className="!h-8 !w-auto min-w-[110px] text-[12px]"
+        />
 
         {model && (
           <button

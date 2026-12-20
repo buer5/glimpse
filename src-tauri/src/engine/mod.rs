@@ -16,6 +16,7 @@ pub mod ics;
 pub mod knowledge_index;
 pub mod live_transcript;
 pub mod mcp;
+pub mod model_manager;
 pub mod node;
 pub mod reminders;
 pub mod routines;

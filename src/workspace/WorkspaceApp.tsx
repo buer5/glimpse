@@ -78,23 +78,29 @@ function SubTabs<T extends string>({
   onChange: (id: T) => void;
 }) {
   return (
-    <div className="shrink-0 h-11 px-6 border-b border-[var(--border-hairline)] flex items-center gap-1">
-      <div className="inline-flex items-center rounded-lg bg-[var(--bg-subtle)] p-0.5 text-[12px]">
-        {items.map((item) => (
+    <div className="shrink-0 h-11 px-8 border-b border-[var(--border-hairline)] flex items-end gap-6">
+      {items.map((item) => {
+        const on = active === item.id;
+        return (
           <button
             key={item.id}
             type="button"
             onClick={() => onChange(item.id)}
-            className={`h-7 px-3 rounded-md cursor-pointer transition-colors ${
-              active === item.id
-                ? "bg-[var(--bg-surface)] text-[var(--text-primary)] font-medium shadow-2xs"
+            className={`relative pb-2.5 text-[13px] cursor-pointer transition-colors duration-150 ${
+              on
+                ? "text-[var(--text-primary)] font-medium"
                 : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
             }`}
           >
             {item.label}
+            <span
+              className={`absolute left-0 right-0 bottom-0 h-[2px] rounded-full bg-[var(--accent)] transition-transform duration-200 origin-center ${
+                on ? "scale-x-100 opacity-100" : "scale-x-0 opacity-0"
+              }`}
+            />
           </button>
-        ))}
-      </div>
+        );
+      })}
     </div>
   );
 }

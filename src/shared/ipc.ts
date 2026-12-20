@@ -70,11 +70,14 @@ import type {
   EventFields,
   EveningSummary,
   HabitItem,
+  HardwareProfile,
   KnowledgeDebugHit,
   KnowledgeSourceDoc,
   KnowledgeView,
   LifeNote,
   LifeOverview,
+  LocalEndpointProbe,
+  LocalModelSpec,
   LogicalRect,
   McpCallLog,
   McpCatalogEntry,
@@ -666,6 +669,23 @@ export const api = {
   },
   /** Restarts Glimpse with the backup put back. */
   restoreBackup: (name: string) => (isTauriRuntime() ? invoke<void>("restore_backup", { name }) : Promise.resolve()),
+  deleteBackup: async (name: string) => {
+    if (isTauriRuntime()) return invoke<void>("delete_backup", { name });
+    previewBackups = previewBackups.filter((b) => b.name !== name);
+  },
+  detectHardware: (): Promise<HardwareProfile> =>
+    isTauriRuntime()
+      ? invoke<HardwareProfile>("detect_hardware")
+      : Promise.resolve({
+          total_ram_gb: 16,
+          cpu_cores: 8,
+          gpu_name: "Preview GPU",
+          vram_gb: 8,
+        }),
+  listLocalModels: (): Promise<LocalModelSpec[]> =>
+    isTauriRuntime() ? invoke<LocalModelSpec[]>("list_local_models") : Promise.resolve([]),
+  probeLocalModelEndpoints: (): Promise<LocalEndpointProbe[]> =>
+    isTauriRuntime() ? invoke<LocalEndpointProbe[]>("probe_local_model_endpoints") : Promise.resolve([]),
   nodeView: (): Promise<NodeView> =>
     isTauriRuntime()
       ? invoke<NodeView>("node_view")
@@ -1460,8 +1480,10 @@ export const api = {
     isTauriRuntime() ? invoke<string | null>("read_clipboard_text") : Promise.resolve(null),
   setOrbAnchor: (anchor: string): Promise<string> =>
     isTauriRuntime() ? invoke<string>("set_orb_anchor", { anchor }) : Promise.resolve(anchor),
-  moveCapsuleFree: (x: number, y: number): Promise<void> =>
-    isTauriRuntime() ? invoke<void>("move_capsule_free", { x, y }) : Promise.resolve(),
+  moveCapsuleFree: (x: number, y: number, grabX?: number, grabY?: number): Promise<void> =>
+    isTauriRuntime()
+      ? invoke<void>("move_capsule_free", { x, y, grabX: grabX ?? null, grabY: grabY ?? null })
+      : Promise.resolve(),
   snapCapsuleCorner: (x: number, y: number): Promise<string> =>
     isTauriRuntime() ? invoke<string>("snap_capsule_corner", { x, y }) : Promise.resolve("bottom-left"),
   setInteractionMode: (mode: InteractionMode): Promise<StateSnapshot> =>

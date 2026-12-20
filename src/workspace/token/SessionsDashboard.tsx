@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { CustomSelect } from "../../shared/CustomSelect";
 import { SOURCE_LABEL } from "../../shared/format";
 import { api } from "../../shared/ipc";
 import type {
@@ -410,24 +411,16 @@ export function SessionsDashboard({ theme }: { theme: HudTheme }) {
               border: `1px solid ${theme.border}`,
             }}
           />
-          <select
-            aria-label="来源筛选"
+          <CustomSelect
+            ariaLabel="来源筛选"
             value={source}
-            onChange={(e) => setSource(e.target.value)}
-            className="h-8 px-2 rounded-md text-[11.5px] cursor-pointer"
-            style={{
-              background: theme.ground,
-              color: theme.text,
-              border: `1px solid ${theme.border}`,
-            }}
-          >
-            <option value="">全部</option>
-            {Object.entries(SOURCE_LABEL).map(([v, l]) => (
-              <option key={v} value={v}>
-                {l}
-              </option>
-            ))}
-          </select>
+            onChange={setSource}
+            options={[
+              { value: "", label: "全部" },
+              ...Object.entries(SOURCE_LABEL).map(([v, l]) => ({ value: v, label: l })),
+            ]}
+            className="!h-8 !w-auto min-w-[84px] text-[11.5px] shrink-0"
+          />
         </div>
 
         <div className="max-h-[calc(100vh-220px)] overflow-y-auto space-y-2 pr-0.5">

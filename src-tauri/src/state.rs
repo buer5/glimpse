@@ -74,6 +74,7 @@ pub struct StateSnapshot {
     pub focus_until: Option<i64>,
     pub focus_label: Option<String>,
     pub orb_anchor: String,
+    pub orb_edge_pos: Option<f64>,
     pub unread_session_id: Option<String>,
     pub unread_session_title: Option<String>,
 }
@@ -262,6 +263,7 @@ impl AppState {
             focus_until: rt.focus_until,
             focus_label: rt.focus_label.clone(),
             orb_anchor: rt.config.voice.orb_anchor.clone(),
+            orb_edge_pos: rt.config.voice.orb_edge_pos,
             unread_session_id: rt.unread_session.as_ref().map(|(id, _)| id.clone()),
             unread_session_title: rt.unread_session.as_ref().map(|(_, t)| t.clone()),
         }

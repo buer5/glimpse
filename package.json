@@ -1,7 +1,7 @@
 {
   "name": "glimpse-companion",
   "private": true,
-  "version": "3.13.0-beta.4",
+  "version": "3.13.1-beta.1",
   "type": "module",
   "scripts": {
     "dev": "vite",

@@ -42,6 +42,7 @@ export interface VoiceConfigPayload {
   hotkey_duplex?: string;
   hotkey_transcript?: string;
   orb_anchor?: "bottom-left" | "bottom-right" | "top-left" | "top-right" | "mid-left" | string;
+  orb_edge_pos?: number | null;
 }
 
 export interface VoiceModelEntry {
@@ -352,6 +353,7 @@ export interface StateSnapshot {
   focus_until?: number | null;
   focus_label?: string | null;
   orb_anchor?: string;
+  orb_edge_pos?: number | null;
   /** A conversation Glimpse filled on its own (insight, small talk, background task), parked
    * until the user opens it so the conversation in the panel stays where it is. */
   unread_session_id: string | null;
@@ -858,6 +860,34 @@ export interface ReleaseItem {
   published_at: string;
   is_current: boolean;
   newer: boolean;
+}
+
+export interface HardwareProfile {
+  total_ram_gb: number;
+  cpu_cores: number;
+  gpu_name: string;
+  vram_gb: number | null;
+}
+
+export interface LocalModelSpec {
+  id: string;
+  name: string;
+  kind: "asr" | "kws" | "tts" | "vision" | "control";
+  size_mb: number;
+  min_ram_gb: number;
+  min_vram_gb: number;
+  source_url: string;
+  sha256: string | null;
+  recommendation: string;
+  installed: boolean;
+}
+
+export interface LocalEndpointProbe {
+  service: string;
+  base_url: string;
+  online: boolean;
+  models: string[];
+  latency_ms: number;
 }
 
 export interface UpdateCheckInfo {

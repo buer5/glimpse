@@ -4,6 +4,7 @@ import { DownloadIcon, PlugIcon, PlusIcon, SearchIcon, TrashIcon, UploadIcon } f
 import { api } from "../shared/ipc";
 import type { Bot, SkillPack, SkillPackInput } from "../shared/types";
 import { McpDebugView } from "./McpDebugView";
+import { Switch } from "../panel/tabs/settingsUi";
 import { TemplatePackDialog } from "./TemplatePackDialog";
 
 export type EcosystemTab = "skills" | "mcp";
@@ -409,18 +410,17 @@ export function EcosystemView({
                 </label>
 
                 {/* Installation targets: Global Agent + Bots */}
-                <div className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-subtle)]/40 p-3.5 space-y-3">
+                <div className="pt-3 border-t border-[var(--border-hairline)] space-y-3">
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-[12px] font-medium text-[var(--text-primary)]">安装目标（Agent 与 Bot）</span>
-                    <label className="inline-flex items-center gap-2 text-[12px] cursor-pointer select-none">
-                      <input
-                        type="checkbox"
+                    <div className="inline-flex items-center gap-2 text-[12px] select-none">
+                      <span>安装到全局 Agent</span>
+                      <Switch
+                        label="安装到全局 Agent"
                         checked={draft.installed_agent}
                         onChange={() => void toggleAgentBinding()}
-                        className="accent-[var(--accent)]"
                       />
-                      <span>安装到全局 Agent</span>
-                    </label>
+                    </div>
                   </div>
                   {bots.length > 0 && (
                     <div className="flex flex-wrap gap-1.5">

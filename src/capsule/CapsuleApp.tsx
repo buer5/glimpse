@@ -177,8 +177,10 @@ export function CapsuleApp() {
   const [dragOver, setDragOver] = useState(false);
   const [island, setIsland] = useState<{ w: number; h: number } | null>(null);
   const [localAnchor, setLocalAnchor] = useState<string>("bottom-left");
+  const [dragging, setDragging] = useState(false);
   const voice = useVoice();
   const orbAnchor = snap?.orb_anchor || localAnchor;
+  const orbEdgePos = snap?.orb_edge_pos ?? null;
 
   const lastLayoutRef = useRef<string>("");
   const hoverTimerRef = useRef<number | null>(null);
@@ -197,7 +199,8 @@ export function CapsuleApp() {
     lastY: number;
   } | null>(null);
   const dragMovedRef = useRef(false);
-  const dragRafRef = useRef<number | null>(null);
+  const dragInFlightRef = useRef(false);
+  const dragPendingRef = useRef<{ tx: number; ty: number; gx: number; gy: number } | null>(null);
 
   useEffect(() => {
     api.getState().then(setSnap).catch(() => {});
@@ -222,8 +225,16 @@ export function CapsuleApp() {
   const hasSide = Boolean(displayPhrase || approval) && !voiceOn;
   const hidden = !snap || snap.stealth_hidden || Boolean(snap.auto_stealth_reason) || snap.game_suppressed;
 
-  const isRight = orbAnchor === "right" || orbAnchor === "bottom-right" || orbAnchor === "top-right";
-  const isTop = orbAnchor === "top" || orbAnchor === "top-left" || orbAnchor === "top-right";
+  const isRight =
+    orbAnchor === "right" ||
+    orbAnchor === "bottom-right" ||
+    orbAnchor === "top-right" ||
+    ((orbAnchor === "top" || orbAnchor === "bottom") && (orbEdgePos ?? 0) > 0.55);
+  const isTop =
+    orbAnchor === "top" ||
+    orbAnchor === "top-left" ||
+    orbAnchor === "top-right" ||
+    ((orbAnchor === "left" || orbAnchor === "right") && (orbEdgePos ?? 1) < 0.45);
 
   const computeLayout = useCallback((): Layout | null => {
     if (!snap || hidden) return null;
@@ -353,6 +364,20 @@ export function CapsuleApp() {
     e.currentTarget.setPointerCapture(e.pointerId);
   };
 
+  const flushDragMove = useCallback(() => {
+    if (dragInFlightRef.current || !dragPendingRef.current) return;
+    const next = dragPendingRef.current;
+    dragPendingRef.current = null;
+    dragInFlightRef.current = true;
+    api
+      .moveCapsuleFree(next.tx, next.ty, next.gx, next.gy)
+      .catch(() => {})
+      .finally(() => {
+        dragInFlightRef.current = false;
+        if (dragPendingRef.current) flushDragMove();
+      });
+  }, []);
+
   const handleOrbPointerMove = (e: React.PointerEvent<HTMLButtonElement>) => {
     const drag = dragRef.current;
     if (!drag || drag.pointerId !== e.pointerId) return;
@@ -362,9 +387,10 @@ export function CapsuleApp() {
     drag.lastX = sx;
     drag.lastY = sy;
     if (!drag.dragging) {
-      if (Math.hypot(sx - drag.startScreenX, sy - drag.startScreenY) < 6 * dpr) return;
+      if (Math.hypot(sx - drag.startScreenX, sy - drag.startScreenY) < 4 * dpr) return;
       drag.dragging = true;
       dragMovedRef.current = true;
+      setDragging(true);
       clearTimers();
       if (clickTimerRef.current) {
         window.clearTimeout(clickTimerRef.current);
@@ -374,28 +400,25 @@ export function CapsuleApp() {
       setArcStage("rest");
       setHoveredIdx(null);
     }
-    const targetX = Math.round(sx - drag.offsetX);
-    const targetY = Math.round(sy - drag.offsetY);
-    if (dragRafRef.current === null) {
-      dragRafRef.current = window.requestAnimationFrame(() => {
-        dragRafRef.current = null;
-        api.moveCapsuleFree(targetX, targetY).catch(() => {});
-      });
-    }
+    dragPendingRef.current = {
+      tx: Math.round(sx - drag.offsetX),
+      ty: Math.round(sy - drag.offsetY),
+      gx: Math.round(drag.offsetX),
+      gy: Math.round(drag.offsetY),
+    };
+    flushDragMove();
   };
 
   const handleOrbPointerUp = (e: React.PointerEvent<HTMLButtonElement>) => {
     const drag = dragRef.current;
     if (!drag || drag.pointerId !== e.pointerId) return;
     dragRef.current = null;
+    dragPendingRef.current = null;
     if (e.currentTarget.hasPointerCapture(e.pointerId)) {
       e.currentTarget.releasePointerCapture(e.pointerId);
     }
-    if (dragRafRef.current !== null) {
-      window.cancelAnimationFrame(dragRafRef.current);
-      dragRafRef.current = null;
-    }
     if (drag.dragging) {
+      setDragging(false);
       api
         .snapCapsuleCorner(Math.round(drag.lastX), Math.round(drag.lastY))
         .then((corner) => setLocalAnchor(corner))
@@ -773,10 +796,11 @@ export function CapsuleApp() {
           width: ORB,
           height: ORB,
           touchAction: "none",
+          transition: dragging ? "none" : undefined,
           // The orb breathes with the voice while it listens.
           transform: voiceOn && voice.phase === "listening" ? `scale(${1 + Math.min(1, voice.level) * 0.22})` : undefined,
         }}
-        className="absolute z-20 rounded-full cursor-pointer transition-transform duration-75"
+        className={`absolute z-20 rounded-full ${dragging ? "cursor-grabbing" : "cursor-pointer transition-transform duration-75"}`}
       >
         <Orb
           mood={mood}

@@ -848,20 +848,25 @@ const THINKING: { v: ThinkingLevel | null; label: string; desc: string }[] = [
   { v: "high", label: "高", desc: "想得最深，适合难题" },
 ];
 
-/** Thinking depth for chat and agent replies; kept in the config so every window agrees. */
+/** Thinking depth and model tier selector shared by Chat and Agents. */
 export function ThinkingMenu({
   level,
+  tier,
   disabled,
   onChange,
+  onChangeTier,
 }: {
   level: ThinkingLevel | null;
+  tier?: "Light" | "Deep";
   disabled: boolean;
   onChange: (l: ThinkingLevel | null) => void;
+  onChangeTier?: (t: "Light" | "Deep") => void;
 }) {
   const [open, setOpen] = useState(false);
   const close = () => setOpen(false);
   const ref = useOutsideClose(open, close);
   const current = THINKING.find((t) => t.v === level) ?? THINKING[0];
+  const tierLabel = tier === "Deep" ? "深度档" : "快速档";
   return (
     <div ref={ref} className="relative">
       <button
@@ -869,22 +874,47 @@ export function ThinkingMenu({
         disabled={disabled}
         aria-haspopup="menu"
         aria-expanded={open}
-        title="思考深度"
+        title="模型档位与思考深度"
         onClick={() => setOpen((v) => !v)}
         className={`h-7 pl-2 pr-1.5 rounded-full flex items-center gap-1 text-[11.5px] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)] cursor-pointer disabled:opacity-50 disabled:cursor-default ${
-          level ? "text-[var(--accent)]" : "text-[var(--text-secondary)]"
+          level || tier === "Deep" ? "text-[var(--accent)]" : "text-[var(--text-secondary)]"
         }`}
       >
         <BrainIcon className="w-3.5 h-3.5" />
-        <span>{level ? `思考 ${current.label}` : "思考"}</span>
+        <span>
+          {tier ? tierLabel : "思考"}
+          {level ? ` · ${current.label}` : ""}
+        </span>
         <ChevronDownIcon className={`w-3 h-3 transition-transform duration-200 ${open ? "rotate-180" : ""}`} />
       </button>
       {open && (
         <div
           role="menu"
-          className="menu-pop absolute right-0 bottom-full mb-1.5 w-[188px] p-1 rounded-[12px] border border-[var(--border-hairline)] bg-[var(--bg-elevated)] shadow-[0_8px_24px_rgba(0,0,0,0.18)] z-20"
+          className="menu-pop absolute right-0 bottom-full mb-1.5 w-[204px] p-1 rounded-[12px] border border-[var(--border-hairline)] bg-[var(--bg-elevated)] shadow-[0_8px_24px_rgba(0,0,0,0.18)] z-20"
         >
-          <div className="px-2 pt-1 pb-1.5 text-[10.5px] text-[var(--text-muted)]">思考深度 · 对话和 Agents 通用</div>
+          {onChangeTier && (
+            <div className="px-1.5 pt-1 pb-2 mb-1 border-b border-[var(--border-hairline)]">
+              <div className="px-0.5 pb-1 text-[10.5px] text-[var(--text-muted)]">模型档位</div>
+              <div className="ui-seg ui-seg-fill w-full">
+                {(
+                  [
+                    ["Light", "快速档"],
+                    ["Deep", "深度档"],
+                  ] as const
+                ).map(([t, lbl]) => (
+                  <button
+                    key={t}
+                    type="button"
+                    data-active={(tier ?? "Light") === t}
+                    onClick={() => onChangeTier(t)}
+                  >
+                    {lbl}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+          <div className="px-2 pt-0.5 pb-1 text-[10.5px] text-[var(--text-muted)]">思考深度</div>
           {THINKING.map((t) => (
             <button
               key={t.label}

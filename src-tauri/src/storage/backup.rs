@@ -109,6 +109,22 @@ pub fn schedule_restore(name: &str) -> Result<(), String> {
     schedule_restore_in(&root(), name)
 }
 
+/// Deletes a single backup directory after validating against path traversal.
+pub fn delete_in(root: &Path, name: &str) -> Result<(), String> {
+    if name.is_empty() || name.contains(['/', '\\']) || name.contains("..") {
+        return Err("备份名称无效".into());
+    }
+    let dir = root.join(name);
+    if !dir.is_dir() {
+        return Err("找不到这份备份".into());
+    }
+    fs::remove_dir_all(&dir).map_err(|e| format!("删除备份失败：{e}"))
+}
+
+pub fn delete(name: &str) -> Result<(), String> {
+    delete_in(&root(), name)
+}
+
 /// Puts back the backup marked by `schedule_restore`, if any, before the database is opened.
 /// The data in use is kept as a backup first. Returns the backup put back.
 pub fn apply_pending_in(root: &Path, data_dir: &Path, now: DateTime<Local>) -> Result<Option<String>, String> {
@@ -211,6 +227,10 @@ mod tests {
         let aside = root.join("20261202-093000-before-restore");
         assert_eq!(value(&aside.join(DB_FILE)), "after");
         assert_eq!(apply_pending_in(&root, &data, at(3)).unwrap(), None);
+        assert!(delete_in(&root, "..\\elsewhere").is_err());
+        let aside_name = "20261202-093000-before-restore";
+        delete_in(&root, aside_name).unwrap();
+        assert!(!root.join(aside_name).exists());
         fs::remove_dir_all(&data).unwrap();
     }
 }

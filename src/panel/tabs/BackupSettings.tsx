@@ -17,6 +17,7 @@ const size = (bytes: number) => `${(bytes / 1_048_576).toFixed(1)} MB`;
 export function BackupGroup() {
   const [list, setList] = useState<Backup[]>([]);
   const [restoring, setRestoring] = useState<string | null>(null);
+  const [deleting, setDeleting] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState("");
   const load = () => {
@@ -68,14 +69,51 @@ export function BackupGroup() {
                   取消
                 </button>
               </>
+            ) : deleting === b.name ? (
+              <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDeleting(null);
+                    api
+                      .deleteBackup(b.name)
+                      .then(() => {
+                        setNote("已删除备份");
+                        load();
+                      })
+                      .catch((e) => setNote(String(e)));
+                  }}
+                  className="text-[var(--danger)] hover:underline cursor-pointer"
+                >
+                  确认删除
+                </button>
+                <button type="button" onClick={() => setDeleting(null)} className="text-[var(--text-secondary)] cursor-pointer">
+                  取消
+                </button>
+              </>
             ) : (
-              <button
-                type="button"
-                onClick={() => setRestoring(b.name)}
-                className="ui-list-actions text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
-              >
-                恢复
-              </button>
+              <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDeleting(null);
+                    setRestoring(b.name);
+                  }}
+                  className="ui-list-actions text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
+                >
+                  恢复
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setRestoring(null);
+                    setDeleting(b.name);
+                  }}
+                  className="ui-list-actions text-[var(--text-muted)] hover:text-[var(--danger)] cursor-pointer"
+                >
+                  删除
+                </button>
+              </>
             )}
           </div>
         </div>

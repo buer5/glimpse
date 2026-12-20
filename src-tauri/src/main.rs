@@ -525,6 +525,7 @@ fn main() {
             commands::session_agent,
             commands::detail_answer,
             commands::check_update,
+            commands::list_update_releases,
             commands::install_update,
             commands::add_reminder,
             commands::list_reminders,

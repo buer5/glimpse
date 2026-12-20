@@ -848,6 +848,18 @@ export interface LifeOverview {
   auto_care: AutoCareItem[];
 }
 
+export interface ReleaseItem {
+  version: string;
+  title: string;
+  notes: string;
+  page_url: string;
+  installer_url: string | null;
+  is_prerelease: boolean;
+  published_at: string;
+  is_current: boolean;
+  newer: boolean;
+}
+
 export interface UpdateCheckInfo {
   current: string;
   latest: string;

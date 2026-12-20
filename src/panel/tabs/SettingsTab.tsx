@@ -1283,7 +1283,30 @@ export function SettingsTab({
     updateInfo?.newer ? `新版本 ${updateInfo.latest} 可以安装` : ""
   );
   const [updateBusy, setUpdateBusy] = useState(false);
+  const [releases, setReleases] = useState<Awaited<ReturnType<typeof api.listUpdateReleases>>>([]);
+  const [releasesLoading, setReleasesLoading] = useState(false);
+  const [releasesError, setReleasesError] = useState("");
+  const [expandedVersions, setExpandedVersions] = useState<Record<string, boolean>>({});
   const [drawer, setDrawer] = useState<"update" | "shortcuts" | null>(null);
+  const openReleasesDrawer = async () => {
+    setDrawer("update");
+    setReleasesLoading(true);
+    setReleasesError("");
+    try {
+      const list = await api.listUpdateReleases();
+      setReleases(list);
+      if (list.length > 0) {
+        setExpandedVersions({ [list[0].version]: true });
+      }
+    } catch (e) {
+      setReleasesError(String(e));
+    } finally {
+      setReleasesLoading(false);
+    }
+  };
+  const toggleReleaseExpanded = (ver: string) => {
+    setExpandedVersions((prev) => ({ ...prev, [ver]: !prev[ver] }));
+  };
   useEffect(() => {
     if (!drawer) return;
     const onKey = (e: KeyboardEvent) => {
@@ -1321,16 +1344,17 @@ export function SettingsTab({
       setUpdateBusy(false);
     }
   };
-  const installUpdate = async () => {
-    if (!update?.installer_url) return;
+  const installUpdate = async (targetUrl?: string | null) => {
+    const url = targetUrl ?? update?.installer_url;
+    if (!url) return;
     if (!isTauriRuntime()) {
-      setUpdateMsg(`预览模式：已模拟触发更新到 ${update.latest}`);
+      setUpdateMsg("预览模式：已模拟触发更新安装");
       return;
     }
     setUpdateBusy(true);
     setUpdateMsg("正在下载安装包，完成后 Glimpse 会关闭并打开安装程序…");
     try {
-      await api.installUpdate(update.installer_url);
+      await api.installUpdate(url);
     } catch (e) {
       setUpdateMsg(String(e));
       setUpdateBusy(false);
@@ -2017,34 +2041,25 @@ export function SettingsTab({
               <Row title="版本" desc={updateMsg || undefined}>
                 <div className="flex items-center gap-1.5">
                   <span className="font-mono-num text-[12px] text-[var(--text-secondary)]">{version}</span>
-                  {update?.newer ? (
-                    <>
-                      <button
-                        type="button"
-                        onClick={() => setDrawer("update")}
-                        className="h-7 px-2.5 win-btn text-[12px] text-[var(--text-primary)] cursor-pointer"
-                      >
-                        详情
-                      </button>
-                      <button
-                        type="button"
-                        disabled={updateBusy || !update.installer_url}
-                        onClick={installUpdate}
-                        className="h-7 px-3 rounded-[6px] bg-[var(--accent)] text-[var(--accent-fg)] text-[12px] cursor-pointer disabled:opacity-60"
-                      >
-                        更新到 {update.latest}
-                      </button>
-                    </>
-                  ) : (
-                    <button
-                      type="button"
-                      disabled={updateBusy}
-                      onClick={checkUpdate}
-                      className="h-7 px-3 win-btn text-[12px] text-[var(--text-primary)] cursor-pointer disabled:opacity-60"
-                    >
-                      检查更新
-                    </button>
-                  )}
+                  <button
+                    type="button"
+                    disabled={updateBusy}
+                    onClick={checkUpdate}
+                    className="h-7 px-3 win-btn text-[12px] text-[var(--text-primary)] cursor-pointer disabled:opacity-60"
+                  >
+                    检查更新
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void openReleasesDrawer()}
+                    className={`h-7 px-3 rounded-[6px] text-[12px] cursor-pointer ${
+                      update?.newer
+                        ? "bg-[var(--accent)] text-[var(--accent-fg)] font-medium"
+                        : "win-btn text-[var(--text-primary)]"
+                    }`}
+                  >
+                    {update?.newer ? "版本列表 · 有更新" : "版本列表"}
+                  </button>
                 </div>
               </Row>
             </Group>
@@ -2128,7 +2143,9 @@ export function SettingsTab({
           <div className="today-drawer max-h-[78%] flex flex-col rounded-t-[10px] border-t border-[var(--border-hairline)]">
             <div className="h-11 shrink-0 pl-5 pr-2 flex items-center justify-between border-b border-[var(--border-hairline)]">
               <span className="text-[13px] font-semibold">
-                {drawer === "update" ? `Glimpse ${update?.latest ?? ""} 更新详情` : "快捷键速查"}
+                {drawer === "update"
+                  ? `版本列表（${(cfg.update_channel ?? "stable") === "beta" ? "含预览版" : "仅正式版"}）`
+                  : "快捷键速查"}
               </span>
               <button
                 type="button"
@@ -2140,39 +2157,103 @@ export function SettingsTab({
               </button>
             </div>
             <div className="flex-1 min-h-0 overflow-y-auto glass-scroll px-5 py-3">
-              {drawer === "update" && update ? (
-                <div className="space-y-3">
-                  <div className="font-mono-num text-[11px] text-[var(--text-muted)]">
-                    当前 v{version} · 最新 v{update.latest}
-                  </div>
-                  <div className="text-[12.5px] leading-relaxed text-[var(--text-primary)]">
-                    <MarkdownView content={update.notes || "暂无更新说明。"} />
-                  </div>
-                  <div className="pt-2.5 border-t border-[var(--border-hairline)] flex items-center justify-between gap-2">
-                    {update.page_url ? (
-                      <a
-                        href={update.page_url}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="text-[11.5px] text-[var(--accent)] hover:underline"
-                      >
-                        Release 页面
-                      </a>
-                    ) : (
-                      <span />
-                    )}
-                    <button
-                      type="button"
-                      disabled={updateBusy || !update.installer_url}
-                      onClick={() => {
-                        setDrawer(null);
-                        void installUpdate();
-                      }}
-                      className="ui-btn-primary shrink-0"
-                    >
-                      更新到 {update.latest}
-                    </button>
-                  </div>
+              {drawer === "update" ? (
+                <div className="space-y-2.5">
+                  {releasesLoading && (
+                    <p className="py-6 text-center text-[12px] text-[var(--text-muted)]">正在加载版本列表…</p>
+                  )}
+                  {!releasesLoading && releasesError && (
+                    <p className="py-4 text-[12px] text-[var(--danger)]">{releasesError}</p>
+                  )}
+                  {!releasesLoading && !releasesError && releases.length === 0 && (
+                    <p className="py-6 text-center text-[12px] text-[var(--text-muted)]">暂未找到可用版本</p>
+                  )}
+                  {!releasesLoading &&
+                    !releasesError &&
+                    releases.map((item, idx) => {
+                      const open = Boolean(expandedVersions[item.version]);
+                      const showChannelLabel = (cfg.update_channel ?? "stable") === "beta";
+                      const dateStr = item.published_at ? item.published_at.slice(0, 10) : "";
+                      return (
+                        <div
+                          key={item.version}
+                          className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] overflow-hidden"
+                        >
+                          <div className="px-3.5 py-2.5 flex items-center gap-2">
+                            <button
+                              type="button"
+                              aria-expanded={open}
+                              onClick={() => toggleReleaseExpanded(item.version)}
+                              className="flex-1 min-w-0 flex items-center gap-2 text-left cursor-pointer"
+                            >
+                              <span className="text-[11px] text-[var(--text-muted)] shrink-0">
+                                {open ? "▾" : "▸"}
+                              </span>
+                              <span className="font-mono-num text-[13px] font-semibold text-[var(--text-primary)] truncate">
+                                v{item.version}
+                              </span>
+                              {idx === 0 && (
+                                <span className="text-[11px] text-[var(--accent)] shrink-0">最新</span>
+                              )}
+                              {showChannelLabel && (
+                                <span className="text-[11px] text-[var(--text-secondary)] border border-[var(--border-hairline)] rounded px-1.5 py-px shrink-0">
+                                  {item.is_prerelease ? "B测试版" : "正式版"}
+                                </span>
+                              )}
+                              {item.is_current && (
+                                <span className="text-[11px] text-[var(--text-muted)] shrink-0">当前</span>
+                              )}
+                              {dateStr && (
+                                <span className="ml-auto font-mono-num text-[11px] text-[var(--text-muted)] shrink-0">
+                                  {dateStr}
+                                </span>
+                              )}
+                            </button>
+                            {!item.is_current && item.installer_url && (
+                              <button
+                                type="button"
+                                disabled={updateBusy}
+                                onClick={() => {
+                                  setDrawer(null);
+                                  void installUpdate(item.installer_url);
+                                }}
+                                className={`h-7 px-2.5 rounded-[6px] text-[11.5px] shrink-0 cursor-pointer disabled:opacity-50 ${
+                                  item.newer && idx === 0
+                                    ? "bg-[var(--accent)] text-[var(--accent-fg)]"
+                                    : "win-btn text-[var(--text-primary)]"
+                                }`}
+                              >
+                                {item.newer ? "更新" : "安装"}
+                              </button>
+                            )}
+                          </div>
+                          {open && (
+                            <div className="px-4 py-3 border-t border-[var(--border-hairline)] space-y-2.5">
+                              <div className="text-[12.5px] leading-relaxed text-[var(--text-primary)]">
+                                <MarkdownView content={item.notes || "暂无更新说明。"} />
+                              </div>
+                              <div className="flex items-center justify-between gap-2 pt-1 text-[11.5px]">
+                                {item.page_url ? (
+                                  <a
+                                    href={item.page_url}
+                                    target="_blank"
+                                    rel="noreferrer"
+                                    className="text-[var(--accent)] hover:underline"
+                                  >
+                                    查看 GitHub Release
+                                  </a>
+                                ) : (
+                                  <span />
+                                )}
+                                {!item.installer_url && (
+                                  <span className="text-[var(--text-muted)]">此版本未附带安装包</span>
+                                )}
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
                 </div>
               ) : (
                 <ul className="divide-y divide-[var(--border-hairline)] text-[12px]">

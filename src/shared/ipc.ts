@@ -120,6 +120,7 @@ import type {
   TodayBrief,
   TodayInsight,
   UpdateCheckInfo,
+  ReleaseItem,
   InteractionMode,
   UseApiConfigView,
   SaveUseApiInput,
@@ -963,6 +964,10 @@ export const api = {
     isTauriRuntime()
       ? invoke<UpdateCheckInfo>("check_update")
       : Promise.resolve(getPreviewUpdate()),
+  listUpdateReleases: () =>
+    isTauriRuntime()
+      ? invoke<ReleaseItem[]>("list_update_releases")
+      : Promise.resolve<ReleaseItem[]>([]),
   installUpdate: (url: string) =>
     isTauriRuntime() ? invoke<void>("install_update", { url }) : Promise.resolve(),
   detailAnswer: (sessionId: string) => invoke<string>("detail_answer", { sessionId }),

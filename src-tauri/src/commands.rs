@@ -961,6 +961,11 @@ pub async fn check_update(app: AppHandle) -> Result<crate::engine::updater::Upda
     crate::engine::updater::check(&app).await
 }
 
+#[tauri::command]
+pub async fn list_update_releases(app: AppHandle) -> Result<Vec<crate::engine::updater::ReleaseItem>, String> {
+    crate::engine::updater::list_releases(&app).await
+}
+
 /// Downloads and starts the installer, then quits so it can replace the program.
 #[tauri::command]
 pub async fn install_update(app: AppHandle, url: String) -> Result<(), String> {

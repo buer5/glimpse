@@ -11,6 +11,19 @@ const RELEASES_LIST_API: &str = "https://api.github.com/repos/buer5/glimpse/rele
 const ASSET_PREFIX: &str = "https://github.com/buer5/glimpse/releases/download/";
 
 #[derive(Debug, Clone, Serialize)]
+pub struct ReleaseItem {
+    pub version: String,
+    pub title: String,
+    pub notes: String,
+    pub page_url: String,
+    pub installer_url: Option<String>,
+    pub is_prerelease: bool,
+    pub published_at: String,
+    pub is_current: bool,
+    pub newer: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
 pub struct UpdateInfo {
     pub current: String,
     pub latest: String,
@@ -75,6 +88,76 @@ pub(crate) fn pick_release<'a>(releases: &'a [Value], channel: &str) -> Option<&
         .filter(|r| allow_pre || !r["prerelease"].as_bool().unwrap_or(false))
         .filter(|r| !r["tag_name"].as_str().unwrap_or_default().trim().is_empty())
         .max_by_key(|r| parse_version(r["tag_name"].as_str().unwrap_or_default()))
+}
+
+pub(crate) fn parse_release_items(releases: &[Value], channel: &str, current: &str) -> Vec<ReleaseItem> {
+    let allow_pre = crate::storage::config::normalize_update_channel(channel) == "beta";
+    let cur = parse_version(current);
+    let mut items: Vec<(ParsedVersion, ReleaseItem)> = releases
+        .iter()
+        .filter(|r| !r["draft"].as_bool().unwrap_or(false))
+        .filter(|r| allow_pre || !r["prerelease"].as_bool().unwrap_or(false))
+        .filter_map(|r| {
+            let tag = r["tag_name"].as_str()?.trim();
+            if tag.is_empty() {
+                return None;
+            }
+            let version = tag.trim_start_matches(['v', 'V']).to_string();
+            let parsed = parse_version(&version);
+            let title = r["name"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(&version)
+                .to_string();
+            let installer_url = r["assets"].as_array().and_then(|assets| {
+                assets.iter().find_map(|a| {
+                    let name = a["name"].as_str()?;
+                    let url = a["browser_download_url"].as_str()?;
+                    (name.ends_with("-setup.exe") && url.starts_with(ASSET_PREFIX)).then(|| url.to_string())
+                })
+            });
+            Some((
+                parsed.clone(),
+                ReleaseItem {
+                    is_current: parsed == cur,
+                    newer: parsed > cur,
+                    version,
+                    title,
+                    notes: r["body"].as_str().unwrap_or_default().chars().take(6000).collect(),
+                    page_url: r["html_url"].as_str().unwrap_or_default().to_string(),
+                    installer_url,
+                    is_prerelease: r["prerelease"].as_bool().unwrap_or(false),
+                    published_at: r["published_at"].as_str().unwrap_or_default().to_string(),
+                },
+            ))
+        })
+        .collect();
+    items.sort_by(|a, b| b.0.cmp(&a.0));
+    items.into_iter().map(|(_, item)| item).collect()
+}
+
+pub async fn list_releases(app: &AppHandle) -> Result<Vec<ReleaseItem>, String> {
+    use tauri::Manager;
+    let current = app.package_info().version.to_string();
+    let channel = {
+        let st = app.state::<crate::state::AppState>();
+        let raw = st.runtime.lock().unwrap().config.update_channel.clone();
+        crate::storage::config::normalize_update_channel(&raw).to_string()
+    };
+    let resp = client(20)
+        .get("https://api.github.com/repos/buer5/glimpse/releases?per_page=30")
+        .header("User-Agent", "Glimpse-updater")
+        .header("Accept", "application/vnd.github+json")
+        .send()
+        .await
+        .map_err(|e| format!("连不上 GitHub：{e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!("GitHub 返回 {}", resp.status()));
+    }
+    let payload: Value = resp.json().await.map_err(|e| format!("读取版本列表失败：{e}"))?;
+    let list = payload.as_array().ok_or_else(|| "版本列表格式不正确".to_string())?;
+    Ok(parse_release_items(list, &channel, &current))
 }
 
 pub async fn check(app: &AppHandle) -> Result<UpdateInfo, String> {
@@ -209,5 +292,23 @@ mod tests {
         ];
         assert_eq!(super::pick_release(&releases, "stable").unwrap()["tag_name"], "v3.12.1");
         assert_eq!(super::pick_release(&releases, "beta").unwrap()["tag_name"], "v3.12.2-beta.3");
+    }
+
+    #[test]
+    fn parse_release_items_sorts_and_labels_prereleases() {
+        let releases = vec![
+            serde_json::json!({ "tag_name": "v3.13.0-beta.2", "name": "Glimpse 3.13.0-beta.2", "draft": false, "prerelease": true, "body": "fix" }),
+            serde_json::json!({ "tag_name": "v3.13.0-beta.9", "draft": true, "prerelease": true }),
+            serde_json::json!({ "tag_name": "v3.12.1", "name": "3.12.1", "draft": false, "prerelease": false, "body": "stable" }),
+        ];
+        let beta = super::parse_release_items(&releases, "beta", "3.13.0-beta.1");
+        assert_eq!(beta.len(), 2);
+        assert_eq!(beta[0].version, "3.13.0-beta.2");
+        assert!(beta[0].is_prerelease && beta[0].newer);
+        assert!(!beta[1].is_prerelease && !beta[1].newer);
+
+        let stable = super::parse_release_items(&releases, "stable", "3.12.1");
+        assert_eq!(stable.len(), 1);
+        assert!(stable[0].is_current);
     }
 }

@@ -11,6 +11,7 @@ import {
   ChevronLeftIcon,
   CloseIcon,
   ExpandIcon,
+  ExternalLinkIcon,
   HistoryIcon,
   MenuIcon,
   MicIcon,
@@ -530,14 +531,6 @@ function PanelShell() {
           </button>
           <button
             type="button"
-            title="打开大窗口设置"
-            onClick={() => openSettings("model")}
-            className="ui-icon-btn !w-8 !h-8"
-          >
-            <SettingsIcon className="w-4 h-4" />
-          </button>
-          <button
-            type="button"
             title={pinned ? "取消固定" : "固定面板，保持展开"}
             data-active={pinned}
             onClick={() => api.setPanelPinned(!pinned)}
@@ -653,10 +646,13 @@ function PanelShell() {
                   setDrawerOpen(false);
                   openSettings("model");
                 }}
-                className="drawer-item"
+                className="drawer-item justify-between"
               >
-                <span className="shrink-0"><SettingsIcon className="w-4 h-4" /></span>
-                <span>设置（大窗口）</span>
+                <span className="flex items-center gap-2 min-w-0">
+                  <span className="shrink-0"><SettingsIcon className="w-4 h-4" /></span>
+                  <span>设置</span>
+                </span>
+                <ExternalLinkIcon className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
               </button>
             </div>
 

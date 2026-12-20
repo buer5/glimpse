@@ -21,10 +21,42 @@ pub struct UpdateInfo {
     pub installer_url: Option<String>,
 }
 
-/// `v0.2.0` / `0.2.0` → `(0, 2, 0)`; missing parts count as 0.
-fn parse_version(v: &str) -> (u64, u64, u64) {
-    let mut parts = v.trim().trim_start_matches(['v', 'V']).split(['.', '-', '+']).map(|p| p.parse::<u64>().unwrap_or(0));
-    (parts.next().unwrap_or(0), parts.next().unwrap_or(0), parts.next().unwrap_or(0))
+/// `v0.2.0` / `0.2.0` / `3.12.2-beta.1` ordered by SemVer: stable beats prerelease for the same
+/// core triple, and prereleases compare numeric identifiers (`beta.2` > `beta.1`).
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct ParsedVersion {
+    major: u64,
+    minor: u64,
+    patch: u64,
+    /// `true` for stable releases so `(3, 12, 2, true, ...)` > `(3, 12, 2, false, ...)`.
+    stable: bool,
+    pre: Vec<(u8, u64, String)>,
+}
+
+fn parse_version(v: &str) -> ParsedVersion {
+    let clean = v.trim().trim_start_matches(['v', 'V']);
+    let without_build = clean.split('+').next().unwrap_or(clean);
+    let (core, pre_raw) = match without_build.split_once('-') {
+        Some((c, p)) => (c, Some(p)),
+        None => (without_build, None),
+    };
+    let mut parts = core.split('.').map(|p| p.parse::<u64>().unwrap_or(0));
+    let major = parts.next().unwrap_or(0);
+    let minor = parts.next().unwrap_or(0);
+    let patch = parts.next().unwrap_or(0);
+    let (stable, pre) = match pre_raw {
+        None => (true, Vec::new()),
+        Some(p) => (
+            false,
+            p.split('.')
+                .map(|ident| match ident.parse::<u64>() {
+                    Ok(num) => (0u8, num, String::new()),
+                    Err(_) => (1u8, 0u64, ident.to_ascii_lowercase()),
+                })
+                .collect(),
+        ),
+    };
+    ParsedVersion { major, minor, patch, stable, pre }
 }
 
 fn client(timeout_secs: u64) -> reqwest::Client {
@@ -131,6 +163,9 @@ mod tests {
     fn versions_compare_numerically() {
         assert!(parse_version("v0.10.0") > parse_version("0.9.3"));
         assert!(parse_version("0.2.1") > parse_version("0.2.0"));
-        assert_eq!(parse_version("v1.2"), (1, 2, 0));
+        assert!(parse_version("v3.12.2-beta.2") > parse_version("3.12.2-beta.1"));
+        assert!(parse_version("v3.12.2") > parse_version("v3.12.2-beta.9"));
+        assert!(parse_version("v3.12.2-beta.1") > parse_version("v3.12.2-alpha.9"));
+        assert_eq!(parse_version("v1.2"), parse_version("1.2.0"));
     }
 }

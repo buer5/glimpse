@@ -162,7 +162,14 @@ fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
         .on_menu_event(|app, event| match event.id().as_ref() {
             "open_panel" => open_panel_window(app, None),
             "open_workspace" => open_workspace_logged(app),
-            "open_settings" => open_panel_window(app, Some("settings")),
+            "open_settings" => {
+                let app = app.clone();
+                tauri::async_runtime::spawn(async move {
+                    if let Err(e) = win::window_coordinator::open_workspace_settings(&app, Some("model".into())) {
+                        eprintln!("{e}");
+                    }
+                });
+            }
             "mode_normal" | "mode_manual" | "mode_privacy" => {
                 let mode = match event.id().as_ref() {
                     "mode_normal" => AppMode::NormalScan,
@@ -372,8 +379,12 @@ fn main() {
                 position_panel_above_capsule(&panel);
                 let panel_app = app_handle.clone();
                 let panel_win = panel.clone();
-                panel.on_window_event(move |event| {
-                    if let WindowEvent::Focused(false) = event {
+                panel.on_window_event(move |event| match event {
+                    WindowEvent::CloseRequested { api, .. } => {
+                        api.prevent_close();
+                        close_panel_window(&panel_app);
+                    }
+                    WindowEvent::Focused(false) => {
                         let app_delayed = panel_app.clone();
                         let win_delayed = panel_win.clone();
                         tauri::async_runtime::spawn(async move {
@@ -393,6 +404,7 @@ fn main() {
                             }
                         });
                     }
+                    _ => {}
                 });
             }
 

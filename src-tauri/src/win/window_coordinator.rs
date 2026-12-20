@@ -18,6 +18,8 @@ const DORMANT_AFTER: Duration = Duration::from_secs(10 * 60);
 
 /// Bumped whenever the window is shown or hidden, so only the latest hide's timer destroys it.
 static HIDDEN_GEN: AtomicU64 = AtomicU64::new(0);
+/// Serializes workspace window creation so simultaneous clicks never race to build two windows.
+static BUILD_LOCK: Mutex<()> = Mutex::new(());
 /// A conversation handed over from the small window, for a big window still loading.
 static HANDOFF: Mutex<Option<String>> = Mutex::new(None);
 /// A settings section requested from the small window, for a big window still loading.
@@ -143,11 +145,14 @@ fn build(app: &AppHandle) -> Result<Window, String> {
 /// Shows the big window on a conversation handed over from the small window. A window already
 /// loaded hears of it at once; one being built takes it when its page is ready.
 pub fn open_workspace_on(app: &AppHandle, session_id: Option<String>) -> Result<(), String> {
-    if let Some(sid) = session_id {
+    if let Some(ref sid) = session_id {
         *HANDOFF.lock().unwrap() = Some(sid.clone());
+    }
+    open_workspace(app)?;
+    if let Some(sid) = session_id {
         let _ = app.emit_to(LABEL, "glimpse://workspace-session", sid);
     }
-    open_workspace(app)
+    Ok(())
 }
 
 pub fn take_handoff() -> Option<String> {
@@ -163,8 +168,9 @@ pub fn open_workspace_settings(app: &AppHandle, section: Option<String>) -> Resu
         .unwrap_or("model")
         .to_string();
     *SETTINGS_HANDOFF.lock().unwrap() = Some(sec.clone());
+    open_workspace(app)?;
     let _ = app.emit_to(LABEL, "glimpse://workspace-settings", sec);
-    open_workspace(app)
+    Ok(())
 }
 
 pub fn take_settings_handoff() -> Option<String> {
@@ -172,7 +178,10 @@ pub fn take_settings_handoff() -> Option<String> {
 }
 
 /// Shows the big window, building it if needed, and brings it to the front.
+/// Must be called off the main UI thread (from an async command or spawned task) because
+/// `WebviewWindowBuilder::build()` waits on the Windows event loop.
 pub fn open_workspace(app: &AppHandle) -> Result<(), String> {
+    let _guard = BUILD_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let window = match app.get_window(LABEL) {
         Some(w) => w,
         None => build(app)?,

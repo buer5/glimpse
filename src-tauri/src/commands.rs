@@ -289,7 +289,10 @@ pub fn trigger_manual_scan(app: AppHandle, state: State<'_, AppState>) -> StateS
         Ok(v) => v,
         Err(_) => {
             show_hook_phrase(&app, "请先配置密钥".to_string(), 4);
-            open_panel_window(&app, Some("settings"));
+            let app_ws = app.clone();
+            tauri::async_runtime::spawn(async move {
+                let _ = crate::win::window_coordinator::open_workspace_settings(&app_ws, Some("model".into()));
+            });
             return state.snapshot();
         }
     };
@@ -1503,13 +1506,15 @@ pub fn take_workspace_session() -> Option<String> {
     crate::win::window_coordinator::take_handoff()
 }
 
+/// Async so window creation runs off the Windows UI thread and never deadlocks the small window.
 #[tauri::command]
-pub fn open_panel_settings(app: AppHandle) {
+pub async fn open_panel_settings(app: AppHandle) {
     let _ = crate::win::window_coordinator::open_workspace_settings(&app, None);
 }
 
+/// Async so window creation runs off the Windows UI thread and never deadlocks the small window.
 #[tauri::command]
-pub fn open_workspace_settings(app: AppHandle, section: Option<String>) -> Result<(), String> {
+pub async fn open_workspace_settings(app: AppHandle, section: Option<String>) -> Result<(), String> {
     crate::win::window_coordinator::open_workspace_settings(&app, section)
 }
 

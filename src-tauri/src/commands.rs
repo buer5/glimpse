@@ -2667,13 +2667,15 @@ pub fn save_config(
     state: State<'_, AppState>,
     input: SaveConfigInput,
 ) -> Result<ConfigView, String> {
-    let (view, exclude, autostart_silent, old_summon, old_stealth, new_summon, new_stealth) = {
+    let (view, exclude, autostart_silent, old_summon, old_stealth, old_control, new_summon, new_stealth, new_control) = {
         let mut rt = state.runtime.lock().unwrap();
         let old_summon = rt.config.hotkey_summon.clone();
         let old_stealth = rt.config.hotkey_stealth.clone();
+        let old_control = rt.config.hotkey_control.clone();
         rt.config.apply_input(input)?;
         rt.config.hotkey_summon = crate::canonical_shortcut(&rt.config.hotkey_summon);
         rt.config.hotkey_stealth = crate::canonical_shortcut(&rt.config.hotkey_stealth);
+        rt.config.hotkey_control = crate::canonical_shortcut(&rt.config.hotkey_control);
         save_config_to_disk(&rt.config)?;
         rt.visual_state = derive_visual_state(rt.config.mode, rt.temp_privacy_until);
         (
@@ -2682,17 +2684,20 @@ pub fn save_config(
             rt.config.autostart_silent,
             old_summon,
             old_stealth,
+            old_control,
             rt.config.hotkey_summon.clone(),
             rt.config.hotkey_stealth.clone(),
+            rt.config.hotkey_control.clone(),
         )
     };
 
-    if old_summon != new_summon || old_stealth != new_stealth {
+    if old_summon != new_summon || old_stealth != new_stealth || old_control != new_control {
         if let Err(err) = crate::register_all_shortcuts_checked(&app) {
             {
                 let mut rt = state.runtime.lock().unwrap();
                 rt.config.hotkey_summon = old_summon;
                 rt.config.hotkey_stealth = old_stealth;
+                rt.config.hotkey_control = old_control;
                 let _ = save_config_to_disk(&rt.config);
             }
             crate::register_all_shortcuts(&app);
@@ -3657,11 +3662,27 @@ pub fn set_interaction_mode(
     state: State<'_, AppState>,
     mode: crate::storage::config::InteractionMode,
 ) -> Result<StateSnapshot, String> {
-    {
+    let prev_mode = {
         let mut rt = state.runtime.lock().unwrap();
+        let prev = rt.config.interaction_mode;
         rt.config.interaction_mode = mode;
         rt.agent_enabled = mode.is_deep();
         save_config_to_disk(&rt.config)?;
+        prev
+    };
+    if mode == crate::storage::config::InteractionMode::Control {
+        crate::win::skydive_bar::show_bar(&app)?;
+    } else {
+        if prev_mode == crate::storage::config::InteractionMode::Control {
+            crate::engine::computer_use::abort_run(&app, false);
+            if crate::engine::voice_live::is_duplex_active()
+                && mode != crate::storage::config::InteractionMode::Voice
+            {
+                crate::engine::voice_live::set_duplex_mode(&app, false);
+                crate::engine::computer_use::set_voice_listening_flag(&app, false);
+            }
+        }
+        crate::win::skydive_bar::hide_bar(&app);
     }
     let _ = app.emit("glimpse://interaction-mode", mode);
     crate::state::emit_state(&app);
@@ -3781,6 +3802,84 @@ pub fn get_computer_use_status() -> crate::engine::computer_use::ControlRunSnaps
 #[tauri::command]
 pub fn trigger_dry_run_overlay_preview(x: i32, y: i32, w: i32, h: i32, label: String) {
     crate::win::overlay::show_dry_run_preview([x, y, w, h], &label);
+}
+
+#[tauri::command]
+pub fn start_computer_use_task_with_tier(
+    app: AppHandle,
+    goal: String,
+    safety_tier: Option<crate::storage::config::ControlSafetyTier>,
+) -> Result<crate::engine::computer_use::ControlRunSnapshot, String> {
+    crate::engine::computer_use::start_task_with_tier(app, goal, safety_tier)
+}
+
+#[tauri::command]
+pub fn set_control_safety_tier(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    safety_tier: crate::storage::config::ControlSafetyTier,
+) -> Result<(), String> {
+    {
+        let mut rt = state.runtime.lock().unwrap();
+        rt.config.use_api.safety_tier = safety_tier;
+        save_config_to_disk(&rt.config)?;
+    }
+    crate::engine::computer_use::set_safety_tier_live(&app, safety_tier);
+    crate::state::emit_state(&app);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn toggle_control_voice(app: AppHandle, active: Option<bool>) -> Result<bool, String> {
+    let next = active.unwrap_or_else(|| !crate::engine::voice_live::is_duplex_active());
+    let live = crate::engine::voice_live::set_duplex_mode(&app, next);
+    crate::engine::computer_use::set_voice_listening_flag(&app, live);
+    Ok(live)
+}
+
+#[tauri::command]
+pub fn resize_skydive_bar(app: AppHandle, width: f64, height: f64) -> Result<(), String> {
+    crate::win::skydive_bar::resize_bar(&app, width, height)
+}
+
+#[tauri::command]
+pub fn close_skydive_mode(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    crate::engine::computer_use::abort_run(&app, false);
+    if crate::engine::voice_live::is_duplex_active() {
+        crate::engine::voice_live::set_duplex_mode(&app, false);
+    }
+    crate::engine::computer_use::set_voice_listening_flag(&app, false);
+    crate::win::skydive_bar::hide_bar(&app);
+    {
+        let mut rt = state.runtime.lock().unwrap();
+        if rt.config.interaction_mode == crate::storage::config::InteractionMode::Control {
+            rt.config.interaction_mode = crate::storage::config::InteractionMode::Fast;
+            rt.agent_enabled = false;
+            save_config_to_disk(&rt.config)?;
+        }
+    }
+    let _ = app.emit(
+        "glimpse://interaction-mode",
+        crate::storage::config::InteractionMode::Fast,
+    );
+    crate::state::emit_state(&app);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn list_control_audit_logs(
+    state: State<'_, AppState>,
+    run_id: Option<String>,
+    session_id: Option<String>,
+    limit: Option<usize>,
+) -> Result<Vec<crate::engine::computer_use::audit::ControlAuditEntry>, String> {
+    let conn = state.db.lock().unwrap();
+    crate::engine::computer_use::audit::list_entries(
+        &conn,
+        run_id.as_deref(),
+        session_id.as_deref(),
+        limit.unwrap_or(40),
+    )
 }
 
 #[tauri::command]

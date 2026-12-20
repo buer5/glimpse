@@ -285,6 +285,8 @@ export interface ActionProposal {
 
 export type InteractionMode = "fast" | "deep" | "voice" | "control";
 export type UseApiBackend = "cloud" | "local";
+export type UseApiRoutingMode = "cloud_only" | "local_only" | "hybrid";
+export type ControlSafetyTier = "dry_run" | "confirm_every" | "guarded_auto";
 
 export interface UseApiConfigView {
   enabled: boolean;
@@ -301,6 +303,9 @@ export interface UseApiConfigView {
   max_cost_usd_per_task: number;
   max_steps_per_task: number;
   show_control_mode_debug: boolean;
+  routing_mode: UseApiRoutingMode;
+  safety_tier: ControlSafetyTier;
+  voice_feedback: boolean;
 }
 
 export type ControlRunStatus =
@@ -318,6 +323,7 @@ export interface ControlStepView {
   action: string;
   thought: string;
   dry_run: boolean;
+  router_tier?: string;
   outcome: string;
 }
 
@@ -326,11 +332,46 @@ export interface ControlRunSnapshot {
   goal: string;
   status: ControlRunStatus;
   dry_run: boolean;
+  safety_tier?: ControlSafetyTier;
+  router_mode?: UseApiRoutingMode;
+  active_router_tier?: string;
+  fallback_notice?: string | null;
+  voice_listening?: boolean;
   step: number;
   cost_usd: number;
   message: string;
   pending_approval: { action: string; reason: string } | null;
   history: ControlStepView[];
+}
+
+export interface ControlAuditEntry {
+  id: number;
+  run_id: string;
+  source: "control_mode" | "agent_tool" | string;
+  session_id: string | null;
+  step: number;
+  goal: string;
+  action_kind: string;
+  target_window: string;
+  target_label: string | null;
+  coordinates: string | null;
+  redacted_input: string | null;
+  router_tier: string;
+  duration_ms: number;
+  outcome: string;
+  created_at: number;
+}
+
+export interface AgentComputerUseProgress {
+  session_id: string;
+  run_id: string;
+  step: number;
+  action: string;
+  router_tier: string;
+  outcome: string;
+  done: boolean;
+  status: ControlRunStatus;
+  pending_approval: { action: string; reason: string } | null;
 }
 
 export interface SaveUseApiInput {
@@ -348,6 +389,9 @@ export interface SaveUseApiInput {
   max_cost_usd_per_task: number;
   max_steps_per_task: number;
   show_control_mode_debug: boolean;
+  routing_mode?: UseApiRoutingMode;
+  safety_tier?: ControlSafetyTier;
+  voice_feedback?: boolean;
 }
 
 export interface StateSnapshot {
@@ -488,6 +532,7 @@ export interface ConfigView {
   auto_downgrade_on_limit: boolean;
   hotkey_summon: string;
   hotkey_stealth: string;
+  hotkey_control?: string;
   autostart_silent: boolean;
   exclude_from_capture: boolean;
   theme: string;
@@ -534,6 +579,7 @@ export interface SaveConfigInput {
   auto_downgrade_on_limit: boolean;
   hotkey_summon: string;
   hotkey_stealth: string;
+  hotkey_control?: string;
   autostart_silent: boolean;
   exclude_from_capture: boolean;
   theme: string;

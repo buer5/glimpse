@@ -134,6 +134,9 @@ import type {
   InteractionMode,
   UseApiConfigView,
   SaveUseApiInput,
+  AgentComputerUseProgress,
+  ControlAuditEntry,
+  ControlSafetyTier,
   SelectionAiDelta,
   SelectionMenuConfig,
   SelectionPopupPayload,
@@ -1525,6 +1528,9 @@ export const api = {
           max_cost_usd_per_task: 1.0,
           max_steps_per_task: 30,
           show_control_mode_debug: false,
+          routing_mode: "hybrid",
+          safety_tier: "guarded_auto",
+          voice_feedback: true,
         }),
   saveUseApiConfig: (input: SaveUseApiInput): Promise<UseApiConfigView> =>
     isTauriRuntime()
@@ -1533,6 +1539,9 @@ export const api = {
           ...input,
           has_cloud_api_key: Boolean(input.cloud_api_key),
           cloud_api_key_masked: input.cloud_api_key ? "sk-••••" : null,
+          routing_mode: input.routing_mode ?? "hybrid",
+          safety_tier: input.safety_tier ?? "guarded_auto",
+          voice_feedback: input.voice_feedback ?? true,
         }),
   testUseApiConnection: (): Promise<string> =>
     isTauriRuntime()
@@ -1756,4 +1765,33 @@ export const api = {
     isTauriRuntime() ? safeListen<SelectionAiDelta>("glimpse://selection-ai-delta", cb) : Promise.resolve(() => {}),
   onSelectionPinned: (cb: (pinned: boolean) => void): Promise<UnlistenFn> =>
     isTauriRuntime() ? safeListen<boolean>("glimpse://selection-pinned", cb) : Promise.resolve(() => {}),
+  startComputerUseWithTier: (goal: string, safetyTier?: ControlSafetyTier): Promise<ControlRunSnapshot> =>
+    isTauriRuntime()
+      ? invoke<ControlRunSnapshot>("start_computer_use_task_with_tier", {
+          goal,
+          safetyTier: safetyTier ?? null,
+        })
+      : Promise.reject("preview"),
+  setControlSafetyTier: (safetyTier: ControlSafetyTier): Promise<void> =>
+    isTauriRuntime() ? invoke<void>("set_control_safety_tier", { safetyTier }) : Promise.resolve(),
+  toggleControlVoice: (active?: boolean): Promise<boolean> =>
+    isTauriRuntime()
+      ? invoke<boolean>("toggle_control_voice", { active: active ?? null })
+      : Promise.resolve(Boolean(active)),
+  resizeSkydiveBar: (width: number, height: number): Promise<void> =>
+    isTauriRuntime() ? invoke<void>("resize_skydive_bar", { width, height }) : Promise.resolve(),
+  closeSkydiveMode: (): Promise<void> =>
+    isTauriRuntime() ? invoke<void>("close_skydive_mode") : Promise.resolve(),
+  listControlAuditLogs: (runId?: string, sessionId?: string, limit = 40): Promise<ControlAuditEntry[]> =>
+    isTauriRuntime()
+      ? invoke<ControlAuditEntry[]>("list_control_audit_logs", {
+          runId: runId ?? null,
+          sessionId: sessionId ?? null,
+          limit,
+        })
+      : Promise.resolve([]),
+  onAgentComputerUse: (cb: (ev: AgentComputerUseProgress) => void): Promise<UnlistenFn> =>
+    isTauriRuntime()
+      ? safeListen<AgentComputerUseProgress>("glimpse://agent-computer-use", cb)
+      : Promise.resolve(() => {}),
 };

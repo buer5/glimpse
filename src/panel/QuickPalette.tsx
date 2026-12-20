@@ -453,6 +453,32 @@ export function QuickPalette({ onClose }: { onClose: () => void }) {
           },
         },
         {
+          id: "act-mode-fast",
+          group: "快捷指令",
+          scope: "actions",
+          icon: <ArrowUpIcon className="w-3.5 h-3.5" />,
+          title: "切换为快速模式",
+          hint: "低延迟直答",
+          run: () => {
+            setAgentEnabled(false);
+            void api.setInteractionMode("fast").catch(() => {});
+            setTab("chat");
+            onClose();
+          },
+        },
+        {
+          id: "act-mode-control",
+          group: "快捷指令",
+          scope: "actions",
+          icon: <AgentIcon className="w-3.5 h-3.5" />,
+          title: "进入操控模式（Skydive 控制栏）",
+          hint: "Alt+Shift+C",
+          run: () => {
+            void api.setInteractionMode("control").catch(() => {});
+            onClose();
+          },
+        },
+        {
           id: "act-tier",
           group: "快捷指令",
           scope: "actions",

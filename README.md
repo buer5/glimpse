@@ -24,6 +24,10 @@ Built with Tauri 2 (Rust) and React. It works with any OpenAI-compatible API, Ge
 
 -   **Chat**: ask anything; attach the current screen, drop files on the orb, or paste a screenshot. Say things like “design review tomorrow at 3pm” or “add milk to my todos” and it is done: new items take effect at once and can be undone, while changes and deletions ask first on a confirmation card.
 -   **Screen glance**: press `Alt+Shift+G`, or pick 扫一眼 in the corner orb's right-click menu, to scan the screen. In normal scan mode it also takes a look when you pause, and speaks up only when something is worth it. Background scans read code editors, terminals and documents as text and send other windows as smaller screenshots.
+-   **Four Modes & Resident Desktop Control (Skydive)**: switch seamlessly across **Fast**, **Deep**, **Voice**, and **Control** modes in the panel, Studio, `Ctrl+K`, or via `Alt+Shift+C`. Inspired by **openSkydive** (`MIT` License) with native Rust diff capture, UI Automation tree lookup, `WS_EX_TOOLWINDOW | WS_EX_TOPMOST` + `WDA_EXCLUDEFROMCAPTURE` floating control bar, duplex AEC voice barge-in steering, cloud/local/hybrid UseAPI routing, Dry-Run/Confirm/Guarded-Auto tiers, `Esc+Esc` kill switch, physical mouse/keyboard takeover, and desensitized SQLite audit logs.
+-   **Built-in `ComputerUse` Tool (On-Demand GUI Subtasks)**: Deep Agents, Bots, Teams, and Routines can call `ComputerUse` without keeping a persistent desktop bar or capture loop running; it obeys the 5-level permission modes (`ReadOnly` blocks live clicks and only permits `dry_run`), streams collapsible step progress, and releases hooks immediately upon exit.
+-   **Global Selection Menu**: drag or double/triple-click text in any app to open a `WS_EX_NOACTIVATE` floating toolbar for **Translate** (Google → Microsoft fallback + Light-tier **AI Translate**) and **Explain** without altering your clipboard when UIA selection is supported.
+-   **Two-Way Calendar & Todo Sync + 3-State CRUD Matrix**: bidirectional Google Calendar/Tasks, Microsoft Graph Calendar/To Do, and iCloud CalDAV sync (`DPAPI` encrypted), plus per-domain `allow / ask / deny` permissions strictly isolated from file/command modes.
 -   **Agents**: Read / List / Glob / Search (regex) / Edit / Write / Command / WebFetch, read-only subagents for research, a task list, and native tool calling with a text-protocol fallback. Five permission modes: Plan, Read-only, Default, Auto, Turbo; a finished plan runs from the composer with one click.
 -   **Colleagues**: `@Lead`, `@Scout`, `@Builder` and `@Critic` (and any you add) each bring their own rules, model tier and permission ceiling. Start a message with `@Name`; a colleague that ends its reply with `@Other what to do` hands the work on in the same conversation, up to 6 times. Agents in different conversations run side by side.
 -   **Projects**: `/project <name>` puts a conversation in a project. Conversations and agents there share the project's instructions and memory, what they learn stays in the project, and agents work in its folder. Manage projects under Settings > Agents, or describe a new one on the Projects page of the big window and Glimpse asks what it needs and sets it up: name, folder, instructions and project memory.
@@ -59,13 +63,16 @@ glimpse/
 ├── src/                    React front end
 │   ├── capsule/            the corner orb
 │   ├── panel/              chat, history, memory and settings panel
+│   ├── skydive/            top floating Skydive control bar
+│   ├── selection/          no-activate global selection translate/explain popup
+│   ├── workspace/          Glimpse Studio big window
 │   └── shared/             IPC bindings, types, icons
 ├── src-tauri/              Rust back end
 │   └── src/
-│       ├── engine/         agent loop, tools, command guard, reminders, proactive scan
+│       ├── engine/         agent loop, tools, computer_use (openSkydive MIT kernel), connectors, voice
 │       ├── llm/            providers (OpenAI-compatible, Gemini, Claude), prompts, quota
-│       ├── storage/        config, SQLite history and memory, logs
-│       └── win/            screen capture, DPAPI, window helpers
+│       ├── storage/        config, SQLite history, sync accounts, audit logs
+│       └── win/            diff screen capture, UIA, Raw Input, DPAPI, window helpers
 └── docs/screenshots/       images for the READMEs
 ```
 

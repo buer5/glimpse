@@ -22,7 +22,7 @@ import {
   TrashIcon,
 } from "../shared/icons";
 import { api } from "../shared/ipc";
-import type { AgentCheckpoint, AgentMode, Bot, FileChange, InteractionMode, MessageItem, Project, SessionItem, ThinkingLevel, ToolCard } from "../shared/types";
+import type { AgentCheckpoint, AgentMode, Bot, ControlAuditEntry, FileChange, InteractionMode, MessageItem, Project, SessionItem, ThinkingLevel, ToolCard } from "../shared/types";
 import {
   AgentModeMenu,
   ApprovalBar,
@@ -573,7 +573,8 @@ function ChatPane({
   const [useAgent, setUseAgent] = useState(false);
   const [interactionMode, setInteractionModeState] = useState<InteractionMode>("fast");
   const [modelTier, setModelTier] = useState<"Light" | "Deep">("Light");
-  const [showControlDebug, setShowControlDebug] = useState(false);
+  const [auditLogs, setAuditLogs] = useState<ControlAuditEntry[]>([]);
+  const [auditOpen, setAuditOpen] = useState(false);
   const selectMode = useCallback((mode: InteractionMode) => {
     setInteractionModeState(mode);
     setUseAgent(mode === "deep");
@@ -595,22 +596,33 @@ function ChatPane({
           setUseAgent(s.interaction_mode === "deep");
         }
         setModelTier(s.model_tier === "Deep" ? "Deep" : "Light");
-        setShowControlDebug(Boolean(s.show_control_mode_debug));
       })
       .catch(() => {});
     const unState = api.onState((s) => {
       setModelTier(s.model_tier === "Deep" ? "Deep" : "Light");
-      setShowControlDebug(Boolean(s.show_control_mode_debug));
     });
     const unMode = api.onInteractionMode((m) => {
       setInteractionModeState(m);
       setUseAgent(m === "deep");
     });
+    const refreshAudit = () => {
+      api
+        .listControlAuditLogs(undefined, sessionId ?? undefined, 25)
+        .then(setAuditLogs)
+        .catch(() => {});
+    };
+    refreshAudit();
+    const unCtrl = api.onComputerUse((snap) => {
+      if (snap.status === "completed" || snap.status === "aborted_kill_switch" || snap.status === "blocked_privacy" || snap.status === "failed") {
+        refreshAudit();
+      }
+    });
     return () => {
       unState.then((fn) => fn());
       unMode.then((fn) => fn());
+      unCtrl.then((fn) => fn());
     };
-  }, []);
+  }, [sessionId]);
   const [agentMode, setAgentModeState] = useState<AgentMode>(defaultAgentMode);
   const setAgentMode = useCallback((m: AgentMode) => {
     setAgentModeState(m);
@@ -1044,6 +1056,15 @@ function ChatPane({
             }}
           />
         )}
+        {auditLogs.length > 0 && (
+          <button
+            type="button"
+            onClick={() => setAuditOpen((v) => !v)}
+            className="text-[12px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer shrink-0 font-mono-num"
+          >
+            {auditOpen ? "收起轨迹" : `操控轨迹 (${auditLogs.length})`}
+          </button>
+        )}
         {sessionId && (
           <button
             type="button"
@@ -1059,6 +1080,30 @@ function ChatPane({
           </button>
         )}
       </header>
+      {auditOpen && auditLogs.length > 0 && (
+        <div className="shrink-0 border-b border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-5 py-2.5">
+          <div className="max-w-[760px] mx-auto space-y-1 max-h-48 overflow-y-auto glass-scroll">
+            <div className="flex items-center justify-between text-[11px] text-[var(--text-muted)] pb-1">
+              <span>{sessionId ? "本对话操控脱敏审计日志" : "最近桌面操控脱敏审计日志"}</span>
+              <span className="font-mono-num">{auditLogs.length} 条</span>
+            </div>
+            {auditLogs.map((row) => (
+              <div
+                key={row.id}
+                className="flex items-center justify-between gap-3 py-1 border-t border-[var(--border-hairline)] text-[11px] font-mono-num"
+              >
+                <span className="text-[var(--text-primary)] truncate">
+                  #{row.step} [{row.action_kind}] {row.coordinates || ""} · {row.target_window || row.target_label || "桌面"}
+                  {row.redacted_input ? ` · ${row.redacted_input}` : ""}
+                </span>
+                <span className="text-[var(--text-muted)] shrink-0">
+                  {row.router_tier} · {row.outcome} · {row.duration_ms}ms
+                </span>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
       <div className="flex-1 min-h-0 overflow-y-auto glass-scroll">
         {fresh ? (
           <div className="min-h-full flex flex-col items-center justify-center px-8 py-10">
@@ -1530,16 +1575,17 @@ function ChatPane({
                 >
                   语音
                 </button>
-                {showControlDebug && (
-                  <button
-                    type="button"
-                    disabled
-                    title="操控模式（预览 · 可在设置中配置独立通道）"
-                    className="h-6 px-2.5 rounded-full flex items-center gap-1 text-[var(--text-muted)] opacity-60 cursor-not-allowed"
-                  >
-                    操控 · 预览
-                  </button>
-                )}
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => selectMode("control")}
+                  title="操控模式：顶部 Skydive 悬浮控制栏与安全护栏"
+                  className={`h-6 px-2.5 rounded-full flex items-center gap-1 cursor-pointer transition-colors disabled:opacity-50 ${
+                    interactionMode === "control" ? "bg-[var(--bg-surface)] text-[var(--text-primary)] font-medium shadow-2xs" : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                  }`}
+                >
+                  操控
+                </button>
               </div>
 
               {useAgent ? (

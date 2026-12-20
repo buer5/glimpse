@@ -135,6 +135,7 @@ pub fn init_schema(conn: &Connection) -> Result<(), String> {
     crate::storage::projects::init_schema(conn)?;
     crate::storage::team::init_schema(conn)?;
     crate::storage::sync_accounts::init_schema(conn)?;
+    crate::engine::computer_use::audit::init_schema(conn)?;
     crate::engine::agent::init_checkpoint_schema(conn)?;
     // Columns added since a table was first created arrive here, for new and old databases alike.
     crate::storage::migrations::run(conn)

@@ -59,12 +59,13 @@ pub fn canonical_shortcut(raw: &str) -> String {
 
 /// Registers every configured global + voice shortcut, returning the first parse/OS conflict error.
 pub fn register_all_shortcuts_checked(app: &tauri::AppHandle) -> Result<(), String> {
-    let (summon, stealth, ptt_enabled, ptt_hk, rewrite_hk, duplex_hk, transcript_hk) = {
+    let (summon, stealth, control_hk, ptt_enabled, ptt_hk, rewrite_hk, duplex_hk, transcript_hk) = {
         let st = app.state::<AppState>();
         let rt = st.runtime.lock().unwrap();
         (
             rt.config.hotkey_summon.clone(),
             rt.config.hotkey_stealth.clone(),
+            rt.config.hotkey_control.clone(),
             rt.config.voice.ptt_enabled,
             rt.config.voice.ptt_hotkey.clone(),
             rt.config.voice.hotkey_rewrite.clone(),
@@ -93,6 +94,7 @@ pub fn register_all_shortcuts_checked(app: &tauri::AppHandle) -> Result<(), Stri
     try_reg("划词改写", &rewrite_hk)?;
     try_reg("自由语音对讲", &duplex_hk)?;
     try_reg("实时会议转录", &transcript_hk)?;
+    try_reg("操控模式", &control_hk)?;
     let _ = gs.register(WORKSPACE_HOTKEY);
     let _ = gs.register(SCAN_HOTKEY);
     Ok(())
@@ -333,12 +335,13 @@ fn main() {
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
                 .with_handler(|app, shortcut, event| {
-                    let (summon, stealth, ptt_enabled, ptt_hk, rewrite_hk, duplex_hk, transcript_hk) = {
+                    let (summon, stealth, control_hk, ptt_enabled, ptt_hk, rewrite_hk, duplex_hk, transcript_hk) = {
                         let st = app.state::<AppState>();
                         let rt = st.runtime.lock().unwrap();
                         (
                             rt.config.hotkey_summon.to_lowercase(),
                             rt.config.hotkey_stealth.to_lowercase(),
+                            rt.config.hotkey_control.to_lowercase(),
                             rt.config.voice.ptt_enabled,
                             rt.config.voice.ptt_hotkey.to_lowercase(),
                             rt.config.voice.hotkey_rewrite.to_lowercase(),
@@ -379,6 +382,16 @@ fn main() {
                     } else if transcript_hk.contains('+') && pressed == normalize_shortcut(&transcript_hk) {
                         open_panel_window(app, Some("chat"));
                         let _ = app.emit("glimpse://open-transcript", ());
+                    } else if !control_hk.is_empty() && pressed == normalize_shortcut(&control_hk) {
+                        if win::skydive_bar::is_visible() {
+                            let _ = commands::close_skydive_mode(app.clone(), app.state::<AppState>());
+                        } else {
+                            let _ = commands::set_interaction_mode(
+                                app.clone(),
+                                app.state::<AppState>(),
+                                storage::config::InteractionMode::Control,
+                            );
+                        }
                     } else if pressed == normalize_shortcut(WORKSPACE_HOTKEY) {
                         open_workspace_logged(app);
                     } else if pressed == normalize_shortcut(SCAN_HOTKEY) {
@@ -797,11 +810,19 @@ fn main() {
             commands::selection_hide,
             commands::selection_copy_text,
             commands::selection_open_followup,
+            commands::start_computer_use_task_with_tier,
+            commands::set_control_safety_tier,
+            commands::toggle_control_voice,
+            commands::resize_skydive_bar,
+            commands::close_skydive_mode,
+            commands::list_control_audit_logs,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Glimpse")
         .run(|app, event| {
             if let tauri::RunEvent::Exit = event {
+                engine::computer_use::abort_run(app, false);
+                win::skydive_bar::hide_bar(app);
                 // A server that ignores its closed stdin would outlive Glimpse.
                 let hub = app.state::<engine::mcp::McpHub>();
                 tauri::async_runtime::block_on(async {

@@ -82,6 +82,8 @@ pub enum ToolCall {
     /// Hands a self-contained research job to a read-only subagent with its own context; only
     /// its summary comes back.
     Task { description: String, prompt: String },
+    /// Ephemeral non-resident desktop GUI automation via unified `openSkydive` kernel.
+    ComputerUse { goal: String, dry_run: Option<bool>, max_steps: Option<u32> },
     /// One of the personal-assistant tools (`engine::assistant`): the user's schedule and
     /// memory, live info, the web.
     Assistant(crate::engine::assistant::Call),
@@ -110,6 +112,7 @@ impl ToolCall {
             ToolCall::Checklist { .. } => "Checklist",
             ToolCall::Finish { .. } => "Finish",
             ToolCall::Task { .. } => "Task",
+            ToolCall::ComputerUse { .. } => "ComputerUse",
             ToolCall::Assistant(call) => call.tool,
             ToolCall::Connected(call) => &call.exposed,
         }
@@ -129,6 +132,8 @@ impl ToolCall {
                 crate::engine::assistant::Effect::Change => ToolClass::Edit,
                 _ => ToolClass::Read,
             },
+            ToolCall::ComputerUse { dry_run: Some(true), .. } => ToolClass::Read,
+            ToolCall::ComputerUse { .. } => ToolClass::Command,
             // Lookups the user lets run on their own go along with the other reads.
             ToolCall::Connected(call) if call.read_only && !call.asks => ToolClass::Read,
             ToolCall::Connected(_) => ToolClass::Edit,
@@ -154,6 +159,14 @@ impl ToolCall {
             }
             ToolCall::Finish { .. } => "结束本轮".to_string(),
             ToolCall::Task { description, .. } => description.clone(),
+            ToolCall::ComputerUse { goal, dry_run, .. } => {
+                let preview: String = goal.chars().take(42).collect();
+                if *dry_run == Some(true) {
+                    format!("桌面操控演练 · {preview}")
+                } else {
+                    format!("桌面操控 · {preview}")
+                }
+            }
             ToolCall::Assistant(call) => crate::engine::assistant::summary(call),
             ToolCall::Connected(call) => call.summary(),
         }
@@ -172,6 +185,11 @@ impl ToolCall {
             // The panel renders the checklist from this JSON.
             ToolCall::Checklist { items } => serde_json::to_string(items).ok(),
             ToolCall::Connected(call) => call.detail(),
+            ToolCall::ComputerUse { goal, dry_run, max_steps } => Some(format!(
+                "目标：{goal}\n模式：{}\n步数上限：{}",
+                if *dry_run == Some(true) { "Dry-Run 观察预览（不注入键鼠）" } else { "实操执行（Esc+Esc 硬急停与隐私黑名单生效）" },
+                max_steps.unwrap_or(12)
+            )),
             _ => None,
         }
     }
@@ -203,6 +221,16 @@ pub fn native_tool_schema(connected: &crate::engine::connectors::Toolset) -> Val
     tools.extend([
         f("Checklist", "更新你这次任务的步骤清单，每次传完整清单", serde_json::json!({ "items": { "type": "array", "items": { "type": "object", "properties": { "content": s("步骤"), "status": s("pending / in_progress / done") }, "required": ["content", "status"] } } }), &["items"]),
         f("Task", "把独立调研交给只读子代理", serde_json::json!({ "description": s("简短标题"), "prompt": s("完整的调研要求") }), &["prompt"]),
+        f(
+            "ComputerUse",
+            "临时调用桌面 GUI 操控内核操作内置浏览器以外的桌面软件/系统窗口（用完立即释放，不常驻）；只读模式下仅允许 dry_run=true 预览",
+            serde_json::json!({
+                "goal": s("需要完成的桌面操作子目标，清晰描述目标应用与动作"),
+                "dry_run": { "type": "boolean", "description": "true 仅描框预演不注入键鼠；false 实际操控" },
+                "max_steps": n("单次调用最多执行步数，默认 12，最多 25")
+            }),
+            &["goal"],
+        ),
         f("Write", "新建文件或整体重写", serde_json::json!({ "path": s("文件路径"), "content": s("完整内容") }), &["path", "content"]),
         f("Edit", "把文件里的 old 原文替换成 new", serde_json::json!({ "path": s("文件路径"), "old": s("原文"), "new": s("新内容"), "replace_all": { "type": "boolean" } }), &["path", "old", "new"]),
         f("Command", "运行 PowerShell 命令", serde_json::json!({ "command": s("命令"), "cwd": s("工作目录"), "timeout": n("超时秒数，最多 600") }), &["command"]),
@@ -331,7 +359,10 @@ fn find_tool_fence_end(after: &str) -> Option<usize> {
 }
 
 /// The agent's own tools; the assistant tools (`engine::assistant::TOOL_NAMES`) come on top.
-const AGENT_TOOL_NAMES: [&str; 10] = ["Read", "List", "Search", "Glob", "Checklist", "Task", "Write", "Edit", "Command", "Finish"];
+const AGENT_TOOL_NAMES: [&str; 11] = [
+    "Read", "List", "Search", "Glob", "Checklist", "Task", "ComputerUse", "Write", "Edit",
+    "Command", "Finish",
+];
 
 /// Some models behind OpenAI-compatible gateways skip the ```tool convention and write their
 /// native call format instead (`<|…|>Glob<|…|>{"name":"Glob","args":{…}}<|end…|>`, a ```json
@@ -495,6 +526,11 @@ fn parse_call_value(v: &Value, connected: &crate::engine::connectors::Toolset) -
             description: s("description").unwrap_or_else(|| "子代理调研".into()),
             prompt: need("prompt")?,
         }),
+        Some("ComputerUse") => Ok(ToolCall::ComputerUse {
+            goal: need("goal")?,
+            dry_run: v.get("dry_run").and_then(Value::as_bool),
+            max_steps: v.get("max_steps").and_then(Value::as_u64).map(|x| x as u32),
+        }),
         Some(other) if crate::engine::connectors::is_connected(other) => Err(format!(
             "外部工具 {other} 现在用不了：它所在的服务没有接入或已停用，或者这个工具被关掉了。"
         )),
@@ -566,7 +602,7 @@ impl ToolCall {
             | ToolCall::Write { path, .. }
             | ToolCall::Edit { path, .. }
             | ToolCall::Glob { path, .. } => is_inside(workspace, &resolve_path(workspace, path)),
-            ToolCall::Checklist { .. } | ToolCall::Finish { .. } | ToolCall::Task { .. } => true,
+            ToolCall::Checklist { .. } | ToolCall::Finish { .. } | ToolCall::Task { .. } | ToolCall::ComputerUse { .. } => true,
             // The user's own data and outside services are outside any workspace, so Auto asks
             // before changing them.
             // The built-in browser is the agent's own workplace: Auto clicks there on its own.
@@ -1010,6 +1046,7 @@ pub fn execute(call: &ToolCall, workspace: &Path) -> Result<String, String> {
                 .join("；")
         )),
         ToolCall::Finish { .. } => unreachable!("Finish ends the loop in agent::run_loop and never executes"),
+        ToolCall::ComputerUse { .. } => Err("ComputerUse 需通过异步代理运行时执行".into()),
         ToolCall::Task { .. } => unreachable!("Task runs a subagent in agent::run_subagent"),
         ToolCall::Assistant(_) | ToolCall::Connected(_) => {
             unreachable!("assistant and connected tools run on the async path in agent::run_tool")

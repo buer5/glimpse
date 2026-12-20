@@ -211,6 +211,21 @@ pub fn interrupt_reply() {
     crate::win::tts::stop();
 }
 
+pub async fn speak_control_feedback(app: &AppHandle, text: &str) {
+    let clean = text.trim();
+    if clean.is_empty() {
+        return;
+    }
+    let st = app.state::<AppState>();
+    let silent = {
+        let rt = st.runtime.lock().unwrap();
+        rt.config.voice.silent_subtitle || rt.config.mode == AppMode::PrivacyClosed
+    };
+    if !silent {
+        crate::commands::voice_speak(st, clean.to_string());
+    }
+}
+
 pub fn set_duplex_mode(app: &AppHandle, active: bool) -> bool {
     let prev = DUPLEX_ACTIVE.swap(active, Ordering::AcqRel);
     if active {
@@ -1747,6 +1762,19 @@ fn deliver(app: &AppHandle, target: Target, text: String) {
     }
 
     if target == Target::Assistant && try_voice_approval(app, &text) {
+        return;
+    }
+
+    let is_control_mode = app.state::<AppState>().runtime.lock().unwrap().config.interaction_mode
+        == crate::storage::config::InteractionMode::Control;
+    if target == Target::Assistant && is_control_mode {
+        set_visual(app, None);
+        if let Err(err) = crate::engine::computer_use::steer_from_voice(app, &text) {
+            emit(app, event("error", target, err));
+        }
+        if is_duplex_active() && !SESSION_ACTIVE.load(Ordering::Relaxed) {
+            send(app, Cmd::StartFollowUp { timeout_secs: 25 });
+        }
         return;
     }
 

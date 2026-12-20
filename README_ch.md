@@ -24,6 +24,10 @@
 
 -   **对话**：随时提问，可以附带当前屏幕、把文件拖到小球上，或者粘贴截图。说「明天下午三点和设计组过首页」「把买牛奶加进待办」这类话会直接办好：新建的直接生效并可撤销，修改和删除先弹确认卡片。
 -   **扫一眼**：按 `Alt+Shift+G`，或在角落小球的右键菜单里选「扫一眼」；正常扫描模式下，你停下来时它也会看一眼，有值得说的才开口。后台扫屏遇到代码编辑器、终端和文档时读窗口文字，其他窗口发缩小后的截图。
+-   **完整四模式与 Skydive 桌面操控**：大小窗口、`Ctrl+K` 与 `Alt+Shift+C` 一键切换「快速 / 深度 / 语音 / 操控」四模式。操控模式基于开源 **openSkydive**（`MIT` 协议）内核打造：顶部 `WDA_EXCLUDEFROMCAPTURE` 隐身悬浮控制栏支持纯云端 UseAPI / 纯本地 / 混合（本地快执行 + 云端规划）路由、全双工 AEC 语音打断纠偏与反馈、`Dry-Run 预览 / 安全确认 / 自动执行`三档切换、`Esc+Esc` 毫秒级硬急停、物理动鼠按键自动接管、隐私窗口拦截与脱敏审计回看。
+-   **内置 `ComputerUse` 工具（非常驻按需操控）**：深度模式 Agent、Bots、Agent Team 与例行任务可在需要操作桌面 GUI 应用时临时拉起 `ComputerUse` 子目标，遵守 Agent 五档权限（`只读`禁止实时点击输入，仅允许 Dry-Run），对话流内实时折叠展示步骤进度并在结束后立即释放资源。
+-   **全局鼠标划词菜单**：全系统拖拽/双击选词时弹出 `WS_EX_NOACTIVATE` 无焦点浮窗，支持 UIA 无损取词或剪贴板自动保护恢复，提供 Google → Microsoft 自动回退翻译、右下角轻量 **AI 翻译** 与术语/代码 **解释**。
+-   **日历/待办双向同步与三态权限矩阵**：支持 Google（Calendar + Tasks）、Outlook（Microsoft Graph）与 iCloud CalDAV 双向增量同步（凭证 DPAPI 加密）；非文件/命令行类连接器提供独立 `允许 / 请求批准 / 拒绝` 三态 CRUD 权限矩阵并取 Bot 上限交集。
 -   **Agents**：Read / List / Glob / Search（正则）/ Edit / Write / Command / WebFetch，只读子代理做调研，任务清单，原生工具调用并以文本协议兜底。五档权限：Plan、只读、默认、Auto、Turbo；Plan 写好的计划在输入框上方一键执行。
 -   **Agent 同事**：@Lead、@Scout、@Builder、@Critic（以及你添加的）各有职责、模型档位和权限上限。消息以 `@称呼` 开头就由他来做；同事回复最后一行写「@另一位 要做的事」会在同一段对话里接力，最多 6 次。不同对话里的 Agent 可以同时干活。
 -   **项目**：`/project 项目名` 把对话归进项目。项目里的对话和 Agent 共用项目说明和项目记忆，记下的事只留在项目里，Agent 在项目文件夹里工作。在 设置 → Agents 里管理；也可以在大窗口的项目页说说想做什么，Glimpse 问清楚后替你建好名称、文件夹、项目说明和项目记忆。
@@ -60,13 +64,16 @@ glimpse/
 ├── src/                    React 前端
 │   ├── capsule/            角落小球
 │   ├── panel/              对话、历史、记忆本和设置面板
+│   ├── skydive/            顶部 Skydive 桌面操控悬浮控制栏
+│   ├── selection/          全局无焦点划词翻译/解释浮窗
+│   ├── workspace/          Glimpse Studio 大窗口
 │   └── shared/             IPC 接口、类型、图标
 ├── src-tauri/              Rust 后端
 │   └── src/
-│       ├── engine/         Agent 循环、工具、命令审查、提醒、主动扫描
+│       ├── engine/         Agent 循环、工具、computer_use（openSkydive MIT 内核）、同步连接器、语音
 │       ├── llm/            模型接入（OpenAI 兼容、Gemini、Claude）、提示词、额度
-│       ├── storage/        配置、SQLite 会话与记忆、日志
-│       └── win/            截屏、DPAPI、窗口工具
+│       ├── storage/        配置、SQLite 会话、外部同步映射与操控审计日志
+│       └── win/            差异截屏、UIA 控件树、Raw Input、DPAPI、窗口工具
 └── docs/screenshots/       README 用图
 ```
 

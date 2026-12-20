@@ -29,7 +29,17 @@ import {
 import { AGENT_SCOPE_SPEC } from "../../shared/agentScope";
 import { MarkdownView } from "../../shared/MarkdownView";
 import { Collapse } from "../../shared/Motion";
-import type { AgentMode, ChatWebStep, FileChange, ThinkingLevel, TodoItem, ToolCard } from "../../shared/types";
+import { api } from "../../shared/ipc";
+import type {
+  AgentComputerUseProgress,
+  AgentMode,
+  ChatWebStep,
+  ControlAuditEntry,
+  FileChange,
+  ThinkingLevel,
+  TodoItem,
+  ToolCard,
+} from "../../shared/types";
 
 export const AGENT_MODES: {
   v: AgentMode;
@@ -159,6 +169,7 @@ const VERB: Record<string, string> = {
   Write: "写入",
   Edit: "修改",
   Command: "运行",
+  ComputerUse: "桌面操控",
 };
 
 /** Tools of the MCP servers the user connected are called `mcp__{server}__{tool}`. */
@@ -170,6 +181,7 @@ export const toolDoing = (tool: string) => `正在${isConnectedTool(tool) ? "调
 
 export function toolIcon(tool: string, cls = "w-3.5 h-3.5 shrink-0") {
   if (tool === "Command") return <TerminalIcon className={cls} />;
+  if (tool === "ComputerUse") return <AgentIcon className={cls} />;
   if (tool === "List") return <FolderIcon className={cls} />;
   if (tool === "Search" || tool === "Glob") return <SearchIcon className={cls} />;
   if (tool === "WebSearch" || tool === "WebFetch" || tool === "Info") return <GlobeIcon className={cls} />;
@@ -207,12 +219,14 @@ function activitySummary(cards: ToolCard[]): string {
   const memories = n((c) => c.tool === "Memory" && c.status === "done");
   const lookups = n((c) => c.tool === "Knowledge");
   const connected = n((c) => isConnectedTool(c.tool) && c.status === "done");
+  const controlRuns = n((c) => c.tool === "ComputerUse");
   const asks = n((c) => c.tool === "Ask" && c.status === "done");
   if (reads) parts.push(`读取了 ${reads} 个文件`);
   if (looks) parts.push(`查找了 ${looks} 次`);
   if (searches) parts.push(`检索了 ${searches} 次网页`);
   if (fetches) parts.push(`抓取了 ${fetches} 个网页`);
   if (tasks) parts.push(`派发了 ${tasks} 个子代理`);
+  if (controlRuns) parts.push(`执行了 ${controlRuns} 次桌面操控`);
   if (writes) parts.push(`写入了 ${writes} 个文件`);
   if (commands) parts.push(`运行了 ${commands} 个命令`);
   if (lives) parts.push(`记录了 ${lives} 条生活安排`);
@@ -252,15 +266,124 @@ const TONE = {
   accent: "text-[var(--accent)]",
 };
 
+/** Live collapsible step progress + desensitized audit trail for built-in ComputerUse calls. */
+function ComputerUseTrace({ card, open }: { card: ToolCard; open: boolean }) {
+  const [steps, setSteps] = useState<AgentComputerUseProgress[]>([]);
+  const [auditRows, setAuditRows] = useState<ControlAuditEntry[]>([]);
+
+  useEffect(() => {
+    if (card.tool !== "ComputerUse") return;
+    const unlisten = api.onAgentComputerUse((ev) => {
+      setSteps((prev) => {
+        if (ev.run_id && prev.length > 0 && prev[0].run_id !== ev.run_id) {
+          return [ev];
+        }
+        const exists = prev.some((s) => s.step === ev.step && s.status === ev.status && s.action === ev.action);
+        return exists ? prev : [...prev, ev];
+      });
+    });
+    return () => {
+      void unlisten.then((fn) => fn());
+    };
+  }, [card.tool]);
+
+  useEffect(() => {
+    if (!open || card.tool !== "ComputerUse") return;
+    let active = true;
+    api
+      .listControlAuditLogs(steps[0]?.run_id, undefined, 16)
+      .then((rows) => {
+        if (active) setAuditRows(rows);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [open, card.tool, card.status, steps]);
+
+  const latest = steps[steps.length - 1];
+
+  return (
+    <div className="ml-[18px] mt-1 mb-1.5 space-y-1.5">
+      {card.status === "running" && latest && (
+        <div className="rounded-[6px] border border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-2.5 py-1.5 space-y-1">
+          <div className="flex items-center justify-between gap-2 text-[10.5px]">
+            <span className="text-[var(--text-primary)] truncate">
+              第 {latest.step} 步 · {latest.action}
+            </span>
+            <div className="flex items-center gap-2 shrink-0">
+              <span className="font-mono-num text-[var(--text-muted)]">
+                {latest.router_tier}
+              </span>
+              <button
+                type="button"
+                onClick={() => void api.abortComputerUseTask().catch(() => {})}
+                className="px-1.5 py-0.5 rounded text-[10px] border border-[var(--danger)] text-[var(--danger)] hover:bg-[var(--danger-soft)] cursor-pointer"
+              >
+                急停 (Esc×2)
+              </button>
+            </div>
+          </div>
+          {latest.outcome && (
+            <div className={`text-[10.5px] font-mono-num truncate ${latest.status === "failed" || latest.status === "blocked_privacy" || latest.status === "aborted_kill_switch" ? "text-[var(--danger)]" : "text-[var(--text-muted)]"}`}>
+              {latest.outcome}
+            </div>
+          )}
+        </div>
+      )}
+      <Collapse open={open}>
+        <div className="rounded-[6px] border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-2.5 py-1.5 space-y-1 max-h-56 overflow-auto glass-scroll">
+          {steps.length > 0 && (
+            <div className="space-y-0.5">
+              {steps.map((s, idx) => (
+                <div key={`${s.run_id}-${s.step}-${idx}`} className="flex items-center justify-between gap-2 text-[10.5px] font-mono-num">
+                  <span className="text-[var(--text-secondary)] truncate">
+                    #{s.step} [{s.action}] {s.outcome || s.status}
+                  </span>
+                  <span className="text-[var(--text-muted)] shrink-0">
+                    {s.router_tier}
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
+          {auditRows.length > 0 && (
+            <div className="pt-1 border-t border-[var(--border-hairline)] space-y-0.5">
+              <div className="text-[10px] text-[var(--text-muted)]">脱敏审计记录（{auditRows.length}）</div>
+              {auditRows.map((row) => (
+                <div key={row.id} className="flex items-center justify-between gap-2 text-[10.5px] font-mono-num">
+                  <span className="text-[var(--text-secondary)] truncate">
+                    #{row.step} {row.action_kind} · {row.target_window || "桌面"}
+                    {row.redacted_input ? ` · ${row.redacted_input}` : ""}
+                  </span>
+                  <span className="text-[var(--text-muted)] shrink-0">
+                    {row.router_tier} · {row.duration_ms}ms
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
+          {card.output && (
+            <pre className="pt-1 border-t border-[var(--border-hairline)] text-[10.5px] leading-relaxed font-mono-num whitespace-pre-wrap break-all text-[var(--text-muted)]">
+              {card.output}
+            </pre>
+          )}
+        </div>
+      </Collapse>
+    </div>
+  );
+}
+
 /** One tool call inside an expanded activity group: a line of small text, its output below. */
 function ToolLine({ card }: { card: ToolCard }) {
   const [open, setOpen] = useState(false);
   const todos = todoItems(card);
   // Edits show what changed; the tool's own one-line result follows.
   const diff = (card.tool === "Edit" || card.tool === "Write") && card.detail ? card.detail : null;
-  const body = todos ? null : card.output;
+  const isControl = card.tool === "ComputerUse";
+  const body = todos || isControl ? null : card.output;
   const status = lineStatus(card);
-  const expandable = Boolean(body || todos || diff);
+  const expandable = Boolean(body || todos || diff || isControl);
   return (
     <div>
       <button
@@ -278,6 +401,7 @@ function ToolLine({ card }: { card: ToolCard }) {
           <ChevronRightIcon className={`w-3 h-3 shrink-0 text-[var(--text-muted)] transition-transform ${open ? "rotate-90" : ""}`} />
         )}
       </button>
+      {isControl && <ComputerUseTrace card={card} open={open} />}
       {diff && (
         <Collapse open={open}>
           <DiffView text={diff} allAdded={card.tool === "Write"} />

@@ -1,14 +1,22 @@
-//! SkyDive-inspired desktop automation loop using Glimpse's `win/` capture, UI Automation,
-//! Raw Input kill-switch (`Esc+Esc`), physical human-takeover pause, Dry-Run overlay preview,
-//! and `UseAPI` (cloud + local) layered planner routing.
+//! Unified `openSkydive`-inspired high-speed desktop control kernel.
+//! Shared by both:
+//! - Mode 1: Resident Skydive companion control mode (`skydive` floating top bar + voice barge-in)
+//! - Mode 2: Non-resident ephemeral `ComputerUse` built-in tool for Deep Agents / Bots / Team / Routines
+//!
+//! Uses Glimpse's native `win/` screen diff capture, UI Automation tree, Raw Input `Esc+Esc`
+//! kill switch, physical mouse/keyboard takeover pause, Dry-Run overlay preview, DPAPI `UseAPI`
+//! (cloud / local / hybrid), token ledger (`computer_use`), and desensitized audit logging.
 
+pub mod audit;
 pub mod protocol;
 pub mod safety;
 
 use crate::llm::provider::{stream_completion, ChatMessageInput, ImageInput};
 use crate::llm::quota;
 use crate::state::AppState;
-use crate::storage::config::{ProviderKind, UseApiBackend, UseApiConfig};
+use crate::storage::config::{
+    ControlSafetyTier, ProviderKind, UseApiConfig, UseApiRoutingMode,
+};
 use crate::storage::ledger;
 use crate::win::capture::{capture_control_frame, get_foreground_context, ControlFrameResult};
 use crate::win::computer_input;
@@ -20,6 +28,7 @@ use safety::{inspect_action_risk, RiskVerdict};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager};
 use tokio::sync::oneshot;
 
@@ -42,6 +51,7 @@ pub struct ControlStepView {
     pub action: String,
     pub thought: String,
     pub dry_run: bool,
+    pub router_tier: String,
     pub outcome: String,
 }
 
@@ -57,6 +67,11 @@ pub struct ControlRunSnapshot {
     pub goal: String,
     pub status: ControlRunStatus,
     pub dry_run: bool,
+    pub safety_tier: ControlSafetyTier,
+    pub router_mode: UseApiRoutingMode,
+    pub active_router_tier: String,
+    pub fallback_notice: Option<String>,
+    pub voice_listening: bool,
     pub step: u32,
     pub cost_usd: f64,
     pub message: String,
@@ -71,6 +86,11 @@ impl Default for ControlRunSnapshot {
             goal: String::new(),
             status: ControlRunStatus::Idle,
             dry_run: true,
+            safety_tier: ControlSafetyTier::GuardedAuto,
+            router_mode: UseApiRoutingMode::Hybrid,
+            active_router_tier: "local_rule".into(),
+            fallback_notice: None,
+            voice_listening: false,
             step: 0,
             cost_usd: 0.0,
             message: String::new(),
@@ -78,6 +98,19 @@ impl Default for ControlRunSnapshot {
             history: Vec::new(),
         }
     }
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct AgentComputerUseProgress {
+    pub session_id: String,
+    pub run_id: String,
+    pub step: u32,
+    pub action: String,
+    pub router_tier: String,
+    pub outcome: String,
+    pub done: bool,
+    pub status: ControlRunStatus,
+    pub pending_approval: Option<ControlApprovalPending>,
 }
 
 struct ControlCoordinator {
@@ -103,13 +136,43 @@ fn coordinator() -> Arc<Mutex<ControlCoordinator>> {
 }
 
 pub fn current_snapshot() -> ControlRunSnapshot {
-    let coord = coordinator();
-    let c = coord.lock().unwrap();
-    c.snapshot.clone()
+    coordinator().lock().unwrap().snapshot.clone()
 }
 
 fn emit_snapshot(app: &AppHandle, snap: &ControlRunSnapshot) {
     let _ = app.emit("glimpse://computer-use", snap.clone());
+}
+
+pub fn set_voice_listening_flag(app: &AppHandle, active: bool) {
+    let coord = coordinator();
+    let snap = {
+        let mut c = coord.lock().unwrap();
+        c.snapshot.voice_listening = active;
+        c.snapshot.clone()
+    };
+    emit_snapshot(app, &snap);
+}
+
+pub fn set_safety_tier_live(app: &AppHandle, tier: ControlSafetyTier) {
+    let coord = coordinator();
+    let snap = {
+        let mut c = coord.lock().unwrap();
+        c.snapshot.safety_tier = tier;
+        c.snapshot.dry_run = tier == ControlSafetyTier::DryRun;
+        c.snapshot.clone()
+    };
+    emit_snapshot(app, &snap);
+}
+
+fn speak_feedback_if_enabled(app: &AppHandle, enabled: bool, line: &str) {
+    if !enabled || line.trim().is_empty() {
+        return;
+    }
+    let clean: String = line.chars().take(60).collect();
+    let app_c = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let _ = crate::engine::voice_live::speak_control_feedback(&app_c, &clean).await;
+    });
 }
 
 pub fn pause_run(app: &AppHandle, reason: Option<&str>) {
@@ -195,14 +258,64 @@ pub fn respond_approval(app: &AppHandle, approved: bool) -> Result<(), String> {
     }
 }
 
+/// Handles spoken barge-in or top-bar command steering while Skydive mode is active.
+pub fn steer_from_voice(app: &AppHandle, spoken_text: &str) -> Result<String, String> {
+    let clean = spoken_text.trim();
+    if clean.is_empty() {
+        return Ok(String::new());
+    }
+    let low = clean.to_lowercase();
+    if ["停止", "急停", "停下", "别动", "取消操控", "stop", "abort", "cancel"]
+        .iter()
+        .any(|k| low == *k || low.contains(k))
+    {
+        abort_run(app, false);
+        let vf = app.state::<AppState>().runtime.lock().unwrap().config.use_api.voice_feedback;
+        speak_feedback_if_enabled(app, vf, "已停止操控");
+        return Ok("已语音终止当前操控".into());
+    }
+    if ["暂停", "等一下", "pause"].iter().any(|k| low == *k) {
+        pause_run(app, Some("语音打断已暂停"));
+        let vf = app.state::<AppState>().runtime.lock().unwrap().config.use_api.voice_feedback;
+        speak_feedback_if_enabled(app, vf, "已暂停");
+        return Ok("已语音暂停操控".into());
+    }
+    if ["继续", "恢复", "resume", "continue"].iter().any(|k| low == *k) {
+        resume_run(app);
+        return Ok("已恢复操控".into());
+    }
+
+    // Interrupt previous running loop if any, then launch the steered goal immediately.
+    let status = current_snapshot().status;
+    if matches!(
+        status,
+        ControlRunStatus::Running | ControlRunStatus::PausedTakeover | ControlRunStatus::WaitingApproval
+    ) {
+        abort_run(app, false);
+    }
+    let cur_tier = current_snapshot().safety_tier;
+    let _ = start_task_with_tier(app.clone(), clean.to_string(), Some(cur_tier))?;
+    Ok(format!("已通过语音下达操控指令：{clean}"))
+}
+
 pub fn start_task(app: AppHandle, goal: String, dry_run: bool) -> Result<ControlRunSnapshot, String> {
+    let tier = if dry_run {
+        Some(ControlSafetyTier::DryRun)
+    } else {
+        Some(ControlSafetyTier::GuardedAuto)
+    };
+    start_task_with_tier(app, goal, tier)
+}
+
+pub fn start_task_with_tier(
+    app: AppHandle,
+    goal: String,
+    tier_override: Option<ControlSafetyTier>,
+) -> Result<ControlRunSnapshot, String> {
     let clean_goal = goal.trim().to_string();
     if clean_goal.is_empty() {
         return Err("请填写要执行的桌面任务".to_string());
     }
-    // Enforce kill-switch registration strictly before entering live execution.
-    input_monitor::arm_control_kill_switch(!dry_run)?;
-
     let (use_api, api_key, bl_procs, bl_kw, workspace) = {
         let st = app.state::<AppState>();
         let rt = st.runtime.lock().unwrap();
@@ -223,22 +336,30 @@ pub fn start_task(app: AppHandle, goal: String, dry_run: bool) -> Result<Control
     };
 
     if !use_api.enabled {
-        input_monitor::disarm_control_kill_switch();
         return Err("请先在「设置 → 模型 → 操控档模型 · 独立通道设置」中启用 UseAPI".to_string());
     }
+    let safety_tier = tier_override.unwrap_or(use_api.safety_tier);
+    let dry_run = safety_tier == ControlSafetyTier::DryRun;
+    input_monitor::arm_control_kill_switch(!dry_run)?;
 
+    let voice_listening = current_snapshot().voice_listening;
     let run_id = uuid::Uuid::new_v4().to_string();
     let initial = ControlRunSnapshot {
         run_id: run_id.clone(),
         goal: clean_goal.clone(),
         status: ControlRunStatus::Running,
         dry_run,
+        safety_tier,
+        router_mode: use_api.routing_mode,
+        active_router_tier: "local_rule".into(),
+        fallback_notice: None,
+        voice_listening,
         step: 0,
         cost_usd: 0.0,
-        message: if dry_run {
-            "已启动 Dry-Run 演练模式（仅绘制高亮框，不注入键鼠）".to_string()
-        } else {
-            "已启动实时操控（双击 Esc 硬急停，动鼠或敲键自动暂停）".to_string()
+        message: match safety_tier {
+            ControlSafetyTier::DryRun => "Dry-Run 演练模式（仅高亮描框，不注入键鼠）".into(),
+            ControlSafetyTier::ConfirmEvery => "安全确认模式（每次操作前等待确认）".into(),
+            ControlSafetyTier::GuardedAuto => "已启动实时操控（双击 Esc 硬急停，动鼠或敲键自动暂停）".into(),
         },
         pending_approval: None,
         history: Vec::new(),
@@ -252,18 +373,19 @@ pub fn start_task(app: AppHandle, goal: String, dry_run: bool) -> Result<Control
         c.snapshot = initial.clone();
     }
     emit_snapshot(&app, &initial);
+    speak_feedback_if_enabled(&app, use_api.voice_feedback, "开始执行桌面任务");
 
     let app_loop = app.clone();
     tauri::async_runtime::spawn(async move {
         let max_steps = use_api.max_steps_per_task.max(1);
         let mut prev_blocks: Option<Vec<u64>> = None;
         let mut total_cost_usd = 0.0_f64;
+        let mut local_misses: u32 = 0;
 
         for step in 1..=max_steps {
             if check_interrupt(&app_loop).await {
                 return;
             }
-
             if let Some(reason) = quota::check_computer_use_budget(
                 step - 1,
                 use_api.max_steps_per_task,
@@ -274,7 +396,7 @@ pub fn start_task(app: AppHandle, goal: String, dry_run: bool) -> Result<Control
                 return;
             }
 
-            // 1. Capture screen + UI Automation element tree
+            let step_t0 = Instant::now();
             let frame = capture_control_frame(1280, prev_blocks.as_deref(), 72);
             let frame_res = match frame {
                 Ok(f) => f,
@@ -293,175 +415,727 @@ pub fn start_task(app: AppHandle, goal: String, dry_run: bool) -> Result<Control
                 ..
             } = frame_res;
             let changed = !skipped;
+            if step > 1 && !changed {
+                local_misses += 1;
+            } else if step > 1 {
+                local_misses = 0;
+            }
             let image_mime = jpeg_base64.as_ref().map(|_| "image/jpeg".to_string());
             prev_blocks = Some(block_hashes);
             let (proc_name, win_title, fg_hwnd) = foreground_process_and_title();
-            let elements = read_ui_elements(fg_hwnd, 24, std::time::Duration::from_millis(600));
+            let elements = read_ui_elements(fg_hwnd, 28, Duration::from_millis(500));
 
-            // 2. Layered planner routing: try deterministic local UI matcher first on step 1
-            let decision = if step == 1 {
-                if let Some(fast_hit) = try_local_ui_shortcut(&clean_goal, &elements) {
-                    fast_hit
-                } else {
-                    match call_use_api_planner(
+            let (decision, router_tier, cost, fallback_note) = match plan_step_routed(
+                &app_loop,
+                &use_api,
+                api_key.as_deref(),
+                &clean_goal,
+                step,
+                &proc_name,
+                &win_title,
+                width,
+                height,
+                changed,
+                capture_ms as u64,
+                &elements,
+                &jpeg_base64,
+                &image_mime,
+                &mut local_misses,
+                None,
+            )
+            .await
+            {
+                Ok(r) => r,
+                Err(e) => {
+                    finish_with(&app_loop, ControlRunStatus::Failed, e);
+                    return;
+                }
+            };
+            total_cost_usd += cost;
+            if let Some(ref note) = fallback_note {
+                let coord = coordinator();
+                let mut c = coord.lock().unwrap();
+                c.snapshot.fallback_notice = Some(note.clone());
+            }
+
+            if check_interrupt(&app_loop).await {
+                return;
+            }
+
+            // Expand batched sequences (openSkydive fast path) or single primitive
+            let batch: Vec<ActionPrimitive> = if decision.sequence.is_empty() {
+                vec![decision.primitive.clone()]
+            } else {
+                decision.sequence.clone()
+            };
+
+            let live_tier = current_snapshot().safety_tier;
+            let is_dry_run = live_tier == ControlSafetyTier::DryRun;
+
+            for prim in batch {
+                if check_interrupt(&app_loop).await {
+                    return;
+                }
+                if let ActionPrimitive::Done { summary } = &prim {
+                    record_audit_row(
                         &app_loop,
-                        &use_api,
-                        api_key.as_deref(),
-                        &clean_goal,
+                        &run_id,
+                        "control_mode",
+                        None,
                         step,
+                        &clean_goal,
+                        &prim,
                         &proc_name,
                         &win_title,
-                        width,
-                        height,
-                        changed,
-                        capture_ms as u64,
-                        &elements,
-                        &jpeg_base64,
-                        &image_mime,
-                    )
-                    .await
-                    {
-                        Ok((d, cost)) => {
-                            total_cost_usd += cost;
-                            d
+                        decision.target_label.as_deref(),
+                        decision.target_rect,
+                        &router_tier,
+                        step_t0.elapsed().as_millis() as u64,
+                        "完成",
+                    );
+                    push_step(&app_loop, step, total_cost_usd, &prim, &decision.thought, is_dry_run, &router_tier, "完成");
+                    speak_feedback_if_enabled(&app_loop, use_api.voice_feedback, summary);
+                    finish_with(&app_loop, ControlRunStatus::Completed, summary.clone());
+                    return;
+                }
+                if let ActionPrimitive::AskHuman { question } = &prim {
+                    push_step(&app_loop, step, total_cost_usd, &prim, &decision.thought, is_dry_run, &router_tier, "等待用户答复");
+                    speak_feedback_if_enabled(&app_loop, use_api.voice_feedback, question);
+                    finish_with(&app_loop, ControlRunStatus::PausedTakeover, question.clone());
+                    return;
+                }
+
+                let prim_decision = PlannerDecision {
+                    thought: decision.thought.clone(),
+                    primitive: prim.clone(),
+                    sequence: Vec::new(),
+                    target_label: decision.target_label.clone(),
+                    target_rect: decision.target_rect,
+                };
+                let mut verdict = inspect_action_risk(
+                    &prim_decision,
+                    &proc_name,
+                    &win_title,
+                    &bl_procs,
+                    &bl_kw,
+                    &elements,
+                    &workspace,
+                );
+                if live_tier == ControlSafetyTier::ConfirmEvery && matches!(verdict, RiskVerdict::Allow) {
+                    verdict = RiskVerdict::RequireApproval(format!(
+                        "安全确认模式：即将执行 {}",
+                        prim.short_label()
+                    ));
+                }
+
+                match verdict {
+                    RiskVerdict::BlockPrivacy(reason) => {
+                        record_audit_row(
+                            &app_loop, &run_id, "control_mode", None, step, &clean_goal,
+                            &prim, &proc_name, &win_title, decision.target_label.as_deref(),
+                            decision.target_rect, &router_tier,
+                            step_t0.elapsed().as_millis() as u64, &reason,
+                        );
+                        push_step(&app_loop, step, total_cost_usd, &prim, &decision.thought, is_dry_run, &router_tier, &reason);
+                        finish_with(&app_loop, ControlRunStatus::BlockedPrivacy, reason);
+                        return;
+                    }
+                    RiskVerdict::RequireApproval(reason) => {
+                        let (tx, rx) = oneshot::channel::<bool>();
+                        {
+                            let coord = coordinator();
+                            let mut c = coord.lock().unwrap();
+                            c.approval_tx = Some(tx);
+                            c.snapshot.status = ControlRunStatus::WaitingApproval;
+                            c.snapshot.pending_approval = Some(ControlApprovalPending {
+                                action: prim.short_label(),
+                                reason: reason.clone(),
+                            });
+                            c.snapshot.message = reason.clone();
+                            emit_snapshot(&app_loop, &c.snapshot);
                         }
-                        Err(e) => {
-                            finish_with(&app_loop, ControlRunStatus::Failed, e);
+                        speak_feedback_if_enabled(&app_loop, use_api.voice_feedback, "需要你确认这一步操作");
+                        let approved = tokio::select! {
+                            res = rx => res.unwrap_or(false),
+                            _ = wait_kill_or_abort() => false,
+                        };
+                        if input_monitor::is_kill_switch_tripped() {
+                            abort_run(&app_loop, true);
+                            return;
+                        }
+                        if !approved {
+                            record_audit_row(
+                                &app_loop, &run_id, "control_mode", None, step, &clean_goal,
+                                &prim, &proc_name, &win_title, decision.target_label.as_deref(),
+                                decision.target_rect, &router_tier,
+                                step_t0.elapsed().as_millis() as u64, "用户拒绝",
+                            );
+                            push_step(&app_loop, step, total_cost_usd, &prim, &decision.thought, is_dry_run, &router_tier, "用户拒绝");
+                            finish_with(&app_loop, ControlRunStatus::Failed, "高危动作未获确认，已停止".to_string());
                             return;
                         }
                     }
+                    RiskVerdict::Allow => {}
                 }
-            } else {
-                match call_use_api_planner(
-                    &app_loop,
-                    &use_api,
-                    api_key.as_deref(),
-                    &clean_goal,
-                    step,
-                    &proc_name,
-                    &win_title,
-                    width,
-                    height,
-                    changed,
-                    capture_ms as u64,
-                    &elements,
-                    &jpeg_base64,
-                    &image_mime,
-                )
-                .await
-                {
-                    Ok((d, cost)) => {
-                        total_cost_usd += cost;
-                        d
-                    }
-                    Err(e) => {
-                        finish_with(&app_loop, ControlRunStatus::Failed, e);
-                        return;
-                    }
-                }
-            };
 
-            if check_interrupt(&app_loop).await {
-                return;
-            }
-
-            if let ActionPrimitive::Done { summary } = &decision.primitive {
-                push_step(&app_loop, step, total_cost_usd, &decision, dry_run, "完成");
-                finish_with(&app_loop, ControlRunStatus::Completed, summary.clone());
-                return;
-            }
-            if let ActionPrimitive::AskHuman { question } = &decision.primitive {
-                push_step(&app_loop, step, total_cost_usd, &decision, dry_run, "等待用户答复");
-                finish_with(&app_loop, ControlRunStatus::PausedTakeover, question.clone());
-                return;
-            }
-
-            // 3. Safety & privacy checks
-            match inspect_action_risk(
-                &decision,
-                &proc_name,
-                &win_title,
-                &bl_procs,
-                &bl_kw,
-                &elements,
-                &workspace,
-            ) {
-                RiskVerdict::BlockPrivacy(reason) => {
-                    push_step(&app_loop, step, total_cost_usd, &decision, dry_run, &reason);
-                    finish_with(&app_loop, ControlRunStatus::BlockedPrivacy, reason);
+                if check_interrupt(&app_loop).await {
                     return;
                 }
-                RiskVerdict::RequireApproval(reason) => {
-                    let (tx, rx) = oneshot::channel::<bool>();
-                    {
-                        let coord = coordinator();
-                        let mut c = coord.lock().unwrap();
-                        c.approval_tx = Some(tx);
-                        c.snapshot.status = ControlRunStatus::WaitingApproval;
-                        c.snapshot.pending_approval = Some(ControlApprovalPending {
-                            action: decision.primitive.short_label(),
-                            reason: reason.clone(),
-                        });
-                        c.snapshot.message = reason.clone();
-                        emit_snapshot(&app_loop, &c.snapshot);
-                    }
-                    let approved = tokio::select! {
-                        res = rx => res.unwrap_or(false),
-                        _ = wait_kill_or_abort() => false,
-                    };
-                    if input_monitor::is_kill_switch_tripped() {
-                        abort_run(&app_loop, true);
-                        return;
-                    }
-                    if !approved {
-                        push_step(&app_loop, step, total_cost_usd, &decision, dry_run, "用户拒绝执行");
-                        finish_with(&app_loop, ControlRunStatus::Failed, "高危动作未获确认，已停止".to_string());
-                        return;
-                    }
+
+                let rect = prim.overlay_rect(decision.target_rect);
+                let badge = format!(
+                    "{}{}",
+                    if is_dry_run { "[Dry-Run] " } else { "" },
+                    prim.short_label()
+                );
+                overlay::show_dry_run_preview(rect, &badge);
+
+                if is_dry_run {
+                    tokio::time::sleep(Duration::from_millis(750)).await;
+                    overlay::hide_dry_run_preview();
+                    record_audit_row(
+                        &app_loop, &run_id, "control_mode", None, step, &clean_goal,
+                        &prim, &proc_name, &win_title, decision.target_label.as_deref(),
+                        decision.target_rect, &router_tier,
+                        step_t0.elapsed().as_millis() as u64, "演练描框完成",
+                    );
+                    push_step(&app_loop, step, total_cost_usd, &prim, &decision.thought, true, &router_tier, "演练描框完成");
+                    finish_with(
+                        &app_loop,
+                        ControlRunStatus::Completed,
+                        format!("Dry-Run 演练完成：{}", prim.short_label()),
+                    );
+                    return;
                 }
-                RiskVerdict::Allow => {}
-            }
 
-            if check_interrupt(&app_loop).await {
-                return;
-            }
-
-            // 4. Dry-Run bounding overlay OR physical OS injection
-            let rect = decision.primitive.overlay_rect(decision.target_rect);
-            let badge = format!(
-                "{}{}",
-                if dry_run { "[Dry-Run] " } else { "" },
-                decision.primitive.short_label()
-            );
-            overlay::show_dry_run_preview(rect, &badge);
-
-            if dry_run {
-                tokio::time::sleep(std::time::Duration::from_millis(850)).await;
+                let exec_res = execute_primitive(&prim).await;
                 overlay::hide_dry_run_preview();
-                push_step(&app_loop, step, total_cost_usd, &decision, true, "演练描框完成");
-                finish_with(&app_loop, ControlRunStatus::Completed, format!("Dry-Run 演练完成：{}", decision.primitive.short_label()));
-                return;
-            }
-
-            let exec_res = execute_primitive(&decision.primitive).await;
-            overlay::hide_dry_run_preview();
-            match exec_res {
-                Ok(out) => {
-                    push_step(&app_loop, step, total_cost_usd, &decision, false, &out);
+                match exec_res {
+                    Ok(out) => {
+                        record_audit_row(
+                            &app_loop, &run_id, "control_mode", None, step, &clean_goal,
+                            &prim, &proc_name, &win_title, decision.target_label.as_deref(),
+                            decision.target_rect, &router_tier,
+                            step_t0.elapsed().as_millis() as u64, &out,
+                        );
+                        push_step(&app_loop, step, total_cost_usd, &prim, &decision.thought, false, &router_tier, &out);
+                    }
+                    Err(err) => {
+                        record_audit_row(
+                            &app_loop, &run_id, "control_mode", None, step, &clean_goal,
+                            &prim, &proc_name, &win_title, decision.target_label.as_deref(),
+                            decision.target_rect, &router_tier,
+                            step_t0.elapsed().as_millis() as u64, &err,
+                        );
+                        push_step(&app_loop, step, total_cost_usd, &prim, &decision.thought, false, &router_tier, &err);
+                        finish_with(&app_loop, ControlRunStatus::Failed, err);
+                        return;
+                    }
                 }
-                Err(err) => {
-                    push_step(&app_loop, step, total_cost_usd, &decision, false, &err);
-                    finish_with(&app_loop, ControlRunStatus::Failed, err);
-                    return;
-                }
+                // Short inter-primitive gap inside batched sequences vs visual frames
+                tokio::time::sleep(Duration::from_millis(85)).await;
             }
-            tokio::time::sleep(std::time::Duration::from_millis(240)).await;
+            tokio::time::sleep(Duration::from_millis(160)).await;
         }
 
         finish_with(&app_loop, ControlRunStatus::Completed, "达到单次步数上限并安全结束".to_string());
     });
 
     Ok(initial)
+}
+
+/// RAII cleanup guard ensuring non-resident `ComputerUse` Agent tool ALWAYS releases hooks & overlays.
+struct EphemeralCleanupGuard;
+impl Drop for EphemeralCleanupGuard {
+    fn drop(&mut self) {
+        computer_input::release_all_modifiers();
+        overlay::hide_dry_run_preview();
+        input_monitor::disarm_control_kill_switch();
+    }
+}
+
+/// Ephemeral non-resident `ComputerUse` execution invoked on demand by Deep Agent / Bots /
+/// Team members / Routines. Immediately cleans up hooks, overlays, and capture state when done.
+pub async fn run_ephemeral_subtask(
+    app: &AppHandle,
+    session_id: &str,
+    goal: &str,
+    dry_run: bool,
+    max_steps_arg: Option<u32>,
+    agent_mode: crate::engine::agent_tools::AgentMode,
+) -> Result<String, String> {
+    use crate::engine::agent_tools::AgentMode;
+
+    if agent_mode == AgentMode::ReadOnly && !dry_run {
+        return Err("只读模式下禁止桌面点击或输入，仅允许 dry_run=true 进行观察预览。".into());
+    }
+    let clean_goal = goal.trim().to_string();
+    if clean_goal.is_empty() {
+        return Err("ComputerUse 需要具体的桌面操作目标 goal".into());
+    }
+
+    let (use_api, api_key, bl_procs, bl_kw, workspace) = {
+        let st = app.state::<AppState>();
+        let rt = st.runtime.lock().unwrap();
+        let key = rt
+            .config
+            .use_api
+            .cloud_api_key_encrypted
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .and_then(|s| crate::win::crypto::decrypt_secret(s).ok());
+        (
+            rt.config.use_api.clone(),
+            key,
+            rt.config.blacklist_processes.clone(),
+            rt.config.blacklist_keywords.clone(),
+            PathBuf::from(&rt.config.agent_workspace),
+        )
+    };
+    if !use_api.enabled {
+        return Err("尚未在「设置 → 模型 → 操控档模型 · 独立通道设置」中启用 UseAPI。".into());
+    }
+
+    input_monitor::arm_control_kill_switch(!dry_run)?;
+    let _guard = EphemeralCleanupGuard;
+
+    let run_id = uuid::Uuid::new_v4().to_string();
+    let max_steps = max_steps_arg
+        .unwrap_or_else(|| use_api.max_steps_per_task.min(12))
+        .clamp(1, 25);
+    let mut prev_blocks: Option<Vec<u64>> = None;
+    let mut total_cost_usd = 0.0_f64;
+    let mut local_misses = 0u32;
+    let mut log_lines: Vec<String> = Vec::new();
+    let confirm_interactive = matches!(agent_mode, AgentMode::Plan | AgentMode::Default);
+
+    for step in 1..=max_steps {
+        if input_monitor::is_kill_switch_tripped() {
+            return Err("Esc+Esc 硬急停已触发，ComputerUse 立即终止。".into());
+        }
+        if input_monitor::is_human_takeover_tripped() {
+            return Err("检测到用户物理移动鼠标或按键，ComputerUse 已交还控制权并中止。".into());
+        }
+        if let Some(reason) = quota::check_computer_use_budget(
+            step - 1,
+            use_api.max_steps_per_task,
+            (total_cost_usd * 1_000_000.0).round() as u64,
+            use_api.max_cost_usd_per_task,
+        ) {
+            log_lines.push(format!("- [预算到达] {reason}"));
+            break;
+        }
+
+        let step_t0 = Instant::now();
+        let frame = capture_control_frame(1280, prev_blocks.as_deref(), 72)?;
+        let changed = !frame.skipped;
+        if step > 1 && !changed {
+            local_misses += 1;
+        } else if step > 1 {
+            local_misses = 0;
+        }
+        let image_mime = frame.jpeg_base64.as_ref().map(|_| "image/jpeg".to_string());
+        prev_blocks = Some(frame.block_hashes.clone());
+        let (proc_name, win_title, fg_hwnd) = foreground_process_and_title();
+        let elements = read_ui_elements(fg_hwnd, 28, Duration::from_millis(500));
+
+        let (decision, router_tier, cost, _fallback) = plan_step_routed(
+            app,
+            &use_api,
+            api_key.as_deref(),
+            &clean_goal,
+            step,
+            &proc_name,
+            &win_title,
+            frame.width,
+            frame.height,
+            changed,
+            frame.capture_ms as u64,
+            &elements,
+            &frame.jpeg_base64,
+            &image_mime,
+            &mut local_misses,
+            Some(session_id),
+        )
+        .await?;
+        total_cost_usd += cost;
+
+        let batch = if decision.sequence.is_empty() {
+            vec![decision.primitive.clone()]
+        } else {
+            decision.sequence.clone()
+        };
+
+        for prim in batch {
+            if let ActionPrimitive::Done { summary } = &prim {
+                record_audit_row(
+                    app, &run_id, "agent_tool", Some(session_id), step, &clean_goal,
+                    &prim, &proc_name, &win_title, decision.target_label.as_deref(),
+                    decision.target_rect, &router_tier,
+                    step_t0.elapsed().as_millis() as u64, summary,
+                );
+                let _ = app.emit(
+                    "glimpse://agent-computer-use",
+                    AgentComputerUseProgress {
+                        session_id: session_id.to_string(),
+                        run_id: run_id.clone(),
+                        step,
+                        action: prim.short_label(),
+                        router_tier: router_tier.clone(),
+                        outcome: summary.clone(),
+                        done: true,
+                        status: ControlRunStatus::Completed,
+                        pending_approval: None,
+                    },
+                );
+                log_lines.push(format!("- 第 {step} 步 [{router_tier}] 完成：{summary}"));
+                return Ok(format!(
+                    "桌面操作已完成（{step} 步 · ${total_cost_usd:.4} · 窗口 `{win_title}`）：\n{}",
+                    log_lines.join("\n")
+                ));
+            }
+            if let ActionPrimitive::AskHuman { question } = &prim {
+                log_lines.push(format!("- 第 {step} 步请求人工协助：{question}"));
+                return Ok(format!("需要用户协助完成后续操作：{question}\n{}", log_lines.join("\n")));
+            }
+
+            let prim_decision = PlannerDecision {
+                thought: decision.thought.clone(),
+                primitive: prim.clone(),
+                sequence: Vec::new(),
+                target_label: decision.target_label.clone(),
+                target_rect: decision.target_rect,
+            };
+            let mut verdict = inspect_action_risk(
+                &prim_decision,
+                &proc_name,
+                &win_title,
+                &bl_procs,
+                &bl_kw,
+                &elements,
+                &workspace,
+            );
+            if confirm_interactive && matches!(verdict, RiskVerdict::Allow) {
+                verdict = RiskVerdict::RequireApproval(format!(
+                    "默认/计划权限确认：即将执行 {}",
+                    prim.short_label()
+                ));
+            }
+            match verdict {
+                RiskVerdict::BlockPrivacy(reason) => {
+                    record_audit_row(
+                        app, &run_id, "agent_tool", Some(session_id), step, &clean_goal,
+                        &prim, &proc_name, &win_title, decision.target_label.as_deref(),
+                        decision.target_rect, &router_tier,
+                        step_t0.elapsed().as_millis() as u64, &reason,
+                    );
+                    return Err(reason);
+                }
+                RiskVerdict::RequireApproval(reason) if !dry_run => {
+                    return Err(format!(
+                        "安全拦截（{reason}）：请切换到 Dry-Run 演练或由用户在操控模式确认后执行「{}」。",
+                        prim.short_label()
+                    ));
+                }
+                _ => {}
+            }
+
+            let rect = prim.overlay_rect(decision.target_rect);
+            let label = format!("{}{}", if dry_run { "[Dry-Run] " } else { "" }, prim.short_label());
+            overlay::show_dry_run_preview(rect, &label);
+            let outcome = if dry_run {
+                tokio::time::sleep(Duration::from_millis(500)).await;
+                "Dry-Run 预览完成".to_string()
+            } else {
+                execute_primitive(&prim).await?
+            };
+            overlay::hide_dry_run_preview();
+
+            record_audit_row(
+                app, &run_id, "agent_tool", Some(session_id), step, &clean_goal,
+                &prim, &proc_name, &win_title, decision.target_label.as_deref(),
+                decision.target_rect, &router_tier,
+                step_t0.elapsed().as_millis() as u64, &outcome,
+            );
+            let _ = app.emit(
+                "glimpse://agent-computer-use",
+                AgentComputerUseProgress {
+                    session_id: session_id.to_string(),
+                    run_id: run_id.clone(),
+                    step,
+                    action: prim.short_label(),
+                    router_tier: router_tier.clone(),
+                    outcome: outcome.clone(),
+                    done: false,
+                    status: ControlRunStatus::Running,
+                    pending_approval: None,
+                },
+            );
+            log_lines.push(format!("- 第 {step} 步 [{router_tier}] `{}` -> {outcome}", prim.short_label()));
+            if dry_run {
+                return Ok(format!(
+                    "Dry-Run 桌面演练完成（未注入键鼠 · 当前窗口 `{win_title}`）：\n{}",
+                    log_lines.join("\n")
+                ));
+            }
+            tokio::time::sleep(Duration::from_millis(120)).await;
+        }
+    }
+
+    let _ = app.emit(
+        "glimpse://agent-computer-use",
+        AgentComputerUseProgress {
+            session_id: session_id.to_string(),
+            run_id,
+            step: max_steps,
+            action: "finished".into(),
+            router_tier: "cloud_model".into(),
+            outcome: "已退出并释放操控资源".into(),
+            done: true,
+            status: ControlRunStatus::Completed,
+            pending_approval: None,
+        },
+    );
+    Ok(format!(
+        "ComputerUse 阶段执行结束（已释放桌面钩子 · 窗口/花费 ${total_cost_usd:.4}）：\n{}",
+        log_lines.join("\n")
+    ))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn record_audit_row(
+    app: &AppHandle,
+    run_id: &str,
+    source: &str,
+    session_id: Option<&str>,
+    step: u32,
+    goal: &str,
+    prim: &ActionPrimitive,
+    proc_name: &str,
+    win_title: &str,
+    target_label: Option<&str>,
+    target_rect: Option<[i32; 4]>,
+    router_tier: &str,
+    duration_ms: u64,
+    outcome: &str,
+) {
+    let coords = target_rect.map(|r| format!("{},{},{}x{}", r[0], r[1], r[2], r[3]));
+    let redacted = match prim {
+        ActionPrimitive::Type { text } => {
+            Some(audit::redact_sensitive_input(text, proc_name, win_title, false))
+        }
+        _ => None,
+    };
+    let win_desc = if proc_name.is_empty() {
+        win_title.to_string()
+    } else {
+        format!("{proc_name} · {win_title}")
+    };
+    let st = app.state::<AppState>();
+    let conn = st.db.lock().unwrap();
+    let _ = audit::record_entry(
+        &conn,
+        run_id,
+        source,
+        session_id,
+        step,
+        goal,
+        &prim.short_label(),
+        &win_desc,
+        target_label,
+        coords.as_deref(),
+        redacted.as_deref(),
+        router_tier,
+        duration_ms,
+        outcome,
+    );
+}
+
+fn hybrid_prefers_local(has_local: bool, has_cloud: bool, local_misses: u32) -> bool {
+    has_local && (local_misses < 2 || !has_cloud)
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn plan_step_routed(
+    app: &AppHandle,
+    use_api: &UseApiConfig,
+    api_key: Option<&str>,
+    goal: &str,
+    step: u32,
+    proc_name: &str,
+    win_title: &str,
+    width: u32,
+    height: u32,
+    frame_changed: bool,
+    capture_ms: u64,
+    elements: &[crate::win::ui_text::UiElementNode],
+    image_base64: &Option<String>,
+    image_mime: &Option<String>,
+    local_misses: &mut u32,
+    session_id: Option<&str>,
+) -> Result<(PlannerDecision, String, f64, Option<String>), String> {
+    if step == 1 {
+        if let Some(hit) = try_local_ui_shortcut(goal, elements) {
+            return Ok((hit, "local_rule".into(), 0.0, None));
+        }
+    }
+
+    let has_local = !use_api.local_base_url.trim().is_empty() && !use_api.local_model.trim().is_empty();
+    let has_cloud = !use_api.cloud_base_url.trim().is_empty() && !use_api.cloud_model.trim().is_empty();
+
+    match use_api.routing_mode {
+        UseApiRoutingMode::LocalOnly => {
+            let (d, c) = call_planner_endpoint(
+                app,
+                ProviderKind::OpenAiCompatible,
+                &use_api.local_base_url,
+                "",
+                &use_api.local_model,
+                goal,
+                step,
+                proc_name,
+                win_title,
+                width,
+                height,
+                frame_changed,
+                capture_ms,
+                elements,
+                image_base64,
+                image_mime,
+                Duration::from_secs(30),
+                session_id,
+            )
+            .await?;
+            Ok((d, "local_model".into(), c, None))
+        }
+        UseApiRoutingMode::CloudOnly => {
+            let (d, c) = call_planner_endpoint(
+                app,
+                use_api.cloud_provider,
+                &use_api.cloud_base_url,
+                api_key.unwrap_or(""),
+                &use_api.cloud_model,
+                goal,
+                step,
+                proc_name,
+                win_title,
+                width,
+                height,
+                frame_changed,
+                capture_ms,
+                elements,
+                image_base64,
+                image_mime,
+                Duration::from_secs(60),
+                session_id,
+            )
+            .await?;
+            Ok((d, "cloud_model".into(), c, None))
+        }
+        UseApiRoutingMode::Hybrid => {
+            if hybrid_prefers_local(has_local, has_cloud, *local_misses) {
+                let t0 = Instant::now();
+                let local_try = call_planner_endpoint(
+                    app,
+                    ProviderKind::OpenAiCompatible,
+                    &use_api.local_base_url,
+                    "",
+                    &use_api.local_model,
+                    goal,
+                    step,
+                    proc_name,
+                    win_title,
+                    width,
+                    height,
+                    frame_changed,
+                    capture_ms,
+                    elements,
+                    image_base64,
+                    image_mime,
+                    Duration::from_secs(7),
+                    session_id,
+                )
+                .await;
+
+                match local_try {
+                    Ok((d, c)) if t0.elapsed() <= Duration::from_secs(6) => {
+                        return Ok((d, "local_model".into(), c, None));
+                    }
+                    Ok((d, c)) => {
+                        *local_misses += 1;
+                        let notice = Some(format!(
+                            "本地模型单步耗时 {}ms 较慢，后续复杂步骤将自动切换云端规划",
+                            t0.elapsed().as_millis()
+                        ));
+                        return Ok((d, "local_model".into(), c, notice));
+                    }
+                    Err(err) if has_cloud => {
+                        *local_misses += 1;
+                        let (d, c) = call_planner_endpoint(
+                            app,
+                            use_api.cloud_provider,
+                            &use_api.cloud_base_url,
+                            api_key.unwrap_or(""),
+                            &use_api.cloud_model,
+                            goal,
+                            step,
+                            proc_name,
+                            win_title,
+                            width,
+                            height,
+                            frame_changed,
+                            capture_ms,
+                            elements,
+                            image_base64,
+                            image_mime,
+                            Duration::from_secs(60),
+                            session_id,
+                        )
+                        .await?;
+                        return Ok((
+                            d,
+                            "cloud_model".into(),
+                            c,
+                            Some(format!("本地模型未就绪或连续未命中（{err}），已自动回退云端 UseAPI")),
+                        ));
+                    }
+                    Err(err) => return Err(err),
+                }
+            }
+
+            if has_cloud {
+                let reason = if *local_misses >= 2 && has_local {
+                    Some("本地模型连续未推进界面变化，已切换云端复杂规划".to_string())
+                } else {
+                    None
+                };
+                let (d, c) = call_planner_endpoint(
+                    app,
+                    use_api.cloud_provider,
+                    &use_api.cloud_base_url,
+                    api_key.unwrap_or(""),
+                    &use_api.cloud_model,
+                    goal,
+                    step,
+                    proc_name,
+                    win_title,
+                    width,
+                    height,
+                    frame_changed,
+                    capture_ms,
+                    elements,
+                    image_base64,
+                    image_mime,
+                    Duration::from_secs(60),
+                    session_id,
+                )
+                .await?;
+                Ok((d, "cloud_model".into(), c, reason))
+            } else {
+                Err("混合路由需要配置云端 UseAPI 或本地视觉/操控模型".into())
+            }
+        }
+    }
 }
 
 async fn wait_kill_or_abort() {
@@ -498,12 +1172,15 @@ async fn check_interrupt(app: &AppHandle) -> bool {
     false
 }
 
+#[allow(clippy::too_many_arguments)]
 fn push_step(
     app: &AppHandle,
     step: u32,
     cost_usd: f64,
-    decision: &PlannerDecision,
+    prim: &ActionPrimitive,
+    thought: &str,
     dry_run: bool,
+    router_tier: &str,
     outcome: &str,
 ) {
     let coord = coordinator();
@@ -511,11 +1188,13 @@ fn push_step(
         let mut c = coord.lock().unwrap();
         c.snapshot.step = step;
         c.snapshot.cost_usd = cost_usd;
+        c.snapshot.active_router_tier = router_tier.to_string();
         c.snapshot.history.push(ControlStepView {
             step,
-            action: decision.primitive.short_label(),
-            thought: decision.thought.clone(),
+            action: prim.short_label(),
+            thought: thought.to_string(),
             dry_run,
+            router_tier: router_tier.to_string(),
             outcome: outcome.to_string(),
         });
         c.snapshot.clone()
@@ -568,7 +1247,7 @@ async fn execute_primitive(primitive: &ActionPrimitive) -> Result<String, String
             Ok(format!("已激活窗口「{found}」"))
         }
         ActionPrimitive::Wait { duration_ms } => {
-            tokio::time::sleep(std::time::Duration::from_millis((*duration_ms).min(10_000))).await;
+            tokio::time::sleep(Duration::from_millis((*duration_ms).min(10_000))).await;
             Ok(format!("等待 {duration_ms}ms"))
         }
         ActionPrimitive::Done { summary } => Ok(summary.clone()),
@@ -584,10 +1263,12 @@ fn foreground_process_and_title() -> (String, String, isize) {
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn call_use_api_planner(
+async fn call_planner_endpoint(
     app: &AppHandle,
-    use_api: &UseApiConfig,
-    api_key: Option<&str>,
+    provider: ProviderKind,
+    base_url: &str,
+    api_key: &str,
+    model: &str,
     goal: &str,
     step: u32,
     proc_name: &str,
@@ -599,39 +1280,34 @@ async fn call_use_api_planner(
     elements: &[crate::win::ui_text::UiElementNode],
     image_base64: &Option<String>,
     image_mime: &Option<String>,
+    timeout: Duration,
+    session_id: Option<&str>,
 ) -> Result<(PlannerDecision, f64), String> {
-    let (provider, base_url, model, key) = match use_api.backend {
-        UseApiBackend::Local => (
-            ProviderKind::OpenAiCompatible,
-            use_api.local_base_url.trim().to_string(),
-            use_api.local_model.trim().to_string(),
-            String::new(),
-        ),
-        UseApiBackend::Cloud => (
-            use_api.cloud_provider.clone(),
-            use_api.cloud_base_url.trim().to_string(),
-            use_api.cloud_model.trim().to_string(),
-            api_key.unwrap_or("").to_string(),
-        ),
-    };
-    if base_url.is_empty() || model.is_empty() {
+    let base = base_url.trim();
+    let m = model.trim();
+    if base.is_empty() || m.is_empty() {
         return Err("UseAPI 模型或服务地址未配置".to_string());
     }
 
     let ui_json = serde_json::to_string(elements).unwrap_or_else(|_| "[]".to_string());
     let prompt = format!(
-        "任务目标: {goal}\n第 {step} 步 | 前台进程: {proc_name} | 窗口标题: {win_title} | 截图: {width}x{height} (changed={frame_changed}, capture={capture_ms}ms)\n可用 UI 控件(像素坐标): {ui_json}\n\
-         请只返回一个 JSON 对象，格式为：\n\
-         {{\"thought\":\"简短理由\",\"action\":\"click|double_click|drag|type|key_combo|scroll|focus_window|wait|done|ask_human\", ...参数, \"target_label\":\"可选目标名\", \"target_rect\":[x,y,w,h]}}。"
+        "任务目标: {goal}\n第 {step} 步 | 前台进程: {proc_name} | 窗口标题: {win_title} | 屏幕: {width}x{height} (changed={frame_changed}, capture={capture_ms}ms)\n可用 UI 控件(像素坐标): {ui_json}\n\
+         仅输出合法 JSON：单步 {{\"thought\":\"...\",\"action\":\"click|double_click|drag|type|key_combo|scroll|focus_window|wait|done|ask_human\", ...}}；若 UI 坐标明确可一次连贯完成（如点击输入框+输入+回车），可用 \"sequence\":[...] 批量输出以提升速度。"
     );
 
-    let system = "你是 Glimpse 桌面操控规划器。仅输出合法 JSON，优先使用 UI 控件坐标精确落点，无法完成时返回 ask_human 或 done。";
-    let image = match (image_base64, image_mime) {
-        (Some(data), Some(mime)) => Some(ImageInput {
-            mime_type: mime.clone(),
-            base64_data: data.clone(),
-        }),
-        _ => None,
+    let system = "你是 Glimpse 桌面操控规划器（openSkydive 高速内核）。仅输出合法 JSON，优先使用 UI 控件精确坐标和 sequence 批量序列。";
+    // Skip re-attaching screenshot when frame pixels are identical & UIA tree already reflects the window
+    let attach_img = frame_changed || step == 1 || elements.is_empty();
+    let image = if attach_img {
+        match (image_base64, image_mime) {
+            (Some(data), Some(mime)) => Some(ImageInput {
+                mime_type: mime.clone(),
+                base64_data: data.clone(),
+            }),
+            _ => None,
+        }
+    } else {
+        None
     };
     let msgs = vec![ChatMessageInput {
         role: "user".to_string(),
@@ -639,25 +1315,16 @@ async fn call_use_api_planner(
         image,
     }];
 
-    let client = crate::engine::agent_tools::proxied_client(std::time::Duration::from_secs(90));
-    let (reply_text, usage) = stream_completion(
-        &client,
-        provider,
-        &base_url,
-        &key,
-        &model,
-        system,
-        &msgs,
-        |_| {},
-    )
-    .await?;
+    let client = crate::engine::agent_tools::proxied_client(timeout);
+    let (reply_text, usage) =
+        stream_completion(&client, provider, base, api_key, m, system, &msgs, |_| {}).await?;
 
     let cost_usd = {
         let st = app.state::<AppState>();
         let conn = st.db.lock().unwrap();
         let origin = ledger::Origin {
             source: ledger::source::COMPUTER_USE,
-            session_id: None,
+            session_id,
         };
         let _ = ledger::record(&conn, chrono::Utc::now().timestamp(), origin, &usage);
         (ledger::estimate_cost_micros(&conn, &usage) as f64) / 1_000_000.0
@@ -665,4 +1332,26 @@ async fn call_use_api_planner(
 
     let decision = parse_planner_decision(&reply_text)?;
     Ok((decision, cost_usd))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hybrid_router_escalates_to_cloud_after_repeated_local_misses() {
+        assert!(hybrid_prefers_local(true, true, 0));
+        assert!(hybrid_prefers_local(true, true, 1));
+        assert!(!hybrid_prefers_local(true, true, 2));
+        assert!(hybrid_prefers_local(true, false, 5));
+        assert!(!hybrid_prefers_local(false, true, 0));
+    }
+
+    #[test]
+    fn ephemeral_cleanup_guard_releases_guardrails_on_drop() {
+        assert!(ControlSafetyTier::DryRun != ControlSafetyTier::GuardedAuto);
+        let guard = EphemeralCleanupGuard;
+        drop(guard);
+        assert!(!input_monitor::is_kill_switch_tripped());
+    }
 }

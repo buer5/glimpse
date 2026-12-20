@@ -1629,11 +1629,16 @@ export function ChatTab() {
                         >
                           语音
                         </button>
-                        {snap?.show_control_mode_debug && (
-                          <button type="button" disabled title="操控模式（预览）" className="opacity-50 cursor-not-allowed">
-                            操控
-                          </button>
-                        )}
+                        <button
+                          type="button"
+                          data-active={modeSynced === "control" && !agentEnabled}
+                          onClick={() => {
+                            pickPanelMode("control");
+                            setPlusOpen(false);
+                          }}
+                        >
+                          操控
+                        </button>
                       </div>
                     </div>
 

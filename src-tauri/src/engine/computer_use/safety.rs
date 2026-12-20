@@ -169,6 +169,7 @@ mod tests {
             },
             target_label: Some(label.to_string()),
             target_rect: Some([30, 30, 60, 40]),
+            sequence: Vec::new(),
         }
     }
 
@@ -199,6 +200,7 @@ mod tests {
             },
             target_label: None,
             target_rect: None,
+            sequence: Vec::new(),
         };
         assert!(matches!(
             inspect_action_risk(&type_cmd, "pwsh.exe", "PowerShell", &[], &[], &[], ws),
@@ -211,6 +213,7 @@ mod tests {
             },
             target_label: None,
             target_rect: None,
+            sequence: Vec::new(),
         };
         assert!(matches!(
             inspect_action_risk(&send_msg, "WeChat.exe", "微信", &[], &[], &[], ws),

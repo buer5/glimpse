@@ -63,6 +63,10 @@ fn default_wait_ms() -> u64 {
 pub struct PlannerDecision {
     pub thought: String,
     pub primitive: ActionPrimitive,
+    /// Optional high-speed multi-step action batch (openSkydive fast path) executed sequentially
+    /// before capturing the next full visual observation.
+    #[serde(default)]
+    pub sequence: Vec<ActionPrimitive>,
     #[serde(default)]
     pub target_label: Option<String>,
     #[serde(default)]
@@ -142,14 +146,25 @@ pub fn parse_planner_decision(raw: &str) -> Result<PlannerDecision, String> {
         ])
     });
 
-    // Support both flat `{ "action": "click", "x": ... }` and nested `{ "primitive": { ... } }`.
-    let action_val = val.get("primitive").unwrap_or(&val);
-    let primitive: ActionPrimitive =
-        serde_json::from_value(action_val.clone()).map_err(|e| format!("动作原语解析失败: {e}"))?;
+    // Support both flat `{ "action": "click", "x": ... }`, nested `{ "primitive": { ... } }`,
+    // and batched `{ "actions": [...] }` / `{ "sequence": [...] }`.
+    let sequence: Vec<ActionPrimitive> = val
+        .get("sequence")
+        .or_else(|| val.get("actions"))
+        .and_then(|v| serde_json::from_value(v.clone()).ok())
+        .unwrap_or_default();
+
+    let primitive: ActionPrimitive = if let Some(first) = sequence.first() {
+        first.clone()
+    } else {
+        let action_val = val.get("primitive").unwrap_or(&val);
+        serde_json::from_value(action_val.clone()).map_err(|e| format!("动作原语解析失败: {e}"))?
+    };
 
     Ok(PlannerDecision {
         thought,
         primitive,
+        sequence,
         target_label,
         target_rect,
     })
@@ -159,9 +174,66 @@ pub fn parse_planner_decision(raw: &str) -> Result<PlannerDecision, String> {
 /// resolves exact UI Automation coordinates immediately without calling a cloud planner.
 pub fn try_local_ui_shortcut(goal: &str, elements: &[UiElementNode]) -> Option<PlannerDecision> {
     let clean = goal.trim();
+    let lower = clean.to_lowercase();
+
+    // Deterministic keyboard & window instant primitives without an LLM roundtrip
+    let instant_combo: Option<(&str, Vec<&str>)> = match lower.as_str() {
+        "复制" | "copy" => Some(("快捷复制", vec!["ctrl", "c"])),
+        "粘贴" | "paste" => Some(("快捷粘贴", vec!["ctrl", "v"])),
+        "全选" | "select all" => Some(("快捷全选", vec!["ctrl", "a"])),
+        "保存" | "save" => Some(("快捷保存", vec!["ctrl", "s"])),
+        "撤销" | "undo" => Some(("快捷撤销", vec!["ctrl", "z"])),
+        "回车" | "确认" | "enter" => Some(("按下回车", vec!["enter"])),
+        _ => None,
+    };
+    if let Some((desc, keys)) = instant_combo {
+        return Some(PlannerDecision {
+            thought: format!("本地即时指令：{desc}"),
+            primitive: ActionPrimitive::KeyCombo {
+                keys: keys.into_iter().map(str::to_string).collect(),
+            },
+            sequence: Vec::new(),
+            target_label: Some(desc.to_string()),
+            target_rect: None,
+        });
+    }
+    if matches!(lower.as_str(), "向下滚动" | "往下滑" | "scroll down") {
+        return Some(PlannerDecision {
+            thought: "本地即时指令：向下滚动页面".into(),
+            primitive: ActionPrimitive::Scroll { x: 640, y: 400, delta_x: 0, delta_y: -360 },
+            sequence: Vec::new(),
+            target_label: Some("向下滚动".into()),
+            target_rect: None,
+        });
+    }
+    if matches!(lower.as_str(), "向上滚动" | "往上滑" | "scroll up") {
+        return Some(PlannerDecision {
+            thought: "本地即时指令：向上滚动页面".into(),
+            primitive: ActionPrimitive::Scroll { x: 640, y: 400, delta_x: 0, delta_y: 360 },
+            sequence: Vec::new(),
+            target_label: Some("向上滚动".into()),
+            target_rect: None,
+        });
+    }
+    for prefix in ["切换到", "激活窗口", "focus "] {
+        if lower.starts_with(prefix) {
+            let win_q = clean[prefix.len()..].trim();
+            if !win_q.is_empty() && win_q.chars().count() <= 30 {
+                return Some(PlannerDecision {
+                    thought: format!("本地窗口激活：{win_q}"),
+                    primitive: ActionPrimitive::FocusWindow {
+                        title_query: win_q.to_string(),
+                    },
+                    sequence: Vec::new(),
+                    target_label: Some(win_q.to_string()),
+                    target_rect: None,
+                });
+            }
+        }
+    }
+
     let prefixes = ["点击", "按下", "打开", "click ", "press "];
     let mut target = None;
-    let lower = clean.to_lowercase();
     for p in prefixes {
         if lower.starts_with(p) {
             let offset = p.len();
@@ -189,6 +261,7 @@ pub fn try_local_ui_shortcut(goal: &str, elements: &[UiElementNode]) -> Option<P
             y: y + h / 2,
             button: "left".to_string(),
         },
+        sequence: Vec::new(),
         target_label: Some(hit.name.clone()),
         target_rect: Some(hit.bounding_box),
     })
@@ -229,5 +302,12 @@ mod tests {
                 button: "left".to_string()
             }
         );
+
+        let batch = parse_planner_decision(
+            r#"{"thought":"fill & submit","sequence":[{"action":"click","x":10,"y":20},{"action":"type","text":"hello"},{"action":"key_combo","keys":["enter"]}]}"#,
+        )
+        .unwrap();
+        assert_eq!(batch.sequence.len(), 3);
+        assert!(matches!(batch.primitive, ActionPrimitive::Click { x: 10, y: 20, .. }));
     }
 }

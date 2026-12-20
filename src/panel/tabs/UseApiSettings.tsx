@@ -2,13 +2,25 @@ import { useEffect, useState } from "react";
 import { CustomSelect } from "../../shared/CustomSelect";
 import { api } from "../../shared/ipc";
 import { NumberInput } from "../../shared/Pickers";
-import type { ProviderKind, UseApiConfigView } from "../../shared/types";
+import type { ControlSafetyTier, ProviderKind, UseApiConfigView, UseApiRoutingMode } from "../../shared/types";
 import { Switch } from "./settingsUi";
 
 const USE_API_PROVIDERS = [
   { value: "OpenAiCompatible", label: "OpenAI 兼容" },
   { value: "Claude", label: "Claude" },
   { value: "Gemini", label: "Gemini" },
+];
+
+const ROUTING_MODES: { value: UseApiRoutingMode; label: string }[] = [
+  { value: "hybrid", label: "混合（本地快执行 + 云端规划）" },
+  { value: "cloud_only", label: "纯云端 UseAPI" },
+  { value: "local_only", label: "纯本地模型" },
+];
+
+const SAFETY_TIERS: { value: ControlSafetyTier; label: string }[] = [
+  { value: "dry_run", label: "Dry-Run 预览" },
+  { value: "confirm_every", label: "安全确认" },
+  { value: "guarded_auto", label: "自动执行" },
 ];
 
 /** Control-tier model input matching the main tier fields, with optional independent UseAPI overrides. */
@@ -55,6 +67,9 @@ export function UseApiSettings() {
         max_cost_usd_per_task: next.max_cost_usd_per_task,
         max_steps_per_task: next.max_steps_per_task,
         show_control_mode_debug: next.show_control_mode_debug,
+        routing_mode: next.routing_mode,
+        safety_tier: next.safety_tier,
+        voice_feedback: next.voice_feedback,
       });
       setCfg(saved);
       setKeyInput("");
@@ -247,6 +262,29 @@ export function UseApiSettings() {
             </div>
           )}
 
+          <div className="grid grid-cols-2 gap-2">
+            <div className="space-y-1">
+              <span className="ui-label">推理路由策略</span>
+              <CustomSelect
+                ariaLabel="推理路由策略"
+                value={cfg.routing_mode}
+                options={ROUTING_MODES}
+                onChange={(v) => setCfg({ ...cfg, routing_mode: v as UseApiRoutingMode })}
+                className="w-full"
+              />
+            </div>
+            <div className="space-y-1">
+              <span className="ui-label">默认执行档位</span>
+              <CustomSelect
+                ariaLabel="默认执行档位"
+                value={cfg.safety_tier}
+                options={SAFETY_TIERS}
+                onChange={(v) => setCfg({ ...cfg, safety_tier: v as ControlSafetyTier })}
+                className="w-full"
+              />
+            </div>
+          </div>
+
           <div className="grid grid-cols-2 gap-2 items-end">
             <label className="space-y-1">
               <span className="ui-label">单任务花费上限（USD）</span>
@@ -260,11 +298,11 @@ export function UseApiSettings() {
               />
             </label>
             <div className="flex items-center justify-between gap-2 h-8 text-[11.5px] text-[var(--text-secondary)]">
-              <span className="truncate">显示操控模式入口</span>
+              <span className="truncate">语音播报操控反馈</span>
               <Switch
-                label="显示操控模式入口"
-                checked={cfg.show_control_mode_debug}
-                onChange={(v) => setCfg({ ...cfg, show_control_mode_debug: v })}
+                label="语音播报操控反馈"
+                checked={cfg.voice_feedback}
+                onChange={(v) => setCfg({ ...cfg, voice_feedback: v })}
               />
             </div>
           </div>

@@ -87,6 +87,7 @@ const SECTIONS = [
 const DEFAULT_HOTKEYS = {
   hotkey_summon: "Alt+Space",
   hotkey_stealth: "Ctrl+Shift+H",
+  hotkey_control: "Alt+Shift+C",
   ptt_hotkey: "Alt+V",
   hotkey_rewrite: "Alt+D",
   hotkey_duplex: "Alt+C",
@@ -163,6 +164,7 @@ function ShortcutsSection({
   const bindings = [
     { key: "hotkey_summon", label: "全局唤起 / 收起", desc: "任意应用中呼出或隐藏 Glimpse 面板", value: cfg.hotkey_summon, kind: "global" as const },
     { key: "hotkey_stealth", label: "应急隐身切换", desc: "一键隐藏所有浮窗并进入隐身状态", value: cfg.hotkey_stealth, kind: "global" as const },
+    { key: "hotkey_control", label: "操控模式（Skydive）", desc: "唤出或关闭顶部 Skydive 桌面操控控制栏", value: cfg.hotkey_control ?? DEFAULT_HOTKEYS.hotkey_control, kind: "global" as const },
     { key: "ptt_hotkey", label: "按住说话 / 语音指令", desc: "按住说话松开发送，短按开始自由聆听", value: voiceDraft.ptt_hotkey, kind: "voice" as const },
     { key: "hotkey_rewrite", label: "划词改写 / 外部听写", desc: "对选中文本进行语音指令改写或听写", value: voiceDraft.hotkey_rewrite, kind: "voice" as const },
     { key: "hotkey_duplex", label: "自由语音对讲", desc: "开启或挂断免唤醒实时语音对话", value: voiceDraft.hotkey_duplex, kind: "voice" as const },
@@ -233,6 +235,7 @@ function ShortcutsSection({
     onChangeGlobal({
       hotkey_summon: DEFAULT_HOTKEYS.hotkey_summon,
       hotkey_stealth: DEFAULT_HOTKEYS.hotkey_stealth,
+      hotkey_control: DEFAULT_HOTKEYS.hotkey_control,
     });
     const nextVoice = {
       ptt_hotkey: DEFAULT_HOTKEYS.ptt_hotkey,
@@ -262,6 +265,7 @@ function ShortcutsSection({
         auto_downgrade_on_limit: cfg.auto_downgrade_on_limit,
         hotkey_summon: DEFAULT_HOTKEYS.hotkey_summon,
         hotkey_stealth: DEFAULT_HOTKEYS.hotkey_stealth,
+        hotkey_control: DEFAULT_HOTKEYS.hotkey_control,
         autostart_silent: cfg.autostart_silent,
         exclude_from_capture: cfg.exclude_from_capture,
         theme: cfg.theme,
@@ -286,7 +290,11 @@ function ShortcutsSection({
       if (onSyncSavedGlobal) {
         onSyncSavedGlobal(savedCfg);
       } else {
-        onChangeGlobal({ hotkey_summon: savedCfg.hotkey_summon, hotkey_stealth: savedCfg.hotkey_stealth });
+        onChangeGlobal({
+          hotkey_summon: savedCfg.hotkey_summon,
+          hotkey_stealth: savedCfg.hotkey_stealth,
+          hotkey_control: savedCfg.hotkey_control,
+        });
       }
       setMsg({ tone: "ok", text: "已恢复全部默认快捷键并生效。" });
     } catch (e) {
@@ -1198,6 +1206,7 @@ function snapshotConfig(c: ConfigView, procText: string, kwText: string): string
     auto_downgrade_on_limit: c.auto_downgrade_on_limit,
     hotkey_summon: c.hotkey_summon.trim(),
     hotkey_stealth: c.hotkey_stealth.trim(),
+    hotkey_control: (c.hotkey_control ?? DEFAULT_HOTKEYS.hotkey_control).trim(),
     autostart_silent: c.autostart_silent,
     exclude_from_capture: c.exclude_from_capture,
     theme: c.theme,
@@ -1443,6 +1452,7 @@ export function SettingsTab({
         auto_downgrade_on_limit: cfg.auto_downgrade_on_limit,
         hotkey_summon: cfg.hotkey_summon,
         hotkey_stealth: cfg.hotkey_stealth,
+        hotkey_control: cfg.hotkey_control ?? DEFAULT_HOTKEYS.hotkey_control,
         autostart_silent: cfg.autostart_silent,
         exclude_from_capture: cfg.exclude_from_capture,
         theme: cfg.theme,
@@ -2016,6 +2026,7 @@ export function SettingsTab({
                       auto_downgrade_on_limit: next.auto_downgrade_on_limit,
                       hotkey_summon: next.hotkey_summon,
                       hotkey_stealth: next.hotkey_stealth,
+                      hotkey_control: next.hotkey_control ?? DEFAULT_HOTKEYS.hotkey_control,
                       autostart_silent: next.autostart_silent,
                       exclude_from_capture: next.exclude_from_capture,
                       theme: next.theme,

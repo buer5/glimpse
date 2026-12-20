@@ -8,6 +8,7 @@ pub mod input_monitor;
 pub mod overlay;
 pub mod power;
 pub mod selection_menu;
+pub mod skydive_bar;
 pub mod sound;
 pub mod tts;
 pub mod stealth;

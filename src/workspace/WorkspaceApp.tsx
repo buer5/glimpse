@@ -244,6 +244,39 @@ export function WorkspaceApp() {
       { id: "new-team", group: "操作", label: "新团队任务", keywords: "agent team 团队", icon: <AgentIcon className="w-4 h-4" />, run: () => openTeam("") },
       { id: "new-project", group: "操作", label: "新建项目", keywords: "project", icon: <FolderIcon className="w-4 h-4" />, run: () => openProject("") },
       { id: "toggle-duplex", group: "操作", label: duplex.active ? "结束实时语音对话" : "开启实时语音对话", keywords: "voice duplex 语音 对讲 实时 打断", icon: <MicIcon className="w-4 h-4" />, run: toggleDuplex },
+      {
+        id: "mode-fast",
+        group: "操作",
+        label: "切换为快速模式",
+        keywords: "fast 快速 对话",
+        icon: <ChatIcon className="w-4 h-4" />,
+        run: () => {
+          setActive("chat");
+          void api.setInteractionMode("fast").catch(() => {});
+        },
+      },
+      {
+        id: "mode-deep",
+        group: "操作",
+        label: "切换为深度模式（Agents）",
+        keywords: "deep agent 深度",
+        icon: <AgentIcon className="w-4 h-4" />,
+        run: () => {
+          setActive("chat");
+          void api.setInteractionMode("deep").catch(() => {});
+        },
+      },
+      {
+        id: "mode-control",
+        group: "操作",
+        label: "进入操控模式（Skydive 顶部控制栏）",
+        keywords: "control skydive 操控 桌面",
+        hint: "Alt+Shift+C",
+        icon: <AgentIcon className="w-4 h-4" />,
+        run: () => {
+          void api.setInteractionMode("control").catch(() => {});
+        },
+      },
       ...MODULES.map(({ id, label, Icon }) => ({
         id: `go:${id}`,
         group: "前往",

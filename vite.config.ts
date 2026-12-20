@@ -24,6 +24,7 @@ export default defineConfig({
         main: resolve(__dirname, "index.html"),
         capsule: resolve(__dirname, "capsule.html"),
         selection: resolve(__dirname, "selection.html"),
+        skydive: resolve(__dirname, "skydive.html"),
         workspace: resolve(__dirname, "workspace.html"),
       },
     },

@@ -13,7 +13,11 @@
   - 移植 `agent-hud-open` Token 统计页（用量总览 + 会话钻取），保持原视觉风格并对接本地账本真实数据。
   - 后台静默扫屏摘要环形表（50 条 / 24h）+ 统一 `ScreenScans` 只读工具（Chat / Agents / Bots / Routines 共用）+ 输入栏第 4 层按需附带开关。
   - 键盘焦点环与基础无障碍属性、长对话 `content-visibility: auto` 与分片加载、首次使用引导、旧库多步升级回归测试、文档全面同步。
-
-## 后续方向（规划中）
-
-- **3.13.x 视觉与交互统一**：将 Token 统计页与大小窗进一步统一到同一套设计语言，持续优化冷启动速度与空闲内存。
+- **3.13.0–3.13.2 四模式底座、采集与模型中心、`openSkydive` 安全底座与全站统一**：
+  - 四模式枚举与独立 `UseAPI` 通道、`computer_use` 账本分桶、低延迟差异帧与 UIA 控件树、通用本地模型后台管理、`Esc+Esc` 急停/物理接管/Dry-Run/隐私拦截、全站纯扁平 Design Tokens（含 Token 统计页视觉统一）。
+- **3.13.3 双向日历与待办同步及三态权限矩阵**：Google（Calendar v3 / Tasks v1）、Outlook（Microsoft Graph）与 iCloud CalDAV 双向连接器、Agent 跨源 CRUD 工具、非文件类能力域 `allow/ask/deny` 三态矩阵与 Bot 交集。
+- **3.14.0 全局鼠标划词菜单**：Raw Input 划词手势识别、UIA 选区优先与剪贴板无损兜底、`WS_EX_NOACTIVATE` 无焦点浮窗、Google → Microsoft 回退翻译与 AI 轻量流式翻译/解释。
+- **4.0.0 桌面操控双形态与完整四模式（当前 4.0.0-beta.1）**：
+  - 单一 `openSkydive`（MIT）高速内核驱动：支持纯云端 / 纯本地 / 混合（本地快执行 + 云端规划）路由、动作序列批处理与脱敏 SQLite 审计回看。
+  - **形态一（Skydive 常驻操控模式）**：顶部无边框截图隐身控制栏、全双工 AEC 语音打断纠偏与语音反馈、`Alt+Shift+C` 热键直达与四模式全面解锁。
+  - **形态二（内置 `ComputerUse` 工具）**：深度 Agent / Bots / Team / 例行任务按需拉起、用完即释放的非常驻 GUI 操控工具，深度联动五档权限与实时折叠步骤进度。

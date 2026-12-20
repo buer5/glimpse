@@ -1,5 +1,20 @@
 # Changelog
 
+## 4.0.0-beta.1
+
+-   **统一 `openSkydive` 高速操控内核（MIT）与云地混合路由**（[computer_use/](src-tauri/src/engine/computer_use/mod.rs)、[protocol.rs](src-tauri/src/engine/computer_use/protocol.rs)）：
+    -   **单核双形态底座**：基于开源项目 `openSkydive`（MIT 协议，保留署名与原生 Windows 边界实现于 [THIRD_PARTY_NOTICES.md](src-tauri/THIRD_PARTY_NOTICES.md)）升级为批量 `sequence` 动作执行 + UIA 快速匹配 + 差异帧采集管线，支持「纯云端 UseAPI」「纯本地模型」「混合模式（本地快执行 + 云端规划）」三种路由策略，在本地模型超时（`>6s`）或连续未命中（`>=2` 次）时自动升级到云端 UseAPI。
+    -   **计费与预算联动**：全部操控视觉与规划调用统一记入 `ledger::source::COMPUTER_USE` 分桶，继续遵循 `/budget` 与 UseAPI 单任务花费及步数上限。
+-   **形态一：Skydive 常驻桌面操控模式与四模式正式闭合**（[skydive_bar.rs](src-tauri/src/win/skydive_bar.rs)、[SkydiveBarApp.tsx](src/skydive/SkydiveBarApp.tsx)）：
+    -   **全端解锁四模式**：大小窗口、大/小窗 `Ctrl+K` 命令面板正式开放「快速 / 深度 / 语音 / 操控」四模式切换，大窗「设置 → 快捷键」新增可自定义的操控模式全局热键（默认 `Alt+Shift+C`）。
+    -   **顶部 Skydive 悬浮控制栏**：`WS_EX_TOOLWINDOW | WS_EX_TOPMOST` + `WDA_EXCLUDEFROMCAPTURE` 对截图与扫屏隐身，集成拖拽把手、内联指令框、全双工 AEC 语音麦克风开关、三档安全执行策略切换（`Dry-Run 预览` / `安全确认` / `自动执行`）、Confirm Pill 审批条、暂停/接管、`Esc×2` 急停与可折叠实时步骤/脱敏审计抽屉。
+    -   **边说边控实时打断**（[voice_live.rs](src-tauri/src/engine/voice_live.rs)）：在操控模式下自动将全双工语音识别指令即时转入 `steer_from_voice`（包含口头急停「停止 / 别动 / 取消」直达硬急停），并播报简短语音执行反馈。
+-   **形态二：内置 `ComputerUse` 工具（非常驻按需拉起）**（[agent_tools.rs](src-tauri/src/engine/agent_tools.rs)、[agent.rs](src-tauri/src/engine/agent.rs)、[assistant.rs](src-tauri/src/engine/assistant.rs)）：
+    -   正式注册 `ComputerUse`（`goal` / `dry_run` / `max_steps`）开放给深度模式 Agent、Bots、Agent Team 队员与例行任务调用。平时零驻留开销，仅在执行桌面 GUI 子目标时拉起并在结束时经 `EphemeralCleanupGuard` 立即释放视觉采集与钩子资源。
+    -   **权限联动与实时进度**：严格遵守五档权限（`ReadOnly` 模式拒绝实时点击输入并仅允许 `dry_run: true`；`Plan`/`Default` 先确认；`Auto`/`Turbo` 受硬安全护栏约束），对话流与 Bots 面板实时展示可折叠步骤进度条与急停入口（[agentUi.tsx](src/panel/tabs/agentUi.tsx)）。
+-   **脱敏操控审计日志与历史回看**（[audit.rs](src-tauri/src/engine/computer_use/audit.rs)、[ChatModule.tsx](src/workspace/ChatModule.tsx)）：
+    -   SQLite `control_audit_logs` 记录每一步耗时、动作类型、坐标、目标窗口/进程、推理引擎与安全档位，自动对 `password` / 密码框等敏感输入执行脱敏标记；支持在大窗对话顶栏及 `ComputerUse` 工具卡中折叠回看。
+
 ## 3.14.0-beta.1
 
 -   **Windows 全局鼠标划词菜单与无侵入取词**：

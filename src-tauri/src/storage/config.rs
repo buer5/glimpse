@@ -63,6 +63,30 @@ pub enum UseApiBackend {
     Local,
 }
 
+/// Planner routing strategy for `UseAPI` & built-in `ComputerUse` tool.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum UseApiRoutingMode {
+    CloudOnly,
+    LocalOnly,
+    #[default]
+    Hybrid,
+}
+
+/// Safety gate tier for desktop automation execution.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ControlSafetyTier {
+    DryRun,
+    ConfirmEvery,
+    #[default]
+    GuardedAuto,
+}
+
+fn default_hotkey_control() -> String {
+    "Alt+Shift+C".to_string()
+}
+
 fn default_use_api_concurrency() -> u32 {
     2
 }
@@ -118,6 +142,15 @@ pub struct UseApiConfig {
     /// Controls whether the reserved `control` mode entry is visible (marked as in-development).
     #[serde(default)]
     pub show_control_mode_debug: bool,
+    /// Routing policy (`cloud_only` | `local_only` | `hybrid`).
+    #[serde(default)]
+    pub routing_mode: UseApiRoutingMode,
+    /// Interactive safety tier (`dry_run` | `confirm_every` | `guarded_auto`).
+    #[serde(default)]
+    pub safety_tier: ControlSafetyTier,
+    /// Short spoken milestone feedback via local TTS during resident control mode.
+    #[serde(default = "default_true")]
+    pub voice_feedback: bool,
 }
 
 impl Default for UseApiConfig {
@@ -136,6 +169,9 @@ impl Default for UseApiConfig {
             max_cost_usd_per_task: default_use_api_max_cost_usd(),
             max_steps_per_task: default_use_api_max_steps(),
             show_control_mode_debug: false,
+            routing_mode: UseApiRoutingMode::Hybrid,
+            safety_tier: ControlSafetyTier::GuardedAuto,
+            voice_feedback: true,
         }
     }
 }
@@ -157,6 +193,12 @@ pub struct UseApiConfigView {
     pub max_cost_usd_per_task: f64,
     pub max_steps_per_task: u32,
     pub show_control_mode_debug: bool,
+    #[serde(default)]
+    pub routing_mode: UseApiRoutingMode,
+    #[serde(default)]
+    pub safety_tier: ControlSafetyTier,
+    #[serde(default = "default_true")]
+    pub voice_feedback: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -176,6 +218,12 @@ pub struct SaveUseApiInput {
     pub max_cost_usd_per_task: f64,
     pub max_steps_per_task: u32,
     pub show_control_mode_debug: bool,
+    #[serde(default)]
+    pub routing_mode: Option<UseApiRoutingMode>,
+    #[serde(default)]
+    pub safety_tier: Option<ControlSafetyTier>,
+    #[serde(default)]
+    pub voice_feedback: Option<bool>,
 }
 
 impl UseApiConfig {
@@ -201,6 +249,9 @@ impl UseApiConfig {
             max_cost_usd_per_task: self.max_cost_usd_per_task,
             max_steps_per_task: self.max_steps_per_task,
             show_control_mode_debug: self.show_control_mode_debug,
+            routing_mode: self.routing_mode,
+            safety_tier: self.safety_tier,
+            voice_feedback: self.voice_feedback,
         }
     }
 
@@ -221,6 +272,15 @@ impl UseApiConfig {
         };
         self.max_steps_per_task = input.max_steps_per_task.min(500);
         self.show_control_mode_debug = input.show_control_mode_debug;
+        if let Some(rm) = input.routing_mode {
+            self.routing_mode = rm;
+        }
+        if let Some(st) = input.safety_tier {
+            self.safety_tier = st;
+        }
+        if let Some(vf) = input.voice_feedback {
+            self.voice_feedback = vf;
+        }
 
         if input.clear_cloud_api_key.unwrap_or(false) {
             self.cloud_api_key_encrypted = None;
@@ -477,6 +537,8 @@ pub struct AppConfig {
     pub auto_downgrade_on_limit: bool,
     pub hotkey_summon: String,
     pub hotkey_stealth: String,
+    #[serde(default = "default_hotkey_control")]
+    pub hotkey_control: String,
     pub autostart_silent: bool,
     pub exclude_from_capture: bool,
     pub theme: String,
@@ -1082,6 +1144,7 @@ impl Default for AppConfig {
             auto_downgrade_on_limit: true,
             hotkey_summon: "Alt+Space".to_string(),
             hotkey_stealth: "Ctrl+Shift+H".to_string(),
+            hotkey_control: default_hotkey_control(),
             autostart_silent: true,
             exclude_from_capture: false,
             theme: "system".to_string(),
@@ -1154,6 +1217,8 @@ pub struct ConfigView {
     pub auto_downgrade_on_limit: bool,
     pub hotkey_summon: String,
     pub hotkey_stealth: String,
+    #[serde(default = "default_hotkey_control")]
+    pub hotkey_control: String,
     pub autostart_silent: bool,
     pub exclude_from_capture: bool,
     pub theme: String,
@@ -1210,6 +1275,8 @@ pub struct SaveConfigInput {
     pub auto_downgrade_on_limit: bool,
     pub hotkey_summon: String,
     pub hotkey_stealth: String,
+    #[serde(default = "default_hotkey_control")]
+    pub hotkey_control: String,
     pub autostart_silent: bool,
     pub exclude_from_capture: bool,
     pub theme: String,
@@ -1282,6 +1349,7 @@ impl AppConfig {
             auto_downgrade_on_limit: self.auto_downgrade_on_limit,
             hotkey_summon: self.hotkey_summon.clone(),
             hotkey_stealth: self.hotkey_stealth.clone(),
+            hotkey_control: self.hotkey_control.clone(),
             autostart_silent: self.autostart_silent,
             exclude_from_capture: self.exclude_from_capture,
             theme: self.theme.clone(),
@@ -1318,6 +1386,9 @@ impl AppConfig {
         self.auto_downgrade_on_limit = input.auto_downgrade_on_limit;
         self.hotkey_summon = input.hotkey_summon.trim().to_string();
         self.hotkey_stealth = input.hotkey_stealth.trim().to_string();
+        if !input.hotkey_control.trim().is_empty() {
+            self.hotkey_control = input.hotkey_control.trim().to_string();
+        }
         self.autostart_silent = input.autostart_silent;
         self.exclude_from_capture = input.exclude_from_capture;
         self.theme = input.theme;
@@ -1513,6 +1584,7 @@ mod tests {
             auto_downgrade_on_limit: cfg.auto_downgrade_on_limit,
             hotkey_summon: cfg.hotkey_summon.clone(),
             hotkey_stealth: cfg.hotkey_stealth.clone(),
+            hotkey_control: cfg.hotkey_control.clone(),
             autostart_silent: cfg.autostart_silent,
             exclude_from_capture: cfg.exclude_from_capture,
             theme: cfg.theme.clone(),
@@ -1609,6 +1681,9 @@ mod tests {
             max_cost_usd_per_task: 2.5,
             max_steps_per_task: 40,
             show_control_mode_debug: true,
+            routing_mode: Some(UseApiRoutingMode::Hybrid),
+            safety_tier: Some(ControlSafetyTier::GuardedAuto),
+            voice_feedback: Some(true),
         })
         .unwrap();
         assert_eq!(cfg.cloud_base_url, "https://api.example.com/v1");

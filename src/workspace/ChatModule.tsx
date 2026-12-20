@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { confirm } from "@tauri-apps/plugin-dialog";
-import { MorphOrb } from "../shared/AgentCloud";
 import { AskBar, askAnswer } from "../shared/AskBar";
 import { BotAvatar } from "../shared/BotAvatar";
 import { composeImages, type EncodedImage } from "../shared/composeImages";
@@ -196,11 +195,22 @@ function ConversationList({
 }) {
   const [renaming, setRenaming] = useState<string | null>(null);
   const [renameText, setRenameText] = useState("");
+  const [sessionFilter, setSessionFilter] = useState<"all" | "manual" | "auto">("all");
+  const [autoExpanded, setAutoExpanded] = useState(false);
 
-  const groups = useMemo(() => {
+  const isAutoSession = (s: SessionItem) => s.origin === "auto" || s.title.startsWith("闲聊·");
+
+  const { groups, autoSessions } = useMemo(() => {
     const sorted = [...sessions].sort((a, b) => b.updated_at - a.updated_at);
-    const pinned = sorted.filter((s) => s.pinned);
-    const rest = sorted.filter((s) => !s.pinned);
+    const autoList = sorted.filter(isAutoSession);
+    const visible =
+      sessionFilter === "manual"
+        ? sorted.filter((s) => !isAutoSession(s))
+        : sessionFilter === "auto"
+          ? autoList
+          : sorted.filter((s) => !isAutoSession(s));
+    const pinned = visible.filter((s) => s.pinned);
+    const rest = visible.filter((s) => !s.pinned);
     const out: { label: string; items: SessionItem[] }[] = [];
     if (pinned.length > 0) out.push({ label: "置顶", items: pinned });
     for (const s of rest) {
@@ -209,8 +219,8 @@ function ConversationList({
       if (last && last.label === label) last.items.push(s);
       else out.push({ label, items: [s] });
     }
-    return out;
-  }, [sessions]);
+    return { groups: out, autoSessions: autoList };
+  }, [sessions, sessionFilter]);
 
   const commitRename = () => {
     if (!renaming) return;
@@ -246,7 +256,7 @@ function ConversationList({
           <PlusIcon className="w-4 h-4" />
         </button>
       </header>
-      <div className="px-3 pt-3 pb-2">
+      <div className="px-3 pt-3 pb-2 space-y-2">
         <label className="flex items-center gap-2 h-8 px-2.5 rounded-md bg-[var(--bg-subtle)]">
           <SearchIcon className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
           <input
@@ -257,8 +267,25 @@ function ConversationList({
             className="flex-1 min-w-0 bg-transparent outline-none text-[12.5px] placeholder:text-[var(--text-muted)]"
           />
         </label>
+        <div className="ui-seg ui-seg-fill w-full">
+          {[
+            { id: "all" as const, label: "全部" },
+            { id: "manual" as const, label: "手动对话" },
+            { id: "auto" as const, label: `后台闲聊${autoSessions.length ? ` (${autoSessions.length})` : ""}` },
+          ].map((opt) => (
+            <button
+              key={opt.id}
+              type="button"
+              data-active={sessionFilter === opt.id}
+              onClick={() => setSessionFilter(opt.id)}
+              className="whitespace-nowrap"
+            >
+              {opt.label}
+            </button>
+          ))}
+        </div>
       </div>
-      <div className="flex-1 overflow-y-auto glass-scroll px-2 pb-3">
+      <div className="flex-1 min-h-0 overflow-y-auto glass-scroll px-2 pb-3">
         {groups.map((g) => (
           <div key={g.label} className="pt-2">
             <div className="px-2.5 pb-1 text-[11px] text-[var(--text-muted)]">{g.label}</div>
@@ -344,6 +371,40 @@ function ConversationList({
           </div>
         ))}
         {groups.length === 0 && <p className="px-2.5 py-3 text-[12px] text-[var(--text-muted)]">{query ? "没有找到" : "还没有对话"}</p>}
+        {sessionFilter === "all" && autoSessions.length > 0 && (
+          <div className="pt-3 mt-2 border-t border-[var(--border-hairline)]">
+            <button
+              type="button"
+              onClick={() => setAutoExpanded((v) => !v)}
+              className="w-full px-2.5 py-1.5 rounded-md flex items-center justify-between text-[11.5px] text-[var(--text-muted)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)] cursor-pointer"
+            >
+              <span>后台闲聊与自动扫屏</span>
+              <span className="font-mono-num">
+                {autoSessions.length} · {autoExpanded ? "收起" : "展开"}
+              </span>
+            </button>
+            {autoExpanded && (
+              <div className="mt-1 space-y-0.5">
+                {autoSessions.map((s) => {
+                  const active = current.includes(s.id);
+                  return (
+                    <button
+                      key={s.id}
+                      type="button"
+                      onClick={() => onPick(s.id)}
+                      className={`w-full px-2.5 py-1.5 rounded-md text-left cursor-pointer ${
+                        active ? "bg-[var(--bg-subtle)]" : "hover:bg-[var(--bg-subtle)]"
+                      }`}
+                    >
+                      <div className="text-[12.5px] truncate text-[var(--text-secondary)]">{s.title}</div>
+                      <div className="text-[11px] font-mono-num text-[var(--text-muted)]">{formatWhen(s.updated_at)}</div>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
       </div>
     </div>
   );
@@ -956,13 +1017,10 @@ function ChatPane({
           </button>
         )}
       </header>
-      <div className="flex-1 overflow-y-auto glass-scroll">
+      <div className="flex-1 min-h-0 overflow-y-auto glass-scroll">
         {fresh ? (
           <div className="min-h-full flex flex-col items-center justify-center px-8 py-10">
-            <div className="w-11 h-11">
-              <MorphOrb agent={null} />
-            </div>
-            <h2 className="mt-4 text-[24px] font-semibold tracking-tight">{greeting()}，想做点什么？</h2>
+            <h2 className="text-[24px] font-semibold tracking-tight">{greeting()}，想做点什么？</h2>
             <div className="mt-6 w-full max-w-[680px]">{composer(true)}</div>
             <div className="mt-3 w-full max-w-[680px] flex flex-wrap justify-center gap-2">
               {STARTERS.map((s) => (
@@ -1005,8 +1063,8 @@ function ChatPane({
                       className="w-full flex items-center gap-2.5 px-2 py-1.5 rounded-md text-left hover:bg-[var(--bg-subtle)] cursor-pointer"
                     >
                       <BotAvatar bot={b} size={26} />
-                      <span className="min-w-0 truncate text-[13px]">
-                        <span className="font-mono-num font-medium">@{b.handle}</span>
+                      <span className="min-w-0 flex-1 truncate text-[13px]">
+                        <span className="font-mono-num font-medium">{b.handle}</span>
                         <span className="ml-1.5 text-[var(--text-secondary)]">{b.name}</span>
                       </span>
                     </button>

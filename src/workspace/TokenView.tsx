@@ -77,8 +77,8 @@ function Bars({ buckets, step }: { buckets: { start: number; tally: LedgerTally 
       </div>
       {shown && (
         <div
-          className="absolute top-0 -translate-x-1/2 px-2.5 py-1.5 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] backdrop-blur text-[11.5px] pointer-events-none whitespace-nowrap shadow-sm"
-          style={{ left: `${((hover! + 0.5) / n) * 100}%` }}
+          className="absolute bottom-full mb-2 -translate-x-1/2 px-2.5 py-1.5 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-[11.5px] pointer-events-none whitespace-nowrap shadow-[0_6px_18px_rgba(0,0,0,0.22)] z-20"
+          style={{ left: `clamp(88px, ${((hover! + 0.5) / n) * 100}%, calc(100% - 88px))` }}
         >
           <div className="text-[var(--text-muted)] font-mono-num">{bucketLabel(shown.start, step)}</div>
           <div className="font-mono-num">

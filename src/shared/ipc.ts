@@ -707,6 +707,12 @@ export const api = {
   /** Shows the big window (Glimpse Studio), building it if needed, on `sessionId` when given. */
   openWorkspace: (sessionId?: string | null) =>
     isTauriRuntime() ? invoke<void>("open_workspace", { sessionId: sessionId ?? null }) : Promise.resolve(),
+  openWorkspaceSettings: (section?: string | null) =>
+    isTauriRuntime() ? invoke<void>("open_workspace_settings", { section: section ?? null }) : Promise.resolve(),
+  takeWorkspaceSettings: () =>
+    isTauriRuntime() ? invoke<string | null>("take_workspace_settings") : Promise.resolve<string | null>(null),
+  onWorkspaceSettings: (cb: (section: string) => void): Promise<UnlistenFn> =>
+    safeListen<string>("glimpse://workspace-settings", cb),
   /** The conversation handed to the big window, once. */
   takeWorkspaceSession: () =>
     isTauriRuntime() ? invoke<string | null>("take_workspace_session") : Promise.resolve(null),

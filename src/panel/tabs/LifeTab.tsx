@@ -226,9 +226,10 @@ function AutoCareRow({
   );
 }
 
-export function LifeTab() {
+export function LifeTab({ layout = "panel" }: { layout?: "panel" | "studio" }) {
   const { runAgentTask, submitAssistantEntry, chatAbout } = useHost();
   const [overview, setOverview] = useState<LifeOverview | null>(null);
+  const [autoCareOpen, setAutoCareOpen] = useState(false);
   const [input, setInput] = useState("");
   const [targetKind, setTargetKind] = useState<EntryTargetKind>("auto");
   const [noteFilter, setNoteFilter] = useState<"all" | "open">("all");
@@ -354,31 +355,325 @@ export function LifeTab() {
   const doneHabits = habits.filter((h) => h.done_today).length;
   const hasDoneNotes = notes.some((n) => n.done);
 
+  const autoCareSection = autoCare.length > 0 && (
+    <Section
+      title="替你留心"
+      first={layout === "panel"}
+      right={
+        <button
+          type="button"
+          onClick={() => setAutoCareOpen((v) => !v)}
+          className="text-[11px] font-mono-num text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+        >
+          {autoCare.length} 项 · {autoCareOpen ? "收起" : "展开"}
+        </button>
+      }
+    >
+      {autoCareOpen ? (
+        <ul className="divide-y divide-[var(--border-hairline)]">
+          {autoCare.map((item) => (
+            <AutoCareRow
+              key={item.id}
+              item={item}
+              onDismiss={(id) => api.dismissAutoCare(id).then(load)}
+              onApplyWorkspace={handleApplyWorkspace}
+            />
+          ))}
+        </ul>
+      ) : (
+        <p className="py-1 text-[12px] text-[var(--text-muted)]">
+          默认折叠，避免打断待办；点右上角「展开」查看 {autoCare.length} 条自动发现。
+        </p>
+      )}
+    </Section>
+  );
+
+  const composerBar = (
+    <div className={layout === "studio" ? "space-y-1.5" : "shrink-0 px-4 pb-3 pt-2 border-t border-[var(--border-hairline)] space-y-1.5"}>
+      {statusTip && (
+        <div className="px-0.5 text-[11px] text-[var(--text-muted)] truncate">{statusTip}</div>
+      )}
+      <div className="flex items-center gap-1.5">
+        <CustomSelect
+          ariaLabel="添加到"
+          placement={layout === "studio" ? "down" : "up"}
+          value={targetKind}
+          onChange={(val) => setTargetKind(val as EntryTargetKind)}
+          className="!w-[74px] shrink-0 text-[11.5px]"
+          options={[
+            { value: "auto", label: "自动" },
+            { value: "event", label: "日程" },
+            { value: "note", label: "待办" },
+            { value: "habit", label: "习惯" },
+            { value: "countdown", label: "日子" },
+            { value: "reminder", label: "提醒" },
+          ]}
+        />
+        <input
+          type="text"
+          value={input}
+          onChange={(e) => setInput(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+            if (e.key === "Enter") handleSubmit();
+          }}
+          placeholder="记一句，交给 AI 整理并填入…"
+          className="ui-input flex-1 min-w-0"
+        />
+        <button
+          type="button"
+          onClick={handleSubmit}
+          disabled={!input.trim()}
+          className="ui-btn-primary shrink-0"
+        >
+          发送
+        </button>
+      </div>
+    </div>
+  );
+
+  if (layout === "studio") {
+    return (
+      <div className="max-w-[1160px] mx-auto px-8 py-6 space-y-6">
+        <header className="flex flex-wrap items-center justify-between gap-4 border-b border-[var(--border-hairline)] pb-4">
+          <h1 className="text-[18px] font-semibold tracking-tight">待办与随手记</h1>
+          <div className="w-full max-w-[520px]">{composerBar}</div>
+        </header>
+        <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_360px] gap-8 items-start">
+          <div className="min-w-0 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-5 py-3">
+            <Section
+              title="待办与随手记"
+              first
+              right={
+                <div className="flex items-center gap-2">
+                  {lists.length > 0 && (
+                    <CustomSelect
+                      ariaLabel="清单"
+                      value={activeList}
+                      onChange={setListFilter}
+                      className="!w-[96px] !h-[22px] text-[11px]"
+                      options={[{ value: "", label: "全部清单" }, ...lists.map((l) => ({ value: l, label: l }))]}
+                    />
+                  )}
+                  {notes.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setNoteFilter((v) => (v === "all" ? "open" : "all"))}
+                      className={`text-[11px] cursor-pointer ${
+                        noteFilter === "open" ? "text-[var(--accent)] font-medium" : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                      }`}
+                    >
+                      {noteFilter === "open" ? "仅未完成" : "全部"}
+                    </button>
+                  )}
+                  {hasDoneNotes && (
+                    <button
+                      type="button"
+                      onClick={() => api.clearDoneLifeNotes().then(load)}
+                      className="text-[11px] text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+                    >
+                      清理已勾
+                    </button>
+                  )}
+                </div>
+              }
+            >
+              {visibleNotes.length === 0 ? (
+                <p className="py-4 text-[12.5px] text-[var(--text-muted)]">
+                  {notes.length > 0 ? "这里没有未完成的待办" : "在右上角输入一句待办或随手记，支持自动识别截止时间与分类"}
+                </p>
+              ) : (
+                <ul className="divide-y divide-[var(--border-hairline)]/60">
+                  {visibleNotes.map((n) => (
+                    <li key={n.id} data-active={detailId === n.id} className="ui-list-item py-2">
+                      <div className="flex items-start justify-between gap-2">
+                        <button
+                          type="button"
+                          onClick={() => handleToggleNote(n.id)}
+                          className="flex items-start gap-2.5 min-w-0 flex-1 text-left cursor-pointer"
+                        >
+                          <span
+                            className={`mt-[3px] w-4 h-4 rounded-[4px] border flex items-center justify-center shrink-0 transition-colors ${
+                              n.done
+                                ? "bg-[var(--accent)] border-[var(--accent)] text-white"
+                                : "border-[var(--border-hairline)]"
+                            }`}
+                          >
+                            {n.done && <CheckIcon className="w-3 h-3" />}
+                          </span>
+                          {editingNoteId === n.id ? (
+                            <input
+                              autoFocus
+                              value={editingNoteText}
+                              onClick={(e) => e.stopPropagation()}
+                              onChange={(e) => setEditingNoteText(e.target.value)}
+                              onKeyDown={(e) => {
+                                if (e.key === "Enter") {
+                                  e.preventDefault();
+                                  void commitNoteEdit(n.id, n.content);
+                                } else if (e.key === "Escape") {
+                                  e.preventDefault();
+                                  e.stopPropagation();
+                                  cancelEditRef.current = true;
+                                  setEditingNoteId(null);
+                                }
+                              }}
+                              onBlur={() => void commitNoteEdit(n.id, n.content)}
+                              className="ui-input !h-6 px-1.5 text-[13px] w-full"
+                            />
+                          ) : (
+                            <span className="min-w-0">
+                              <span
+                                onDoubleClick={(e) => {
+                                  e.stopPropagation();
+                                  setEditingNoteId(n.id);
+                                  setEditingNoteText(n.content);
+                                }}
+                                title="双击编辑"
+                                className={`text-[13px] leading-snug break-words ${
+                                  n.done ? "line-through text-[var(--text-muted)]" : "text-[var(--text-primary)]"
+                                }`}
+                              >
+                                {n.content}
+                              </span>
+                              <TodoMeta note={n} />
+                            </span>
+                          )}
+                        </button>
+                        <div className="ui-list-actions flex items-center gap-0.5 shrink-0">
+                          <button type="button" title="编辑" onClick={() => { setEditingNoteId(n.id); setEditingNoteText(n.content); }} className="ui-icon-btn !w-6 !h-6">
+                            <EditIcon className="w-3.5 h-3.5" />
+                          </button>
+                          <button type="button" title="截止时间、优先级和清单" onClick={() => setDetailId((cur) => (cur === n.id ? null : n.id))} className="ui-icon-btn !w-6 !h-6">
+                            <TodayIcon className="w-3.5 h-3.5" />
+                          </button>
+                          {!n.done && (
+                            <button type="button" title="问 Glimpse 拆解步骤" onClick={() => chatAbout(`帮我把这条待办拆成 2-3 个可直接执行的步骤：「${n.content}」`, true)} className="ui-icon-btn !w-6 !h-6">
+                              <ChatIcon className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                          {!n.reminder_label && !n.done && (
+                            <button type="button" title="转为下一时段提醒" onClick={() => handleNoteToReminder(n.id, n.content)} className="ui-icon-btn !w-6 !h-6">
+                              <ClockIcon className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                          <button type="button" title="删除" onClick={() => api.deleteLifeNote(n.id).then(load)} className="ui-icon-btn !w-6 !h-6">
+                            <CloseIcon className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                      {detailId === n.id && (
+                        <TodoDetails
+                          note={n}
+                          lists={lists}
+                          onClose={(updated) => {
+                            setDetailId(null);
+                            if (updated) setOverview((cur) => (cur ? { ...cur, notes: updated } : cur));
+                          }}
+                        />
+                      )}
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </Section>
+          </div>
+
+          <aside className="min-w-0 space-y-5">
+            <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-5 py-3">
+              <Section
+                title="习惯"
+                first
+                right={
+                  habits.length > 0 ? (
+                    <div className="flex items-center gap-2">
+                      <div className="ui-meter w-14">
+                        <span style={{ width: `${Math.round((doneHabits / habits.length) * 100)}%` }} />
+                      </div>
+                      <span className="text-[11px] font-mono-num text-[var(--text-muted)]">
+                        {doneHabits}/{habits.length}
+                      </span>
+                    </div>
+                  ) : undefined
+                }
+              >
+                {habits.length === 0 ? (
+                  <p className="py-1 text-[12px] text-[var(--text-muted)]">写一句「每天…」就会自动记到这里</p>
+                ) : (
+                  <ul>
+                    {habits.map((h) => (
+                      <li key={h.id} className="ui-list-item h-7 flex items-center justify-between gap-2">
+                        <button type="button" onClick={() => handleToggleHabit(h.id)} className="flex items-center gap-2 min-w-0 flex-1 text-left cursor-pointer">
+                          <span className={`w-3.5 h-3.5 rounded-[3px] border flex items-center justify-center shrink-0 ${h.done_today ? "bg-[var(--accent)] border-[var(--accent)] text-white" : "border-[var(--border-hairline)]"}`}>
+                            {h.done_today && <CheckIcon className="w-2.5 h-2.5" />}
+                          </span>
+                          <span className={`text-[12.5px] truncate ${h.done_today ? "line-through text-[var(--text-muted)]" : "text-[var(--text-primary)]"}`}>{h.title}</span>
+                        </button>
+                        <span className="font-mono-num text-[11px] text-[var(--text-muted)]">{h.streak} 天</span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </Section>
+
+              <Section title="重要日子">
+                {countdowns.length === 0 ? (
+                  <p className="py-1 text-[12px] text-[var(--text-muted)]">还没有倒计时或纪念日</p>
+                ) : (
+                  <ul>
+                    {countdowns.map((c) => {
+                      const days = daysUntil(c.target_date);
+                      return (
+                        <li key={c.id} className="ui-list-item py-1 flex items-center justify-between gap-2 text-[12.5px]">
+                          <span className="truncate">{c.title}</span>
+                          <span className="font-mono-num text-[11.5px] text-[var(--text-muted)] shrink-0">
+                            {shortMonthDay(c.target_date)} · {formatDaysLeft(days)}
+                          </span>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                )}
+              </Section>
+
+              <Section
+                title="今日小结"
+                right={
+                  <button type="button" title="重写今日小结" disabled={busySummary} onClick={handleRefreshSummary} className="ui-icon-btn !w-5 !h-5">
+                    <RefreshIcon className={`w-3 h-3 ${busySummary ? "animate-spin" : ""}`} />
+                  </button>
+                }
+              >
+                {summary ? (
+                  <div className="space-y-1.5 pb-1">
+                    <p className="text-[13px] leading-[1.7] text-[var(--text-primary)]" style={{ fontFamily: SERIF }}>
+                      {summary.line}
+                    </p>
+                    {summary.highlights.length > 0 && (
+                      <ul className="space-y-0.5 text-[11.5px] text-[var(--text-muted)]">
+                        {summary.highlights.map((line, i) => (
+                          <li key={i}>· {line}</li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+                ) : (
+                  <p className="py-1 text-[12px] text-[var(--text-muted)]">点右上角生成今天的收尾小结</p>
+                )}
+              </Section>
+
+              {autoCareSection}
+            </div>
+          </aside>
+        </div>
+      </div>
+    );
+  }
+
   return (
-    <div className="h-full flex flex-col">
+    <div className="h-full min-h-0 flex flex-col">
       <div className="flex-1 min-h-0 overflow-y-auto glass-scroll px-5 py-2">
-        {autoCare.length > 0 && (
-          <Section
-            title="替你留心"
-            first
-            right={
-              <span className="text-[11px] font-mono-num text-[var(--text-muted)]">
-                {autoCare.length} 项
-              </span>
-            }
-          >
-            <ul className="divide-y divide-[var(--border-hairline)]">
-              {autoCare.map((item) => (
-                <AutoCareRow
-                  key={item.id}
-                  item={item}
-                  onDismiss={(id) => api.dismissAutoCare(id).then(load)}
-                  onApplyWorkspace={handleApplyWorkspace}
-                />
-              ))}
-            </ul>
-          </Section>
-        )}
+        {autoCareSection}
 
         <Section
           title="习惯"

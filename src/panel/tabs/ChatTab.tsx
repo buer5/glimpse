@@ -962,10 +962,10 @@ export function ChatTab() {
         onWheel={(e) => onUserScrollIntent(e.deltaY)}
         onTouchStart={() => onUserScrollIntent(-1)}
         onPointerDown={() => onUserScrollIntent()}
-        className={`flex-1 overflow-x-hidden ${isEmpty ? "overflow-y-hidden" : "overflow-y-auto glass-scroll"}`}
+        className="flex-1 min-h-0 overflow-x-hidden overflow-y-auto glass-scroll"
       >
         {isEmpty ? (
-          <div className="h-full flex flex-col justify-between px-5 pt-3 pb-2.5 overflow-hidden">
+          <div className="min-h-full flex flex-col justify-between px-5 pt-3 pb-2.5">
             <div>
               <AssistantAvatar size={34} agent={agentEnabled ? "idle" : null} />
               <h1 className="mt-2.5 text-[20px] leading-tight font-semibold tracking-tight">{greeting()}</h1>

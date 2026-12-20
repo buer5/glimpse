@@ -235,7 +235,7 @@ export function PanelProvider({ children }: { children: ReactNode }) {
   }, []);
   const openSettings = useCallback((section: SettingsSection) => {
     setSettingsSection(section);
-    setTab("settings");
+    api.openWorkspaceSettings(section).catch(() => {});
   }, []);
   const [updateInfo, setUpdateInfo] = useState<UpdateCheckInfo | null>(null);
   const [todayOpen, setTodayOpen] = useState(false);

@@ -737,7 +737,16 @@ fn run_data(conn: &Connection, session_id: Option<&str>, call: &Call) -> Result<
             Ok(Outcome::text(lines.join("\n")))
         }
         ("Routine", "add") => {
-            let r = routines::add(conn, &routine_fields(call), now)?;
+            let mut fields = routine_fields(call);
+            if fields.bot_id.is_none() {
+                if let Some(sid) = session_id {
+                    fields.bot_id = conn
+                        .query_row("SELECT bot_id FROM sessions WHERE id = ?1", [sid], |r| r.get::<_, Option<String>>(0))
+                        .ok()
+                        .flatten();
+                }
+            }
+            let r = routines::add(conn, &fields, now)?;
             Ok(Outcome::undoable(format!("已加入例行任务：{}", routine_line(&r, now)), "routine", &r.id))
         }
         ("Routine", action) => {

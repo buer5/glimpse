@@ -478,11 +478,10 @@ button:active > .orb {
 
 /* Dark floating surface shared by menu, bubble, approval and action buttons */
 .orb-surface {
-  background: rgba(28, 28, 31, 0.94);
+  background: #1c1c1f;
   border: 1px solid rgba(255, 255, 255, 0.1);
   color: #f4f4f5;
   box-shadow: 0 4px 16px rgba(10, 12, 16, 0.3);
-  backdrop-filter: blur(20px);
 }
 
 .orb-action {
@@ -492,7 +491,7 @@ button:active > .orb {
   width: 30px;
   height: 30px;
   border-radius: 9999px;
-  background: rgba(28, 28, 31, 0.94);
+  background: #1c1c1f;
   border: 1px solid rgba(255, 255, 255, 0.12);
   color: #f4f4f5;
   box-shadow: 0 2px 8px rgba(10, 12, 16, 0.3);
@@ -512,7 +511,7 @@ button:active > .orb {
 .orb-tip {
   padding: 3px 8px;
   border-radius: 6px;
-  background: rgba(28, 28, 31, 0.94);
+  background: #1c1c1f;
   border: 1px solid rgba(255, 255, 255, 0.1);
   color: #f4f4f5;
   font-size: 11px;

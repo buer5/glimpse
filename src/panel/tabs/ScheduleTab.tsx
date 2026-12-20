@@ -51,10 +51,62 @@ const REPEAT_OPTIONS = [
 /** Days listed below the week, the selected one first. */
 const LISTED_DAYS = 7;
 
-export function ScheduleTab() {
+export function ScheduleTab({ layout = "panel" }: { layout?: "panel" | "studio" }) {
   const { scheduleView, setScheduleView } = useHost();
+  if (layout === "studio") {
+    return (
+      <div className="max-w-[1160px] mx-auto px-8 py-6 space-y-5">
+        <header className="flex flex-wrap items-center justify-between gap-4 border-b border-[var(--border-hairline)] pb-4">
+          <h1 className="text-[18px] font-semibold tracking-tight">日程与自动安排</h1>
+          <div className="inline-flex items-center rounded-lg bg-[var(--bg-subtle)] p-0.5 text-[12px]">
+            {VIEWS.map((v) => (
+              <button
+                key={v.id}
+                type="button"
+                onClick={() => setScheduleView(v.id)}
+                className={`h-7 px-3 rounded-md cursor-pointer transition-colors ${
+                  scheduleView === v.id
+                    ? "bg-[var(--bg-surface)] text-[var(--text-primary)] font-medium shadow-2xs"
+                    : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                }`}
+              >
+                {v.label}
+              </button>
+            ))}
+          </div>
+        </header>
+        {scheduleView === "events" ? (
+          <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_360px] gap-8 items-start">
+            <div className="min-w-0 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] py-3">
+              <EventsView />
+            </div>
+            <aside className="min-w-0 space-y-5">
+              <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] py-3">
+                <div className="px-4 pb-2 text-[12px] font-medium text-[var(--text-secondary)]">即将到来的提醒</div>
+                <RemindersView />
+              </div>
+              <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] py-3">
+                <div className="px-4 pb-2 text-[12px] font-medium text-[var(--text-secondary)]">例行任务</div>
+                <RoutinesView />
+              </div>
+            </aside>
+          </div>
+        ) : (
+          <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] py-3">
+            {scheduleView === "reminders" ? (
+              <RemindersView />
+            ) : scheduleView === "routines" ? (
+              <RoutinesView />
+            ) : (
+              <ArtifactsView />
+            )}
+          </div>
+        )}
+      </div>
+    );
+  }
   return (
-    <div className="h-full flex flex-col">
+    <div className="h-full min-h-0 flex flex-col">
       <div className="shrink-0 px-4 pt-1 pb-2">
         <div className="ui-seg ui-seg-fill">
           {VIEWS.map((v) => (

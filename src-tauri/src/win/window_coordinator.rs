@@ -20,6 +20,8 @@ const DORMANT_AFTER: Duration = Duration::from_secs(10 * 60);
 static HIDDEN_GEN: AtomicU64 = AtomicU64::new(0);
 /// A conversation handed over from the small window, for a big window still loading.
 static HANDOFF: Mutex<Option<String>> = Mutex::new(None);
+/// A settings section requested from the small window, for a big window still loading.
+static SETTINGS_HANDOFF: Mutex<Option<String>> = Mutex::new(None);
 
 /// Where the window was, in physical pixels.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -150,6 +152,23 @@ pub fn open_workspace_on(app: &AppHandle, session_id: Option<String>) -> Result<
 
 pub fn take_handoff() -> Option<String> {
     HANDOFF.lock().unwrap().take()
+}
+
+/// Shows the big window and opens Settings directly on `section` (defaults to `"model"`).
+pub fn open_workspace_settings(app: &AppHandle, section: Option<String>) -> Result<(), String> {
+    let sec = section
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("model")
+        .to_string();
+    *SETTINGS_HANDOFF.lock().unwrap() = Some(sec.clone());
+    let _ = app.emit_to(LABEL, "glimpse://workspace-settings", sec);
+    open_workspace(app)
+}
+
+pub fn take_settings_handoff() -> Option<String> {
+    SETTINGS_HANDOFF.lock().unwrap().take()
 }
 
 /// Shows the big window, building it if needed, and brings it to the front.

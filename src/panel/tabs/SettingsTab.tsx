@@ -1,7 +1,6 @@
 import { formatM } from "../../shared/format";
 import { BackupGroup } from "./BackupSettings";
 import { ProjectsGroup } from "./ProjectSettings";
-import { TeamGroup } from "./TeamSettings";
 import { useEffect, useState } from "react";
 import { getVersion } from "@tauri-apps/api/app";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
@@ -40,7 +39,7 @@ import { ConnectionsSettings } from "./ConnectionsSettings";
 import { PricingGroup, ProfilesBlock } from "./ModelExtras";
 import { FluentToggle, Group, Row } from "./settingsUi";
 
-export type SettingsSection = "model" | "privacy" | "voice" | "agents" | "connections" | "lab";
+export type SettingsSection = "model" | "privacy" | "voice" | "agents" | "connections" | "shortcuts" | "lab";
 
 const AGENT_MODE_HELP = [
   { label: "Plan", desc: "先调研出计划，每一步修改都问你" },
@@ -83,10 +82,217 @@ const SECTIONS = [
   { id: "model", label: "模型", studioLabel: "模型与单价", desc: "Provider、多套配置与费用单价" },
   { id: "privacy", label: "感知", studioLabel: "感知与隐私", desc: "扫屏频率、黑名单、Today 与省电" },
   { id: "voice", label: "语音", studioLabel: "语音", desc: "唤醒词、离线识别与朗读音色" },
-  { id: "agents", label: "Agents", studioLabel: "Agents 与项目", desc: "权限模式、工作区、同事与项目" },
+  { id: "agents", label: "Agents", studioLabel: "Agents 与项目", desc: "权限模式、工作区与项目" },
   { id: "connections", label: "连接", studioLabel: "连接与知识库", desc: "日历订阅、MCP 与本地知识库" },
-  { id: "lab", label: "外观", studioLabel: "外观与备份", desc: "主题、快捷键、备份恢复与更新" },
+  { id: "shortcuts", label: "快捷键", studioLabel: "快捷键", desc: "全局热键自定义、冲突检测与恢复默认" },
+  { id: "lab", label: "外观", studioLabel: "外观与备份", desc: "主题、备份恢复与更新" },
 ] as const;
+
+const DEFAULT_HOTKEYS = {
+  hotkey_summon: "Alt+Shift+G",
+  hotkey_stealth: "Alt+Shift+Space",
+  ptt_hotkey: "Alt+V",
+  hotkey_rewrite: "Alt+D",
+  hotkey_duplex: "Alt+C",
+  hotkey_transcript: "Alt+M",
+};
+
+function normHotkey(raw: string): string {
+  return raw.trim().toLowerCase().replace(/\s+/g, "");
+}
+
+/** Unified global shortcuts manager with live conflict detection and one-click reset. */
+function ShortcutsSection({
+  cfg,
+  onChangeGlobal,
+}: {
+  cfg: ConfigView;
+  onChangeGlobal: (patch: Partial<ConfigView>) => void;
+}) {
+  const [voiceView, setVoiceView] = useState<VoiceStatusView | null>(null);
+  const [voiceDraft, setVoiceDraft] = useState({
+    ptt_hotkey: DEFAULT_HOTKEYS.ptt_hotkey,
+    hotkey_rewrite: DEFAULT_HOTKEYS.hotkey_rewrite,
+    hotkey_duplex: DEFAULT_HOTKEYS.hotkey_duplex,
+    hotkey_transcript: DEFAULT_HOTKEYS.hotkey_transcript,
+  });
+  const [savingVoice, setSavingVoice] = useState(false);
+  const [msg, setMsg] = useState<{ tone: "ok" | "error"; text: string } | null>(null);
+
+  useEffect(() => {
+    api
+      .getVoiceStatus()
+      .then((v) => {
+        setVoiceView(v);
+        setVoiceDraft({
+          ptt_hotkey: v.config.ptt_hotkey || DEFAULT_HOTKEYS.ptt_hotkey,
+          hotkey_rewrite: v.config.hotkey_rewrite || DEFAULT_HOTKEYS.hotkey_rewrite,
+          hotkey_duplex: v.config.hotkey_duplex || DEFAULT_HOTKEYS.hotkey_duplex,
+          hotkey_transcript: v.config.hotkey_transcript || DEFAULT_HOTKEYS.hotkey_transcript,
+        });
+      })
+      .catch(() => {});
+  }, []);
+
+  const bindings = [
+    { key: "hotkey_summon", label: "全局唤起 / 收起", desc: "任意应用中呼出或隐藏 Glimpse 面板", value: cfg.hotkey_summon, kind: "global" as const },
+    { key: "hotkey_stealth", label: "应急隐身切换", desc: "一键隐藏所有浮窗并进入隐身状态", value: cfg.hotkey_stealth, kind: "global" as const },
+    { key: "ptt_hotkey", label: "按住说话 / 语音指令", desc: "按住说话松开发送，短按开始自由聆听", value: voiceDraft.ptt_hotkey, kind: "voice" as const },
+    { key: "hotkey_rewrite", label: "划词改写 / 外部听写", desc: "对选中文本进行语音指令改写或听写", value: voiceDraft.hotkey_rewrite, kind: "voice" as const },
+    { key: "hotkey_duplex", label: "自由语音对讲", desc: "开启或挂断免唤醒实时语音对话", value: voiceDraft.hotkey_duplex, kind: "voice" as const },
+    { key: "hotkey_transcript", label: "实时会议转录", desc: "打开双路实时转写与说话人纪要面板", value: voiceDraft.hotkey_transcript, kind: "voice" as const },
+  ];
+
+  // Detect duplicate normalized hotkeys across all global + voice + built-in shortcuts.
+  const counts = new Map<string, string[]>();
+  for (const b of bindings) {
+    const k = normHotkey(b.value);
+    if (!k) continue;
+    counts.set(k, [...(counts.get(k) ?? []), b.label]);
+  }
+  const builtInReserved = new Map<string, string>([
+    ["ctrl+k", "大窗口命令面板（内置）"],
+    ["ctrl+n", "新建对话（内置）"],
+  ]);
+  const conflicts = new Set<string>();
+  for (const [k, labels] of counts.entries()) {
+    if (labels.length > 1 || builtInReserved.has(k)) conflicts.add(k);
+  }
+  const hasConflict = conflicts.size > 0;
+
+  const saveVoiceHotkeys = async () => {
+    if (!voiceView || hasConflict) return;
+    setSavingVoice(true);
+    setMsg(null);
+    try {
+      const updated = await api.saveVoiceConfig({
+        ...voiceView.config,
+        ptt_hotkey: voiceDraft.ptt_hotkey.trim() || DEFAULT_HOTKEYS.ptt_hotkey,
+        hotkey_rewrite: voiceDraft.hotkey_rewrite.trim() || DEFAULT_HOTKEYS.hotkey_rewrite,
+        hotkey_duplex: voiceDraft.hotkey_duplex.trim() || DEFAULT_HOTKEYS.hotkey_duplex,
+        hotkey_transcript: voiceDraft.hotkey_transcript.trim() || DEFAULT_HOTKEYS.hotkey_transcript,
+      });
+      setVoiceView(updated);
+      setMsg({ tone: "ok", text: "语音快捷键已保存并立即生效（唤起/隐身热键请点底部「保存」生效）。" });
+    } catch (e) {
+      setMsg({ tone: "error", text: String(e) });
+    } finally {
+      setSavingVoice(false);
+    }
+  };
+
+  const resetDefaults = async () => {
+    onChangeGlobal({
+      hotkey_summon: DEFAULT_HOTKEYS.hotkey_summon,
+      hotkey_stealth: DEFAULT_HOTKEYS.hotkey_stealth,
+    });
+    const nextVoice = {
+      ptt_hotkey: DEFAULT_HOTKEYS.ptt_hotkey,
+      hotkey_rewrite: DEFAULT_HOTKEYS.hotkey_rewrite,
+      hotkey_duplex: DEFAULT_HOTKEYS.hotkey_duplex,
+      hotkey_transcript: DEFAULT_HOTKEYS.hotkey_transcript,
+    };
+    setVoiceDraft(nextVoice);
+    if (voiceView) {
+      setSavingVoice(true);
+      try {
+        const updated = await api.saveVoiceConfig({ ...voiceView.config, ...nextVoice });
+        setVoiceView(updated);
+        setMsg({ tone: "ok", text: "已恢复全部默认快捷键（请点底部「保存」提交全局唤起与隐身热键）。" });
+      } catch (e) {
+        setMsg({ tone: "error", text: String(e) });
+      } finally {
+        setSavingVoice(false);
+      }
+    }
+  };
+
+  return (
+    <>
+      <Group
+        title="全局快捷键"
+        aside={
+          <button
+            type="button"
+            onClick={() => void resetDefaults()}
+            className="text-[11px] text-[var(--accent)] hover:underline cursor-pointer font-normal"
+          >
+            恢复默认快捷键
+          </button>
+        }
+      >
+        <div className="divide-y divide-[var(--border-hairline)]">
+          {bindings.map((b) => {
+            const norm = normHotkey(b.value);
+            const isClash = norm !== "" && conflicts.has(norm);
+            const clashNames = (counts.get(norm) ?? []).filter((n) => n !== b.label);
+            if (builtInReserved.has(norm)) clashNames.push(builtInReserved.get(norm)!);
+            return (
+              <div key={b.key} className="ui-row gap-3">
+                <div className="min-w-0 flex-1">
+                  <div className="ui-row-title">{b.label}</div>
+                  <div className="ui-row-desc">{b.desc}</div>
+                  {isClash && (
+                    <div className="mt-0.5 text-[11px] text-[var(--danger)]">
+                      与「{clashNames.join("、")}」冲突，请更换组合键
+                    </div>
+                  )}
+                </div>
+                <input
+                  type="text"
+                  spellCheck={false}
+                  aria-label={b.label}
+                  value={b.value}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    if (b.kind === "global") {
+                      onChangeGlobal({ [b.key]: val });
+                    } else {
+                      setVoiceDraft((cur) => ({ ...cur, [b.key]: val }));
+                    }
+                  }}
+                  className={`ui-input font-mono-num !w-[168px] shrink-0 text-right ${
+                    isClash ? "!border-[var(--danger)]" : ""
+                  }`}
+                />
+              </div>
+            );
+          })}
+        </div>
+        <div className="ui-block flex items-center justify-between gap-2 pt-2">
+          <span className={`text-[11px] ${msg?.tone === "error" ? "text-[var(--danger)]" : "text-[var(--text-muted)]"}`}>
+            {hasConflict ? "存在快捷键冲突，解决后才能保存" : (msg?.text ?? "语音快捷键修改后可在此直接应用；唤起与隐身热键随底部「保存」一起提交。")}
+          </span>
+          <button
+            type="button"
+            disabled={savingVoice || hasConflict || !voiceView}
+            onClick={() => void saveVoiceHotkeys()}
+            className="h-7 px-3 win-btn text-[11.5px] text-[var(--text-primary)] cursor-pointer disabled:opacity-40 shrink-0"
+          >
+            {savingVoice ? "应用中…" : "应用语音快捷键"}
+          </button>
+        </div>
+      </Group>
+
+      <Group title="应用内快捷键（内置）">
+        <div className="divide-y divide-[var(--border-hairline)]">
+          {[
+            ["Ctrl+K", "打开全局快速搜索与命令面板"],
+            ["Ctrl+N", "新建对话"],
+            ["↑ / ↓", "空输入栏回溯历史提问"],
+            ["Shift+Enter", "输入框内换行"],
+            ["Esc", "逐层收起抽屉、浮层或面板"],
+          ].map(([k, desc]) => (
+            <div key={k} className="ui-row">
+              <span className="ui-row-title font-mono-num">{k}</span>
+              <span className="text-[11.5px] text-[var(--text-secondary)]">{desc}</span>
+            </div>
+          ))}
+        </div>
+      </Group>
+    </>
+  );
+}
 
 /** Today: where the weather is for, and whether Today opens on the day's first look. */
 function TodaySettingsGroup() {
@@ -1702,7 +1908,6 @@ export function SettingsTab({
               />
             </Group>
             <ProjectsGroup />
-            <TeamGroup />
             <Group title="权限模式说明">
               {AGENT_MODE_HELP.map((m) => (
                 <Row key={m.label} title={m.label} desc={m.desc}>
@@ -1714,6 +1919,10 @@ export function SettingsTab({
         )}
 
         {section === "connections" && <ConnectionsSettings />}
+
+        {section === "shortcuts" && (
+          <ShortcutsSection cfg={cfg} onChangeGlobal={(patch) => setCfg({ ...cfg, ...patch })} />
+        )}
 
         {section === "lab" && (
           <>

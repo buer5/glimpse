@@ -16,12 +16,13 @@ import type {
   PendingCard,
   Routine,
   ScanDecision,
+  SkillPack,
   Team,
   ToolCard,
 } from "../shared/types";
 import { ArtifactsView } from "../panel/tabs/ArtifactsView";
 import { RoutinesView } from "../panel/tabs/RoutinesView";
-import { BOT_MODE_LABEL, BotForm, NEW_BOT } from "../panel/tabs/TeamSettings";
+import { BOT_MODE_LABEL, BotForm, NEW_BOT } from "./BotForm";
 import { ApprovalBar, displayText, ToolActivity, toolDoing, toolIcon } from "../panel/tabs/agentUi";
 import { NewTeam, TEAM_STATUS_LABEL, TeamBoardView } from "./TeamView";
 import { TemplatePackDialog } from "./TemplatePackDialog";
@@ -99,10 +100,11 @@ function parseCard(content: string): ToolCard | null {
   }
 }
 
-/** The colleague's own call at the start of a message is implied on its page. */
+/** The colleague's own call at the start of a message is implied on its page; also strips any raw tool blocks. */
 function withoutCall(text: string, handle: string): string {
+  const cleaned = displayText(text);
   const call = `@${handle}`;
-  return text.toLowerCase().startsWith(call.toLowerCase()) ? text.slice(call.length).trimStart() : text;
+  return cleaned.toLowerCase().startsWith(call.toLowerCase()) ? cleaned.slice(call.length).trimStart() : cleaned;
 }
 
 interface BotStatus {
@@ -210,23 +212,73 @@ function Pulse() {
   );
 }
 
-/** One stretch of the conversation: a message, or a run of tool calls folded together. */
-type Entry = { kind: "message"; m: MessageItem } | { kind: "tools"; id: string; cards: ToolCard[] };
+/** Aggregated timeline turns: each assistant turn groups all tool calls & replies under ONE BotAvatar. */
+type Turn =
+  | { kind: "user"; id: string; text: string }
+  | { kind: "summary"; id: string }
+  | { kind: "assistant_turn"; id: string; cards: ToolCard[]; texts: string[]; live: boolean };
 
-function entriesOf(messages: MessageItem[]): Entry[] {
-  const out: Entry[] = [];
+function turnsOf(messages: MessageItem[], live: Live | undefined, running: boolean): Turn[] {
+  const out: Turn[] = [];
+  const ensureAssistantTurn = (id: string) => {
+    const last = out[out.length - 1];
+    if (last?.kind === "assistant_turn") return last;
+    const created: Turn = { kind: "assistant_turn", id, cards: [], texts: [], live: false };
+    out.push(created);
+    return created;
+  };
+
+  const upsertCard = (turn: Extract<Turn, { kind: "assistant_turn" }>, card: ToolCard) => {
+    const idx = turn.cards.findIndex((c) => c.id === card.id);
+    if (idx < 0) turn.cards.push(card);
+    else turn.cards[idx] = card;
+  };
+
   for (const m of messages) {
+    if (m.role === "context") continue;
+    if (m.role === "user") {
+      out.push({ kind: "user", id: m.id, text: m.content });
+      continue;
+    }
+    if (m.role === "summary") {
+      out.push({ kind: "summary", id: m.id });
+      continue;
+    }
     if (m.role === "tool") {
       const card = parseCard(m.content);
       if (!card) continue;
-      const last = out[out.length - 1];
-      if (last?.kind === "tools") last.cards.push(card);
-      else out.push({ kind: "tools", id: m.id, cards: [card] });
-    } else if (m.role === "user" || m.role === "assistant" || m.role === "summary") {
-      out.push({ kind: "message", m });
+      upsertCard(ensureAssistantTurn(m.id), card);
+      continue;
+    }
+    if (m.role === "assistant") {
+      const text = displayText(m.content).trim();
+      if (!text) continue;
+      const turn = ensureAssistantTurn(m.id);
+      // Avoid duplicating identical consecutive assistant messages from stream/DB races.
+      if (turn.texts[turn.texts.length - 1] !== text) {
+        turn.texts.push(text);
+      }
     }
   }
-  return out;
+
+  if (running) {
+    const turn = ensureAssistantTurn("live-turn");
+    turn.live = true;
+    for (const c of live?.cards ?? []) {
+      upsertCard(turn, c);
+    }
+    const rawLive = live ? live.steps.map((s) => live.text[s] ?? "").join("\n\n") : "";
+    const cleanLive = displayText(rawLive).trim();
+    if (cleanLive) {
+      const alreadyPersisted = turn.texts.some((t) => t === cleanLive || t.endsWith(cleanLive));
+      if (!alreadyPersisted) {
+        turn.texts.push(cleanLive);
+      }
+    }
+  }
+
+  // Drop empty non-live assistant turns so orphan avatars never render.
+  return out.filter((t) => t.kind !== "assistant_turn" || t.live || t.cards.length > 0 || t.texts.length > 0);
 }
 
 /** A colleague's room: its conversation, what it is doing now, and the box to give it work. */
@@ -283,15 +335,12 @@ function BotRoom({
     if (live?.done) load();
   }, [live?.done, load]);
 
-  const entries = useMemo(() => entriesOf(messages), [messages]);
-  const stored = useMemo(() => new Set(messages.filter((m) => m.role === "tool").map((m) => parseCard(m.content)?.id)), [messages]);
-  const liveCards = running ? (live?.cards ?? []).filter((c) => !stored.has(c.id)) : [];
-  const liveText = running && live ? live.steps.map((s) => live.text[s]).join("\n\n") : "";
+  const turns = useMemo(() => turnsOf(messages, live, running), [messages, live, running]);
   const pending = running ? live?.cards.find((c) => c.status === "pending") : undefined;
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ block: "end" });
-  }, [entries.length, liveCards.length, liveText]);
+  }, [turns.length, live?.cards.length, live?.steps.length]);
 
   const send = async () => {
     const text = draft.trim();
@@ -316,12 +365,12 @@ function BotRoom({
   const suggestions = SUGGESTIONS[bot.handle.toLowerCase()] ?? GENERIC_SUGGESTIONS;
 
   return (
-    <section className="flex-1 min-w-0 flex flex-col">
+    <section className="flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden">
       <header className="h-14 shrink-0 px-5 flex items-center gap-3 border-b border-[var(--border-hairline)]">
         <BotAvatar bot={bot} state={status.state} size={30} title={status.line} />
         <div className="min-w-0 flex-1">
           <div className="text-[14px] font-semibold tracking-tight truncate">
-            <span className="font-mono-num">@{bot.handle}</span>
+            <span className="font-mono-num">{bot.handle}</span>
             <span className="ml-2 font-normal text-[var(--text-secondary)]">{bot.name}</span>
           </div>
           <div className={`text-[11.5px] truncate ${status.state === "waiting" ? "text-[var(--accent)]" : status.state === "blocked" ? "text-[var(--danger)]" : "text-[var(--text-muted)]"}`}>
@@ -352,12 +401,12 @@ function BotRoom({
         </button>
       </header>
 
-      <div className="flex-1 overflow-y-auto glass-scroll">
-        {entries.length === 0 && !running ? (
+      <div className="flex-1 min-h-0 overflow-y-auto glass-scroll">
+        {turns.length === 0 && !running ? (
           <div className="h-full flex flex-col items-center justify-center px-8 text-center">
             <BotAvatar bot={bot} state="idle" size={76} />
             <h2 className="mt-4 text-[18px] font-semibold tracking-tight">
-              <span className="font-mono-num">@{bot.handle}</span>
+              <span className="font-mono-num">{bot.handle}</span>
               <span className="ml-2 font-normal text-[var(--text-secondary)]">{bot.name}</span>
             </h2>
             <p className="mt-2 max-w-[460px] text-[13px] leading-[1.75] text-[var(--text-secondary)] line-clamp-3">{bot.rules}</p>
@@ -379,42 +428,33 @@ function BotRoom({
           </div>
         ) : (
           <div className="max-w-[760px] mx-auto px-6 py-6 space-y-4">
-            {entries.map((e) =>
-              e.kind === "tools" ? (
-                <ToolActivity key={e.id} cards={e.cards} />
-              ) : e.m.role === "user" ? (
-                <div key={e.m.id} className="flex justify-end">
+            {turns.map((turn) =>
+              turn.kind === "user" ? (
+                <div key={turn.id} className="flex justify-end">
                   <div className="max-w-[80%] px-3.5 py-2 rounded-lg bg-[var(--bg-subtle)] text-[13.5px] leading-relaxed whitespace-pre-wrap break-words">
-                    {withoutCall(displayText(e.m.content), bot.handle)}
+                    {withoutCall(turn.text, bot.handle)}
                   </div>
                 </div>
-              ) : e.m.role === "summary" ? (
-                <div key={e.m.id} className="text-center text-[11.5px] text-[var(--text-muted)]">
+              ) : turn.kind === "summary" ? (
+                <div key={turn.id} className="text-center text-[11.5px] text-[var(--text-muted)]">
                   前面的对话已压缩
                 </div>
               ) : (
-                <div key={e.m.id} className="flex gap-3">
-                  <BotAvatar bot={bot} state="idle" size={22} />
-                  <div className="min-w-0 flex-1 text-[13.5px] leading-[1.75]">
-                    <MarkdownView content={displayText(e.m.content)} />
+                <div key={turn.id} className="flex items-start gap-3">
+                  <BotAvatar bot={bot} state={turn.live ? status.state : "idle"} size={24} />
+                  <div className="min-w-0 flex-1 space-y-2.5">
+                    {turn.cards.length > 0 && <ToolActivity cards={turn.cards} />}
+                    {turn.texts.map((text, idx) => (
+                      <div key={idx} className="text-[13.5px] leading-[1.75]">
+                        <MarkdownView content={text} />
+                      </div>
+                    ))}
+                    {turn.live && turn.cards.length === 0 && turn.texts.length === 0 && (
+                      <span className="text-[12.5px] text-[var(--text-muted)]">{status.line}</span>
+                    )}
                   </div>
                 </div>
               )
-            )}
-            {running && (
-              <div className="flex gap-3">
-                <BotAvatar bot={bot} state={status.state} size={22} />
-                <div className="min-w-0 flex-1 space-y-2">
-                  {liveCards.length > 0 && <ToolActivity cards={liveCards} />}
-                  {liveText ? (
-                    <div className="text-[13.5px] leading-[1.75]">
-                      <MarkdownView content={displayText(liveText)} />
-                    </div>
-                  ) : (
-                    liveCards.length === 0 && <span className="text-[12.5px] text-[var(--text-muted)]">{status.line}</span>
-                  )}
-                </div>
-              </div>
             )}
             {live?.error && !running && <p className="text-[12px] text-[var(--danger)]">{live.error}</p>}
             {error && <p className="text-[12px] text-[var(--danger)]">{error}</p>}
@@ -466,11 +506,12 @@ function BotRoom({
   );
 }
 
-/** Beside the room: the colleague's routines, what they made, and its role. */
+/** Beside the room: the colleague's routines, installed skills, what they made, and its role. */
 function BotSide({
   bot,
   routines,
   unowned,
+  skills,
   made,
   onChanged,
   onEdit,
@@ -479,6 +520,7 @@ function BotSide({
   routines: Routine[];
   /** Routines no colleague runs yet, which can be handed to this one. */
   unowned: Routine[];
+  skills: SkillPack[];
   made: Artifact[];
   onChanged: () => void;
   onEdit: () => void;
@@ -507,7 +549,7 @@ function BotSide({
   };
 
   return (
-    <aside className="w-[300px] shrink-0 border-l border-[var(--border-hairline)] overflow-y-auto glass-scroll px-4 py-4 space-y-6">
+    <aside className="w-[300px] shrink-0 min-h-0 border-l border-[var(--border-hairline)] overflow-y-auto glass-scroll px-4 py-4 space-y-6">
       <section className="space-y-2">
         <h3 className="flex items-center justify-between text-[11.5px] text-[var(--text-muted)]">
           例行任务
@@ -586,6 +628,27 @@ function BotSide({
                 <button type="button" title="删除" data-tone="danger" onClick={() => api.deleteRoutine(r.id).then(onChanged)} className="ui-icon-btn !w-6 !h-6 opacity-0 group-hover:opacity-100">
                   <TrashIcon className="w-3 h-3" />
                 </button>
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
+
+      <section className="space-y-2">
+        <h3 className="flex items-center justify-between text-[11.5px] text-[var(--text-muted)]">
+          已装技能
+          <button type="button" title="配置技能" onClick={onEdit} className="ui-icon-btn !w-6 !h-6">
+            <EditIcon className="w-3.5 h-3.5" />
+          </button>
+        </h3>
+        {skills.length === 0 ? (
+          <p className="text-[12px] text-[var(--text-muted)]">还没有单独安装的技能包。</p>
+        ) : (
+          <ul className="space-y-1">
+            {skills.map((sk) => (
+              <li key={sk.id} className="text-[12px]">
+                <div className="text-[var(--text-primary)] truncate">{sk.name}</div>
+                <div className="text-[11px] font-mono-num text-[var(--text-muted)] truncate">{sk.slug}</div>
               </li>
             ))}
           </ul>
@@ -685,6 +748,7 @@ export function BotsView({ request }: { request: BotRequest | null }) {
   const [bots, setBots] = useState<Bot[]>([]);
   const [threads, setThreads] = useState<BotThread[]>([]);
   const [routines, setRoutines] = useState<Routine[]>([]);
+  const [skills, setSkills] = useState<SkillPack[]>([]);
   const [made, setMade] = useState<Artifact[]>([]);
   const [pending, setPending] = useState<PendingCard[]>([]);
   const [teams, setTeams] = useState<Team[]>([]);
@@ -697,17 +761,20 @@ export function BotsView({ request }: { request: BotRequest | null }) {
     api.listBots().then(setBots).catch(() => {});
     api.listBotThreads().then(setThreads).catch(() => {});
     api.listRoutines().then(setRoutines).catch(() => {});
+    api.listSkills().then(setSkills).catch(() => {});
     api.listArtifacts().then(setMade).catch(() => {});
     api.listPendingCards().then(setPending).catch(() => {});
     api.listTeams().then(setTeams).catch(() => {});
   }, []);
   useEffect(load, [load]);
   useEffect(() => {
-    const un = api.onTeamUpdated(() => api.listTeams().then(setTeams).catch(() => {}));
+    const unTeam = api.onTeamUpdated(() => api.listTeams().then(setTeams).catch(() => {}));
+    const unLife = api.onLifeUpdated(load);
     return () => {
-      un.then((fn) => fn());
+      unTeam.then((fn) => fn());
+      unLife.then((fn) => fn());
     };
-  }, []);
+  }, [load]);
 
   useEffect(() => {
     api.getState().then((s) => setRunning(new Set(s.agent_running_sessions))).catch(() => {});
@@ -732,7 +799,7 @@ export function BotsView({ request }: { request: BotRequest | null }) {
           const idx = cur.cards.findIndex((c) => c.id === ev.card.id);
           next = { ...cur, cards: idx < 0 ? [...cur.cards, ev.card] : cur.cards.map((c, i) => (i === idx ? ev.card : c)) };
         } else if (ev.kind === "done") {
-          next = { ...cur, done: true, error: ev.error };
+          next = { cards: [], steps: [], text: {}, done: true, error: ev.error };
         } else {
           return prev;
         }
@@ -796,6 +863,7 @@ export function BotsView({ request }: { request: BotRequest | null }) {
   }).length;
   const waiting = bots.filter((b) => status.get(b.id)?.state === "waiting").length + pending.length;
   const botRoutines = bot ? routines.filter((r) => r.bot_id === bot.id) : [];
+  const botSkills = bot ? skills.filter((s) => s.bot_ids.includes(bot.id)) : [];
   const botMade = bot ? made.filter((a) => a.routine_id && botRoutines.some((r) => r.id === a.routine_id)) : [];
   const deskMeta: Record<DeskId, string> = {
     inbox: pending.length ? `${pending.length} 件` : "没有",
@@ -805,8 +873,8 @@ export function BotsView({ request }: { request: BotRequest | null }) {
   };
 
   return (
-    <div className="h-full flex">
-      <nav className="w-[288px] shrink-0 border-r border-[var(--border-hairline)] flex flex-col">
+    <div className="h-full min-h-0 flex overflow-hidden">
+      <nav className="w-[288px] shrink-0 min-h-0 border-r border-[var(--border-hairline)] flex flex-col">
         <header className="h-14 shrink-0 px-4 flex items-center gap-2 border-b border-[var(--border-hairline)]">
           <div className="min-w-0 flex-1">
             <h1 className="text-[15px] font-semibold tracking-tight">Bots</h1>
@@ -821,7 +889,7 @@ export function BotsView({ request }: { request: BotRequest | null }) {
             <PlusIcon className="w-4 h-4" />
           </button>
         </header>
-        <div className="flex-1 overflow-y-auto glass-scroll px-2 py-2 space-y-0.5">
+        <div className="flex-1 min-h-0 overflow-y-auto glass-scroll px-2 py-2 space-y-0.5">
           {bots.map((b) => {
             const st = status.get(b.id) ?? { state: "idle" as BotState, line: b.rules };
             return (
@@ -832,7 +900,7 @@ export function BotsView({ request }: { request: BotRequest | null }) {
                 avatar={<BotAvatar bot={b} state={st.state} size={36} title={`${BOT_STATE_LABEL[st.state]} · ${st.line}`} />}
                 title={
                   <>
-                    <span className="font-mono-num">@{b.handle}</span>
+                    <span className="font-mono-num">{b.handle}</span>
                     <span className="ml-1.5 text-[var(--text-secondary)]">{b.name}</span>
                   </>
                 }
@@ -945,6 +1013,7 @@ export function BotsView({ request }: { request: BotRequest | null }) {
               bot={bot}
               routines={botRoutines}
               unowned={routines.filter((r) => !r.bot_id)}
+              skills={botSkills}
               made={botMade}
               onChanged={load}
               onEdit={() => setEditing(true)}

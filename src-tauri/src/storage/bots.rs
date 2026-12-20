@@ -219,6 +219,40 @@ pub struct Thread {
 
 const LAST_TEXT_CHARS: usize = 80;
 
+/// Strips fenced ```` ```tool ... ``` ```` protocol blocks and collapses whitespace for roster previews.
+pub(crate) fn clean_preview_text(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut rest = raw;
+    while let Some(start) = rest.find("```") {
+        out.push_str(&rest[..start]);
+        let after_open = &rest[start + 3..];
+        let header_end = after_open.find('\n').unwrap_or(after_open.len());
+        let lang = after_open[..header_end].trim().to_ascii_lowercase();
+        let body = &after_open[header_end..];
+        if let Some(close) = body.find("```") {
+            if lang == "tool" || lang == "json" {
+                rest = &body[close + 3..];
+            } else {
+                out.push_str(&rest[start..start + 3 + header_end + close + 3]);
+                rest = &body[close + 3..];
+            }
+        } else {
+            if lang != "tool" {
+                out.push_str(&rest[start..]);
+            }
+            rest = "";
+            break;
+        }
+    }
+    out.push_str(rest);
+    out.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(LAST_TEXT_CHARS)
+        .collect()
+}
+
 pub fn threads(conn: &Connection) -> Result<Vec<Thread>, String> {
     let mut stmt = conn
         .prepare(
@@ -239,7 +273,7 @@ pub fn threads(conn: &Connection) -> Result<Vec<Thread>, String> {
                 session_id: r.get(1)?,
                 updated_at: r.get(2)?,
                 last_role: r.get(3)?,
-                last_text: text.map(|t| t.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(LAST_TEXT_CHARS).collect()),
+                last_text: text.map(|t| clean_preview_text(&t)).filter(|s| !s.is_empty()),
             })
         })
         .map_err(|e| e.to_string())?;
@@ -400,5 +434,13 @@ mod tests {
         let team = list(&conn).unwrap();
         let text = role_text(&team[1], &team);
         assert!(text.contains("@Scout（调研员）") && text.contains("@Critic（审查员）") && !text.contains("找：@Scout"), "{text}");
+    }
+
+    #[test]
+    fn clean_preview_strips_tool_protocol_blocks() {
+        let raw = "好的，我先查一下。\n```tool\n{\"tool\":\"Read\",\"path\":\"a.rs\"}\n```\n已经查完了。";
+        assert_eq!(clean_preview_text(raw), "好的，我先查一下。 已经查完了。");
+        let only_tool = "```tool\n{\"tool\":\"Routine\",\"action\":\"add\"}\n```";
+        assert_eq!(clean_preview_text(only_tool), "");
     }
 }

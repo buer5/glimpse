@@ -1492,7 +1492,17 @@ pub fn take_workspace_session() -> Option<String> {
 
 #[tauri::command]
 pub fn open_panel_settings(app: AppHandle) {
-    crate::state::open_panel_window(&app, Some("settings"));
+    let _ = crate::win::window_coordinator::open_workspace_settings(&app, None);
+}
+
+#[tauri::command]
+pub fn open_workspace_settings(app: AppHandle, section: Option<String>) -> Result<(), String> {
+    crate::win::window_coordinator::open_workspace_settings(&app, section)
+}
+
+#[tauri::command]
+pub fn take_workspace_settings() -> Option<String> {
+    crate::win::window_coordinator::take_settings_handoff()
 }
 
 #[derive(Debug, Clone, serde::Serialize)]

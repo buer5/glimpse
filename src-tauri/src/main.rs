@@ -547,6 +547,8 @@ fn main() {
             commands::open_workspace,
             commands::take_workspace_session,
             commands::open_panel_settings,
+            commands::open_workspace_settings,
+            commands::take_workspace_settings,
             commands::open_session_in_panel,
             commands::stop_side_stream,
             commands::list_backups,

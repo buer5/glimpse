@@ -35,7 +35,6 @@ import { HistoryTab } from "./tabs/HistoryTab";
 import { LifeTab } from "./tabs/LifeTab";
 import { MemoryTab } from "./tabs/MemoryTab";
 import { ScheduleTab } from "./tabs/ScheduleTab";
-import { SettingsTab } from "./tabs/SettingsTab";
 import { LiveTranscriptView } from "./LiveTranscriptView";
 import { TodayView } from "./TodayView";
 import { displayText } from "./tabs/agentUi";
@@ -47,7 +46,6 @@ const NAV: { id: PanelTab; label: string; icon: ReactNode }[] = [
   { id: "life", label: "随手记", icon: <NoteIcon className="w-4 h-4" /> },
   { id: "schedule", label: "日程", icon: <TodayIcon className="w-4 h-4" /> },
   { id: "memory", label: "记忆本", icon: <BookIcon className="w-4 h-4" /> },
-  { id: "settings", label: "设置", icon: <SettingsIcon className="w-4 h-4" /> },
 ];
 
 const VIEW_TITLE: Record<PanelTab, string> = {
@@ -167,7 +165,6 @@ function PanelShell() {
     paletteOpen,
     setPaletteOpen,
     openSchedule,
-    settingsSection,
     openSettings,
     activeSessionId,
   } = usePanelStore();
@@ -533,6 +530,14 @@ function PanelShell() {
           </button>
           <button
             type="button"
+            title="打开大窗口设置"
+            onClick={() => openSettings("model")}
+            className="ui-icon-btn !w-8 !h-8"
+          >
+            <SettingsIcon className="w-4 h-4" />
+          </button>
+          <button
+            type="button"
             title={pinned ? "取消固定" : "固定面板，保持展开"}
             data-active={pinned}
             onClick={() => api.setPanelPinned(!pinned)}
@@ -546,13 +551,12 @@ function PanelShell() {
         </div>
       </header>
 
-      <main className="flex-1 min-h-0 overflow-hidden">
+      <main className="flex-1 min-h-0 flex flex-col overflow-hidden">
         {tab === "chat" && <ChatTab />}
         {tab === "life" && <LifeTab />}
         {tab === "history" && <HistoryTab />}
         {tab === "schedule" && <ScheduleTab />}
         {tab === "memory" && <MemoryTab />}
-        {tab === "settings" && <SettingsTab key={settingsSection} initialSection={settingsSection} />}
       </main>
 
       {todayOpen && (
@@ -643,6 +647,17 @@ function PanelShell() {
                   <span>{n.label}</span>
                 </button>
               ))}
+              <button
+                type="button"
+                onClick={() => {
+                  setDrawerOpen(false);
+                  openSettings("model");
+                }}
+                className="drawer-item"
+              >
+                <span className="shrink-0"><SettingsIcon className="w-4 h-4" /></span>
+                <span>设置（大窗口）</span>
+              </button>
             </div>
 
             {snap && (

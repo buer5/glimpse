@@ -56,15 +56,6 @@ const MODULES = [
   { id: "token", label: "Token", Icon: ChartIcon },
 ] as const;
 
-/** A small-window page shown in a column of the big window. */
-function Column({ title, children, wide = false }: { title: string; children: React.ReactNode; wide?: boolean }) {
-  return (
-    <div className={`${wide ? "max-w-[1040px]" : "max-w-[760px]"} mx-auto px-10 py-8`}>
-      <h1 className="mb-5 text-[18px] font-semibold tracking-tight">{title}</h1>
-      {children}
-    </div>
-  );
-}
 type ModuleId = (typeof MODULES)[number]["id"] | "settings";
 
 /** Glimpse Studio, the big window. */
@@ -250,6 +241,14 @@ export function WorkspaceApp() {
         icon: <SettingsIcon className="w-4 h-4" />,
         run: () => openSettings(),
       },
+      {
+        id: "go:shortcuts",
+        group: "前往",
+        label: "快捷键设置",
+        keywords: "shortcut hotkey 快捷键 热键",
+        icon: <SettingsIcon className="w-4 h-4" />,
+        run: () => openSettings("shortcuts"),
+      },
     ],
     [openTeam, openProject, openSettings, openEcosystem, duplex.active, toggleDuplex]
   );
@@ -265,6 +264,18 @@ export function WorkspaceApp() {
       un.then((fn) => fn());
     };
   }, [openSession]);
+
+  // Settings requested from the small window's 设置 button.
+  useEffect(() => {
+    api.takeWorkspaceSettings().then((sec) => sec && openSettings(sec as SettingsSection)).catch(() => {});
+    const un = api.onWorkspaceSettings((sec) => {
+      void api.takeWorkspaceSettings();
+      openSettings(sec as SettingsSection);
+    });
+    return () => {
+      un.then((fn) => fn());
+    };
+  }, [openSettings]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -405,16 +416,8 @@ export function WorkspaceApp() {
               onToggleBrowser={() => (browsing ? closeBrowser() : setBrowsing(true))}
             />
           )}
-          {active === "schedule" && (
-            <Column title="日程">
-              <ScheduleTab />
-            </Column>
-          )}
-          {active === "life" && (
-            <Column title="待办与随手记">
-              <LifeTab />
-            </Column>
-          )}
+          {active === "schedule" && <ScheduleTab layout="studio" />}
+          {active === "life" && <LifeTab layout="studio" />}
           {active === "memory" && (
             <div className="max-w-[1120px] mx-auto px-10 py-8 space-y-6">
               <header className="flex items-center justify-between gap-4 border-b border-[var(--border-hairline)] pb-4">

@@ -58,9 +58,8 @@ export function botLook(bot: Pick<Bot, "handle" | "look">): { shape: ShapeId; co
   };
 }
 
-/** The ink black would vanish on the dark canvas, so there it turns to cream. */
-export function botInk(color: ColorId, dark: boolean): string {
-  if (dark && color === "encre") return COLOR_BY_ID.get("creme")!.hex;
+/** Returns the fill color for a bot; `encre` stays true black in both light and dark themes. */
+export function botInk(color: ColorId, _dark: boolean): string {
   return COLOR_BY_ID.get(color)!.hex;
 }
 
@@ -122,6 +121,8 @@ export function BotAvatar({
   const dark = useSyncExternalStore(subscribeTheme, isDark);
   const ink = botInk(color, dark);
   const paper = dark ? "#0d0d0f" : "#f8f8f7";
+  // For black (`encre`) bots on dark canvas, keep eyes crisp white and add a subtle contour ring.
+  const eyeFill = dark && color === "encre" ? "#f4f4f5" : paper;
   const motion = MOTION[state];
   const radii = SHAPE_BY_ID.get(shape)!.radii;
 
@@ -207,10 +208,13 @@ export function BotAvatar({
       {frame.dotsBehind && <g>{frame.dots.map((d, i) => dot(d, `b${i}`))}</g>}
       <g opacity={frame.bodyAlpha}>
         {/* An opaque backing, so rings passing behind the body do not show through the eyes. */}
-        <path d={frame.bodyPath} fill={paper} />
+        <path d={frame.bodyPath} fill={eyeFill} />
         <g mask={`url(#${uid}-m)`}>
           <rect x={-VB} y={-VB} width={VB * 2} height={VB * 2} fill={ink} />
         </g>
+        {dark && color === "encre" && (
+          <path d={frame.bodyPath} fill="none" stroke="rgba(255,255,255,0.22)" strokeWidth={3.5} />
+        )}
       </g>
       {!frame.dotsBehind && <g>{frame.dots.map((d, i) => dot(d, `f${i}`))}</g>}
       {frame.notif && <circle cx={frame.notif.x} cy={frame.notif.y} r={frame.notif.r} fill={NOTIF_BLUE} />}

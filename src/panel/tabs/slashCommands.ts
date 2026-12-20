@@ -334,11 +334,11 @@ export const SLASH_COMMANDS: SlashCommand[] = [
   },
   {
     name: "model",
-    desc: "在轻量档和深度档之间切换",
+    desc: "在轻量和深度模型之间切换",
     run: async (ctx) => {
       const next = ctx.snap?.model_tier === "Light" ? "Deep" : "Light";
       await api.setModelTier(next);
-      ctx.addNotice(`已切换到${next === "Light" ? "轻量档" : "深度档"}。`);
+      ctx.addNotice(`已切换到${next === "Light" ? "轻量" : "深度"}。`);
     },
   },
   {
@@ -487,7 +487,7 @@ export const SLASH_COMMANDS: SlashCommand[] = [
       ctx.addNotice(
         [
           "**当前状态**",
-          `- 运行模式：${s ? MODE_LABEL[s.mode] : "未知"} · 模型：${s?.model_tier === "Deep" ? "深度档" : "轻量档"} · 思考：${s?.thinking_level ?? "模型默认"}`,
+          `- 运行模式：${s ? MODE_LABEL[s.mode] : "未知"} · 模型：${s?.model_tier === "Deep" ? "深度" : "轻量"} · 思考：${s?.thinking_level ?? "模型默认"}`,
           `- Agents：${ctx.agentEnabled ? `开启 · 权限模式 ${ctx.agentMode}` : "关闭"}`,
           `- 工作区：\`${cfg.agent_workspace}\``,
           `- 今日用量：${tokens(u.total_tokens)} / ${tokens(cfg.daily_token_limit)} token`,

@@ -28,7 +28,37 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 
-pub fn register_all_shortcuts(app: &tauri::AppHandle) {
+/// Normalizes user-typed shortcut combos (`"ctrl + shift + h"` -> `"Ctrl+Shift+H"`) for global-shortcut parsing.
+pub fn canonical_shortcut(raw: &str) -> String {
+    let parts: Vec<String> = raw
+        .split('+')
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .map(|part| match part.to_ascii_lowercase().as_str() {
+            "ctrl" | "control" => "Ctrl".to_string(),
+            "alt" | "option" => "Alt".to_string(),
+            "shift" => "Shift".to_string(),
+            "super" | "cmd" | "meta" | "win" => "Super".to_string(),
+            "space" | " " => "Space".to_string(),
+            "enter" | "return" => "Enter".to_string(),
+            "esc" | "escape" => "Escape".to_string(),
+            "tab" => "Tab".to_string(),
+            "backspace" => "Backspace".to_string(),
+            other if other.len() == 1 => other.to_ascii_uppercase(),
+            other => {
+                let mut chars = other.chars();
+                match chars.next() {
+                    Some(c) => format!("{}{}", c.to_ascii_uppercase(), chars.as_str()),
+                    None => String::new(),
+                }
+            }
+        })
+        .collect();
+    parts.join("+")
+}
+
+/// Registers every configured global + voice shortcut, returning the first parse/OS conflict error.
+pub fn register_all_shortcuts_checked(app: &tauri::AppHandle) -> Result<(), String> {
     let (summon, stealth, ptt_enabled, ptt_hk, rewrite_hk, duplex_hk, transcript_hk) = {
         let st = app.state::<AppState>();
         let rt = st.runtime.lock().unwrap();
@@ -44,24 +74,34 @@ pub fn register_all_shortcuts(app: &tauri::AppHandle) {
     };
     let gs = app.global_shortcut();
     let _ = gs.unregister_all();
-    let try_reg = |label: &str, hk: &str| {
-        let clean = hk.trim();
-        if clean.contains('+') {
-            if let Err(e) = gs.register(clean) {
-                engine::voice::log_voice(&format!("shortcut register skipped ({label}={clean}): {e}"));
-            }
+    let try_reg = |label: &str, hk: &str| -> Result<(), String> {
+        let clean = canonical_shortcut(hk);
+        if clean.is_empty() {
+            return Ok(());
         }
+        if !clean.contains('+') {
+            return Err(format!("{label} 快捷键「{clean}」需要包含修饰键（如 Alt+X / Ctrl+Shift+X）"));
+        }
+        gs.register(clean.as_str())
+            .map_err(|e| format!("{label} 快捷键「{clean}」注册失败：{e}"))
     };
-    try_reg("summon", &summon);
-    try_reg("stealth", &stealth);
+    try_reg("唤出面板", &summon)?;
+    try_reg("应急隐身", &stealth)?;
     if ptt_enabled {
-        try_reg("ptt", &ptt_hk);
+        try_reg("按住说话", &ptt_hk)?;
     }
-    try_reg("rewrite", &rewrite_hk);
-    try_reg("duplex", &duplex_hk);
-    try_reg("transcript", &transcript_hk);
-    try_reg("workspace", WORKSPACE_HOTKEY);
-    try_reg("scan", SCAN_HOTKEY);
+    try_reg("划词改写", &rewrite_hk)?;
+    try_reg("自由语音对讲", &duplex_hk)?;
+    try_reg("实时会议转录", &transcript_hk)?;
+    let _ = gs.register(WORKSPACE_HOTKEY);
+    let _ = gs.register(SCAN_HOTKEY);
+    Ok(())
+}
+
+pub fn register_all_shortcuts(app: &tauri::AppHandle) {
+    if let Err(err) = register_all_shortcuts_checked(app) {
+        engine::voice::log_voice(&format!("shortcut register skipped: {err}"));
+    }
 }
 
 /// Opens or brings forward the big window.

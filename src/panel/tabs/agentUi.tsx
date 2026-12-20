@@ -866,7 +866,7 @@ export function ThinkingMenu({
   const close = () => setOpen(false);
   const ref = useOutsideClose(open, close);
   const current = THINKING.find((t) => t.v === level) ?? THINKING[0];
-  const tierLabel = tier === "Deep" ? "深度档" : "快速档";
+  const tierLabel = tier === "Deep" ? "深度" : "快速";
   return (
     <div ref={ref} className="relative">
       <button
@@ -898,8 +898,8 @@ export function ThinkingMenu({
               <div className="ui-seg ui-seg-fill w-full">
                 {(
                   [
-                    ["Light", "快速档"],
-                    ["Deep", "深度档"],
+                    ["Light", "快速"],
+                    ["Deep", "深度"],
                   ] as const
                 ).map(([t, lbl]) => (
                   <button

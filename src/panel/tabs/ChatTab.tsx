@@ -5,6 +5,7 @@ import {
   AlertIcon,
   ArrowUpIcon,
   BookIcon,
+  ChatIcon,
   CheckIcon,
   ChevronDownIcon,
   ClockIcon,
@@ -17,6 +18,7 @@ import {
   MicIcon,
   NoteIcon,
   PinIcon,
+  PlusIcon,
   QuoteIcon,
   RefreshIcon,
   ScanIcon,
@@ -51,6 +53,7 @@ import {
   todoItems,
   toolIcon,
 } from "./agentUi";
+import { Switch } from "./settingsUi";
 import { MODE_LABEL, NEXT_MODE, perceptionLabel } from "../status";
 import { speechText, useVoice } from "../../shared/useVoice";
 import { isTauriRuntime } from "../../shared/lifePreview";
@@ -383,6 +386,23 @@ export function ChatTab() {
   const draftRef = useRef(draft);
   draftRef.current = draft;
   const [modeSynced, setModeSynced] = useState<InteractionMode>(snap?.interaction_mode ?? "fast");
+  const [plusOpen, setPlusOpen] = useState(false);
+  const plusRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!plusOpen) return;
+    const onDown = (e: MouseEvent) => {
+      if (!plusRef.current?.contains(e.target as Node)) setPlusOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setPlusOpen(false);
+    };
+    window.addEventListener("mousedown", onDown);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("mousedown", onDown);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [plusOpen]);
   useEffect(() => {
     if (snap?.interaction_mode) setModeSynced(snap.interaction_mode);
   }, [snap?.interaction_mode]);
@@ -1554,82 +1574,121 @@ export function ChatTab() {
             className="w-full px-3.5 pt-3 pb-1 bg-transparent text-[13px] leading-[1.6] resize-none focus:outline-none placeholder:text-[var(--text-muted)]"
           />
           <div className="flex items-center justify-between gap-2 px-2 pb-2">
-            <div className="flex items-center gap-1 flex-wrap">
-              <div className="inline-flex items-center rounded-full bg-[var(--bg-subtle)] p-0.5 text-[11px]">
+            <div className="flex items-center gap-1 min-w-0">
+              <div ref={plusRef} className="relative">
                 <button
                   type="button"
                   disabled={streaming}
-                  title="对话模式"
-                  onClick={() => pickPanelMode("fast")}
-                  className={`h-6 px-2 rounded-full cursor-pointer transition-colors disabled:opacity-50 ${
-                    modeSynced === "fast" && !agentEnabled ? "bg-[var(--bg-surface)] text-[var(--text-primary)] font-medium" : "text-[var(--text-muted)]"
+                  aria-haspopup="menu"
+                  aria-expanded={plusOpen}
+                  title="模式切换、附带屏幕与更多操作"
+                  onClick={() => setPlusOpen((v) => !v)}
+                  className={`ui-icon-btn !w-7 !h-7 !rounded-full disabled:opacity-40 ${
+                    plusOpen || agentEnabled || modeSynced === "voice" || attachScreen
+                      ? "bg-[var(--bg-subtle)] text-[var(--text-primary)]"
+                      : ""
                   }`}
                 >
-                  对话
+                  <PlusIcon className={`w-3.5 h-3.5 transition-transform duration-150 ${plusOpen ? "rotate-45" : ""}`} />
                 </button>
-                <button
-                  type="button"
-                  disabled={streaming}
-                  title="Agents 模式"
-                  onClick={() => pickPanelMode("deep")}
-                  className={`h-6 px-2 rounded-full flex items-center gap-1 cursor-pointer transition-colors disabled:opacity-50 ${
-                    agentEnabled ? "bg-[var(--accent)] text-white font-medium" : "text-[var(--text-muted)]"
-                  }`}
-                >
-                  <AgentIcon className="w-3 h-3" />
-                  Agents
-                </button>
-                <button
-                  type="button"
-                  disabled={streaming}
-                  title="语音模式"
-                  onClick={() => pickPanelMode("voice")}
-                  className={`h-6 px-2 rounded-full cursor-pointer transition-colors disabled:opacity-50 ${
-                    modeSynced === "voice" && !agentEnabled ? "bg-[var(--bg-surface)] text-[var(--text-primary)] font-medium" : "text-[var(--text-muted)]"
-                  }`}
-                >
-                  语音
-                </button>
-                {snap?.show_control_mode_debug && (
-                  <button
-                    type="button"
-                    disabled
-                    title="操控模式（开发中）"
-                    className="h-6 px-2 rounded-full text-[var(--text-muted)] opacity-60 cursor-not-allowed"
+                {plusOpen && (
+                  <div
+                    role="menu"
+                    className="menu-pop absolute left-0 bottom-full mb-1.5 w-[236px] p-1.5 rounded-[12px] border border-[var(--border-hairline)] bg-[var(--bg-elevated)] shadow-[0_8px_24px_rgba(0,0,0,0.2)] z-30 space-y-1.5"
                   >
-                    操控
-                  </button>
+                    <div className="px-1 pt-0.5">
+                      <div className="px-0.5 pb-1 text-[10.5px] text-[var(--text-muted)]">模式</div>
+                      <div className="ui-seg ui-seg-fill w-full">
+                        <button
+                          type="button"
+                          data-active={modeSynced === "fast" && !agentEnabled}
+                          onClick={() => {
+                            pickPanelMode("fast");
+                            setPlusOpen(false);
+                          }}
+                        >
+                          对话
+                        </button>
+                        <button
+                          type="button"
+                          data-active={agentEnabled}
+                          onClick={() => {
+                            pickPanelMode("deep");
+                            setPlusOpen(false);
+                          }}
+                        >
+                          Agents
+                        </button>
+                        <button
+                          type="button"
+                          data-active={modeSynced === "voice" && !agentEnabled}
+                          onClick={() => {
+                            pickPanelMode("voice");
+                            setPlusOpen(false);
+                          }}
+                        >
+                          语音
+                        </button>
+                        {snap?.show_control_mode_debug && (
+                          <button type="button" disabled title="操控模式（预览）" className="opacity-50 cursor-not-allowed">
+                            操控
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    {!agentEnabled && (
+                      <div className="border-t border-[var(--border-hairline)] pt-1.5 px-1 space-y-1">
+                        <div className="flex items-center justify-between gap-2 py-1">
+                          <span className="flex items-center gap-1.5 text-[12px] text-[var(--text-primary)]">
+                            <ScanIcon className="w-3.5 h-3.5 text-[var(--text-secondary)]" />
+                            <span>附带当前屏幕</span>
+                          </span>
+                          <Switch label="附带当前屏幕" checked={attachScreen} onChange={setAttachScreen} />
+                        </div>
+                        <button
+                          type="button"
+                          disabled={!canAsyncDeep || streaming}
+                          onClick={() => {
+                            setPlusOpen(false);
+                            dispatchAsyncDeep();
+                          }}
+                          className="w-full h-7 px-1.5 rounded-[7px] flex items-center gap-1.5 text-[12px] text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)] cursor-pointer disabled:opacity-40 disabled:pointer-events-none"
+                        >
+                          <ClockIcon className="w-3.5 h-3.5" />
+                          <span>交给后台深度分析</span>
+                        </button>
+                      </div>
+                    )}
+                  </div>
                 )}
               </div>
-              {!agentEnabled && (
-                <button
-                  type="button"
-                  aria-pressed={attachScreen}
-                  title="发送时附带当前屏幕画面"
-                  onClick={() => setAttachScreen((v) => !v)}
-                  className={`h-7 px-2.5 rounded-full flex items-center gap-1.5 text-[11.5px] transition-colors cursor-pointer ${
-                    attachScreen
-                      ? "bg-[var(--accent-soft)] text-[var(--accent)] font-medium"
-                      : "text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]"
-                  }`}
-                >
-                  <ScanIcon className="w-3.5 h-3.5" />
-                  <span>附带屏幕</span>
-                </button>
-              )}
-              {!agentEnabled && (
-                <button
-                  type="button"
-                  disabled={!canAsyncDeep || streaming}
-                  title="交给后台深度分析，完成后通知你"
-                  onClick={dispatchAsyncDeep}
-                  className="ui-icon-btn !w-7 !h-7 !rounded-full disabled:opacity-40 disabled:pointer-events-none"
-                >
-                  <ClockIcon className="w-3.5 h-3.5" />
-                </button>
-              )}
+
+              <span className="inline-flex items-center gap-1 px-2 h-6 rounded-full bg-[var(--bg-subtle)] text-[11px] text-[var(--text-secondary)] shrink-0">
+                {agentEnabled ? (
+                  <>
+                    <AgentIcon className="w-3 h-3 text-[var(--accent)]" />
+                    <span>Agents</span>
+                  </>
+                ) : modeSynced === "voice" ? (
+                  <>
+                    <MicIcon className="w-3 h-3 text-[var(--accent)]" />
+                    <span>语音</span>
+                  </>
+                ) : (
+                  <>
+                    <ChatIcon className="w-3 h-3" />
+                    <span>对话</span>
+                  </>
+                )}
+                {!agentEnabled && attachScreen && (
+                  <span title="已开启附带当前屏幕" className="inline-flex ml-0.5 text-[var(--accent)]">
+                    <ScanIcon className="w-3 h-3" />
+                  </span>
+                )}
+              </span>
             </div>
-            <div className="flex items-center gap-0.5">
+            <div className="flex items-center gap-0.5 shrink-0">
             <ThinkingMenu
               level={snap?.thinking_level ?? null}
               disabled={streaming}
@@ -1689,11 +1748,11 @@ export function ChatTab() {
               <span aria-hidden="true">·</span>
               <button
                 type="button"
-                title="切换轻量 / 深度档"
+                title="切换快速 / 深度"
                 onClick={() => api.setModelTier(snap.model_tier === "Light" ? "Deep" : "Light")}
                 className="hover:text-[var(--text-primary)] cursor-pointer"
               >
-                {snap.model_tier === "Light" ? "轻量档" : "深度档"}
+                {snap.model_tier === "Light" ? "快速" : "深度"}
               </button>
               <span aria-hidden="true">·</span>
               <span className="truncate">

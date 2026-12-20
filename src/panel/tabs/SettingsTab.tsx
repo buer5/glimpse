@@ -3,7 +3,7 @@ import { BackupGroup } from "./BackupSettings";
 import { LocalModelsGroup } from "./LocalModelsSettings";
 import { ProjectsGroup } from "./ProjectSettings";
 import { UseApiSettings } from "./UseApiSettings";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { getVersion } from "@tauri-apps/api/app";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { CloseIcon } from "../../shared/icons";
@@ -81,8 +81,8 @@ const SECTIONS = [
 ] as const;
 
 const DEFAULT_HOTKEYS = {
-  hotkey_summon: "Alt+Shift+G",
-  hotkey_stealth: "Alt+Shift+Space",
+  hotkey_summon: "Alt+Space",
+  hotkey_stealth: "Ctrl+Shift+H",
   ptt_hotkey: "Alt+V",
   hotkey_rewrite: "Alt+D",
   hotkey_duplex: "Alt+C",
@@ -93,15 +93,35 @@ function normHotkey(raw: string): string {
   return raw.trim().toLowerCase().replace(/\s+/g, "");
 }
 
-/** Unified global shortcuts manager with live conflict detection and one-click reset. */
+function captureKeyCombo(e: React.KeyboardEvent<HTMLInputElement>): string | null {
+  if (["Control", "Shift", "Alt", "Meta"].includes(e.key)) return null;
+  const mods: string[] = [];
+  if (e.ctrlKey) mods.push("Ctrl");
+  if (e.altKey) mods.push("Alt");
+  if (e.shiftKey) mods.push("Shift");
+  if (e.metaKey) mods.push("Super");
+  if (mods.length === 0) return null;
+  let key = e.key;
+  if (key === " ") key = "Space";
+  else if (key.length === 1) key = key.toUpperCase();
+  return [...mods, key].join("+");
+}
+
+/** Unified global shortcuts manager with live conflict detection, key capture, and one-click reset. */
 function ShortcutsSection({
   cfg,
   onChangeGlobal,
   onSaveGlobal,
+  onSyncSavedGlobal,
+  onVoiceDirtyChange,
+  externalSaveRef,
 }: {
   cfg: ConfigView;
   onChangeGlobal: (patch: Partial<ConfigView>) => void;
   onSaveGlobal: () => Promise<boolean>;
+  onSyncSavedGlobal?: (saved: ConfigView) => void;
+  onVoiceDirtyChange?: (dirty: boolean) => void;
+  externalSaveRef?: { current: (() => Promise<boolean>) | null };
 }) {
   const [voiceView, setVoiceView] = useState<VoiceStatusView | null>(null);
   const [voiceDraft, setVoiceDraft] = useState({
@@ -110,6 +130,7 @@ function ShortcutsSection({
     hotkey_duplex: DEFAULT_HOTKEYS.hotkey_duplex,
     hotkey_transcript: DEFAULT_HOTKEYS.hotkey_transcript,
   });
+  const [voiceBaseline, setVoiceBaseline] = useState("");
   const [savingVoice, setSavingVoice] = useState(false);
   const [msg, setMsg] = useState<{ tone: "ok" | "error"; text: string } | null>(null);
 
@@ -118,15 +139,22 @@ function ShortcutsSection({
       .getVoiceStatus()
       .then((v) => {
         setVoiceView(v);
-        setVoiceDraft({
+        const init = {
           ptt_hotkey: v.config.ptt_hotkey || DEFAULT_HOTKEYS.ptt_hotkey,
           hotkey_rewrite: v.config.hotkey_rewrite || DEFAULT_HOTKEYS.hotkey_rewrite,
           hotkey_duplex: v.config.hotkey_duplex || DEFAULT_HOTKEYS.hotkey_duplex,
           hotkey_transcript: v.config.hotkey_transcript || DEFAULT_HOTKEYS.hotkey_transcript,
-        });
+        };
+        setVoiceDraft(init);
+        setVoiceBaseline(JSON.stringify(init));
       })
       .catch(() => {});
   }, []);
+
+  const voiceDirty = voiceBaseline !== "" && JSON.stringify(voiceDraft) !== voiceBaseline;
+  useEffect(() => {
+    onVoiceDirtyChange?.(voiceDirty);
+  }, [voiceDirty, onVoiceDirtyChange]);
 
   const bindings = [
     { key: "hotkey_summon", label: "全局唤起 / 收起", desc: "任意应用中呼出或隐藏 Glimpse 面板", value: cfg.hotkey_summon, kind: "global" as const },
@@ -137,7 +165,7 @@ function ShortcutsSection({
     { key: "hotkey_transcript", label: "实时会议转录", desc: "打开双路实时转写与说话人纪要面板", value: voiceDraft.hotkey_transcript, kind: "voice" as const },
   ];
 
-  // Detect duplicate normalized hotkeys across all global + voice + built-in shortcuts.
+  // Detect duplicate normalized hotkeys across all global + voice + built-in/system shortcuts.
   const counts = new Map<string, string[]>();
   for (const b of bindings) {
     const k = normHotkey(b.value);
@@ -147,6 +175,8 @@ function ShortcutsSection({
   const builtInReserved = new Map<string, string>([
     ["ctrl+k", "大窗口命令面板（内置）"],
     ["ctrl+n", "新建对话（内置）"],
+    ["alt+shift+space", "打开大窗口（系统保留）"],
+    ["alt+shift+g", "扫一眼（系统保留）"],
   ]);
   const conflicts = new Set<string>();
   for (const [k, labels] of counts.entries()) {
@@ -154,31 +184,46 @@ function ShortcutsSection({
   }
   const hasConflict = conflicts.size > 0;
 
-  const saveAllHotkeys = async () => {
-    if (!voiceView || hasConflict) return;
+  const saveAllHotkeys = async (): Promise<boolean> => {
+    if (!voiceView || hasConflict) return false;
     setSavingVoice(true);
     setMsg(null);
     try {
       const globalOk = await onSaveGlobal();
-      const updated = await api.saveVoiceConfig({
+      if (!globalOk) {
+        setMsg({ tone: "error", text: "全局热键保存或系统注册失败，请检查下方提示并更换组合键。" });
+        return false;
+      }
+      const nextVoicePayload = {
         ...voiceView.config,
         ptt_hotkey: voiceDraft.ptt_hotkey.trim() || DEFAULT_HOTKEYS.ptt_hotkey,
         hotkey_rewrite: voiceDraft.hotkey_rewrite.trim() || DEFAULT_HOTKEYS.hotkey_rewrite,
         hotkey_duplex: voiceDraft.hotkey_duplex.trim() || DEFAULT_HOTKEYS.hotkey_duplex,
         hotkey_transcript: voiceDraft.hotkey_transcript.trim() || DEFAULT_HOTKEYS.hotkey_transcript,
-      });
+      };
+      const updated = await api.saveVoiceConfig(nextVoicePayload);
       setVoiceView(updated);
-      setMsg(
-        globalOk
-          ? { tone: "ok", text: "全部快捷键已保存并向系统重新注册生效。" }
-          : { tone: "error", text: "语音快捷键已保存，但全局唤起/隐身热键注册失败，请检查下方报错或更换组合键。" }
-      );
+      const savedDraft = {
+        ptt_hotkey: updated.config.ptt_hotkey || DEFAULT_HOTKEYS.ptt_hotkey,
+        hotkey_rewrite: updated.config.hotkey_rewrite || DEFAULT_HOTKEYS.hotkey_rewrite,
+        hotkey_duplex: updated.config.hotkey_duplex || DEFAULT_HOTKEYS.hotkey_duplex,
+        hotkey_transcript: updated.config.hotkey_transcript || DEFAULT_HOTKEYS.hotkey_transcript,
+      };
+      setVoiceDraft(savedDraft);
+      setVoiceBaseline(JSON.stringify(savedDraft));
+      setMsg({ tone: "ok", text: "全部快捷键已保存并向系统重新注册生效。" });
+      return true;
     } catch (e) {
       setMsg({ tone: "error", text: String(e) });
+      return false;
     } finally {
       setSavingVoice(false);
     }
   };
+
+  if (externalSaveRef) {
+    externalSaveRef.current = saveAllHotkeys;
+  }
 
   const resetDefaults = async () => {
     onChangeGlobal({
@@ -192,17 +237,58 @@ function ShortcutsSection({
       hotkey_transcript: DEFAULT_HOTKEYS.hotkey_transcript,
     };
     setVoiceDraft(nextVoice);
-    if (voiceView) {
-      setSavingVoice(true);
-      try {
-        const updated = await api.saveVoiceConfig({ ...voiceView.config, ...nextVoice });
-        setVoiceView(updated);
-        setMsg({ tone: "ok", text: "已恢复全部默认快捷键（请点底部「保存」提交全局唤起与隐身热键）。" });
-      } catch (e) {
-        setMsg({ tone: "error", text: String(e) });
-      } finally {
-        setSavingVoice(false);
+    if (!voiceView) return;
+    setSavingVoice(true);
+    setMsg(null);
+    try {
+      const updated = await api.saveVoiceConfig({ ...voiceView.config, ...nextVoice });
+      setVoiceView(updated);
+      setVoiceBaseline(JSON.stringify(nextVoice));
+      const savedCfg = await api.saveConfig({
+        mode: cfg.mode,
+        model_tier: cfg.model_tier,
+        provider: cfg.provider,
+        base_url: cfg.base_url,
+        light_model: cfg.light_model,
+        deep_model: cfg.deep_model,
+        voice_model: (cfg.voice_model ?? "").trim(),
+        api_key: null,
+        daily_token_limit: Number(cfg.daily_token_limit) || 200000,
+        daily_call_limit: Number(cfg.daily_call_limit) || 120,
+        auto_downgrade_on_limit: cfg.auto_downgrade_on_limit,
+        hotkey_summon: DEFAULT_HOTKEYS.hotkey_summon,
+        hotkey_stealth: DEFAULT_HOTKEYS.hotkey_stealth,
+        autostart_silent: cfg.autostart_silent,
+        exclude_from_capture: cfg.exclude_from_capture,
+        theme: cfg.theme,
+        blacklist_processes: cfg.blacklist_processes,
+        blacklist_keywords: cfg.blacklist_keywords,
+        pause_trigger_secs: Number(cfg.pause_trigger_secs) || 4,
+        proactive_cooldown_secs: Number(cfg.proactive_cooldown_secs) || 30,
+        sound_enabled: cfg.sound_enabled,
+        auto_memory_extract: cfg.auto_memory_extract,
+        chat_per_hour: cfg.chat_per_hour,
+        agent_workspace: cfg.agent_workspace.trim(),
+        agent_worktree_isolation: cfg.agent_worktree_isolation,
+        agent_max_tokens_per_run: Math.max(0, Math.round(Number(cfg.agent_max_tokens_per_run) || 0)),
+        agent_max_cost_usd_per_run: Math.max(0, Number(cfg.agent_max_cost_usd_per_run) || 0),
+        auto_agent_on_repeat: cfg.auto_agent_on_repeat,
+        history_retention_days: cfg.history_retention_days,
+        scan_other_desktops: cfg.scan_other_desktops,
+        scan_saver: cfg.scan_saver,
+        battery_saver: cfg.battery_saver,
+        update_channel: cfg.update_channel ?? "stable",
+      });
+      if (onSyncSavedGlobal) {
+        onSyncSavedGlobal(savedCfg);
+      } else {
+        onChangeGlobal({ hotkey_summon: savedCfg.hotkey_summon, hotkey_stealth: savedCfg.hotkey_stealth });
       }
+      setMsg({ tone: "ok", text: "已恢复全部默认快捷键并生效。" });
+    } catch (e) {
+      setMsg({ tone: "error", text: String(e) });
+    } finally {
+      setSavingVoice(false);
     }
   };
 
@@ -241,7 +327,18 @@ function ShortcutsSection({
                   type="text"
                   spellCheck={false}
                   aria-label={b.label}
+                  placeholder="直接按下组合键"
                   value={b.value}
+                  onKeyDown={(e) => {
+                    const combo = captureKeyCombo(e);
+                    if (!combo) return;
+                    e.preventDefault();
+                    if (b.kind === "global") {
+                      onChangeGlobal({ [b.key]: combo });
+                    } else {
+                      setVoiceDraft((cur) => ({ ...cur, [b.key]: combo }));
+                    }
+                  }}
                   onChange={(e) => {
                     const val = e.target.value;
                     if (b.kind === "global") {
@@ -260,7 +357,7 @@ function ShortcutsSection({
         </div>
         <div className="ui-block flex items-center justify-between gap-2 pt-2">
           <span className={`text-[11px] ${msg?.tone === "error" ? "text-[var(--danger)]" : "text-[var(--text-muted)]"}`}>
-            {hasConflict ? "存在快捷键冲突，解决后才能保存" : (msg?.text ?? "修改任意快捷键后点击右侧按钮一次性保存并注册生效。")}
+            {hasConflict ? "存在快捷键冲突，解决后才能保存" : (msg?.text ?? "点击输入框直接按下组合键，或手动编辑后保存生效。")}
           </span>
           <button
             type="button"
@@ -276,6 +373,8 @@ function ShortcutsSection({
       <Group title="应用内快捷键（内置）">
         <div className="divide-y divide-[var(--border-hairline)]">
           {[
+            ["Alt+Shift+Space", "打开或前置大窗口"],
+            ["Alt+Shift+G", "扫一眼屏幕"],
             ["Ctrl+K", "打开全局快速搜索与命令面板"],
             ["Ctrl+N", "新建对话"],
             ["↑ / ↓", "空输入栏回溯历史提问"],
@@ -1256,6 +1355,8 @@ export function SettingsTab({
   const [saving, setSaving] = useState(false);
   const [savedMsg, setSavedMsg] = useState("");
   const [errMsg, setErrMsg] = useState("");
+  const [voiceShortcutDirty, setVoiceShortcutDirty] = useState(false);
+  const shortcutsSaveRef = useRef<(() => Promise<boolean>) | null>(null);
 
   const loadConfig = () =>
     api.getConfig().then((c) => {
@@ -1304,7 +1405,9 @@ export function SettingsTab({
   }
 
   const isDirty =
-    snapshotConfig(cfg, procText, kwText) !== savedBaseline || apiKeyInput.trim().length > 0;
+    snapshotConfig(cfg, procText, kwText) !== savedBaseline ||
+    apiKeyInput.trim().length > 0 ||
+    (section === "shortcuts" && voiceShortcutDirty);
 
   const handleProviderChange = (nextProvider: ProviderKind) => {
     const trimmed = cfg.base_url.trim();
@@ -1847,6 +1950,16 @@ export function SettingsTab({
             cfg={cfg}
             onChangeGlobal={(patch) => setCfg({ ...cfg, ...patch })}
             onSaveGlobal={() => persist(false)}
+            onSyncSavedGlobal={(saved) => {
+              const p = saved.blacklist_processes.join(", ");
+              const k = saved.blacklist_keywords.join(", ");
+              setCfg(saved);
+              setProcText(p);
+              setKwText(k);
+              setSavedBaseline(snapshotConfig(saved, p, k));
+            }}
+            onVoiceDirtyChange={setVoiceShortcutDirty}
+            externalSaveRef={shortcutsSaveRef}
           />
         )}
 
@@ -1932,9 +2045,11 @@ export function SettingsTab({
                   }
                 }}
               />
-              <Row title="版本" desc={updateMsg || undefined}>
-                <div className="flex items-center gap-2.5">
-                  <span className="font-mono-num text-[12px] text-[var(--text-secondary)]">{version}</span>
+              <Row
+                title="版本"
+                desc={[version ? `当前 v${version}` : null, updateMsg || null].filter(Boolean).join(" · ") || undefined}
+              >
+                <div className="flex items-center gap-2">
                   <button
                     type="button"
                     disabled={updateBusy}
@@ -1946,7 +2061,7 @@ export function SettingsTab({
                   <button
                     type="button"
                     onClick={() => void openReleasesDrawer()}
-                    className="text-[11.5px] text-[var(--accent)] hover:underline cursor-pointer shrink-0"
+                    className="text-[11px] text-[var(--accent)] hover:underline cursor-pointer shrink-0"
                   >
                     {update?.newer ? "版本列表 · 有更新" : "版本列表"}
                   </button>
@@ -1974,7 +2089,13 @@ export function SettingsTab({
         <button
           type="button"
           disabled={saving || !isDirty}
-          onClick={() => persist(false)}
+          onClick={() => {
+            if (section === "shortcuts" && shortcutsSaveRef.current) {
+              void shortcutsSaveRef.current();
+            } else {
+              void persist(false);
+            }
+          }}
           className="ui-btn-primary shrink-0"
         >
           {saving ? "保存中…" : "保存"}

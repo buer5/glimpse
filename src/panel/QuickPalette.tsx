@@ -457,7 +457,7 @@ export function QuickPalette({ onClose }: { onClose: () => void }) {
           group: "快捷指令",
           scope: "actions",
           icon: <ArrowUpIcon className="w-3.5 h-3.5" />,
-          title: `切换模型档位（当前 ${snap?.model_tier === "Deep" ? "深度档" : "轻量档"}）`,
+          title: `切换模型（当前 ${snap?.model_tier === "Deep" ? "深度" : "轻量"}）`,
           hint: "/model",
           run: () => {
             void api.setModelTier(snap?.model_tier === "Light" ? "Deep" : "Light");

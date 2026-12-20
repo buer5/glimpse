@@ -190,7 +190,7 @@ export function PanelProvider({ children }: { children: ReactNode }) {
   const [streaming, setStreaming] = useState(false);
   const [streamError, setStreamError] = useState<string | null>(null);
   const [draft, setDraft] = useState("");
-  const [attachScreen, setAttachScreen] = useState(false);
+  const [attachScreen, setAttachScreen] = useState(true);
   const [stagedDrop, setStagedDrop] = useState<DroppedPayload | null>(null);
   // Lives in the backend so the corner orb (another window) shows the agent look too.
   const agentEnabled = snap?.agent_enabled ?? false;
@@ -886,7 +886,8 @@ export function PanelProvider({ children }: { children: ReactNode }) {
       setStagedDrop(null);
       // One screenshot per ask, like any attachment: follow-ups stay on the topic being discussed
       // instead of each pulling in whatever is on screen by then.
-      if (useScreen) setAttachScreen(false);
+      const nextIdx = draft ? "" : "";
+      void nextIdx;
       const image = images.length > 0 ? await composeImages(images).catch(() => images[0]) : null;
       streamBufRef.current = "";
       streamingRef.current = true;
@@ -1104,7 +1105,6 @@ export function PanelProvider({ children }: { children: ReactNode }) {
     if (!raw && !attachScreen) return;
     setStreamError(null);
     setDraft("");
-    if (attachScreen) setAttachScreen(false);
     try {
       await api.dispatchAsyncDeepTask(raw || "深度分析当前屏幕上下文", attachScreen);
       setMessages((prev) => [

@@ -41,7 +41,6 @@ use crate::win::overlay::{
 use chrono::Utc;
 use serde::Deserialize;
 use tauri::{AppHandle, Emitter, Manager, State};
-use tauri_plugin_global_shortcut::GlobalShortcutExt;
 use uuid::Uuid;
 
 fn default_true() -> bool {
@@ -2673,6 +2672,8 @@ pub fn save_config(
         let old_summon = rt.config.hotkey_summon.clone();
         let old_stealth = rt.config.hotkey_stealth.clone();
         rt.config.apply_input(input)?;
+        rt.config.hotkey_summon = crate::canonical_shortcut(&rt.config.hotkey_summon);
+        rt.config.hotkey_stealth = crate::canonical_shortcut(&rt.config.hotkey_stealth);
         save_config_to_disk(&rt.config)?;
         rt.visual_state = derive_visual_state(rt.config.mode, rt.temp_privacy_until);
         (
@@ -2687,20 +2688,7 @@ pub fn save_config(
     };
 
     if old_summon != new_summon || old_stealth != new_stealth {
-        let gs = app.global_shortcut();
-        let _ = gs.unregister_all();
-        let mut reg_err: Option<String> = None;
-        if !new_summon.is_empty() {
-            if let Err(e) = gs.register(new_summon.as_str()) {
-                reg_err = Some(format!("唤出热键注册失败: {e}"));
-            }
-        }
-        if reg_err.is_none() && !new_stealth.is_empty() {
-            if let Err(e) = gs.register(new_stealth.as_str()) {
-                reg_err = Some(format!("隐身热键注册失败: {e}"));
-            }
-        }
-        if let Some(err) = reg_err {
+        if let Err(err) = crate::register_all_shortcuts_checked(&app) {
             {
                 let mut rt = state.runtime.lock().unwrap();
                 rt.config.hotkey_summon = old_summon;
@@ -2710,7 +2698,6 @@ pub fn save_config(
             crate::register_all_shortcuts(&app);
             return Err(err);
         }
-        crate::register_all_shortcuts(&app);
     }
 
     if let Some(capsule) = app.get_webview_window("capsule") {
@@ -3376,11 +3363,15 @@ pub fn get_voice_status(state: State<'_, AppState>) -> crate::engine::voice::Voi
 pub fn save_voice_config(
     app: AppHandle,
     state: State<'_, AppState>,
-    voice: crate::storage::config::VoiceConfig,
+    mut voice: crate::storage::config::VoiceConfig,
 ) -> Result<crate::engine::voice::VoiceStatusView, String> {
-    let (shortcuts_changed, needs_mic_sync, anchor_changed, docked, tts_changed, should_preload_tts) = {
+    voice.ptt_hotkey = crate::canonical_shortcut(&voice.ptt_hotkey);
+    voice.hotkey_rewrite = crate::canonical_shortcut(&voice.hotkey_rewrite);
+    voice.hotkey_duplex = crate::canonical_shortcut(&voice.hotkey_duplex);
+    voice.hotkey_transcript = crate::canonical_shortcut(&voice.hotkey_transcript);
+    let (old_voice, shortcuts_changed, needs_mic_sync, anchor_changed, docked, tts_changed, should_preload_tts) = {
         let mut rt = state.runtime.lock().unwrap();
-        let prev = &rt.config.voice;
+        let prev = rt.config.voice.clone();
         let mic_changed = prev.wake_enabled != voice.wake_enabled
             || prev.wake_phrases != voice.wake_phrases
             || prev.sensitivity != voice.sensitivity
@@ -3401,7 +3392,7 @@ pub fn save_voice_config(
             && (voice.tts_voice.eq_ignore_ascii_case("local") || prev.active_tts_id != voice.active_tts_id);
         rt.config.voice = voice.clone();
         save_config_to_disk(&rt.config)?;
-        (hk_changed, mic_changed, anchor_diff, rt.docked, tts_diff, preload_tts)
+        (prev, hk_changed, mic_changed, anchor_diff, rt.docked, tts_diff, preload_tts)
     };
     if tts_changed {
         crate::win::tts::reset_cloud_cooldown();
@@ -3410,7 +3401,15 @@ pub fn save_voice_config(
         crate::win::tts::preload_local(&voice.model_dir, &voice.active_tts_id);
     }
     if shortcuts_changed {
-        crate::register_all_shortcuts(&app);
+        if let Err(err) = crate::register_all_shortcuts_checked(&app) {
+            {
+                let mut rt = state.runtime.lock().unwrap();
+                rt.config.voice = old_voice;
+                let _ = save_config_to_disk(&rt.config);
+            }
+            crate::register_all_shortcuts(&app);
+            return Err(err);
+        }
     }
     if anchor_changed {
         crate::win::overlay::set_orb_anchor_mode(&voice.orb_anchor);

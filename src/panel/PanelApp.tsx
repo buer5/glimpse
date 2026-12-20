@@ -646,12 +646,10 @@ function PanelShell() {
                   setDrawerOpen(false);
                   openSettings("model");
                 }}
-                className="drawer-item justify-between"
+                className="drawer-item"
               >
-                <span className="flex items-center gap-2 min-w-0">
-                  <span className="shrink-0"><SettingsIcon className="w-4 h-4" /></span>
-                  <span>设置</span>
-                </span>
+                <span className="shrink-0"><SettingsIcon className="w-4 h-4" /></span>
+                <span className="flex-1 min-w-0 truncate">设置</span>
                 <ExternalLinkIcon className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
               </button>
             </div>

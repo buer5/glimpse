@@ -1,5 +1,16 @@
 # Changelog
 
+## 4.0.0-beta.3
+
+-   **彻底修复快捷键保存与组合键捕获**（[SettingsTab.tsx](src/panel/tabs/SettingsTab.tsx)、[config.rs](src-tauri/src/storage/config.rs)）：
+    -   快捷键录入改用物理键码 `e.code`（`Key*` / `Digit*` / `F*` / 方向与标点键），消除中文输入法、`AltGraph` 与 `Shift` 组合导致的 `"Process"` / `"Dead"` 键值问题。
+    -   改用函数式状态更新 `setCfg(prev => ...)`，保存时不再将已修改或清空的快捷键静默回落成 `DEFAULT_HOTKEYS` 默认值；全局热键保存失败时直接将具体冲突原因透传展示在快捷键面板中。
+-   **重构 Skydive 悬浮控制栏外观**（[SkydiveBarApp.tsx](src/skydive/SkydiveBarApp.tsx)、[skydive_bar.rs](src-tauri/src/win/skydive_bar.rs)）：
+    -   严格按简洁胶囊形态重构三态交互：待命态为深灰圆角胶囊 `Control computer` + 麦克风图标 + 右上角圆形 `×` 关闭角标；语音监听态顶部展示浅蓝云朵指针 SVG 并配 `Listening` + 白底方形停止按钮；运行态展示 `Talk or type` + 动态四点指示器 + 白底停止按钮；待审批时下方紧凑弹出 Confirm Pill。
+-   **修复划词菜单弹出稳定性并升级浮窗 UI**（[input_monitor.rs](src-tauri/src/win/input_monitor.rs)、[selection_menu.rs](src-tauri/src/win/selection_menu.rs)、[SelectionApp.tsx](src/selection/SelectionApp.tsx)）：
+    -   将拖拽判定阈值收细至 `6px`、放宽双击高 DPI 容差至 `14px`、滚轮误关闭阈值提升至 `240`；在鼠标抬起后增加 `55ms` 选区提交缓冲，并在 `Ctrl+C` 剪贴板兜底轮询中增加至多 `240ms` 等待与一次自动补发，解决浏览器与 Electron 应用常发性不弹出问题。
+    -   将划词菜单重构为精致圆角胶囊浮条（`164×38`）及阴影分层结果卡片。
+
 ## 4.0.0-beta.2
 
 -   **窗口管理全面深度优化**（[window_coordinator.rs](src-tauri/src/win/window_coordinator.rs)、[overlay.rs](src-tauri/src/win/overlay.rs)、[skydive_bar.rs](src-tauri/src/win/skydive_bar.rs)、[selection_menu.rs](src-tauri/src/win/selection_menu.rs)、[state.rs](src-tauri/src/state.rs)、[main.rs](src-tauri/src/main.rs)、[PanelApp.tsx](src/panel/PanelApp.tsx)）：

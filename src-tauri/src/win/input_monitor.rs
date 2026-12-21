@@ -62,20 +62,20 @@ impl SelectionMouseTracker {
         self.down = Some((x, y));
     }
 
-    /// Returns `true` if mouse-up completed either a text drag (`>= 10px`) or a double/triple-click
+    /// Returns `true` if mouse-up completed either a text drag (`>= 6px`) or a double/triple-click
     /// selection within `dbl_click_ms`. Plain single clicks return `false`.
     pub(crate) fn on_left_up(&mut self, x: i32, y: i32, now_ms: u64, dbl_click_ms: u64) -> bool {
         let Some((dx0, dy0)) = self.down.take() else {
             return false;
         };
         let dist_sq = (x - dx0).pow(2) + (y - dy0).pow(2);
-        if dist_sq >= 100 {
+        if dist_sq >= 36 {
             self.click_streak = 0;
             self.last_up_ms = now_ms;
             self.last_up_pos = (x, y);
             return true;
         }
-        let near_prev = (x - self.last_up_pos.0).abs() <= 8 && (y - self.last_up_pos.1).abs() <= 8;
+        let near_prev = (x - self.last_up_pos.0).abs() <= 14 && (y - self.last_up_pos.1).abs() <= 14;
         if self.last_up_ms > 0 && now_ms.saturating_sub(self.last_up_ms) <= dbl_click_ms && near_prev {
             self.click_streak += 1;
         } else {
@@ -282,7 +282,7 @@ unsafe extern "system" fn input_wndproc(
                     }
                     if (flags & (RI_MOUSE_WHEEL as u16 | RI_MOUSE_HWHEEL as u16)) != 0 {
                         let delta = (mouse.Anonymous.Anonymous.usButtonData as i16).abs() as i32;
-                        if delta >= 120 {
+                        if delta >= 240 {
                             if let Some(stx) = SELECTION_TX.get() {
                                 let _ = stx.send(SelectionGesture::WheelLarge { delta });
                             }

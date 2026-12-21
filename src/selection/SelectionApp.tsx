@@ -212,20 +212,19 @@ export function SelectionApp() {
   if (view === "pill") {
     return (
       <div className="w-full h-full flex items-center justify-center p-0.5 select-none">
-        <div className="w-full h-full rounded-[9px] border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-1.5 flex items-center justify-between gap-1">
+        <div className="w-full h-full rounded-full border border-[var(--border-hairline)] bg-[var(--bg-elevated)] shadow-[0_6px_18px_rgba(0,0,0,0.32)] px-1.5 flex items-center justify-between gap-1">
           <button
             type="button"
             onClick={() => void runStandardTranslate(targetLang, payload)}
-            className="flex-1 h-[30px] px-2 rounded-[6px] hover:bg-[var(--bg-subtle)] text-[12px] font-medium text-[var(--text-primary)] flex items-center justify-center gap-1 cursor-pointer transition-colors whitespace-nowrap"
+            className="flex-1 h-[28px] px-2.5 rounded-full hover:bg-[var(--bg-subtle)] text-[12px] font-medium text-[var(--text-primary)] flex items-center justify-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap"
           >
             <TranslateIcon className="w-3.5 h-3.5 text-[var(--accent)]" />
             <span>翻译</span>
           </button>
-          <span className="w-px h-4 bg-[var(--border-hairline)] shrink-0" />
           <button
             type="button"
             onClick={() => void runExplain()}
-            className="flex-1 h-[30px] px-2 rounded-[6px] hover:bg-[var(--bg-subtle)] text-[12px] font-medium text-[var(--text-primary)] flex items-center justify-center gap-1 cursor-pointer transition-colors whitespace-nowrap"
+            className="flex-1 h-[28px] px-2.5 rounded-full hover:bg-[var(--bg-subtle)] text-[12px] font-medium text-[var(--text-primary)] flex items-center justify-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap"
           >
             <SparkIcon className="w-3.5 h-3.5 text-[var(--accent)]" />
             <span>解释</span>
@@ -234,7 +233,7 @@ export function SelectionApp() {
             type="button"
             title="关闭"
             onClick={() => void api.selectionHide(true)}
-            className="w-6 h-6 rounded-[5px] hover:bg-[var(--bg-subtle)] text-[var(--text-muted)] hover:text-[var(--text-primary)] flex items-center justify-center cursor-pointer shrink-0"
+            className="w-6 h-6 rounded-full hover:bg-[var(--bg-subtle)] text-[var(--text-muted)] hover:text-[var(--text-primary)] flex items-center justify-center cursor-pointer shrink-0 transition-colors"
           >
             <CloseIcon className="w-3 h-3" />
           </button>
@@ -244,8 +243,8 @@ export function SelectionApp() {
   }
 
   return (
-    <div className="w-full h-full p-0.5">
-      <div className="w-full h-full rounded-[10px] border border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-[var(--text-primary)] flex flex-col overflow-hidden">
+    <div className="w-full h-full p-1">
+      <div className="w-full h-full rounded-[12px] border border-[var(--border-hairline)] bg-[var(--bg-elevated)] shadow-[0_12px_32px_rgba(0,0,0,0.36)] text-[var(--text-primary)] flex flex-col overflow-hidden">
         {/* Top bar */}
         <header className="h-10 shrink-0 px-3 border-b border-[var(--border-hairline)] bg-[var(--bg-surface)] flex items-center justify-between gap-2">
           <div className="flex items-center gap-2 min-w-0">

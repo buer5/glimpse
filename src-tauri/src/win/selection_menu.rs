@@ -13,8 +13,8 @@ use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindow, WebviewWindo
 use tokio::sync::mpsc::unbounded_channel;
 
 pub const LABEL: &str = "selection";
-const PILL_LOGICAL_W: f64 = 186.0;
-const PILL_LOGICAL_H: f64 = 42.0;
+const PILL_LOGICAL_W: f64 = 164.0;
+const PILL_LOGICAL_H: f64 = 38.0;
 
 static PINNED: AtomicBool = AtomicBool::new(false);
 static VISIBLE: AtomicBool = AtomicBool::new(false);
@@ -442,7 +442,7 @@ mod clip_guard {
         let before_seq = unsafe { GetClipboardSequenceNumber() };
 
         input_monitor::set_synthetic_input_active(true);
-        unsafe {
+        let send_ctrl_c = || unsafe {
             let alt_held = (GetAsyncKeyState(VK_MENU.0 as i32) as u16 & 0x8000) != 0;
             let shift_held = (GetAsyncKeyState(VK_SHIFT.0 as i32) as u16 & 0x8000) != 0;
             let mut seq = Vec::new();
@@ -457,15 +457,19 @@ mod clip_guard {
             seq.push(key_input(0x43, true));
             seq.push(key_input(VK_CONTROL.0, true));
             let _ = SendInput(&seq, std::mem::size_of::<INPUT>() as i32);
-        }
+        };
+        send_ctrl_c();
 
         let mut changed = false;
-        for _ in 0..8 {
-            sleep(Duration::from_millis(16));
+        for attempt in 0..16 {
+            sleep(Duration::from_millis(15));
             let cur_seq = unsafe { GetClipboardSequenceNumber() };
             if cur_seq != before_seq {
                 changed = true;
                 break;
+            }
+            if attempt == 5 {
+                send_ctrl_c();
             }
         }
         let copied = if changed { read_unicode_clipboard() } else { None };
@@ -596,6 +600,8 @@ pub fn spawn(app: AppHandle) {
                     if last_popup_at.elapsed() < Duration::from_millis(120) {
                         continue;
                     }
+                    // Allow browsers and Electron apps to commit the mouse-up selection range.
+                    tokio::time::sleep(Duration::from_millis(55)).await;
                     let app_clone = app.clone();
                     let _ = tokio::task::spawn_blocking(move || {
                         try_extract_and_show(&app_clone, x, y);

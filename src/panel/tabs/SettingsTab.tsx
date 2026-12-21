@@ -98,17 +98,49 @@ function normHotkey(raw: string): string {
   return raw.trim().toLowerCase().replace(/\s+/g, "");
 }
 
+function keyFromEvent(e: React.KeyboardEvent<HTMLInputElement>): string | null {
+  const code = e.code;
+  if (code.startsWith("Key") && code.length === 4) return code.slice(3).toUpperCase();
+  if (code.startsWith("Digit") && code.length === 6) return code.slice(5);
+  if (/^F\d{1,2}$/.test(code)) return code;
+  const codeMap: Record<string, string> = {
+    Space: "Space",
+    Minus: "-",
+    Equal: "=",
+    BracketLeft: "[",
+    BracketRight: "]",
+    Backslash: "\\",
+    Semicolon: ";",
+    Quote: "'",
+    Comma: ",",
+    Period: ".",
+    Slash: "/",
+    Backquote: "`",
+    ArrowUp: "Up",
+    ArrowDown: "Down",
+    ArrowLeft: "Left",
+    ArrowRight: "Right",
+    Tab: "Tab",
+    Enter: "Enter",
+  };
+  if (codeMap[code]) return codeMap[code];
+  const k = e.key;
+  if (!k || ["Process", "Dead", "Unidentified", "AltGraph", "Control", "Shift", "Alt", "Meta"].includes(k)) {
+    return null;
+  }
+  return k.length === 1 ? k.toUpperCase() : k;
+}
+
 function captureKeyCombo(e: React.KeyboardEvent<HTMLInputElement>): string | null {
-  if (["Control", "Shift", "Alt", "Meta"].includes(e.key)) return null;
+  if (["Control", "Shift", "Alt", "Meta", "AltGraph"].includes(e.key)) return null;
   const mods: string[] = [];
   if (e.ctrlKey) mods.push("Ctrl");
   if (e.altKey) mods.push("Alt");
   if (e.shiftKey) mods.push("Shift");
   if (e.metaKey) mods.push("Super");
   if (mods.length === 0) return null;
-  let key = e.key;
-  if (key === " ") key = "Space";
-  else if (key.length === 1) key = key.toUpperCase();
+  const key = keyFromEvent(e);
+  if (!key) return null;
   return [...mods, key].join("+");
 }
 
@@ -123,7 +155,7 @@ function ShortcutsSection({
 }: {
   cfg: ConfigView;
   onChangeGlobal: (patch: Partial<ConfigView>) => void;
-  onSaveGlobal: () => Promise<boolean>;
+  onSaveGlobal: () => Promise<{ ok: boolean; error?: string }>;
   onSyncSavedGlobal?: (saved: ConfigView) => void;
   onVoiceDirtyChange?: (dirty: boolean) => void;
   externalSaveRef?: { current: (() => Promise<boolean>) | null };
@@ -195,25 +227,30 @@ function ShortcutsSection({
     setSavingVoice(true);
     setMsg(null);
     try {
-      const globalOk = await onSaveGlobal();
-      if (!globalOk) {
-        setMsg({ tone: "error", text: "全局热键保存或系统注册失败，请检查下方提示并更换组合键。" });
+      const globalRes = await onSaveGlobal();
+      if (!globalRes.ok) {
+        setMsg({
+          tone: "error",
+          text: globalRes.error
+            ? `全局热键保存失败：${globalRes.error}`
+            : "全局热键保存或系统注册失败，请更换组合键后重试。",
+        });
         return false;
       }
       const nextVoicePayload = {
         ...voiceView.config,
-        ptt_hotkey: voiceDraft.ptt_hotkey.trim() || DEFAULT_HOTKEYS.ptt_hotkey,
-        hotkey_rewrite: voiceDraft.hotkey_rewrite.trim() || DEFAULT_HOTKEYS.hotkey_rewrite,
-        hotkey_duplex: voiceDraft.hotkey_duplex.trim() || DEFAULT_HOTKEYS.hotkey_duplex,
-        hotkey_transcript: voiceDraft.hotkey_transcript.trim() || DEFAULT_HOTKEYS.hotkey_transcript,
+        ptt_hotkey: voiceDraft.ptt_hotkey.trim(),
+        hotkey_rewrite: voiceDraft.hotkey_rewrite.trim(),
+        hotkey_duplex: voiceDraft.hotkey_duplex.trim(),
+        hotkey_transcript: voiceDraft.hotkey_transcript.trim(),
       };
       const updated = await api.saveVoiceConfig(nextVoicePayload);
       setVoiceView(updated);
       const savedDraft = {
-        ptt_hotkey: updated.config.ptt_hotkey || DEFAULT_HOTKEYS.ptt_hotkey,
-        hotkey_rewrite: updated.config.hotkey_rewrite || DEFAULT_HOTKEYS.hotkey_rewrite,
-        hotkey_duplex: updated.config.hotkey_duplex || DEFAULT_HOTKEYS.hotkey_duplex,
-        hotkey_transcript: updated.config.hotkey_transcript || DEFAULT_HOTKEYS.hotkey_transcript,
+        ptt_hotkey: updated.config.ptt_hotkey,
+        hotkey_rewrite: updated.config.hotkey_rewrite,
+        hotkey_duplex: updated.config.hotkey_duplex,
+        hotkey_transcript: updated.config.hotkey_transcript,
       };
       setVoiceDraft(savedDraft);
       setVoiceBaseline(JSON.stringify(savedDraft));
@@ -1490,10 +1527,11 @@ export function SettingsTab({
       panelStore?.refreshConfigMeta();
       setSavedMsg(clearKey ? "已清除密钥" : "已保存 · 热键即时生效");
       window.setTimeout(() => setSavedMsg(""), 2500);
-      return true;
+      return { ok: true };
     } catch (e) {
-      setErrMsg(String(e));
-      return false;
+      const errText = String(e);
+      setErrMsg(errText);
+      return { ok: false, error: errText };
     } finally {
       setSaving(false);
     }
@@ -1966,8 +2004,11 @@ export function SettingsTab({
         {section === "shortcuts" && (
           <ShortcutsSection
             cfg={cfg}
-            onChangeGlobal={(patch) => setCfg({ ...cfg, ...patch })}
-            onSaveGlobal={() => persist(false)}
+            onChangeGlobal={(patch) => setCfg((prev) => (prev ? { ...prev, ...patch } : prev))}
+            onSaveGlobal={async () => {
+              const res = await persist(false);
+              return typeof res === "boolean" ? { ok: res } : res;
+            }}
             onSyncSavedGlobal={(saved) => {
               const p = saved.blacklist_processes.join(", ");
               const k = saved.blacklist_keywords.join(", ");

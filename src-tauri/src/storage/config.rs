@@ -1386,9 +1386,7 @@ impl AppConfig {
         self.auto_downgrade_on_limit = input.auto_downgrade_on_limit;
         self.hotkey_summon = input.hotkey_summon.trim().to_string();
         self.hotkey_stealth = input.hotkey_stealth.trim().to_string();
-        if !input.hotkey_control.trim().is_empty() {
-            self.hotkey_control = input.hotkey_control.trim().to_string();
-        }
+        self.hotkey_control = input.hotkey_control.trim().to_string();
         self.autostart_silent = input.autostart_silent;
         self.exclude_from_capture = input.exclude_from_capture;
         self.theme = input.theme;

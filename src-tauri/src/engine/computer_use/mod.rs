@@ -10,6 +10,7 @@
 pub mod audit;
 pub mod protocol;
 pub mod safety;
+pub mod transport;
 
 use crate::llm::provider::{stream_completion, ChatMessageInput, ImageInput};
 use crate::llm::quota;
@@ -23,7 +24,10 @@ use crate::win::computer_input;
 use crate::win::input_monitor;
 use crate::win::overlay;
 use crate::win::ui_text::read_ui_elements;
-use protocol::{parse_planner_decision, try_local_ui_shortcut, ActionPrimitive, PlannerDecision};
+use protocol::{
+    denormalize_coord, is_simple_click_action, parse_planner_decision, snap_to_uia_center,
+    try_local_ui_shortcut, ActionPrimitive, PlannerDecision,
+};
 use safety::{inspect_action_risk, RiskVerdict};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -121,6 +125,80 @@ struct ControlCoordinator {
 }
 
 static COORDINATOR: OnceLock<Arc<Mutex<ControlCoordinator>>> = OnceLock::new();
+static ACTIVE_EPOCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+pub fn current_epoch() -> u64 {
+    ACTIVE_EPOCH.load(std::sync::atomic::Ordering::Acquire)
+}
+
+pub fn bump_epoch() -> u64 {
+    ACTIVE_EPOCH.fetch_add(1, std::sync::atomic::Ordering::AcqRel) + 1
+}
+
+/// Restores `[0..=1000]` normalized coordinates to virtual-screen physical pixels and snaps
+/// pointer targets onto nearby interactive UIA bounding-box centers.
+fn calibrate_and_snap_primitive(
+    prim: &ActionPrimitive,
+    normalized: bool,
+    elements: &[crate::win::ui_text::UiElementNode],
+) -> (ActionPrimitive, Option<String>) {
+    let (vx, vy, vw, vh) = computer_input::virtual_screen_bounds();
+    match prim {
+        ActionPrimitive::Click { x, y, button } => {
+            let rx = denormalize_coord(*x, vx, vw, normalized);
+            let ry = denormalize_coord(*y, vy, vh, normalized);
+            let (sx, sy, hit) = snap_to_uia_center(rx, ry, elements, 24);
+            (
+                ActionPrimitive::Click {
+                    x: sx,
+                    y: sy,
+                    button: button.clone(),
+                },
+                hit,
+            )
+        }
+        ActionPrimitive::DoubleClick { x, y } => {
+            let rx = denormalize_coord(*x, vx, vw, normalized);
+            let ry = denormalize_coord(*y, vy, vh, normalized);
+            let (sx, sy, hit) = snap_to_uia_center(rx, ry, elements, 24);
+            (ActionPrimitive::DoubleClick { x: sx, y: sy }, hit)
+        }
+        ActionPrimitive::Drag { from_x, from_y, to_x, to_y } => (
+            ActionPrimitive::Drag {
+                from_x: denormalize_coord(*from_x, vx, vw, normalized),
+                from_y: denormalize_coord(*from_y, vy, vh, normalized),
+                to_x: denormalize_coord(*to_x, vx, vw, normalized),
+                to_y: denormalize_coord(*to_y, vy, vh, normalized),
+            },
+            None,
+        ),
+        ActionPrimitive::Scroll { x, y, delta_x, delta_y } => (
+            ActionPrimitive::Scroll {
+                x: denormalize_coord(*x, vx, vw, normalized),
+                y: denormalize_coord(*y, vy, vh, normalized),
+                delta_x: *delta_x,
+                delta_y: *delta_y,
+            },
+            None,
+        ),
+        other => (other.clone(), None),
+    }
+}
+
+fn is_sensitive_auth_or_lock_process(proc_name: &str) -> bool {
+    let low = proc_name.trim().to_ascii_lowercase();
+    matches!(
+        low.as_str(),
+        "lockapp.exe"
+            | "logonui.exe"
+            | "consent.exe"
+            | "1password.exe"
+            | "keepass.exe"
+            | "keepassxc.exe"
+            | "bitwarden.exe"
+            | "lastpass.exe"
+    )
+}
 
 fn coordinator() -> Arc<Mutex<ControlCoordinator>> {
     COORDINATOR
@@ -176,6 +254,7 @@ fn speak_feedback_if_enabled(app: &AppHandle, enabled: bool, line: &str) {
 }
 
 pub fn pause_run(app: &AppHandle, reason: Option<&str>) {
+    bump_epoch();
     let coord = coordinator();
     let snap = {
         let mut c = coord.lock().unwrap();
@@ -207,6 +286,8 @@ pub fn resume_run(app: &AppHandle) {
 }
 
 pub fn abort_run(app: &AppHandle, kill_switch: bool) {
+    bump_epoch();
+    crate::win::capture::stop_control_ring();
     computer_input::release_all_modifiers();
     overlay::hide_dry_run_preview();
     input_monitor::disarm_control_kill_switch();
@@ -264,6 +345,8 @@ pub fn steer_from_voice(app: &AppHandle, spoken_text: &str) -> Result<String, St
     if clean.is_empty() {
         return Ok(String::new());
     }
+    // Barge-in epoch bump immediately invalidates any queued stale actions.
+    bump_epoch();
     let low = clean.to_lowercase();
     if ["停止", "急停", "停下", "别动", "取消操控", "stop", "abort", "cancel"]
         .iter()
@@ -462,7 +545,7 @@ pub fn start_task_with_tier(
                 return;
             }
 
-            // Expand batched sequences (openSkydive fast path) or single primitive
+            let turn_epoch = current_epoch();
             let batch: Vec<ActionPrimitive> = if decision.sequence.is_empty() {
                 vec![decision.primitive.clone()]
             } else {
@@ -472,9 +555,19 @@ pub fn start_task_with_tier(
             let live_tier = current_snapshot().safety_tier;
             let is_dry_run = live_tier == ControlSafetyTier::DryRun;
 
-            for prim in batch {
-                if check_interrupt(&app_loop).await {
+            for raw_prim in batch {
+                if current_epoch() != turn_epoch || check_interrupt(&app_loop).await {
                     return;
+                }
+                if is_sensitive_auth_or_lock_process(&proc_name) {
+                    let msg = format!("检测到敏感系统/密码窗口（{proc_name}），已自动黑屏暂停推流");
+                    finish_with(&app_loop, ControlRunStatus::BlockedPrivacy, msg);
+                    return;
+                }
+                let (prim, snapped_label) =
+                    calibrate_and_snap_primitive(&raw_prim, decision.normalized_coords, &elements);
+                if is_simple_click_action(&prim) && snapped_label.is_some() {
+                    crate::storage::logs::append("control", "uia center snap applied");
                 }
                 if let ActionPrimitive::Done { summary } = &prim {
                     record_audit_row(
@@ -511,6 +604,7 @@ pub fn start_task_with_tier(
                     sequence: Vec::new(),
                     target_label: decision.target_label.clone(),
                     target_rect: decision.target_rect,
+                    normalized_coords: false,
                 };
                 let mut verdict = inspect_action_risk(
                     &prim_decision,
@@ -805,6 +899,7 @@ pub async fn run_ephemeral_subtask(
                 sequence: Vec::new(),
                 target_label: decision.target_label.clone(),
                 target_rect: decision.target_rect,
+                normalized_coords: false,
             };
             let mut verdict = inspect_action_risk(
                 &prim_decision,
@@ -1220,10 +1315,12 @@ async fn execute_primitive(primitive: &ActionPrimitive) -> Result<String, String
     match primitive {
         ActionPrimitive::Click { x, y, button } => {
             computer_input::inject_click(*x, *y, button)?;
+            computer_input::nudge_cursor_micro(4, 4);
             Ok(format!("已点击 ({x}, {y})"))
         }
         ActionPrimitive::DoubleClick { x, y } => {
             computer_input::inject_double_click(*x, *y)?;
+            computer_input::nudge_cursor_micro(4, 4);
             Ok(format!("已双击 ({x}, {y})"))
         }
         ActionPrimitive::Drag { from_x, from_y, to_x, to_y } => {
@@ -1353,5 +1450,36 @@ mod tests {
         let guard = EphemeralCleanupGuard;
         drop(guard);
         assert!(!input_monitor::is_kill_switch_tripped());
+    }
+
+    #[test]
+    fn epoch_barge_in_and_uia_calibration_work() {
+        let e1 = current_epoch();
+        let e2 = bump_epoch();
+        assert!(e2 > e1);
+
+        let nodes = vec![crate::win::ui_text::UiElementNode {
+            role: "button".into(),
+            name: "Confirm".into(),
+            bounding_box: [900, 500, 80, 40],
+        }];
+        let click = ActionPrimitive::Click {
+            x: 920,
+            y: 510,
+            button: "left".into(),
+        };
+        let (calibrated, hit) = calibrate_and_snap_primitive(&click, false, &nodes);
+        assert_eq!(
+            calibrated,
+            ActionPrimitive::Click {
+                x: 940,
+                y: 520,
+                button: "left".into()
+            }
+        );
+        assert_eq!(hit.as_deref(), Some("Confirm"));
+        assert!(is_sensitive_auth_or_lock_process("LockApp.exe"));
+        assert!(is_sensitive_auth_or_lock_process("1Password.exe"));
+        assert!(!is_sensitive_auth_or_lock_process("notepad.exe"));
     }
 }

@@ -71,6 +71,62 @@ pub struct PlannerDecision {
     pub target_label: Option<String>,
     #[serde(default)]
     pub target_rect: Option<[i32; 4]>,
+    /// When true, `(x, y)` coordinates are normalized `[0..=1000]` and calibrated to the virtual screen.
+    #[serde(default)]
+    pub normalized_coords: bool,
+}
+
+/// Converts a `[0..=1000]` normalized coordinate into physical virtual-screen pixels,
+/// supporting negative multi-monitor offsets.
+pub fn denormalize_coord(val: i32, origin: i32, span: i32, normalized: bool) -> i32 {
+    if !normalized {
+        return val;
+    }
+    let clamped = val.clamp(0, 1000) as f64;
+    origin + ((clamped / 1000.0) * (span.max(1) - 1) as f64).round() as i32
+}
+
+/// Returns `true` for simple pointer/scroll actions that do not require verbose reasoning tokens.
+pub fn is_simple_click_action(prim: &ActionPrimitive) -> bool {
+    matches!(
+        prim,
+        ActionPrimitive::Click { .. } | ActionPrimitive::DoubleClick { .. } | ActionPrimitive::Scroll { .. }
+    )
+}
+
+/// Snaps `(x, y)` to the center of the nearest interactive UI Automation element bounding box
+/// when inside the element or within `max_dist_px`, eliminating pointer drift on small buttons.
+pub fn snap_to_uia_center(
+    x: i32,
+    y: i32,
+    elements: &[UiElementNode],
+    max_dist_px: i32,
+) -> (i32, i32, Option<String>) {
+    let mut best: Option<(i64, i32, i32, String)> = None;
+    let max_d2 = (max_dist_px as i64) * (max_dist_px as i64);
+    for el in elements {
+        let [bx, by, bw, bh] = el.bounding_box;
+        if bw <= 0 || bh <= 0 || bw > 900 || bh > 400 {
+            continue;
+        }
+        let cx = bx + bw / 2;
+        let cy = by + bh / 2;
+        let inside = x >= bx && x <= bx + bw && y >= by && y <= by + bh;
+        let dx = (x - cx) as i64;
+        let dy = (y - cy) as i64;
+        let d2 = dx * dx + dy * dy;
+        if inside || d2 <= max_d2 {
+            let score = if inside { d2 / 4 } else { d2 };
+            if best.as_ref().is_none_or(|b| score < b.0) {
+                best = Some((score, cx, cy, el.name.clone()));
+            }
+        }
+    }
+    if let Some((_, cx, cy, name)) = best {
+        (cx, cy, Some(name))
+    } else {
+        (x, y, None)
+    }
 }
 
 impl ActionPrimitive {
@@ -161,12 +217,18 @@ pub fn parse_planner_decision(raw: &str) -> Result<PlannerDecision, String> {
         serde_json::from_value(action_val.clone()).map_err(|e| format!("动作原语解析失败: {e}"))?
     };
 
+    let normalized_coords = val
+        .get("normalized_coords")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+
     Ok(PlannerDecision {
         thought,
         primitive,
         sequence,
         target_label,
         target_rect,
+        normalized_coords,
     })
 }
 
@@ -195,6 +257,7 @@ pub fn try_local_ui_shortcut(goal: &str, elements: &[UiElementNode]) -> Option<P
             sequence: Vec::new(),
             target_label: Some(desc.to_string()),
             target_rect: None,
+            normalized_coords: false,
         });
     }
     if matches!(lower.as_str(), "向下滚动" | "往下滑" | "scroll down") {
@@ -204,6 +267,7 @@ pub fn try_local_ui_shortcut(goal: &str, elements: &[UiElementNode]) -> Option<P
             sequence: Vec::new(),
             target_label: Some("向下滚动".into()),
             target_rect: None,
+            normalized_coords: false,
         });
     }
     if matches!(lower.as_str(), "向上滚动" | "往上滑" | "scroll up") {
@@ -213,6 +277,7 @@ pub fn try_local_ui_shortcut(goal: &str, elements: &[UiElementNode]) -> Option<P
             sequence: Vec::new(),
             target_label: Some("向上滚动".into()),
             target_rect: None,
+            normalized_coords: false,
         });
     }
     for prefix in ["切换到", "激活窗口", "focus "] {
@@ -227,6 +292,7 @@ pub fn try_local_ui_shortcut(goal: &str, elements: &[UiElementNode]) -> Option<P
                     sequence: Vec::new(),
                     target_label: Some(win_q.to_string()),
                     target_rect: None,
+                    normalized_coords: false,
                 });
             }
         }
@@ -264,6 +330,7 @@ pub fn try_local_ui_shortcut(goal: &str, elements: &[UiElementNode]) -> Option<P
         sequence: Vec::new(),
         target_label: Some(hit.name.clone()),
         target_rect: Some(hit.bounding_box),
+        normalized_coords: false,
     })
 }
 
@@ -309,5 +376,21 @@ mod tests {
         .unwrap();
         assert_eq!(batch.sequence.len(), 3);
         assert!(matches!(batch.primitive, ActionPrimitive::Click { x: 10, y: 20, .. }));
+    }
+
+    #[test]
+    fn denormalizes_negative_monitor_and_snaps_to_uia_center() {
+        assert_eq!(denormalize_coord(500, -1920, 3840, true), 0);
+        assert_eq!(denormalize_coord(1000, 0, 1920, true), 1919);
+        assert_eq!(denormalize_coord(320, 0, 1920, false), 320);
+
+        let nodes = vec![UiElementNode {
+            role: "button".into(),
+            name: "Submit".into(),
+            bounding_box: [400, 300, 100, 40],
+        }];
+        let (sx, sy, hit) = snap_to_uia_center(412, 315, &nodes, 24);
+        assert_eq!((sx, sy), (450, 320));
+        assert_eq!(hit.as_deref(), Some("Submit"));
     }
 }

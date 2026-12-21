@@ -1,112 +1,47 @@
-import { useEffect, useId, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { api } from "../shared/ipc";
 import { isTauriRuntime } from "../shared/lifePreview";
 import { CloseIcon, MicIcon } from "../shared/icons";
 import type { ControlRunSnapshot, ControlSafetyTier } from "../shared/types";
 import { SkydiveDemo } from "./SkydiveDemo";
+import { SkydiveOrbCanvas } from "./SkydiveOrbCanvas";
 
-export function SkydiveCloudMascot({
-  className = "w-[56px] h-[56px]",
-  animate = true,
-}: {
-  className?: string;
-  animate?: boolean;
-}) {
-  const uid = useId().replace(/:/g, "");
-  const gradId = `skydive-body-${uid}`;
-  const rimFilterId = `skydive-rim-${uid}`;
-  const dropShadowId = `skydive-drop-${uid}`;
+function LiveWaveform() {
+  const barsRef = useRef<(HTMLSpanElement | null)[]>([]);
+  useEffect(() => {
+    let rafId = 0;
+    const t0 = performance.now();
+    const phases = [0.0, 1.3, 2.5, 3.7];
+    const weights = [0.7, 1.0, 0.94, 0.68];
+    const tick = (now: number) => {
+      const t = (now - t0) / 1000;
+      const simWave = 0.28 + 0.25 * Math.sin(t * 2.8) * Math.sin(t * 1.1 + 0.5);
+      for (let i = 0; i < 4; i++) {
+        const el = barsRef.current[i];
+        if (!el) continue;
+        const osc = 0.5 + 0.5 * Math.sin(t * (7.0 + i * 1.05) + phases[i]);
+        const h = 3.5 + simWave * 12 * weights[i] * (0.35 + 0.65 * osc);
+        el.style.height = `${Math.max(3.5, Math.min(15, h)).toFixed(1)}px`;
+      }
+      rafId = requestAnimationFrame(tick);
+    };
+    rafId = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(rafId);
+  }, []);
 
   return (
-    <svg
-      viewBox="0 0 100 100"
-      className={`${className} overflow-visible`}
-      aria-hidden="true"
-    >
-      <defs>
-        <filter id={dropShadowId} x="-25%" y="-25%" width="150%" height="150%">
-          <feDropShadow dx="0" dy="2.5" stdDeviation="3.2" floodColor="#000000" floodOpacity="0.34" />
-        </filter>
-
-        {/* Unified vertical sky-blue to periwinkle gradient across the entire cloud */}
-        <linearGradient id={gradId} gradientUnits="userSpaceOnUse" x1="0" y1="8" x2="0" y2="92">
-          <stop offset="0%" stopColor="#95C2DD" />
-          <stop offset="52%" stopColor="#83AAD3" />
-          <stop offset="100%" stopColor="#7190C6" />
-        </linearGradient>
-
-        {/* True inner-edge frosted milky-white glow computed from the union alpha of the 6 lobes */}
-        <filter id={rimFilterId} x="-20%" y="-20%" width="140%" height="140%">
-          <feColorMatrix
-            in="SourceAlpha"
-            type="matrix"
-            values="0 0 0 0 1
-                    0 0 0 0 1
-                    0 0 0 0 1
-                    0 0 0 -1 1"
-            result="invAlpha"
-          />
-          <feGaussianBlur in="invAlpha" stdDeviation="5.6" result="blurredRim" />
-          <feComponentTransfer in="blurredRim" result="boostedRim">
-            <feFuncA type="gamma" amplitude="1.18" exponent="0.72" offset="0" />
-          </feComponentTransfer>
-          <feFlood floodColor="#EAF4FD" floodOpacity="1" result="rimColor" />
-          <feComposite in="rimColor" in2="boostedRim" operator="in" result="coloredRim" />
-          <feComposite in="coloredRim" in2="SourceAlpha" operator="in" result="innerRim" />
-          <feMerge>
-            <feMergeNode in="SourceGraphic" />
-            <feMergeNode in="innerRim" />
-          </feMerge>
-        </filter>
-      </defs>
-
-      <g filter={`url(#${dropShadowId})`}>
-        {/* 6 plump overlapping circular lobes with unified frosted rim */}
-        <g
-          filter={`url(#${rimFilterId})`}
-          style={
-            animate
-              ? {
-                  transformOrigin: "50px 50px",
-                  animation: "skydive-cloud-breathe 3.4s ease-in-out infinite",
-                }
-              : undefined
-          }
-        >
-          <circle cx="50" cy="50" r="30" fill={`url(#${gradId})`} />
-          <circle cx="44.5" cy="26.0" r="20.4" fill={`url(#${gradId})`} />
-          <circle cx="67.2" cy="32.0" r="19.2" fill={`url(#${gradId})`} />
-          <circle cx="73.8" cy="54.0" r="18.8" fill={`url(#${gradId})`} />
-          <circle cx="56.8" cy="73.2" r="19.6" fill={`url(#${gradId})`} />
-          <circle cx="33.2" cy="67.8" r="19.6" fill={`url(#${gradId})`} />
-          <circle cx="26.2" cy="45.8" r="19.2" fill={`url(#${gradId})`} />
-        </g>
-
-        {/* Chubby rounded boomerang cursor arrow pointing up-left */}
-        <path
-          d="M 37.6 44.8
-             Q 35.2 35.8, 44.4 38.4
-             L 60.4 43.5
-             Q 68.4 46.2, 62.0 51.8
-             Q 54.0 54.0, 53.8 61.2
-             Q 51.2 69.8, 44.5 62.8
-             Z"
-          fill="#2F3A47"
+    <span className="flex items-center gap-[3px] h-[18px] shrink-0 mr-0.5" aria-hidden="true">
+      {[0, 1, 2, 3].map((i) => (
+        <span
+          key={i}
+          ref={(el) => {
+            barsRef.current[i] = el;
+          }}
+          className="w-[2.2px] h-[4px] rounded-full bg-[#ECECEE]"
         />
-      </g>
-
-      <style>{`
-        @keyframes skydive-cloud-breathe {
-          0%, 100% { transform: scale(1) rotate(0deg); }
-          50% { transform: scale(1.03) rotate(2deg); }
-        }
-        @keyframes skydive-wave {
-          0%, 100% { transform: scaleY(0.7); opacity: 0.72; }
-          50% { transform: scaleY(1.35); opacity: 1; }
-        }
-      `}</style>
-    </svg>
+      ))}
+    </span>
   );
 }
 
@@ -119,16 +54,16 @@ function StopCircleButton({
   onClick: () => void;
   size?: "sm" | "md";
 }) {
-  const dim = size === "sm" ? "w-[24px] h-[24px]" : "w-[26px] h-[26px]";
-  const sq = size === "sm" ? "w-[8.5px] h-[8.5px]" : "w-[9.5px] h-[9.5px]";
+  const dim = size === "sm" ? "w-[26px] h-[26px]" : "w-[28px] h-[28px]";
+  const sq = size === "sm" ? "w-[9px] h-[9px]" : "w-[10px] h-[10px]";
   return (
     <button
       type="button"
       title={title}
       onClick={onClick}
-      className={`${dim} rounded-full bg-[#EBEBEB] hover:bg-white text-[#242424] flex items-center justify-center cursor-pointer shrink-0 transition-colors`}
+      className={`${dim} rounded-full bg-[#ECECEE] hover:bg-white text-[#202022] flex items-center justify-center cursor-pointer shrink-0 transition-transform active:scale-90`}
     >
-      <span className={`${sq} rounded-[2px] bg-[#242424]`} />
+      <span className={`${sq} rounded-[2.2px] bg-[#202022]`} />
     </button>
   );
 }
@@ -137,9 +72,11 @@ export function SkydiveBarCanvas({
   snap,
   goalInput,
   err,
+  tier = "guarded_auto",
   onGoalInputChange,
   onSubmit,
   onToggleVoice,
+  onToggleTier,
   onStop,
   onClose,
   onApproval,
@@ -148,9 +85,11 @@ export function SkydiveBarCanvas({
   snap: ControlRunSnapshot | null;
   goalInput: string;
   err?: string;
+  tier?: ControlSafetyTier;
   onGoalInputChange: (val: string) => void;
   onSubmit: () => void;
   onToggleVoice: () => void;
+  onToggleTier?: () => void;
   onStop: () => void;
   onClose: () => void;
   onApproval: (approved: boolean) => void;
@@ -159,16 +98,17 @@ export function SkydiveBarCanvas({
   const isListeningOnly = Boolean(snap?.voice_listening) && snap?.status !== "running" && snap?.status !== "waiting_approval";
   const isRunning = snap?.status === "running" || snap?.status === "waiting_approval" || snap?.status === "paused_takeover";
   const hasApproval = snap?.status === "waiting_approval" && Boolean(snap.pending_approval);
+  const isGuide = tier === "dry_run";
 
   return (
     <div onMouseDown={onMouseDown} className="w-full flex flex-col items-center justify-start select-none cursor-grab">
       {isListeningOnly ? (
         <div className="flex flex-col items-center pt-0.5">
-          <div className="-mb-2.5 z-10 pointer-events-none">
-            <SkydiveCloudMascot className="w-[56px] h-[56px]" />
+          <div className="-mb-3.5 z-10 pointer-events-none">
+            <SkydiveOrbCanvas size={64} />
           </div>
-          <div className="h-[36px] pl-3.5 pr-1.5 rounded-full bg-[#363636] border border-white/[0.06] shadow-[0_6px_20px_rgba(0,0,0,0.45)] flex items-center gap-2.5">
-            <span className="text-[13.5px] font-normal tracking-tight text-[#F2F2F2]">Listening</span>
+          <div className="h-[38px] pl-4 pr-1.5 rounded-full bg-[#363636] border border-white/[0.075] shadow-[0_0_0_1px_rgba(0,0,0,0.28),0_6px_20px_rgba(0,0,0,0.28)] flex items-center gap-3">
+            <span className="text-[14px] font-medium tracking-[-0.01em] text-white">Listening</span>
             <StopCircleButton size="sm" title="停止监听" onClick={onStop} />
           </div>
         </div>
@@ -179,33 +119,16 @@ export function SkydiveBarCanvas({
               e.preventDefault();
               onSubmit();
             }}
-            className="w-[252px] h-[38px] pl-4 pr-1.5 rounded-full bg-[#363636] border border-white/[0.06] shadow-[0_6px_20px_rgba(0,0,0,0.45)] flex items-center gap-2.5"
+            className="w-[264px] h-[42px] pl-4 pr-1.5 rounded-full bg-[#363636] hover:bg-[#3d3d40] border border-white/[0.075] shadow-[0_0_0_1px_rgba(0,0,0,0.28),0_6px_20px_rgba(0,0,0,0.28)] flex items-center gap-2.5 transition-all"
           >
             <input
               aria-label="Talk or type"
               value={goalInput}
               onChange={(e) => onGoalInputChange(e.target.value)}
-              placeholder="Talk or type"
-              className="flex-1 min-w-0 bg-transparent text-[13.5px] text-[#ECECEC] placeholder:text-[#CECECE] focus:outline-none"
+              placeholder={snap?.step ? "Working…" : "Talk or type"}
+              className="flex-1 min-w-0 bg-transparent text-[14.5px] text-white placeholder:text-[#D1D1D1] focus:outline-none"
             />
-            <span className="flex items-center gap-[3px] shrink-0 mr-0.5" aria-hidden="true">
-              <span
-                className="w-[2px] h-[4px] rounded-full bg-[#E8E8E8]"
-                style={{ animation: "skydive-wave 1.1s ease-in-out infinite 0s" }}
-              />
-              <span
-                className="w-[2px] h-[6px] rounded-full bg-[#E8E8E8]"
-                style={{ animation: "skydive-wave 1.1s ease-in-out infinite 0.16s" }}
-              />
-              <span
-                className="w-[2px] h-[5px] rounded-full bg-[#E8E8E8]"
-                style={{ animation: "skydive-wave 1.1s ease-in-out infinite 0.32s" }}
-              />
-              <span
-                className="w-[2px] h-[4px] rounded-full bg-[#E8E8E8]"
-                style={{ animation: "skydive-wave 1.1s ease-in-out infinite 0.48s" }}
-              />
-            </span>
+            <LiveWaveform />
             <StopCircleButton size="md" title="停止运行 (Esc+Esc)" onClick={onStop} />
           </form>
         </div>
@@ -217,22 +140,36 @@ export function SkydiveBarCanvas({
                 e.preventDefault();
                 onSubmit();
               }}
-              className="w-[252px] h-[38px] pl-4 pr-2.5 rounded-full bg-[#363636] border border-white/[0.06] shadow-[0_6px_20px_rgba(0,0,0,0.45)] flex items-center gap-2"
+              className="w-[264px] h-[42px] pl-4 pr-2.5 rounded-full bg-[#363636] hover:bg-[#3d3d40] border border-white/[0.075] shadow-[0_0_0_1px_rgba(0,0,0,0.28),0_6px_20px_rgba(0,0,0,0.28)] flex items-center gap-1.5 transition-colors"
             >
               <input
                 aria-label="Control computer"
                 value={goalInput}
                 onChange={(e) => onGoalInputChange(e.target.value)}
                 placeholder={err || "Control computer"}
-                className="flex-1 min-w-0 bg-transparent text-[13.5px] text-[#ECECEC] placeholder:text-[#CECECE] focus:outline-none"
+                className="flex-1 min-w-0 bg-transparent text-[14.5px] text-white placeholder:text-[#D1D1D1] focus:outline-none"
               />
+              {onToggleTier && (
+                <button
+                  type="button"
+                  title={isGuide ? "Guide 模式：仅标注不操作（点击切换 Drive）" : "Drive 模式：护栏内自动接管（点击切换 Guide）"}
+                  onClick={onToggleTier}
+                  className={`h-5 px-1.5 rounded-full text-[10px] font-medium shrink-0 cursor-pointer transition-colors ${
+                    isGuide
+                      ? "bg-[#2563EB]/25 text-[#93C5FD]"
+                      : "bg-white/10 text-[#D1D1D1] hover:text-white"
+                  }`}
+                >
+                  {isGuide ? "Guide" : "Drive"}
+                </button>
+              )}
               <button
                 type="button"
                 title="语音操控"
                 onClick={onToggleVoice}
-                className="w-7 h-7 rounded-full text-[#C2C2C2] hover:text-white flex items-center justify-center cursor-pointer shrink-0 transition-colors"
+                className="w-7 h-7 rounded-full text-[#D1D1D1] hover:text-white flex items-center justify-center cursor-pointer shrink-0 transition-colors"
               >
-                <MicIcon className="w-[15px] h-[15px]" />
+                <MicIcon className="w-[16px] h-[16px]" />
               </button>
             </form>
             <button
@@ -240,7 +177,7 @@ export function SkydiveBarCanvas({
               title="关闭"
               onMouseDown={(e) => e.stopPropagation()}
               onClick={onClose}
-              className="absolute -top-1.5 -right-1.5 w-[20px] h-[20px] rounded-full bg-[#3C3C3C] hover:bg-[#4E4E4E] border border-white/[0.08] text-[#E6E6E6] flex items-center justify-center cursor-pointer shadow-[0_2px_6px_rgba(0,0,0,0.45)]"
+              className="absolute -top-1.5 -right-1.5 w-[20px] h-[20px] rounded-full bg-[#3C3C3C] hover:bg-[#4E4E4E] border border-white/[0.1] text-[#E6E6E6] flex items-center justify-center cursor-pointer shadow-[0_2px_6px_rgba(0,0,0,0.45)]"
             >
               <CloseIcon className="w-2.5 h-2.5" />
             </button>
@@ -249,22 +186,22 @@ export function SkydiveBarCanvas({
       )}
 
       {hasApproval && snap?.pending_approval && (
-        <div className="mt-1.5 w-[252px] h-[38px] px-3.5 rounded-full bg-[#363636] border border-white/[0.08] shadow-[0_6px_20px_rgba(0,0,0,0.45)] flex items-center justify-between gap-2">
-          <span className="min-w-0 flex-1 truncate text-[11.5px] text-[#ECECEC]">
+        <div className="mt-1.5 w-[264px] h-[40px] px-3.5 rounded-full bg-[#363636] border border-white/[0.12] shadow-[0_6px_20px_rgba(0,0,0,0.45)] flex items-center justify-between gap-2">
+          <span className="min-w-0 flex-1 truncate text-[11.5px] text-white">
             {snap.pending_approval.action}
           </span>
           <div className="flex items-center gap-1.5 shrink-0">
             <button
               type="button"
               onClick={() => onApproval(false)}
-              className="h-6 px-2.5 rounded-full bg-[#3A3A3A] hover:bg-[#4A4A4A] text-[11px] text-[#E5E5E5] cursor-pointer"
+              className="h-6 px-2.5 rounded-full bg-[#4A4A4E] hover:bg-[#5A5A5E] text-[11px] text-[#ECECEE] cursor-pointer"
             >
               拒绝
             </button>
             <button
               type="button"
               onClick={() => onApproval(true)}
-              className="h-6 px-2.5 rounded-full bg-[#EAEAEA] hover:bg-white text-[11px] font-medium text-[#1E1E1E] cursor-pointer"
+              className="h-6 px-2.5 rounded-full bg-[#ECECEE] hover:bg-white text-[11px] font-medium text-[#202022] cursor-pointer"
             >
               允许
             </button>
@@ -304,11 +241,11 @@ export function SkydiveBarApp() {
   useEffect(() => {
     if (!inTauri) return;
     if (isListeningOnly) {
-      void api.resizeSkydiveBar(200, hasApproval ? 148 : 98);
+      void api.resizeSkydiveBar(200, hasApproval ? 154 : 104);
     } else if (hasApproval) {
-      void api.resizeSkydiveBar(312, 108);
+      void api.resizeSkydiveBar(312, 112);
     } else {
-      void api.resizeSkydiveBar(312, 54);
+      void api.resizeSkydiveBar(312, 58);
     }
   }, [inTauri, isListeningOnly, hasApproval]);
 
@@ -339,6 +276,12 @@ export function SkydiveBarApp() {
     }
   };
 
+  const toggleTier = () => {
+    const next: ControlSafetyTier = tier === "dry_run" ? "guarded_auto" : "dry_run";
+    setTier(next);
+    void api.setControlSafetyTier(next);
+  };
+
   const handleStop = async () => {
     if (snap?.voice_listening) {
       try {
@@ -365,9 +308,11 @@ export function SkydiveBarApp() {
         snap={snap}
         goalInput={goalInput}
         err={err}
+        tier={tier}
         onGoalInputChange={setGoalInput}
         onSubmit={() => void handleSubmit()}
         onToggleVoice={() => void toggleVoice()}
+        onToggleTier={toggleTier}
         onStop={() => void handleStop()}
         onClose={() => void api.closeSkydiveMode()}
         onApproval={(ok) => void api.respondComputerUseApproval(ok)}

@@ -133,7 +133,60 @@ pub fn block_diff_ratio(prev: &[u64], cur: &[u64]) -> f32 {
     changed as f32 / cur.len() as f32
 }
 
-/// Encodes a control frame with block-level change detection, skipping JPEG encoding when static.
+pub const MAX_CONTROL_FRAME_BYTES: usize = 190 * 1024;
+
+/// Downscales `img` into a `48x27` luminance buffer for fast grayscale frame-diff gating.
+pub fn compute_grayscale_thumb(img: &RgbImage) -> Vec<u8> {
+    let small = image::imageops::resize(img, 48, 27, FilterType::Nearest);
+    small
+        .pixels()
+        .map(|p| ((p[0] as u16 * 77 + p[1] as u16 * 150 + p[2] as u16 * 29) >> 8) as u8)
+        .collect()
+}
+
+/// Returns normalized `[0.0..=1.0]` pixel-change fraction between two `48x27` grayscale thumbs.
+pub fn grayscale_diff_ratio(prev: &[u8], cur: &[u8]) -> f32 {
+    if prev.len() != cur.len() || cur.is_empty() {
+        return 1.0;
+    }
+    let changed = prev
+        .iter()
+        .zip(cur.iter())
+        .filter(|(&a, &b)| a.abs_diff(b) > 10)
+        .count();
+    changed as f32 / cur.len() as f32
+}
+
+/// Crops a local region around `(cursor_x, cursor_y)` in screen coordinates and zooms it to
+/// `zoom_width` for dense small-icon disambiguation (`Crop & Zoom`).
+pub fn crop_and_zoom_region(
+    img: &RgbImage,
+    cursor_x: i32,
+    cursor_y: i32,
+    crop_w: u32,
+    crop_h: u32,
+    zoom_width: u32,
+    quality: u8,
+) -> Option<String> {
+    if img.width() == 0 || img.height() == 0 {
+        return None;
+    }
+    let cw = crop_w.clamp(64, img.width());
+    let ch = crop_h.clamp(48, img.height());
+    let x0 = (cursor_x - (cw as i32) / 2).clamp(0, (img.width() - cw) as i32) as u32;
+    let y0 = (cursor_y - (ch as i32) / 2).clamp(0, (img.height() - ch) as i32) as u32;
+    let cropped = image::imageops::crop_imm(img, x0, y0, cw, ch).to_image();
+    let zw = zoom_width.max(cw);
+    let zh = ((ch as f64 * zw as f64) / cw as f64).round().max(1.0) as u32;
+    let zoomed = image::imageops::resize(&cropped, zw, zh, FilterType::Triangle);
+    let mut buf = Vec::with_capacity(32 * 1024);
+    let mut enc = JpegEncoder::new_with_quality(&mut buf, quality.clamp(45, 90));
+    enc.encode_image(&zoomed).ok()?;
+    Some(B64.encode(&buf))
+}
+
+/// Encodes a control frame with block-level + grayscale change detection, capping JPEG size at
+/// `<= 190 KB` (`MAX_CONTROL_FRAME_BYTES`) for low-latency streaming.
 pub fn encode_control_frame(
     img: &RgbImage,
     target_width: u32,
@@ -164,9 +217,17 @@ pub fn encode_control_frame(
     } else {
         img.clone()
     };
+    let mut q = quality.clamp(40, 90);
     let mut buf = Vec::with_capacity(64 * 1024);
-    let mut enc = JpegEncoder::new_with_quality(&mut buf, quality.clamp(35, 92));
-    let _ = enc.encode_image(&scaled);
+    loop {
+        buf.clear();
+        let mut enc = JpegEncoder::new_with_quality(&mut buf, q);
+        let _ = enc.encode_image(&scaled);
+        if buf.len() <= MAX_CONTROL_FRAME_BYTES || q <= 42 {
+            break;
+        }
+        q = q.saturating_sub(12).max(42);
+    }
     let encode_ms = t_enc.elapsed().as_secs_f64() * 1000.0;
     let bytes_len = buf.len();
     ControlFrameResult {
@@ -182,14 +243,15 @@ pub fn encode_control_frame(
     }
 }
 
-/// Captures the primary monitor (or a target window) for low-latency control mode and logs timings.
+/// Captures the primary monitor via non-blocking DXGI Desktop Duplication (falling back to GDI
+/// when DXGI is unavailable) and encodes with diff gating (`<= 190 KB`).
 pub fn capture_control_frame(
     target_width: u32,
     prev_blocks: Option<&[u64]>,
     quality: u8,
 ) -> Result<ControlFrameResult, String> {
     let t0 = std::time::Instant::now();
-    let img = capture_primary_rgb()?;
+    let img = capture_desktop_fast_rgb()?;
     let capture_ms = t0.elapsed().as_secs_f64() * 1000.0;
     let res = encode_control_frame(&img, target_width, prev_blocks, quality, 0.02, capture_ms);
     crate::storage::logs::append(
@@ -200,6 +262,143 @@ pub fn capture_control_frame(
         ),
     );
     Ok(res)
+}
+
+#[cfg(windows)]
+fn capture_dxgi_frame_rgb() -> Result<RgbImage, String> {
+    use windows::core::Interface;
+    use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_HARDWARE;
+    use windows::Win32::Graphics::Direct3D11::{
+        D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext, ID3D11Texture2D,
+        D3D11_CPU_ACCESS_READ, D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_MAPPED_SUBRESOURCE,
+        D3D11_MAP_READ, D3D11_SDK_VERSION, D3D11_TEXTURE2D_DESC, D3D11_USAGE_STAGING,
+    };
+    use windows::Win32::Graphics::Dxgi::{
+        IDXGIDevice, IDXGIOutput1, IDXGIOutputDuplication, IDXGIResource, DXGI_OUTDUPL_FRAME_INFO,
+    };
+    unsafe {
+        let mut device: Option<ID3D11Device> = None;
+        let mut ctx: Option<ID3D11DeviceContext> = None;
+        D3D11CreateDevice(
+            None,
+            D3D_DRIVER_TYPE_HARDWARE,
+            None,
+            D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+            None,
+            D3D11_SDK_VERSION,
+            Some(&mut device),
+            None,
+            Some(&mut ctx),
+        )
+        .map_err(|e| format!("D3D11CreateDevice: {e}"))?;
+        let device = device.ok_or_else(|| "no d3d11 device".to_string())?;
+        let ctx = ctx.ok_or_else(|| "no d3d11 context".to_string())?;
+        let dxgi_dev: IDXGIDevice = device.cast().map_err(|e| format!("dxgi_dev: {e}"))?;
+        let adapter = dxgi_dev.GetAdapter().map_err(|e| format!("GetAdapter: {e}"))?;
+        let output = adapter.EnumOutputs(0).map_err(|e| format!("EnumOutputs: {e}"))?;
+        let output1: IDXGIOutput1 = output.cast().map_err(|e| format!("IDXGIOutput1: {e}"))?;
+        let dupl: IDXGIOutputDuplication = output1
+            .DuplicateOutput(&device)
+            .map_err(|e| format!("DuplicateOutput: {e}"))?;
+
+        let mut frame_info = DXGI_OUTDUPL_FRAME_INFO::default();
+        let mut res: Option<IDXGIResource> = None;
+        dupl.AcquireNextFrame(16, &mut frame_info, &mut res)
+            .map_err(|e| format!("AcquireNextFrame: {e}"))?;
+        let tex: ID3D11Texture2D = res
+            .ok_or_else(|| "missing dxgi resource".to_string())?
+            .cast()
+            .map_err(|e| format!("tex cast: {e}"))?;
+        let mut desc = D3D11_TEXTURE2D_DESC::default();
+        tex.GetDesc(&mut desc);
+        desc.Usage = D3D11_USAGE_STAGING;
+        desc.BindFlags = 0;
+        desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ.0 as u32;
+        desc.MiscFlags = 0;
+        let mut staging: Option<ID3D11Texture2D> = None;
+        device
+            .CreateTexture2D(&desc, None, Some(&mut staging))
+            .map_err(|e| format!("CreateTexture2D: {e}"))?;
+        let staging = staging.ok_or_else(|| "no staging tex".to_string())?;
+        ctx.CopyResource(&staging, &tex);
+        let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+        ctx.Map(&staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))
+            .map_err(|e| format!("Map: {e}"))?;
+
+        let w = desc.Width as usize;
+        let h = desc.Height as usize;
+        let pitch = mapped.RowPitch as usize;
+        let ptr = mapped.pData as *const u8;
+        let mut rgb = Vec::with_capacity(w * h * 3);
+        for y in 0..h {
+            let row = std::slice::from_raw_parts(ptr.add(y * pitch), w * 4);
+            for px in row.chunks_exact(4) {
+                rgb.push(px[2]);
+                rgb.push(px[1]);
+                rgb.push(px[0]);
+            }
+        }
+        ctx.Unmap(&staging, 0);
+        let _ = dupl.ReleaseFrame();
+        RgbImage::from_raw(desc.Width, desc.Height, rgb)
+            .ok_or_else(|| "failed to build RgbImage from DXGI".to_string())
+    }
+}
+
+/// Captures primary screen via DXGI Desktop Duplication first, falling back to GDI BitBlt.
+pub fn capture_desktop_fast_rgb() -> Result<RgbImage, String> {
+    #[cfg(windows)]
+    {
+        if let Ok(img) = capture_dxgi_frame_rgb() {
+            return Ok(img);
+        }
+        return capture_primary_rgb();
+    }
+    #[cfg(not(windows))]
+    {
+        Err("desktop capture unsupported on this platform".to_string())
+    }
+}
+
+static RING_ACTIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static RING_BUFFER: std::sync::OnceLock<std::sync::Mutex<std::collections::VecDeque<ControlFrameResult>>> =
+    std::sync::OnceLock::new();
+
+fn ring_store() -> &'static std::sync::Mutex<std::collections::VecDeque<ControlFrameResult>> {
+    RING_BUFFER.get_or_init(|| std::sync::Mutex::new(std::collections::VecDeque::with_capacity(8)))
+}
+
+/// Starts the non-blocking 20 FPS local capture ring buffer for low-latency control runs.
+pub fn start_control_ring(target_width: u32, quality: u8) {
+    use std::sync::atomic::Ordering;
+    if RING_ACTIVE.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    std::thread::spawn(move || {
+        let mut prev_blocks: Option<Vec<u64>> = None;
+        while RING_ACTIVE.load(Ordering::Acquire) {
+            if let Ok(res) = capture_control_frame(target_width, prev_blocks.as_deref(), quality) {
+                if !res.skipped {
+                    prev_blocks = Some(res.block_hashes.clone());
+                    let mut buf = ring_store().lock().unwrap();
+                    if buf.len() >= 8 {
+                        buf.pop_front();
+                    }
+                    buf.push_back(res);
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+    });
+}
+
+pub fn stop_control_ring() {
+    RING_ACTIVE.store(false, std::sync::atomic::Ordering::Release);
+    ring_store().lock().unwrap().clear();
+}
+
+pub fn latest_ring_frame() -> Option<ControlFrameResult> {
+    ring_store().lock().unwrap().back().cloned()
 }
 
 #[cfg(windows)]
@@ -888,5 +1087,23 @@ mod tests {
         }
         let third = encode_control_frame(&changed, 1280, Some(&first.block_hashes), 70, 0.02, 0.0);
         assert!(!third.skipped && third.diff_ratio >= 0.02 && third.bytes_len > 0);
+        assert!(third.bytes_len <= MAX_CONTROL_FRAME_BYTES);
+    }
+
+    #[test]
+    fn grayscale_diff_and_crop_zoom_work() {
+        let a = RgbImage::from_pixel(1280, 720, image::Rgb([30, 30, 30]));
+        let mut b = a.clone();
+        for y in 100..300 {
+            for x in 100..400 {
+                b.put_pixel(x, y, image::Rgb([220, 220, 220]));
+            }
+        }
+        let ga = compute_grayscale_thumb(&a);
+        let gb = compute_grayscale_thumb(&b);
+        assert_eq!(grayscale_diff_ratio(&ga, &ga), 0.0);
+        assert!(grayscale_diff_ratio(&ga, &gb) > 0.05);
+        let crop = crop_and_zoom_region(&b, 250, 200, 240, 160, 480, 72);
+        assert!(crop.is_some());
     }
 }

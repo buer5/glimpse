@@ -334,6 +334,39 @@ pub fn inject_key_combo(keys: &[String]) -> Result<(), String> {
     }
 }
 
+/// Returns `(origin_x, origin_y, width, height)` of the Windows virtual desktop
+/// (supports multi-monitor setups with negative coordinates).
+pub fn virtual_screen_bounds() -> (i32, i32, i32, i32) {
+    #[cfg(windows)]
+    unsafe {
+        (
+            GetSystemMetrics(SM_XVIRTUALSCREEN),
+            GetSystemMetrics(SM_YVIRTUALSCREEN),
+            GetSystemMetrics(SM_CXVIRTUALSCREEN).max(1),
+            GetSystemMetrics(SM_CYVIRTUALSCREEN).max(1),
+        )
+    }
+    #[cfg(not(windows))]
+    {
+        (0, 0, 1920, 1080)
+    }
+}
+
+/// Nudges the cursor slightly after clicking dense icon areas so hover tooltips do not
+/// occlude the next observed frame.
+pub fn nudge_cursor_micro(dx: i32, dy: i32) {
+    #[cfg(windows)]
+    {
+        let _guard = SyntheticScope::enter();
+        let inp = make_mouse_input(dx, dy, 0, MOUSEEVENTF_MOVE);
+        unsafe {
+            let _ = SendInput(&[inp], std::mem::size_of::<INPUT>() as i32);
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = (dx, dy);
+}
+
 pub fn focus_window_by_title(title_query: &str) -> Result<String, String> {
     #[cfg(windows)]
     {

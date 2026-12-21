@@ -108,7 +108,39 @@ static HUMAN_TAKEOVER_TRIPPED: AtomicBool = AtomicBool::new(false);
 static SYNTHETIC_INPUT_ACTIVE: AtomicBool = AtomicBool::new(false);
 static LAST_ESC_DOWN_MS: AtomicU64 = AtomicU64::new(0);
 static PHYSICAL_MOUSE_ACCUM: AtomicI32 = AtomicI32::new(0);
+static SHAKE_STATE: OnceLock<std::sync::Mutex<MouseShakeDetector>> = OnceLock::new();
 static CONTROL_INTERRUPT_NOTIFY: OnceLock<Arc<Notify>> = OnceLock::new();
+
+#[derive(Debug, Default)]
+pub(crate) struct MouseShakeDetector {
+    last_sign_x: i32,
+    flips: u32,
+    travel_px: i32,
+    window_start_ms: u64,
+}
+
+impl MouseShakeDetector {
+    /// Detects rapid back-and-forth mouse shaking (`>= 4` reversals totaling `>= 360px` within `650ms`)
+    /// as a local physical kill switch alongside double-`Esc`.
+    pub(crate) fn feed(&mut self, dx: i32, dy: i32, now_ms: u64) -> bool {
+        if now_ms.saturating_sub(self.window_start_ms) > 650 {
+            self.window_start_ms = now_ms;
+            self.flips = 0;
+            self.travel_px = 0;
+            self.last_sign_x = 0;
+        }
+        let mag = dx.abs() + dy.abs();
+        self.travel_px += mag;
+        let sign = if dx.abs() >= 12 { dx.signum() } else { 0 };
+        if sign != 0 {
+            if self.last_sign_x != 0 && sign != self.last_sign_x {
+                self.flips += 1;
+            }
+            self.last_sign_x = sign;
+        }
+        self.flips >= 4 && self.travel_px >= 360
+    }
+}
 
 pub fn control_interrupt_notify() -> Arc<Notify> {
     CONTROL_INTERRUPT_NOTIFY
@@ -251,7 +283,16 @@ unsafe extern "system" fn input_wndproc(
                     {
                         let flags = mouse.Anonymous.Anonymous.usButtonFlags;
                         let physical_delta = mouse.lLastX.abs() + mouse.lLastY.abs();
-                        if flags != 0
+                        let shook = SHAKE_STATE
+                            .get_or_init(|| std::sync::Mutex::new(MouseShakeDetector::default()))
+                            .lock()
+                            .unwrap()
+                            .feed(mouse.lLastX, mouse.lLastY, now_epoch_ms());
+                        if shook {
+                            KILL_SWITCH_TRIPPED.store(true, Ordering::Release);
+                            super::computer_input::release_all_modifiers();
+                            control_interrupt_notify().notify_waiters();
+                        } else if flags != 0
                             || PHYSICAL_MOUSE_ACCUM.fetch_add(physical_delta, Ordering::AcqRel) + physical_delta >= 28
                         {
                             HUMAN_TAKEOVER_TRIPPED.store(true, Ordering::Release);
@@ -479,5 +520,15 @@ mod tests {
         // Drag > 10px
         t.on_left_down(300, 300);
         assert!(t.on_left_up(340, 305, 5000, 500));
+    }
+
+    #[test]
+    fn mouse_shake_trips_kill_switch() {
+        let mut d = MouseShakeDetector::default();
+        assert!(!d.feed(80, 0, 100));
+        assert!(!d.feed(-90, 0, 180));
+        assert!(!d.feed(95, 0, 260));
+        assert!(!d.feed(-85, 0, 340));
+        assert!(d.feed(90, 0, 420));
     }
 }

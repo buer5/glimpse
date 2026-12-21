@@ -1,5 +1,15 @@
 # Changelog
 
+## 4.0.0-beta.6
+
+-   **Skydive 液态玻璃云朵指针前端升级**（[SkydiveOrbCanvas.tsx](src/skydive/SkydiveOrbCanvas.tsx)、[SkydiveBarApp.tsx](src/skydive/SkydiveBarApp.tsx)、[SkydiveDemo.tsx](src/skydive/SkydiveDemo.tsx)）：
+    -   1:1 移植 6 瓣液态玻璃云朵 Canvas 渲染器：几何圆角 6 瓣轮廓、动态扫掠光源、双频率轨道焦散光斑、多层内倒角高光、双层玻璃折射细边与嵌入式磨砂深灰指针（支持弹出凹槽态与呼吸动效）。
+    -   胶囊条同步校准为 `#363636` 实底胶囊与 `#ECECEE` 停止圆钮，内置 `Guide / Drive` 快捷切换。
+-   **Skydive & ComputerUse Harness 全面升级**：
+    -   **实时采集与推流控制**（[capture.rs](src-tauri/src/win/capture.rs)）：接入 Windows `DXGI Desktop Duplication`（自动降级 GDI `BitBlt`）与 20 FPS 本地环形缓冲 `start_control_ring`；新增灰度缩略图帧差门控、单帧 `<= 190 KB` 自适应压缩与光标周边高分局部 `Crop & Zoom`。
+    -   **全双工传输与混合坐标定位**（[transport.rs](src-tauri/src/engine/computer_use/transport.rs)、[protocol.rs](src-tauri/src/engine/computer_use/protocol.rs)、[mod.rs](src-tauri/src/engine/computer_use/mod.rs)）：新增 `WebRTC / WebSocket / HTTP` 最新帧丢弃过期语义传输层；支持 `0..1000` 归一化坐标校准（含多显示器负坐标偏移）、`UIA` 控件中心自动吸附及简单点击关闭冗长推理标志。
+    -   **异步调度、Epoch 打断与本地硬熔断**（[computer_input.rs](src-tauri/src/win/computer_input.rs)、[input_monitor.rs](src-tauri/src/win/input_monitor.rs)）：新增单调递增 `ACTIVE_EPOCH` 打断状态机、点击密集区 `4px` 光标微移防遮挡、大幅快速晃动鼠标急停检测（`MouseShakeDetector`）及锁屏/UAC/密码管理器进程黑屏暂停保护。
+
 ## 4.0.0-beta.5
 
 -   **彻底消除 Skydive 与划词浮窗的意外系统外框并修复关闭按钮**（[skydive_bar.rs](src-tauri/src/win/skydive_bar.rs)、[selection_menu.rs](src-tauri/src/win/selection_menu.rs)、[SkydiveBarApp.tsx](src/skydive/SkydiveBarApp.tsx)）：

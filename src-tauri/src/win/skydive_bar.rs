@@ -55,10 +55,9 @@ fn top_center_work_area() -> (f64, (i32, i32, i32, i32)) {
 fn apply_topmost_tool_style(window: &WebviewWindow, no_activate: bool) {
     use windows::Win32::Foundation::HWND;
     use windows::Win32::UI::WindowsAndMessaging::{
-        GetWindowLongPtrW, SetWindowLongPtrW, SetWindowPos, GWL_EXSTYLE, GWL_STYLE,
-        HWND_TOPMOST, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-        WS_CAPTION, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_MAXIMIZEBOX,
-        WS_MINIMIZEBOX, WS_THICKFRAME,
+        GetWindowLongPtrW, SetWindowLongPtrW, SetWindowPos, GWL_EXSTYLE, HWND_TOPMOST,
+        SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+        WS_EX_TOPMOST,
     };
     let Ok(raw) = window.hwnd() else { return };
     let hwnd = HWND(raw.0 as *mut _);
@@ -71,12 +70,6 @@ fn apply_topmost_tool_style(window: &WebviewWindow, no_activate: bool) {
         if desired != ex {
             SetWindowLongPtrW(hwnd, GWL_EXSTYLE, desired);
         }
-        let style = GetWindowLongPtrW(hwnd, GWL_STYLE);
-        let frame_bits =
-            (WS_CAPTION.0 | WS_THICKFRAME.0 | WS_MINIMIZEBOX.0 | WS_MAXIMIZEBOX.0) as isize;
-        if style & frame_bits != 0 {
-            SetWindowLongPtrW(hwnd, GWL_STYLE, style & !frame_bits);
-        }
         let _ = SetWindowPos(
             hwnd,
             HWND_TOPMOST,
@@ -84,7 +77,7 @@ fn apply_topmost_tool_style(window: &WebviewWindow, no_activate: bool) {
             0,
             0,
             0,
-            SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
         );
     }
 }
@@ -101,6 +94,7 @@ fn ensure_bar_window(app: &AppHandle) -> Result<WebviewWindow, String> {
         .inner_size(BAR_W, BAR_H)
         .decorations(false)
         .transparent(true)
+        .shadow(false)
         .always_on_top(true)
         .skip_taskbar(true)
         .resizable(false)

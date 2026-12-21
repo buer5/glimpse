@@ -1,5 +1,11 @@
 # Changelog
 
+## 4.0.0-beta.5
+
+-   **彻底消除 Skydive 与划词浮窗的意外系统外框并修复关闭按钮**（[skydive_bar.rs](src-tauri/src/win/skydive_bar.rs)、[selection_menu.rs](src-tauri/src/win/selection_menu.rs)、[SkydiveBarApp.tsx](src/skydive/SkydiveBarApp.tsx)）：
+    -   为 `skydive` 与 `selection` 无边框透明窗口显式启用 `.shadow(false)`，并移除 `build()` 之后修改 `GWL_STYLE` 与触发 `SWP_FRAMECHANGED` 的逻辑，保留 `tao` 原生无边框 DWM 合成（仅配置 `GWL_EXSTYLE` 置顶与工具窗属性），彻底消除 Windows 经典浅蓝标题栏与白边遮挡顶部 `×` 按钮的问题。
+    -   为 Skydive 右上角 `×` 按钮补齐 `onMouseDown` 冒泡阻断，避免点击关闭误触发窗口拖拽。
+
 ## 4.0.0-beta.4
 
 -   **应用全新 Skydive 前端与 1:1 云朵指针图标**（[SkydiveBarApp.tsx](src/skydive/SkydiveBarApp.tsx)、[SkydiveDemo.tsx](src/skydive/SkydiveDemo.tsx)）：

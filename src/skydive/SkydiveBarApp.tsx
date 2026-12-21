@@ -238,6 +238,7 @@ export function SkydiveBarCanvas({
             <button
               type="button"
               title="关闭"
+              onMouseDown={(e) => e.stopPropagation()}
               onClick={onClose}
               className="absolute -top-1.5 -right-1.5 w-[20px] h-[20px] rounded-full bg-[#3C3C3C] hover:bg-[#4E4E4E] border border-white/[0.08] text-[#E6E6E6] flex items-center justify-center cursor-pointer shadow-[0_2px_6px_rgba(0,0,0,0.45)]"
             >

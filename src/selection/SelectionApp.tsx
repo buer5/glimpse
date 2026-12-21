@@ -232,6 +232,7 @@ export function SelectionApp() {
           <button
             type="button"
             title="关闭"
+            onMouseDown={(e) => e.stopPropagation()}
             onClick={() => void api.selectionHide(true)}
             className="w-6 h-6 rounded-full hover:bg-[var(--bg-subtle)] text-[var(--text-muted)] hover:text-[var(--text-primary)] flex items-center justify-center cursor-pointer shrink-0 transition-colors"
           >

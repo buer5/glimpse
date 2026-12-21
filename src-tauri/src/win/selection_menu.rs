@@ -214,11 +214,22 @@ pub fn hide_popup(app: &AppHandle, force: bool) {
     VISIBLE.store(false, Ordering::Release);
     *WINDOW_RECT.lock().unwrap() = None;
     if let Some(w) = app.get_webview_window(LABEL) {
+        #[cfg(windows)]
+        if let Ok(raw) = w.hwnd() {
+            use windows::Win32::Foundation::HWND;
+            use windows::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_HIDE};
+            unsafe {
+                let _ = ShowWindow(HWND(raw.0 as *mut _), SW_HIDE);
+            }
+        }
         let _ = w.hide();
     }
 }
 
 pub fn resize_popup(app: &AppHandle, logical_w: f64, logical_h: f64) -> Result<(), String> {
+    if !VISIBLE.load(Ordering::Acquire) {
+        return Ok(());
+    }
     let Some(w) = app.get_webview_window(LABEL) else {
         return Ok(());
     };

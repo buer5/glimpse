@@ -123,8 +123,8 @@ export function SkydiveBarCanvas({
           >
             <CloseIcon className="w-2.5 h-2.5" />
           </button>
-          <div className="-mb-7 z-10 pointer-events-none">
-            <SkydiveOrbCanvas size={128} />
+          <div className="-mb-9 z-10 pointer-events-none">
+            <SkydiveOrbCanvas size={164} />
           </div>
           <div className="h-[40px] pl-4 pr-1.5 rounded-full bg-[#363636] border border-white/[0.075] shadow-[0_0_0_1px_rgba(0,0,0,0.28),0_6px_20px_rgba(0,0,0,0.28)] flex items-center gap-3 transition-all duration-200">
             <span className="text-[14.5px] font-medium tracking-[-0.01em] text-white">Listening</span>
@@ -297,7 +297,7 @@ export function SkydiveBarApp() {
   useEffect(() => {
     if (!inTauri) return;
     if (isListeningOnly) {
-      void api.resizeSkydiveBar(220, hasApproval ? 222 : 172);
+      void api.resizeSkydiveBar(220, hasApproval ? 256 : 206);
     } else if (hasApproval) {
       void api.resizeSkydiveBar(324, 118);
     } else {

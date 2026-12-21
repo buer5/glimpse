@@ -154,6 +154,9 @@ pub fn show_bar(app: &AppHandle) -> Result<(), String> {
 }
 
 pub fn resize_bar(app: &AppHandle, logical_w: f64, logical_h: f64) -> Result<(), String> {
+    if !is_visible() {
+        return Ok(());
+    }
     let Some(w) = app.get_webview_window(LABEL) else {
         return Ok(());
     };
@@ -177,6 +180,14 @@ pub fn resize_bar(app: &AppHandle, logical_w: f64, logical_h: f64) -> Result<(),
 pub fn hide_bar(app: &AppHandle) {
     BAR_VISIBLE.store(false, Ordering::Release);
     if let Some(w) = app.get_webview_window(LABEL) {
+        #[cfg(windows)]
+        if let Ok(raw) = w.hwnd() {
+            use windows::Win32::Foundation::HWND;
+            use windows::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_HIDE};
+            unsafe {
+                let _ = ShowWindow(HWND(raw.0 as *mut _), SW_HIDE);
+            }
+        }
         let _ = w.hide();
     }
 }

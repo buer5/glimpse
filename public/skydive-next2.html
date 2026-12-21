@@ -1,0 +1,2885 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Skydive Liquid-Glass Cloud, Cursor & On-Screen Drawing Replica</title>
+  <style>
+    :root {
+      --bg-stage: #171719;
+      --pill-fill: #363636;
+      --pill-hover: #3d3d40;
+      --pill-border: rgba(255, 255, 255, 0.075);
+      --pill-outer-ring: rgba(0, 0, 0, 0.28);
+      --text-status: #ffffff;
+      --text-muted: #d1d1d1;
+      --stop-disc: #ececee;
+      --stop-square: #202022;
+      --hint-color: rgba(255, 255, 255, 0.36);
+      --dock-bg: rgba(26, 28, 34, 0.72);
+      --dock-border: rgba(255, 255, 255, 0.12);
+      --dock-text: rgba(255, 255, 255, 0.68);
+      --callout-bg: rgba(16, 18, 24, 0.88);
+      --callout-border: rgba(255, 255, 255, 0.14);
+      --callout-text: #f8fafc;
+      --bare-note-text: rgba(244, 248, 255, 0.92);
+      --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", "Inter", "PingFang SC", sans-serif;
+      --font-mono: "SF Mono", "JetBrains Mono", Consolas, monospace;
+    }
+
+    body.light-theme {
+      --bg-stage: #7ec4ff;
+      --pill-fill: rgba(214, 240, 255, 0.74);
+      --pill-hover: rgba(226, 245, 255, 0.88);
+      --pill-border: rgba(255, 255, 255, 0.58);
+      --pill-outer-ring: rgba(56, 130, 220, 0.14);
+      --text-status: #101824;
+      --text-muted: #3a4c63;
+      --stop-disc: #141820;
+      --stop-square: #f4f8fc;
+      --hint-color: rgba(16, 36, 64, 0.56);
+      --dock-bg: rgba(250, 253, 255, 0.72);
+      --dock-border: rgba(255, 255, 255, 0.78);
+      --dock-text: rgba(18, 38, 66, 0.76);
+      --callout-bg: rgba(18, 22, 30, 0.88);
+      --callout-border: rgba(255, 255, 255, 0.18);
+      --callout-text: #ffffff;
+      --bare-note-text: rgba(15, 28, 48, 0.92);
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+      -webkit-font-smoothing: antialiased;
+      -moz-osx-font-smoothing: grayscale;
+    }
+
+    html, body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: var(--bg-stage);
+      color: var(--text-status);
+      font-family: var(--font-sans);
+      user-select: none;
+    }
+
+    /* =====================================================================
+       Clean Studio Canvas
+    ===================================================================== */
+    .stage {
+      position: relative;
+      width: 100%;
+      height: 100%;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: flex-start;
+      padding-top: 116px;
+      background:
+        radial-gradient(circle at 50% 24%, rgba(132, 184, 248, 0.055) 0%, transparent 48%),
+        var(--bg-stage);
+      transition: background 0.45s ease;
+    }
+
+    body.light-theme .stage {
+      background:
+        radial-gradient(ellipse 60% 55% at 22% 28%, #5ab2ff 0%, transparent 62%),
+        radial-gradient(ellipse 55% 60% at 80% 72%, #e6f4ff 0%, transparent 60%),
+        radial-gradient(ellipse 50% 50% at 50% 45%, #8bc9ff 0%, #68b8ff 100%);
+    }
+
+    /* Full-Viewport Drawing & Ink Layer */
+    .draw-canvas {
+      position: fixed;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      pointer-events: none;
+      z-index: 20;
+    }
+
+    /* HTML Layer for Skydive Streaming Text Callouts & Hover Dismiss X */
+    .callout-layer {
+      position: fixed;
+      inset: 0;
+      pointer-events: none;
+      z-index: 25;
+      overflow: hidden;
+    }
+
+    /* Skydive Pill Text Callout (calibrated to n6xVNRmRofw 00:28-00:34 & PTuBIC_1tmc 00:52) */
+    .skydive-callout {
+      position: fixed;
+      pointer-events: auto;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 6px 13px;
+      border-radius: 999px;
+      background: var(--callout-bg);
+      backdrop-filter: blur(16px) saturate(160%);
+      -webkit-backdrop-filter: blur(16px) saturate(160%);
+      border: 1px solid var(--callout-border);
+      color: var(--callout-text);
+      font-size: 13.5px;
+      font-weight: 500;
+      line-height: 1.35;
+      letter-spacing: -0.01em;
+      box-shadow: 0 8px 26px rgba(0, 0, 0, 0.34);
+      max-width: 280px;
+      transform: translate(-50%, -50%) scale(0.92);
+      opacity: 0;
+      filter: blur(4px);
+      transition:
+        opacity 0.24s cubic-bezier(0.16, 1, 0.3, 1),
+        transform 0.28s cubic-bezier(0.16, 1, 0.3, 1),
+        filter 0.24s ease;
+    }
+
+    .skydive-callout.bare-note {
+      background: transparent;
+      backdrop-filter: none;
+      -webkit-backdrop-filter: none;
+      border: none;
+      box-shadow: none;
+      padding: 4px 6px;
+      border-radius: 8px;
+      color: var(--bare-note-text);
+      font-size: 14.5px;
+      font-weight: 450;
+      text-shadow: 0 1px 10px rgba(0, 0, 0, 0.28);
+    }
+
+    body.light-theme .skydive-callout.bare-note {
+      text-shadow: 0 1px 8px rgba(255, 255, 255, 0.45);
+    }
+
+    .skydive-callout.visible {
+      opacity: 1;
+      filter: blur(0px);
+      transform: translate(-50%, -50%) scale(1);
+    }
+
+    .skydive-callout.exiting {
+      opacity: 0;
+      filter: blur(3px);
+      transform: translate(-50%, -50%) scale(0.95);
+    }
+
+    /* Official Skydive Solid Streaming Dot ● (verified in T2iFLz6a1KA 01:35-01:38 & n6xVNRmRofw 00:30-00:33) */
+    .stream-dot {
+      display: inline-block;
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: currentColor;
+      vertical-align: middle;
+      margin-left: 3px;
+      animation: dotPulse 0.72s ease-in-out infinite;
+    }
+
+    @keyframes dotPulse {
+      0%, 100% { transform: scale(1); opacity: 0.92; }
+      50%      { transform: scale(0.92); opacity: 0.76; }
+    }
+
+    /* Hover upper-left X dismiss button (verified in Skydive Illustrator demo & docs) */
+    .callout-dismiss {
+      position: absolute;
+      top: -8px;
+      left: -8px;
+      width: 19px;
+      height: 19px;
+      border-radius: 50%;
+      border: 1px solid rgba(255, 255, 255, 0.2);
+      background: rgba(28, 30, 36, 0.92);
+      color: rgba(255, 255, 255, 0.85);
+      font-size: 11px;
+      line-height: 1;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      opacity: 0;
+      transform: scale(0.75);
+      transition: opacity 0.16s ease, transform 0.16s ease, background 0.15s ease;
+    }
+
+    .skydive-callout:hover .callout-dismiss {
+      opacity: 1;
+      transform: scale(1);
+    }
+
+    .callout-dismiss:hover {
+      background: #ef4444;
+      color: #fff;
+      border-color: transparent;
+    }
+
+    /* Click Ripple at Pointer Tip */
+    .click-ripple {
+      position: fixed;
+      width: 16px;
+      height: 16px;
+      border-radius: 50%;
+      border: 1.6px solid rgba(235, 247, 255, 0.92);
+      background: rgba(180, 220, 255, 0.14);
+      pointer-events: none;
+      z-index: 45;
+      transform: translate(-50%, -50%) scale(0.35);
+      animation: rippleOut 0.42s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+    }
+
+    @keyframes rippleOut {
+      0%   { transform: translate(-50%, -50%) scale(0.35); opacity: 0.95; }
+      100% { transform: translate(-50%, -50%) scale(2.8); opacity: 0; }
+    }
+
+    /* =====================================================================
+       Core Skydive Floating Capsule & 6-Lobe Liquid-Glass Cloud Orb
+    ===================================================================== */
+    .skydive-anchor {
+      position: relative;
+      z-index: 35;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .orb-stage {
+      position: fixed;
+      top: 0;
+      left: 0;
+      width: 164px;
+      height: 164px;
+      pointer-events: auto;
+      cursor: pointer;
+      z-index: 40;
+      will-change: transform, opacity;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .orb-canvas {
+      width: 164px;
+      height: 164px;
+      display: block;
+    }
+
+    /* Detached Autonomous Cursor (tip-anchored with velocity smear & crisp white outline) */
+    .detached-cursor-stage {
+      position: fixed;
+      top: 0;
+      left: 0;
+      width: 160px;
+      height: 160px;
+      pointer-events: none;
+      z-index: 52;
+      will-change: transform, opacity;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .detached-cursor-canvas {
+      width: 160px;
+      height: 160px;
+      display: block;
+    }
+
+    .pill-capsule {
+      position: relative;
+      height: 44px;
+      border-radius: 9999px;
+      background: var(--pill-fill);
+      backdrop-filter: blur(18px);
+      -webkit-backdrop-filter: blur(18px);
+      border: 1px solid var(--pill-border);
+      box-shadow:
+        0 0 0 1px var(--pill-outer-ring),
+        0 6px 20px rgba(0, 0, 0, 0.28),
+        0 2px 6px rgba(0, 0, 0, 0.16);
+      display: flex;
+      align-items: center;
+      overflow: hidden;
+      will-change: width, transform;
+      transition: background 0.22s ease, border-color 0.22s ease;
+    }
+
+    .pill-capsule:hover { background: var(--pill-hover); }
+
+    .pill-content {
+      width: 100%;
+      height: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 7px 0 18px;
+      gap: 10px;
+    }
+
+    .pill-capsule[data-state="idle"] .pill-content { padding: 0 12px 0 18px; }
+    .pill-capsule[data-state="listening"] .pill-content { padding: 0 7px 0 16px; }
+
+    .pill-left {
+      position: relative;
+      flex: 1;
+      min-width: 0;
+      height: 100%;
+      display: flex;
+      align-items: center;
+    }
+
+    .pill-input {
+      width: 100%;
+      background: transparent;
+      border: none;
+      outline: none;
+      color: var(--text-status);
+      font-family: var(--font-sans);
+      font-size: 15px;
+      font-weight: 400;
+      letter-spacing: -0.008em;
+      caret-color: #7eb8f8;
+      transition: opacity 0.16s ease, transform 0.2s cubic-bezier(0.22, 1, 0.36, 1), filter 0.16s ease;
+    }
+
+    .pill-input::placeholder { color: var(--text-muted); }
+
+    .pill-input.hidden-input {
+      opacity: 0;
+      filter: blur(4px);
+      pointer-events: none;
+      transform: translateY(-3px) scale(0.97);
+    }
+
+    .pill-status-label {
+      position: absolute;
+      left: 0;
+      top: 50%;
+      transform: translateY(calc(-50% + 4px)) scale(0.97);
+      white-space: nowrap;
+      font-size: 15px;
+      font-weight: 500;
+      letter-spacing: -0.01em;
+      color: var(--text-status);
+      pointer-events: none;
+      opacity: 0;
+      filter: blur(5px);
+      transition:
+        opacity 0.18s ease,
+        transform 0.22s cubic-bezier(0.22, 1, 0.36, 1),
+        filter 0.18s ease;
+    }
+
+    .pill-status-label.active {
+      opacity: 1;
+      filter: blur(0px);
+      transform: translateY(-50%) scale(1);
+    }
+
+    .pill-right {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+      flex-shrink: 0;
+    }
+
+    .waveform-wrap {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 3px;
+      height: 18px;
+      overflow: hidden;
+      width: 0;
+      opacity: 0;
+      transform: scale(0.6);
+      transition:
+        width 0.26s cubic-bezier(0.34, 1.35, 0.64, 1),
+        opacity 0.18s ease,
+        transform 0.26s cubic-bezier(0.34, 1.35, 0.64, 1);
+      cursor: pointer;
+    }
+
+    .waveform-wrap.visible {
+      width: 19px;
+      opacity: 1;
+      transform: scale(1);
+    }
+
+    .wave-bar {
+      width: 2.2px;
+      height: 4px;
+      border-radius: 999px;
+      background: var(--stop-disc);
+      will-change: height;
+    }
+
+    .pill-action-btn {
+      position: relative;
+      width: 30px;
+      height: 30px;
+      border-radius: 50%;
+      border: none;
+      background: transparent;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      outline: none;
+      transition: transform 0.14s cubic-bezier(0.34, 1.56, 0.64, 1);
+    }
+
+    .pill-action-btn:active { transform: scale(0.9); }
+
+    .stop-circle-bg {
+      position: absolute;
+      inset: 0;
+      border-radius: 50%;
+      background: var(--stop-disc);
+      transform: scale(0.35);
+      opacity: 0;
+      transition:
+        transform 0.26s cubic-bezier(0.34, 1.52, 0.64, 1),
+        opacity 0.16s ease,
+        background 0.16s ease;
+    }
+
+    .pill-action-btn.is-stop .stop-circle-bg {
+      transform: scale(1);
+      opacity: 1;
+    }
+
+    .stop-square {
+      position: relative;
+      z-index: 2;
+      width: 10px;
+      height: 10px;
+      border-radius: 2.2px;
+      background: var(--stop-square);
+      transform: scale(0.5) rotate(-25deg);
+      opacity: 0;
+      transition:
+        transform 0.26s cubic-bezier(0.34, 1.52, 0.64, 1),
+        opacity 0.16s ease;
+    }
+
+    .pill-action-btn.is-stop .stop-square {
+      transform: scale(1) rotate(0deg);
+      opacity: 1;
+    }
+
+    .mic-icon {
+      position: absolute;
+      z-index: 2;
+      width: 18px;
+      height: 18px;
+      color: var(--text-muted);
+      transform: scale(1);
+      opacity: 1;
+      filter: blur(0px);
+      transition:
+        transform 0.22s cubic-bezier(0.34, 1.4, 0.64, 1),
+        opacity 0.14s ease,
+        filter 0.14s ease,
+        color 0.16s ease;
+    }
+
+    .pill-action-btn.is-stop .mic-icon {
+      transform: scale(0.5);
+      opacity: 0;
+      filter: blur(3px);
+    }
+
+    .stage-hint {
+      margin-top: 16px;
+      font-size: 12px;
+      color: var(--hint-color);
+      letter-spacing: 0.01em;
+      text-align: center;
+      pointer-events: none;
+    }
+
+    /* =====================================================================
+       Native-macOS Frosted Floating Bottom Dock (2 Clean Clusters)
+    ===================================================================== */
+    .studio-dock {
+      position: fixed;
+      bottom: 20px;
+      left: 50%;
+      transform: translateX(-50%);
+      z-index: 60;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 8px;
+      width: calc(100% - 24px);
+      max-width: 960px;
+      pointer-events: none;
+    }
+
+    .dock-bar {
+      pointer-events: auto;
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      justify-content: center;
+      gap: 2px;
+      padding: 5px 7px;
+      border-radius: 999px;
+      background: var(--dock-bg);
+      backdrop-filter: blur(22px) saturate(180%);
+      -webkit-backdrop-filter: blur(22px) saturate(180%);
+      border: 1px solid var(--dock-border);
+      box-shadow:
+        inset 0 1px 0 rgba(255, 255, 255, 0.18),
+        0 12px 32px rgba(0, 0, 0, 0.28);
+    }
+
+    .dock-sep {
+      width: 1px;
+      height: 15px;
+      background: rgba(140, 150, 170, 0.24);
+      margin: 0 3px;
+    }
+
+    .dock-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 5px 7px;
+      border-radius: 999px;
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--dock-text);
+      font-family: var(--font-sans);
+      font-size: 11.5px;
+      font-weight: 500;
+      cursor: pointer;
+      transition: all 0.15s ease;
+      white-space: nowrap;
+    }
+
+    .dock-btn:hover {
+      background: rgba(140, 175, 220, 0.14);
+      color: var(--text-status);
+    }
+
+    .dock-btn.active {
+      background: rgba(96, 165, 250, 0.22);
+      border-color: rgba(147, 197, 253, 0.45);
+      color: var(--text-status);
+    }
+
+    .dock-btn.demo-accent {
+      background: rgba(96, 165, 250, 0.16);
+      color: #93c5fd;
+    }
+
+    body.light-theme .dock-btn.demo-accent {
+      background: rgba(37, 99, 235, 0.14);
+      color: #1d4ed8;
+    }
+
+    .dock-btn.demo-accent.active {
+      background: rgba(59, 130, 246, 0.28);
+      color: #ffffff;
+    }
+
+    /* Color swatch dots inside dock */
+    .swatch-group {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 0 4px;
+    }
+
+    .swatch-dot {
+      width: 13px;
+      height: 13px;
+      border-radius: 50%;
+      border: 1.5px solid transparent;
+      cursor: pointer;
+      transition: transform 0.14s ease, border-color 0.14s ease;
+    }
+
+    .swatch-dot:hover { transform: scale(1.18); }
+    .swatch-dot.active { border-color: #ffffff; transform: scale(1.16); }
+
+    /* Inline Text Input Popover (for custom on-screen text) */
+    .text-prompt-bar {
+      pointer-events: auto;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 6px 10px 6px 14px;
+      border-radius: 999px;
+      background: var(--dock-bg);
+      backdrop-filter: blur(20px);
+      -webkit-backdrop-filter: blur(20px);
+      border: 1px solid var(--dock-border);
+      box-shadow: 0 10px 28px rgba(0, 0, 0, 0.3);
+      opacity: 0;
+      transform: translateY(8px) scale(0.96);
+      pointer-events: none;
+      transition: opacity 0.18s ease, transform 0.2s cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    .text-prompt-bar.open {
+      opacity: 1;
+      transform: translateY(0) scale(1);
+      pointer-events: auto;
+    }
+
+    .text-prompt-bar input {
+      width: 220px;
+      background: transparent;
+      border: none;
+      outline: none;
+      color: var(--text-status);
+      font-size: 13px;
+      font-family: var(--font-sans);
+    }
+
+    .text-prompt-bar input::placeholder { color: var(--dock-text); }
+
+    .toast {
+      position: fixed;
+      top: 18px;
+      left: 50%;
+      transform: translateX(-50%) translateY(-14px);
+      padding: 6px 14px;
+      border-radius: 999px;
+      background: var(--dock-bg);
+      border: 1px solid var(--dock-border);
+      color: var(--text-status);
+      font-size: 12px;
+      z-index: 80;
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 0.2s ease, transform 0.24s cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    .toast.show {
+      opacity: 1;
+      transform: translateX(-50%) translateY(0);
+    }
+  </style>
+</head>
+<body>
+  <div class="stage" id="stage">
+    <!-- Full-screen Skydive Vector Drawing + Ink Trail Canvas -->
+    <canvas class="draw-canvas" id="drawCanvas"></canvas>
+
+    <!-- HTML Overlay for Streaming Text Callouts & Bare Notes -->
+    <div class="callout-layer" id="calloutLayer"></div>
+
+    <!-- 6-Lobe Liquid-Glass Cloud Orb -->
+    <div class="orb-stage" id="orbStage" title="点击云朵：弹出 / 收回鼠标指针">
+      <canvas class="orb-canvas" id="orbCanvas"></canvas>
+    </div>
+
+    <!-- Tip-Anchored Detached Autonomous Cursor -->
+    <div class="detached-cursor-stage" id="detachedCursorStage" aria-hidden="true">
+      <canvas class="detached-cursor-canvas" id="detachedCursorCanvas"></canvas>
+    </div>
+
+    <!-- Core Floating Pill Capsule -->
+    <div class="skydive-anchor" id="skydiveAnchor">
+      <div class="pill-capsule" id="pillCapsule" data-state="listening">
+        <div class="pill-content">
+          <div class="pill-left">
+            <input
+              type="text"
+              class="pill-input hidden-input"
+              id="pillInput"
+              placeholder="Control computer"
+              autocomplete="off"
+              spellcheck="false"
+            />
+            <span class="pill-status-label active" id="pillStatusListening">Listening</span>
+            <span class="pill-status-label" id="pillStatusWorking">Working</span>
+          </div>
+
+          <div class="pill-right">
+            <div class="waveform-wrap" id="waveformWrap" title="点击切换 Listening">
+              <span class="wave-bar" id="wave0"></span>
+              <span class="wave-bar" id="wave1"></span>
+              <span class="wave-bar" id="wave2"></span>
+              <span class="wave-bar" id="wave3"></span>
+            </div>
+
+            <button class="pill-action-btn is-stop" id="pillActionBtn" type="button" aria-label="Toggle voice or stop">
+              <span class="stop-circle-bg"></span>
+              <span class="stop-square"></span>
+              <svg class="mic-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="9" y="2.5" width="6" height="11" rx="3"></rect>
+                <path d="M5 10.5a7 7 0 0 0 14 0"></path>
+                <line x1="12" y1="17.5" x2="12" y2="21"></line>
+                <line x1="8.5" y1="21" x2="15.5" y2="21"></line>
+              </svg>
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <div class="stage-hint" id="stageHint">
+        点击或拖拽画布体验 Skydive 指针实时划箭头、画圈、画框、荧光笔、聚光灯、步骤标、激光笔或流式写字 · 双击 Esc 清屏
+      </div>
+    </div>
+
+    <div class="toast" id="toast"></div>
+
+    <!-- Floating Bottom Dock -->
+    <div class="studio-dock">
+      <!-- Optional inline text input when Text Callout tool is active -->
+      <div class="text-prompt-bar" id="textPromptBar">
+        <input type="text" id="calloutTextInput" placeholder="输入标注文字，再点击画布任意处流式写入..." />
+        <button class="dock-btn active" id="btnNoteStyleToggle" type="button">胶囊样式</button>
+      </div>
+
+      <div class="dock-bar">
+        <!-- Cluster 1: Capsule States -->
+        <button class="dock-btn" data-mode="idle" type="button">Control</button>
+        <button class="dock-btn" data-mode="talk" type="button">Talk</button>
+        <button class="dock-btn active" data-mode="listening" type="button">Listening</button>
+
+        <div class="dock-sep"></div>
+
+        <!-- Cluster 2: Skydive On-Screen Drawing Tools (Classic + Original Creative Suite) -->
+        <button class="dock-btn active" data-tool="arrow" type="button">划箭头</button>
+        <button class="dock-btn" data-tool="circle" type="button">画圈</button>
+        <button class="dock-btn" data-tool="box" type="button">画框</button>
+        <button class="dock-btn" data-tool="line" type="button">画线</button>
+        <button class="dock-btn" data-tool="highlighter" type="button">荧光笔</button>
+        <button class="dock-btn" data-tool="spotlight" type="button">聚光灯</button>
+        <button class="dock-btn" data-tool="step" type="button">步骤标</button>
+        <button class="dock-btn" data-tool="laser" type="button">激光笔</button>
+        <button class="dock-btn" data-tool="text" type="button">写文字</button>
+
+        <div class="swatch-group" title="标注配色">
+          <button class="swatch-dot active" data-color="#f5c842" style="background:#f5c842;" type="button" aria-label="Gold"></button>
+          <button class="swatch-dot" data-color="#5aa8ff" style="background:#5aa8ff;" type="button" aria-label="Blue"></button>
+          <button class="swatch-dot" data-color="#34d399" style="background:#34d399;" type="button" aria-label="Green"></button>
+          <button class="swatch-dot" data-color="#f4f8ff" style="background:#f4f8ff;" type="button" aria-label="White"></button>
+        </div>
+
+        <div class="dock-sep"></div>
+
+        <!-- Cluster 3: Autonomous Guided Demo & Utilities -->
+        <button class="dock-btn demo-accent" id="btnGuidedDemo" type="button">自动演示</button>
+        <button class="dock-btn active" id="btnSound" type="button" title="液态玻璃交互音效">音效</button>
+        <button class="dock-btn" id="btnClearDraw" type="button">清空</button>
+        <button class="dock-btn" id="btnTheme" type="button">亮/暗</button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    (() => {
+      // =====================================================================
+      // 1. Physics Engine & Color Utilities
+      // =====================================================================
+      class Spring {
+        constructor(value, stiffness = 300, damping = 22, mass = 1.0) {
+          this.value = value;
+          this.target = value;
+          this.velocity = 0;
+          this.stiffness = stiffness;
+          this.damping = damping;
+          this.mass = mass;
+        }
+        set(target) { this.target = target; }
+        snap(val) { this.value = val; this.target = val; this.velocity = 0; }
+        kick(impulse) { this.velocity += impulse; }
+        tune(k, c, m = 1.0) { this.stiffness = k; this.damping = c; this.mass = m; }
+        update(dt) {
+          const force = (this.target - this.value) * this.stiffness;
+          const damp = -this.velocity * this.damping;
+          const acc = (force + damp) / this.mass;
+          this.velocity += acc * dt;
+          this.value += this.velocity * dt;
+          return this.value;
+        }
+      }
+
+      function lerp(a, b, t) { return a + (b - a) * t; }
+      function srgbToLin(c) {
+        const v = c / 255;
+        return v <= 0.04045 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4);
+      }
+      function linToSrgb(v) {
+        const clamped = Math.max(0, Math.min(1, v));
+        const s = clamped <= 0.0031308 ? clamped * 12.92 : 1.055 * Math.pow(clamped, 1 / 2.4) - 0.055;
+        return Math.round(s * 255);
+      }
+      function lerpColorLinear(c1, c2, t, alpha = 1) {
+        const u = Math.max(0, Math.min(1, t));
+        const r = linToSrgb(lerp(srgbToLin(c1[0]), srgbToLin(c2[0]), u));
+        const g = linToSrgb(lerp(srgbToLin(c1[1]), srgbToLin(c2[1]), u));
+        const b = linToSrgb(lerp(srgbToLin(c1[2]), srgbToLin(c2[2]), u));
+        return alpha < 1 ? `rgba(${r}, ${g}, ${b}, ${alpha.toFixed(3)})` : `rgb(${r}, ${g}, ${b})`;
+      }
+
+      function evalBreathPhase(t, period) {
+        const u = ((t % period) + period) % period / period;
+        if (u < 0.42) return 0.5 * (1 - Math.cos(Math.PI * (u / 0.42)));
+        const ex = (u - 0.42) / 0.58;
+        return 0.5 * (1 + Math.cos(Math.PI * Math.pow(ex, 1.15)));
+      }
+
+      function easeInOutCubic(t) {
+        return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+      }
+
+      function easeOutBack(t) {
+        const c1 = 0.72;
+        const c3 = c1 + 1;
+        return 1 + c3 * Math.pow(t - 1, 3) + c1 * Math.pow(t - 1, 2);
+      }
+
+      // =====================================================================
+      // 2. DOM Elements
+      // =====================================================================
+      const stage = document.getElementById('stage');
+      const drawCanvas = document.getElementById('drawCanvas');
+      const dctx = drawCanvas.getContext('2d');
+      const calloutLayer = document.getElementById('calloutLayer');
+
+      const pillCapsule = document.getElementById('pillCapsule');
+      const pillInput = document.getElementById('pillInput');
+      const pillStatusListening = document.getElementById('pillStatusListening');
+      const pillStatusWorking = document.getElementById('pillStatusWorking');
+      const pillActionBtn = document.getElementById('pillActionBtn');
+      const waveformWrap = document.getElementById('waveformWrap');
+      const waveBars = [0, 1, 2, 3].map(i => document.getElementById(`wave${i}`));
+
+      const orbStage = document.getElementById('orbStage');
+      const orbCanvas = document.getElementById('orbCanvas');
+      const ctx = orbCanvas.getContext('2d');
+
+      const detachedCursorStage = document.getElementById('detachedCursorStage');
+      const detachedCursorCanvas = document.getElementById('detachedCursorCanvas');
+      const cctx = detachedCursorCanvas.getContext('2d');
+
+      const toast = document.getElementById('toast');
+      const dockModeBtns = document.querySelectorAll('.dock-btn[data-mode]');
+      const dockToolBtns = document.querySelectorAll('.dock-btn[data-tool]');
+      const swatchDots = document.querySelectorAll('.swatch-dot');
+      const btnGuidedDemo = document.getElementById('btnGuidedDemo');
+      const btnClearDraw = document.getElementById('btnClearDraw');
+      const btnTheme = document.getElementById('btnTheme');
+      const btnSound = document.getElementById('btnSound');
+      const textPromptBar = document.getElementById('textPromptBar');
+      const calloutTextInput = document.getElementById('calloutTextInput');
+      const btnNoteStyleToggle = document.getElementById('btnNoteStyleToggle');
+
+      // =====================================================================
+      // 3. State
+      // =====================================================================
+      const state = {
+        mode: 'listening',
+        tool: 'arrow', // 'arrow' | 'circle' | 'box' | 'line' | 'text'
+        inkColor: '#f5c842',
+        bareNoteStyle: false,
+        lightTheme: false,
+        soundEnabled: true,
+        stepCounter: 0,
+        cursorOut: false,
+        cursorReturning: false,
+        cursorDrawing: false,
+        demoRunning: false,
+        breathPeriod: 3.3,
+        jellyAngle: -2.1,
+        lastEscTime: 0,
+        demoTimers: [],
+        dockTimers: [],
+        toastTimer: null,
+        // Dragging state for interactive draw
+        dragging: false,
+        dragStart: null,
+        dragCurrent: null,
+        dragPoints: []
+      };
+
+      const ORB_CSS = 164;
+      const CURSOR_CSS = 160;
+      const CLOUD_RADIUS = 46;
+      const DOCKED_ARROW_ANGLE = -0.61; // ~-35° from vertical (~10:45 upper-left)
+      // Exact cursor tip offset in unrotated upright space is (0, -14.8 * 1.08 = -15.98)
+      const CURSOR_SCALE_BASE = 1.08;
+      const CURSOR_TIP_LOCAL_Y = -15.98;
+
+      let dpr = Math.min(window.devicePixelRatio || 1, 3);
+
+      // Offscreen pre-baked bevels, noise grain & recessed slots
+      const bevelWideCanvas = document.createElement('canvas');
+      const bevelWideCtx = bevelWideCanvas.getContext('2d');
+      const bevelRimCanvas = document.createElement('canvas');
+      const bevelRimCtx = bevelRimCanvas.getContext('2d');
+      const slotCanvasDark = document.createElement('canvas');
+      const slotCtxDark = slotCanvasDark.getContext('2d');
+      const slotCanvasLight = document.createElement('canvas');
+      const slotCtxLight = slotCanvasLight.getContext('2d');
+      let noisePattern = null;
+
+      // Active on-screen annotations (arrows, circles, boxes, freehand lines)
+      const annotations = [];
+      // Live streaming callout DOM nodes
+      const callouts = [];
+      // Tapered ink trail samples behind moving cursor tip
+      const trailSamples = [];
+      // Active cursor-driven drawing job
+      let activeDrawJob = null;
+      // Original creative layers: Luminous Glass Motes, Step Badges, Spotlights, Laser Beams
+      const glassMotes = [];
+      const stepBadges = [];
+      const spotlights = [];
+      const laserStrokes = [];
+      // Offscreen mask canvas for smooth Spotlight vignette cutout
+      const spotMaskCanvas = document.createElement('canvas');
+      const spotMaskCtx = spotMaskCanvas.getContext('2d');
+
+      // =====================================================================
+      // 3B. Subtle Liquid-Glass Web Audio Micro-Synth (Gesture-Safe)
+      // =====================================================================
+      let audioCtx = null;
+      function getAudioCtx() {
+        if (!state.soundEnabled) return null;
+        try {
+          if (!audioCtx) {
+            const Ctx = window.AudioContext || window.webkitAudioContext;
+            if (!Ctx) return null;
+            audioCtx = new Ctx();
+          }
+          if (audioCtx.state === 'suspended') audioCtx.resume();
+          return audioCtx;
+        } catch (_) {
+          return null;
+        }
+      }
+
+      function playGlassSound(kind) {
+        const ctx = getAudioCtx();
+        if (!ctx) return;
+        const now = ctx.currentTime;
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+
+        if (kind === 'popout') {
+          osc.type = 'sine';
+          osc.frequency.setValueAtTime(340, now);
+          osc.frequency.exponentialRampToValueAtTime(660, now + 0.11);
+          gain.gain.setValueAtTime(0.001, now);
+          gain.gain.linearRampToValueAtTime(0.055, now + 0.02);
+          gain.gain.exponentialRampToValueAtTime(0.0008, now + 0.16);
+          osc.start(now);
+          osc.stop(now + 0.17);
+        } else if (kind === 'dock') {
+          osc.type = 'triangle';
+          osc.frequency.setValueAtTime(480, now);
+          osc.frequency.exponentialRampToValueAtTime(220, now + 0.14);
+          gain.gain.setValueAtTime(0.001, now);
+          gain.gain.linearRampToValueAtTime(0.06, now + 0.015);
+          gain.gain.exponentialRampToValueAtTime(0.0008, now + 0.18);
+          osc.start(now);
+          osc.stop(now + 0.19);
+        } else if (kind === 'stamp') {
+          osc.type = 'sine';
+          osc.frequency.setValueAtTime(740, now);
+          osc.frequency.exponentialRampToValueAtTime(980, now + 0.07);
+          gain.gain.setValueAtTime(0.001, now);
+          gain.gain.linearRampToValueAtTime(0.05, now + 0.01);
+          gain.gain.exponentialRampToValueAtTime(0.0008, now + 0.14);
+          osc.start(now);
+          osc.stop(now + 0.15);
+        } else if (kind === 'shimmer') {
+          osc.type = 'sine';
+          osc.frequency.setValueAtTime(587.33, now);
+          osc.frequency.exponentialRampToValueAtTime(880, now + 0.2);
+          gain.gain.setValueAtTime(0.001, now);
+          gain.gain.linearRampToValueAtTime(0.035, now + 0.03);
+          gain.gain.exponentialRampToValueAtTime(0.0008, now + 0.25);
+          osc.start(now);
+          osc.stop(now + 0.26);
+        }
+      }
+
+      // Luminous Glass Mote Spawner
+      function spawnGlassMotes(x, y, count = 10, color = '#a8d8ff', spread = 2.4) {
+        for (let i = 0; i < count; i++) {
+          const ang = Math.random() * Math.PI * 2;
+          const spd = (0.45 + Math.random() * 1.15) * spread;
+          glassMotes.push({
+            x: x + (Math.random() - 0.5) * 8,
+            y: y + (Math.random() - 0.5) * 8,
+            vx: Math.cos(ang) * spd,
+            vy: Math.sin(ang) * spd - 0.35,
+            r: 1.2 + Math.random() * 2.4,
+            color,
+            born: performance.now(),
+            life: 460 + Math.random() * 480
+          });
+        }
+        if (glassMotes.length > 140) glassMotes.splice(0, glassMotes.length - 140);
+      }
+
+      // =====================================================================
+      // 4. Exact 6-Lobe Cloud Path & Chubby Rounded Cursor Path
+      // =====================================================================
+      function buildUniform6LobeCloudPath(cx, cy, radius) {
+        const N = 6;
+        const ringR = radius * 0.545;
+        const lobeR = radius * 0.455;
+        const filletR = radius * 0.145;
+        const baseRot = (12 * Math.PI) / 180;
+
+        const lobes = [];
+        for (let i = 0; i < N; i++) {
+          const ang = baseRot + (i * Math.PI * 2) / N;
+          lobes.push({ x: cx + Math.cos(ang) * ringR, y: cy + Math.sin(ang) * ringR, r: lobeR });
+        }
+
+        const fillets = [];
+        for (let i = 0; i < N; i++) {
+          const a = lobes[i];
+          const b = lobes[(i + 1) % N];
+          const dx = b.x - a.x;
+          const dy = b.y - a.y;
+          const L = Math.hypot(dx, dy);
+          const ux = dx / L, uy = dy / L;
+          const nx = uy, ny = -ux;
+
+          const Ra = a.r + filletR;
+          const Rb = b.r + filletR;
+          const proj = (Ra * Ra - Rb * Rb + L * L) / (2 * L);
+          const h = Math.sqrt(Math.max(0, Ra * Ra - proj * proj));
+
+          const fx = a.x + proj * ux + h * nx;
+          const fy = a.y + proj * uy + h * ny;
+
+          const exitX = a.x + (a.r / Ra) * (fx - a.x);
+          const exitY = a.y + (a.r / Ra) * (fy - a.y);
+          const enterX = b.x + (b.r / Rb) * (fx - b.x);
+          const enterY = b.y + (b.r / Rb) * (fy - b.y);
+
+          fillets.push({
+            fx, fy,
+            exitAngOnA: Math.atan2(exitY - a.y, exitX - a.x),
+            enterAngOnB: Math.atan2(enterY - b.y, enterX - b.x),
+            startAngOnF: Math.atan2(exitY - fy, exitX - fx),
+            endAngOnF: Math.atan2(enterY - fy, enterX - fx),
+            enterX, enterY
+          });
+        }
+
+        const path = new Path2D();
+        for (let i = 0; i < N; i++) {
+          const prev = fillets[(i - 1 + N) % N];
+          const curr = fillets[i];
+          const lobe = lobes[i];
+          if (i === 0) path.moveTo(prev.enterX, prev.enterY);
+          path.arc(lobe.x, lobe.y, lobe.r, prev.enterAngOnB, curr.exitAngOnA, false);
+          path.arc(curr.fx, curr.fy, filletR, curr.startAngOnF, curr.endAngOnF, true);
+        }
+        path.closePath();
+        return path;
+      }
+
+      // Centered cursor path (for cloud slot)
+      function buildCursorPathCentered(s = CURSOR_SCALE_BASE) {
+        const p = new Path2D();
+        p.moveTo(-3.6 * s, -10.8 * s);
+        p.bezierCurveTo(-1.7 * s, -14.8 * s, 1.7 * s, -14.8 * s, 3.6 * s, -10.8 * s);
+        p.lineTo(11.8 * s, 5.9 * s);
+        p.bezierCurveTo(13.5 * s, 9.4 * s, 10.9 * s, 13.2 * s, 7.1 * s, 12.1 * s);
+        p.lineTo(2.3 * s, 10.4 * s);
+        p.bezierCurveTo(0.8 * s, 9.8 * s, -0.8 * s, 9.8 * s, -2.3 * s, 10.4 * s);
+        p.lineTo(-7.1 * s, 12.1 * s);
+        p.bezierCurveTo(-10.9 * s, 13.2 * s, -13.5 * s, 9.4 * s, -11.8 * s, 5.9 * s);
+        p.closePath();
+        return p;
+      }
+
+      // Tip-anchored cursor path: exact apex at (0, 0) so scaling/banking NEVER drifts ink!
+      function buildCursorPathTipAnchored(s = CURSOR_SCALE_BASE) {
+        const ty = -CURSOR_TIP_LOCAL_Y; // shift down so apex (-15.98) sits at y = 0
+        const p = new Path2D();
+        p.moveTo(-3.6 * s, -10.8 * s + ty);
+        p.bezierCurveTo(-1.7 * s, -14.8 * s + ty, 1.7 * s, -14.8 * s + ty, 3.6 * s, -10.8 * s + ty);
+        p.lineTo(11.8 * s, 5.9 * s + ty);
+        p.bezierCurveTo(13.5 * s, 9.4 * s + ty, 10.9 * s, 13.2 * s + ty, 7.1 * s, 12.1 * s + ty);
+        p.lineTo(2.3 * s, 10.4 * s + ty);
+        p.bezierCurveTo(0.8 * s, 9.8 * s + ty, -0.8 * s, 9.8 * s + ty, -2.3 * s, 10.4 * s + ty);
+        p.lineTo(-7.1 * s, 12.1 * s + ty);
+        p.bezierCurveTo(-10.9 * s, 13.2 * s + ty, -13.5 * s, 9.4 * s + ty, -11.8 * s, 5.9 * s + ty);
+        p.closePath();
+        return p;
+      }
+
+      let cloudPath = null;
+      const cursorPathCentered = buildCursorPathCentered();
+      const cursorPathTip = buildCursorPathTipAnchored();
+
+      // =====================================================================
+      // 5. Bake High-DPI Offscreen Maps + Anti-Banding Micro-Grain
+      // =====================================================================
+      function buildNoisePattern() {
+        const nc = document.createElement('canvas');
+        nc.width = 48;
+        nc.height = 48;
+        const nctx = nc.getContext('2d');
+        const img = nctx.createImageData(48, 48);
+        for (let i = 0; i < img.data.length; i += 4) {
+          const v = 118 + Math.floor(Math.random() * 20);
+          img.data[i] = v;
+          img.data[i + 1] = v;
+          img.data[i + 2] = v;
+          img.data[i + 3] = 10; // ~4% subtle grain kills 8-bit gradient banding
+        }
+        nctx.putImageData(img, 0, 0);
+        noisePattern = ctx.createPattern(nc, 'repeat');
+      }
+
+      function bakeSlot(sctx, cx, cy, fillTop, fillBot, innerShadowCol, rimLightCol) {
+        sctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        sctx.clearRect(0, 0, ORB_CSS, ORB_CSS);
+        sctx.save();
+        sctx.translate(cx, cy + 0.5);
+        sctx.rotate(DOCKED_ARROW_ANGLE);
+
+        const invCursor = new Path2D();
+        invCursor.rect(-120, -120, 240, 240);
+        invCursor.addPath(cursorPathCentered);
+
+        const cavGrad = sctx.createLinearGradient(-10, -12, 10, 14);
+        cavGrad.addColorStop(0, fillTop);
+        cavGrad.addColorStop(1, fillBot);
+        sctx.fillStyle = cavGrad;
+        sctx.fill(cursorPathCentered);
+
+        sctx.save();
+        sctx.clip(cursorPathCentered);
+        sctx.save();
+        sctx.translate(-1200, 0);
+        sctx.shadowColor = innerShadowCol;
+        sctx.shadowBlur = 3.2 * dpr;
+        sctx.shadowOffsetX = (1200 + 1.1) * dpr;
+        sctx.shadowOffsetY = 1.4 * dpr;
+        sctx.fillStyle = '#000';
+        sctx.fill(invCursor, 'evenodd');
+        sctx.restore();
+
+        sctx.save();
+        sctx.translate(-1200, 0);
+        sctx.shadowColor = rimLightCol;
+        sctx.shadowBlur = 1.8 * dpr;
+        sctx.shadowOffsetX = (1200 - 0.9) * dpr;
+        sctx.shadowOffsetY = -1.1 * dpr;
+        sctx.fillStyle = '#fff';
+        sctx.fill(invCursor, 'evenodd');
+        sctx.restore();
+        sctx.restore();
+
+        sctx.restore();
+      }
+
+      function setupAllCanvases() {
+        dpr = Math.min(window.devicePixelRatio || 1, 3);
+        const w = Math.round(ORB_CSS * dpr);
+        const h = Math.round(ORB_CSS * dpr);
+
+        drawCanvas.width = Math.round(window.innerWidth * dpr);
+        drawCanvas.height = Math.round(window.innerHeight * dpr);
+        dctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+        spotMaskCanvas.width = Math.round(window.innerWidth * dpr);
+        spotMaskCanvas.height = Math.round(window.innerHeight * dpr);
+        spotMaskCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+        orbCanvas.width = w;
+        orbCanvas.height = h;
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+        detachedCursorCanvas.width = Math.round(CURSOR_CSS * dpr);
+        detachedCursorCanvas.height = Math.round(CURSOR_CSS * dpr);
+        cctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+        [bevelWideCanvas, bevelRimCanvas, slotCanvasDark, slotCanvasLight].forEach(cv => {
+          cv.width = w;
+          cv.height = h;
+        });
+
+        const cx = ORB_CSS / 2;
+        const cy = ORB_CSS / 2;
+        cloudPath = buildUniform6LobeCloudPath(cx, cy, CLOUD_RADIUS);
+
+        const invPath = new Path2D();
+        invPath.rect(-400, -400, ORB_CSS + 800, ORB_CSS + 800);
+        invPath.addPath(cloudPath);
+
+        bevelWideCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        bevelWideCtx.clearRect(0, 0, ORB_CSS, ORB_CSS);
+        bevelWideCtx.save();
+        bevelWideCtx.clip(cloudPath);
+        bevelWideCtx.save();
+        bevelWideCtx.translate(-2000, 0);
+        bevelWideCtx.shadowColor = 'rgba(255, 255, 255, 1)';
+        bevelWideCtx.shadowBlur = 14.5 * dpr;
+        bevelWideCtx.shadowOffsetX = (2000 + 1.2) * dpr;
+        bevelWideCtx.shadowOffsetY = 1.4 * dpr;
+        bevelWideCtx.fillStyle = '#fff';
+        bevelWideCtx.fill(invPath, 'evenodd');
+        bevelWideCtx.restore();
+        bevelWideCtx.restore();
+
+        bevelRimCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        bevelRimCtx.clearRect(0, 0, ORB_CSS, ORB_CSS);
+        bevelRimCtx.save();
+        bevelRimCtx.clip(cloudPath);
+        bevelRimCtx.save();
+        bevelRimCtx.translate(-2000, 0);
+        bevelRimCtx.shadowColor = 'rgba(255, 255, 255, 1)';
+        bevelRimCtx.shadowBlur = 3.6 * dpr;
+        bevelRimCtx.shadowOffsetX = (2000 + 0.8) * dpr;
+        bevelRimCtx.shadowOffsetY = 1.0 * dpr;
+        bevelRimCtx.fillStyle = '#fff';
+        bevelRimCtx.fill(invPath, 'evenodd');
+        bevelRimCtx.restore();
+        bevelRimCtx.restore();
+
+        bakeSlot(
+          slotCtxDark, cx, cy,
+          'rgba(58, 72, 92, 0.34)', 'rgba(98, 114, 138, 0.24)',
+          'rgba(22, 32, 48, 0.42)', 'rgba(245, 250, 255, 0.55)'
+        );
+        bakeSlot(
+          slotCtxLight, cx, cy,
+          'rgba(32, 108, 212, 0.44)', 'rgba(66, 144, 238, 0.30)',
+          'rgba(18, 72, 165, 0.42)', 'rgba(240, 249, 255, 0.62)'
+        );
+        buildNoisePattern();
+      }
+
+      setupAllCanvases();
+      window.addEventListener('resize', () => {
+        setupAllCanvases();
+        updateOrbHomeTarget();
+      });
+
+      // =====================================================================
+      // 6. Springs
+      // =====================================================================
+      const pillWidthSpring = new Spring(140, 380, 38, 1.0);
+      const pillScaleSpring = new Spring(1, 340, 32, 1.0);
+      const orbScaleSpring = new Spring(1, 260, 28, 1.0);
+      const orbOpacitySpring = new Spring(1, 220, 28, 1.0);
+      const orbXSpring = new Spring(window.innerWidth / 2, 260, 30, 1.0);
+      const orbYSpring = new Spring(90, 260, 30, 1.0);
+
+      const cloudStretchSpring = new Spring(0, 280, 26, 1.0);
+      const cloudPullSpring = new Spring(0, 300, 28, 1.0);
+      const slotHollowSpring = new Spring(0, 360, 30, 0.9);
+      const dockedArrowScaleSpring = new Spring(1, 440, 32, 0.8);
+
+      // Tip-anchored cursor springs (x, y represent the EXACT world-space pointer tip!)
+      const cursorTipXSpring = new Spring(window.innerWidth / 2, 320, 32, 0.85);
+      const cursorTipYSpring = new Spring(90, 320, 32, 0.85);
+      const cursorScaleSpring = new Spring(0.5, 360, 28, 0.85);
+      const cursorOpacitySpring = new Spring(0, 320, 30, 0.8);
+      const cursorClickSquashSpring = new Spring(0, 420, 28, 0.8);
+
+      function showToast(msg) {
+        toast.textContent = msg;
+        toast.classList.add('show');
+        clearTimeout(state.toastTimer);
+        state.toastTimer = setTimeout(() => toast.classList.remove('show'), 2000);
+      }
+
+      function getOrbHomePosition() {
+        const rect = pillCapsule.getBoundingClientRect();
+        return {
+          x: rect.left + rect.width / 2,
+          y: rect.top - (CLOUD_RADIUS - 10)
+        };
+      }
+
+      // Compute exact tip coordinates of the docked cursor inside the cloud
+      function getDockedTipHome() {
+        const home = getOrbHomePosition();
+        // Rotate (0, CURSOR_TIP_LOCAL_Y) by DOCKED_ARROW_ANGLE
+        const tx = -Math.sin(DOCKED_ARROW_ANGLE) * CURSOR_TIP_LOCAL_Y;
+        const ty = Math.cos(DOCKED_ARROW_ANGLE) * CURSOR_TIP_LOCAL_Y;
+        return { x: home.x + tx, y: home.y + ty };
+      }
+
+      function updateOrbHomeTarget() {
+        const home = getOrbHomePosition();
+        orbXSpring.set(home.x);
+        orbYSpring.set(state.mode === 'listening' ? home.y : home.y + 24);
+      }
+
+      function clearTimers(arr) {
+        while (arr.length) clearTimeout(arr.pop());
+      }
+
+      function setCompactStatus(isWorking) {
+        if (state.mode !== 'listening') return;
+        pillStatusListening.classList.toggle('active', !isWorking);
+        pillStatusWorking.classList.toggle('active', isWorking);
+        pillWidthSpring.set(isWorking ? 136 : 140);
+      }
+
+      function spawnClickRipple(tipX, tipY) {
+        const el = document.createElement('div');
+        el.className = 'click-ripple';
+        el.style.left = `${tipX}px`;
+        el.style.top = `${tipY}px`;
+        document.body.appendChild(el);
+        setTimeout(() => el.remove(), 450);
+      }
+
+      // =====================================================================
+      // 7. Skydive On-Screen Drawing Primitives (Arrow, Circle, Box, Line, Callout)
+      // =====================================================================
+      function sampleQuadBezier(p0, cp, p2, steps = 42) {
+        const pts = [];
+        for (let i = 0; i <= steps; i++) {
+          const t = i / steps;
+          const mt = 1 - t;
+          pts.push({
+            x: mt * mt * p0.x + 2 * mt * t * cp.x + t * t * p2.x,
+            y: mt * mt * p0.y + 2 * mt * t * cp.y + t * t * p2.y
+          });
+        }
+        return pts;
+      }
+
+      function buildCurvedArrowPoints(x1, y1, x2, y2) {
+        const dx = x2 - x1;
+        const dy = y2 - y1;
+        const dist = Math.hypot(dx, dy) || 1;
+        const midX = (x1 + x2) / 2;
+        const midY = (y1 + y2) / 2;
+        // Normal bending slightly upward/outward for elegant natural curve
+        const bend = Math.max(24, Math.min(82, dist * 0.24));
+        const nx = -dy / dist;
+        const ny = dx / dist;
+        const sign = ny < 0 ? 1 : -1;
+        const cp = { x: midX + nx * bend * sign, y: midY + ny * bend * sign };
+        return {
+          points: sampleQuadBezier({ x: x1, y: y1 }, cp, { x: x2, y: y2 }, 46),
+          headAngle: Math.atan2(y2 - cp.y, x2 - cp.x),
+          tip: { x: x2, y: y2 }
+        };
+      }
+
+      function buildOrganicCirclePoints(cx, cy, rx, ry) {
+        const pts = [];
+        const segs = 54;
+        const startAng = -Math.PI * 0.65;
+        const totalAng = Math.PI * 2 + 0.32; // natural ~18° hand-drawn end overlap
+        for (let i = 0; i <= segs; i++) {
+          const u = i / segs;
+          const ang = startAng + u * totalAng;
+          // Subtle organic hand-drawn wobble (±2.5%)
+          const wobble = 1 + 0.025 * Math.sin(ang * 3 + 0.8) + 0.018 * Math.cos(ang * 2 - 0.5);
+          pts.push({
+            x: cx + Math.cos(ang) * rx * wobble,
+            y: cy + Math.sin(ang) * ry * wobble
+          });
+        }
+        return pts;
+      }
+
+      function buildRoundedBoxPoints(x, y, w, h, r = 12) {
+        const pts = [];
+        const rx = Math.min(r, Math.abs(w) / 2, Math.abs(h) / 2);
+        const x0 = Math.min(x, x + w), y0 = Math.min(y, y + h);
+        const ww = Math.abs(w), hh = Math.abs(h);
+
+        function addLine(ax, ay, bx, by, n) {
+          for (let i = 0; i < n; i++) {
+            const t = i / n;
+            pts.push({ x: lerp(ax, bx, t), y: lerp(ay, by, t) });
+          }
+        }
+        function addArc(acx, acy, a0, a1, n) {
+          for (let i = 0; i < n; i++) {
+            const a = lerp(a0, a1, i / n);
+            pts.push({ x: acx + Math.cos(a) * rx, y: acy + Math.sin(a) * rx });
+          }
+        }
+
+        addLine(x0 + rx, y0, x0 + ww - rx, y0, 12);
+        addArc(x0 + ww - rx, y0 + rx, -Math.PI / 2, 0, 5);
+        addLine(x0 + ww, y0 + rx, x0 + ww, y0 + hh - rx, 10);
+        addArc(x0 + ww - rx, y0 + hh - rx, 0, Math.PI / 2, 5);
+        addLine(x0 + ww - rx, y0 + hh, x0 + rx, y0 + hh, 12);
+        addArc(x0 + rx, y0 + hh - rx, Math.PI / 2, Math.PI, 5);
+        addLine(x0, y0 + hh - rx, x0, y0 + rx, 10);
+        addArc(x0 + rx, y0 + rx, Math.PI, Math.PI * 1.5, 5);
+        pts.push({ x: x0 + rx, y: y0 });
+        return { points: pts, rect: { x: x0, y: y0, w: ww, h: hh, r: rx } };
+      }
+
+      // Compute cumulative arc-length table for smooth constant-speed cursor tracking
+      function computeArcLengths(points) {
+        const cum = [0];
+        for (let i = 1; i < points.length; i++) {
+          cum.push(cum[i - 1] + Math.hypot(points[i].x - points[i - 1].x, points[i].y - points[i - 1].y));
+        }
+        return cum;
+      }
+
+      function samplePointAtProgress(points, cum, prog) {
+        const total = cum[cum.length - 1] || 1;
+        const target = Math.max(0, Math.min(total, prog * total));
+        let idx = 1;
+        while (idx < cum.length - 1 && cum[idx] < target) idx++;
+        const segLen = (cum[idx] - cum[idx - 1]) || 1;
+        const localT = (target - cum[idx - 1]) / segLen;
+        return {
+          x: lerp(points[idx - 1].x, points[idx].x, localT),
+          y: lerp(points[idx - 1].y, points[idx].y, localT),
+          idx,
+          localT
+        };
+      }
+
+      // Spawn a Skydive Streaming Text Callout with official solid dot ●
+      function spawnStreamingCallout(x, y, text, opts = {}) {
+        const el = document.createElement('div');
+        el.className = 'skydive-callout' + (opts.bare ? ' bare-note' : '');
+        el.style.left = `${Math.max(110, Math.min(window.innerWidth - 110, x))}px`;
+        el.style.top = `${Math.max(60, Math.min(window.innerHeight - 95, y))}px`;
+
+        const textSpan = document.createElement('span');
+        const dotSpan = document.createElement('span');
+        dotSpan.className = 'stream-dot';
+
+        const dismissBtn = document.createElement('button');
+        dismissBtn.className = 'callout-dismiss';
+        dismissBtn.type = 'button';
+        dismissBtn.textContent = '×';
+        dismissBtn.title = '移除此标注';
+
+        el.appendChild(textSpan);
+        el.appendChild(dotSpan);
+        el.appendChild(dismissBtn);
+        calloutLayer.appendChild(el);
+
+        const rec = { el, linkedAnnotation: opts.linkedAnnotation || null, timers: [] };
+        callouts.push(rec);
+
+        dismissBtn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          el.classList.add('exiting');
+          if (rec.linkedAnnotation) {
+            rec.linkedAnnotation.fading = true;
+          }
+          setTimeout(() => {
+            el.remove();
+            const i = callouts.indexOf(rec);
+            if (i >= 0) callouts.splice(i, 1);
+          }, 240);
+        });
+
+        requestAnimationFrame(() => el.classList.add('visible'));
+
+        // Stream characters smoothly with the pulsing ● cursor dot (just like Illustrator & PowerPoint demos!)
+        let idx = 0;
+        function stepChar() {
+          if (!el.isConnected) return;
+          idx++;
+          textSpan.textContent = text.slice(0, idx);
+          if (idx < text.length) {
+            rec.timers.push(setTimeout(stepChar, 26 + Math.random() * 18));
+          } else {
+            // Keep dot briefly then dissolve cleanly
+            rec.timers.push(setTimeout(() => {
+              dotSpan.style.transition = 'opacity 0.25s ease, transform 0.25s ease';
+              dotSpan.style.opacity = '0';
+              dotSpan.style.transform = 'scale(0.3)';
+            }, 420));
+          }
+        }
+        rec.timers.push(setTimeout(stepChar, 70));
+        return rec;
+      }
+
+      // =====================================================================
+      // 8. Cursor Pop-Out, Live Stroke Tracing & Dock-In Choreography
+      // =====================================================================
+      function ensureCursorOut(startX, startY, onReady) {
+        clearTimers(state.dockTimers);
+        const tipHome = getDockedTipHome();
+        state.jellyAngle = Math.atan2(startY - tipHome.y, startX - tipHome.x);
+
+        if (!state.cursorOut) {
+          // Subtle anticipation press
+          cloudStretchSpring.tune(380, 36, 1.0);
+          cloudStretchSpring.set(-0.04);
+          cloudPullSpring.set(-1.1);
+          dockedArrowScaleSpring.set(0.94);
+
+          state.dockTimers.push(setTimeout(() => {
+            if (state.mode !== 'listening') return;
+            state.cursorOut = true;
+            state.cursorReturning = false;
+            setCompactStatus(true);
+
+            // Subtle directional cloud stretch
+            cloudStretchSpring.tune(290, 25, 1.0);
+            cloudStretchSpring.set(0.085);
+            cloudPullSpring.set(2.8);
+            slotHollowSpring.set(1);
+
+            cursorTipXSpring.snap(tipHome.x);
+            cursorTipYSpring.snap(tipHome.y);
+            cursorScaleSpring.snap(0.86);
+            cursorOpacitySpring.snap(1);
+            cursorOpacitySpring.set(1);
+
+            cursorTipXSpring.tune(340, 32, 0.82);
+            cursorTipYSpring.tune(340, 32, 0.82);
+            cursorTipXSpring.set(startX);
+            cursorTipYSpring.set(startY);
+
+            cursorScaleSpring.tune(360, 28, 0.85);
+            cursorScaleSpring.set(1.0);
+            cursorScaleSpring.kick(1.1);
+            playGlassSound('popout');
+
+            // Clean composed cloud settle
+            state.dockTimers.push(setTimeout(() => {
+              cloudStretchSpring.tune(270, 24, 1.0);
+              cloudStretchSpring.set(0);
+              cloudPullSpring.set(0);
+              cloudStretchSpring.kick(-0.75);
+            }, 100));
+
+            state.dockTimers.push(setTimeout(() => {
+              if (onReady) onReady();
+            }, 240));
+          }, 75));
+        } else {
+          state.cursorReturning = false;
+          cursorTipXSpring.tune(340, 32, 0.82);
+          cursorTipYSpring.tune(340, 32, 0.82);
+          cursorTipXSpring.set(startX);
+          cursorTipYSpring.set(startY);
+          state.dockTimers.push(setTimeout(() => {
+            if (onReady) onReady();
+          }, 210));
+        }
+      }
+
+      function dockCursorBack(onDone) {
+        clearTimers(state.dockTimers);
+        activeDrawJob = null;
+        state.cursorDrawing = false;
+
+        if (!state.cursorOut && !state.cursorReturning) {
+          if (onDone) onDone();
+          return;
+        }
+
+        const tipHome = getDockedTipHome();
+        state.jellyAngle = Math.atan2(tipHome.y - cursorTipYSpring.value, tipHome.x - cursorTipXSpring.value);
+        state.cursorReturning = true;
+
+        cursorTipXSpring.tune(380, 34, 0.82);
+        cursorTipYSpring.tune(380, 34, 0.82);
+        cursorTipXSpring.set(tipHome.x);
+        cursorTipYSpring.set(tipHome.y);
+        cursorScaleSpring.tune(360, 30, 0.85);
+        cursorScaleSpring.set(0.94);
+
+        state.dockTimers.push(setTimeout(() => {
+          state.cursorOut = false;
+          state.cursorReturning = false;
+          setCompactStatus(false);
+
+          cursorOpacitySpring.set(0);
+          cursorScaleSpring.set(0.75);
+          slotHollowSpring.set(0);
+          dockedArrowScaleSpring.snap(0.92);
+          dockedArrowScaleSpring.set(1.0);
+          dockedArrowScaleSpring.kick(1.5);
+
+          // Subtle cushioned magnetic settle on cloud
+          cloudStretchSpring.tune(300, 25, 1.05);
+          cloudStretchSpring.set(0);
+          cloudStretchSpring.kick(-1.7);
+          cloudPullSpring.set(0);
+          cloudPullSpring.kick(1.3);
+          orbScaleSpring.kick(-0.32);
+          playGlassSound('dock');
+
+          if (onDone) onDone();
+        }, 265));
+      }
+
+      // Queue an autonomous stroke traced live by the Skydive cursor tip!
+      function launchSkydiveDraw(annotation, options = {}) {
+        const startPt = annotation.points[0];
+        annotation.cum = computeArcLengths(annotation.points);
+        annotation.progress = 0;
+        annotation.headPop = 0;
+        annotation.alpha = 1;
+        annotation.fading = false;
+        annotation.createdAt = performance.now();
+        annotations.push(annotation);
+
+        // Cap at 14 annotations (LRU fade oldest)
+        if (annotations.length > 14) {
+          annotations[0].fading = true;
+        }
+
+        ensureCursorOut(startPt.x, startPt.y, () => {
+          state.cursorDrawing = true;
+          activeDrawJob = {
+            annotation,
+            startTime: performance.now(),
+            duration: options.duration || 420,
+            callout: options.callout || null,
+            autoReturn: options.autoReturn !== false,
+            onComplete: options.onComplete || null
+          };
+        });
+      }
+
+      function clearAllAnnotations() {
+        annotations.forEach(a => { a.fading = true; });
+        stepBadges.forEach(b => { b.fading = true; });
+        spotlights.forEach(sp => { sp.fading = true; });
+        laserStrokes.forEach(ls => { ls.fading = true; });
+        state.stepCounter = 0;
+        callouts.forEach(c => {
+          c.timers.forEach(clearTimeout);
+          c.el.classList.add('exiting');
+          setTimeout(() => c.el.remove(), 220);
+        });
+        callouts.length = 0;
+        showToast('已清空屏幕标注');
+      }
+
+      // =====================================================================
+      // 9. Pill State Machine
+      // =====================================================================
+      function setMode(nextMode, options = {}) {
+        const prevMode = state.mode;
+        state.mode = nextMode;
+
+        dockModeBtns.forEach(btn => btn.classList.toggle('active', btn.dataset.mode === nextMode));
+        pillCapsule.dataset.state = nextMode;
+        if (prevMode !== nextMode) pillScaleSpring.kick(0.32);
+
+        const home = getOrbHomePosition();
+
+        if (nextMode === 'idle') {
+          dockCursorBack();
+          pillWidthSpring.set(298);
+          pillInput.placeholder = 'Control computer';
+          pillInput.classList.remove('hidden-input');
+          pillStatusListening.classList.remove('active');
+          pillStatusWorking.classList.remove('active');
+          waveformWrap.classList.remove('visible');
+          pillActionBtn.classList.remove('is-stop');
+
+          orbScaleSpring.set(0.2);
+          orbOpacitySpring.set(0);
+          orbXSpring.set(home.x);
+          orbYSpring.set(home.y + 24);
+
+        } else if (nextMode === 'talk') {
+          dockCursorBack();
+          pillWidthSpring.set(299);
+          pillInput.placeholder = 'Talk or type';
+          pillInput.classList.remove('hidden-input');
+          pillStatusListening.classList.remove('active');
+          pillStatusWorking.classList.remove('active');
+          waveformWrap.classList.add('visible');
+          pillActionBtn.classList.add('is-stop');
+
+          orbScaleSpring.set(0.2);
+          orbOpacitySpring.set(0);
+          orbXSpring.set(home.x);
+          orbYSpring.set(home.y + 24);
+
+          if (options.focusInput) setTimeout(() => pillInput.focus(), 50);
+
+        } else if (nextMode === 'listening') {
+          pillWidthSpring.set(state.cursorOut ? 136 : 140);
+          pillInput.blur();
+          pillInput.classList.add('hidden-input');
+          pillStatusListening.classList.toggle('active', !state.cursorOut);
+          pillStatusWorking.classList.toggle('active', state.cursorOut);
+          waveformWrap.classList.remove('visible');
+          pillActionBtn.classList.add('is-stop');
+
+          orbXSpring.set(home.x);
+          orbYSpring.set(home.y);
+          orbScaleSpring.set(1);
+          orbOpacitySpring.set(1);
+
+          if (prevMode !== 'listening') {
+            cloudStretchSpring.tune(300, 15, 1.0);
+            cloudStretchSpring.kick(-2.6);
+            dockedArrowScaleSpring.snap(0.86);
+            dockedArrowScaleSpring.set(1.0);
+            dockedArrowScaleSpring.kick(3.0);
+          }
+        }
+      }
+
+      // =====================================================================
+      // 10. Liquid-Glass Cloud Orb Renderer (Final 5% Breakthrough: Orbiting Caustics
+      //     + Dynamic Light-Angle Sway + Double-Rim Glass Refraction + Specular Meniscus)
+      // =====================================================================
+      function renderOrb(t) {
+        ctx.clearRect(0, 0, ORB_CSS, ORB_CSS);
+        const cx = ORB_CSS / 2;
+        const cy = ORB_CSS / 2;
+
+        const breath = evalBreathPhase(t, state.breathPeriod);
+        const uniformBreathScale = 1 + breath * 0.052;
+        const colorT = Math.min(1, breath);
+
+        // Dynamic light angle swaying gently with life
+        const lightAngle = -Math.PI * 0.72 + 0.16 * Math.sin(t * 0.58);
+        const lx = Math.cos(lightAngle);
+        const ly = Math.sin(lightAngle);
+
+        // Volume-preserving 2.5D jelly transform
+        const d = Math.max(-0.28, Math.min(0.32, cloudStretchSpring.value));
+        const sPar = 1 + d;
+        const sPerp = 1 / Math.sqrt(Math.max(0.55, sPar));
+        const pullPx = cloudPullSpring.value;
+
+        ctx.save();
+        ctx.translate(
+          cx + Math.cos(state.jellyAngle) * pullPx,
+          cy + Math.sin(state.jellyAngle) * pullPx
+        );
+        ctx.scale(uniformBreathScale, uniformBreathScale);
+        ctx.rotate(state.jellyAngle);
+        ctx.scale(sPar, sPerp);
+        ctx.rotate(-state.jellyAngle);
+        ctx.translate(-cx, -cy);
+
+        const pal = state.lightTheme ? {
+          topEx: [164, 214, 255], topIn: [238, 248, 255],
+          midEx: [86, 166, 252],  midIn: [182, 224, 255],
+          coreEx: [52, 128, 236], coreIn: [128, 192, 252],
+          causticA: 'rgba(200, 244, 255, 0.36)',
+          causticB: 'rgba(176, 196, 255, 0.28)'
+        } : {
+          topEx: [196, 222, 246], topIn: [242, 249, 255],
+          midEx: [142, 180, 226], midIn: [208, 232, 252],
+          coreEx: [108, 144, 198], coreIn: [166, 200, 236],
+          causticA: 'rgba(210, 242, 255, 0.32)',
+          causticB: 'rgba(166, 186, 242, 0.24)'
+        };
+
+        // Grounded soft shadow
+        ctx.save();
+        ctx.shadowColor = state.lightTheme ? 'rgba(28, 86, 174, 0.18)' : 'rgba(0, 0, 0, 0.36)';
+        ctx.shadowBlur = 14;
+        ctx.shadowOffsetY = 5;
+        ctx.fillStyle = lerpColorLinear(pal.midEx, pal.midIn, colorT);
+        ctx.fill(cloudPath);
+        ctx.restore();
+
+        // Clipped liquid-glass interior
+        ctx.save();
+        ctx.clip(cloudPath);
+
+        // Layer 1: Swaying translucent sky-to-periwinkle body
+        const bodyGrad = ctx.createLinearGradient(
+          cx + lx * CLOUD_RADIUS * 1.05, cy + ly * CLOUD_RADIUS * 1.05,
+          cx - lx * CLOUD_RADIUS * 1.05, cy - ly * CLOUD_RADIUS * 1.05
+        );
+        bodyGrad.addColorStop(0.0, lerpColorLinear(pal.topEx, pal.topIn, colorT));
+        bodyGrad.addColorStop(0.45, lerpColorLinear(pal.midEx, pal.midIn, colorT));
+        bodyGrad.addColorStop(1.0, lerpColorLinear(pal.coreEx, pal.coreIn, colorT));
+        ctx.fillStyle = bodyGrad;
+        ctx.fillRect(0, 0, ORB_CSS, ORB_CSS);
+
+        // Layer 2: Orbiting inner caustics at coprime frequencies (gives true liquid-glass life!)
+        ctx.save();
+        ctx.globalCompositeOperation = 'screen';
+        const c1x = cx + Math.cos(t * 0.41) * (CLOUD_RADIUS * 0.34);
+        const c1y = cy + Math.sin(t * 0.29) * (CLOUD_RADIUS * 0.32) - breath * 2.2;
+        const g1 = ctx.createRadialGradient(c1x, c1y, 1, c1x, c1y, CLOUD_RADIUS * 0.68);
+        g1.addColorStop(0, pal.causticA);
+        g1.addColorStop(1, 'rgba(255,255,255,0)');
+        ctx.fillStyle = g1;
+        ctx.fillRect(0, 0, ORB_CSS, ORB_CSS);
+
+        const c2x = cx + Math.cos(t * -0.33 + 1.4) * (CLOUD_RADIUS * 0.30);
+        const c2y = cy + Math.sin(t * 0.53) * (CLOUD_RADIUS * 0.28);
+        const g2 = ctx.createRadialGradient(c2x, c2y, 1, c2x, c2y, CLOUD_RADIUS * 0.56);
+        g2.addColorStop(0, pal.causticB);
+        g2.addColorStop(1, 'rgba(255,255,255,0)');
+        ctx.fillStyle = g2;
+        ctx.fillRect(0, 0, ORB_CSS, ORB_CSS);
+        ctx.restore();
+
+        // Layer 3: Velvety broad inner cushion bevel + tight Fresnel frost
+        ctx.globalAlpha = 0.52 + colorT * 0.32;
+        ctx.drawImage(bevelWideCanvas, 0, 0, ORB_CSS, ORB_CSS);
+        ctx.globalAlpha = 0.58 + colorT * 0.34;
+        ctx.drawImage(bevelRimCanvas, 0, 0, ORB_CSS, ORB_CSS);
+        ctx.globalAlpha = 1.0;
+
+        // Layer 4: Subtle curved top-left glass meniscus glint (moves softly with breath)
+        ctx.save();
+        ctx.globalCompositeOperation = 'screen';
+        const sx = cx + lx * CLOUD_RADIUS * 0.42;
+        const sy = cy + ly * CLOUD_RADIUS * 0.42 - breath * 1.4;
+        ctx.translate(sx, sy);
+        ctx.rotate(lightAngle + Math.PI * 0.5);
+        ctx.scale(1.0, 0.45);
+        const spec = ctx.createRadialGradient(0, 0, 0, 0, 0, CLOUD_RADIUS * 0.32);
+        spec.addColorStop(0, `rgba(255, 255, 255, ${(0.34 + colorT * 0.22).toFixed(3)})`);
+        spec.addColorStop(1, 'rgba(255, 255, 255, 0)');
+        ctx.fillStyle = spec;
+        ctx.beginPath();
+        ctx.arc(0, 0, CLOUD_RADIUS * 0.32, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+
+        // Layer 5: Anti-banding micro-grain
+        if (noisePattern) {
+          ctx.save();
+          ctx.globalCompositeOperation = 'overlay';
+          ctx.fillStyle = noisePattern;
+          ctx.fillRect(0, 0, ORB_CSS, ORB_CSS);
+          ctx.restore();
+        }
+
+        ctx.restore(); // end cloudPath clip
+
+        // Layer 6: Double-Rim Glass Refraction Hairline (bright entry rim + opposite cool exit rim!)
+        ctx.save();
+        const outerRim = ctx.createLinearGradient(
+          cx + lx * CLOUD_RADIUS, cy + ly * CLOUD_RADIUS,
+          cx - lx * CLOUD_RADIUS, cy - ly * CLOUD_RADIUS
+        );
+        outerRim.addColorStop(0.0, 'rgba(255, 255, 255, 0.90)');
+        outerRim.addColorStop(0.48, 'rgba(220, 238, 255, 0.22)');
+        outerRim.addColorStop(1.0, 'rgba(195, 232, 255, 0.56)');
+        ctx.lineWidth = 1.25;
+        ctx.strokeStyle = outerRim;
+        ctx.stroke(cloudPath);
+        ctx.restore();
+
+        // Recessed Empty Gray Slot (when cursor pops out)
+        const hollow = Math.max(0, Math.min(1, slotHollowSpring.value));
+        if (hollow > 0.01) {
+          ctx.save();
+          ctx.globalAlpha = hollow;
+          ctx.drawImage(state.lightTheme ? slotCanvasLight : slotCanvasDark, 0, 0, ORB_CSS, ORB_CSS);
+          ctx.restore();
+        }
+
+        // Docked Matte Charcoal-Slate Cursor (NO white stroke when docked)
+        if (hollow < 0.99) {
+          const dockedAlpha = 1 - hollow;
+          const densityComp = 1 / (1 + breath * 0.03);
+          const s = dockedArrowScaleSpring.value * densityComp * (1 - hollow * 0.14);
+
+          ctx.save();
+          ctx.globalAlpha = Math.max(0, dockedAlpha);
+          ctx.translate(cx, cy + 0.5);
+          ctx.rotate(DOCKED_ARROW_ANGLE);
+          ctx.scale(s, s);
+
+          const arrowGrad = ctx.createLinearGradient(-8, -12, 8, 12);
+          arrowGrad.addColorStop(0, '#364250');
+          arrowGrad.addColorStop(0.55, '#2b3542');
+          arrowGrad.addColorStop(1, '#212934');
+          ctx.fillStyle = arrowGrad;
+          ctx.fill(cursorPathCentered);
+          ctx.restore();
+        }
+
+        ctx.restore();
+      }
+
+      // =====================================================================
+      // 11. Tip-Anchored Detached Cursor Renderer (0px Drift + Velocity Smear)
+      // =====================================================================
+      function renderDetachedCursor() {
+        cctx.clearRect(0, 0, CURSOR_CSS, CURSOR_CSS);
+        const ox = CURSOR_CSS / 2;
+        const oy = CURSOR_CSS / 2;
+
+        const vx = cursorTipXSpring.velocity;
+        const vy = cursorTipYSpring.velocity;
+        const speed = Math.hypot(vx, vy);
+
+        // Velocity smear only during fast transit (suppressed slightly while precision-drawing)
+        const smearFactor = state.cursorDrawing ? 0.18 : 1.0;
+        const smearAmount = Math.min(1.65, (speed / 960) * smearFactor);
+        const moveAngle = speed > 45 ? Math.atan2(vy, vx) : DOCKED_ARROW_ANGLE;
+        const clickD = Math.max(-0.22, Math.min(0.22, cursorClickSquashSpring.value * 0.065));
+
+        cctx.save();
+        cctx.translate(ox, oy); // Exact pointer tip sits at (ox, oy)!
+
+        if (smearAmount > 0.03) {
+          const sx = 1 + smearAmount;
+          const sy = 1 / Math.sqrt(1 + smearAmount * 1.45);
+          cctx.rotate(moveAngle);
+          cctx.scale(sx, sy);
+          cctx.rotate(-moveAngle);
+        }
+
+        cctx.rotate(DOCKED_ARROW_ANGLE);
+        cctx.scale(1 - clickD * 0.45, 1 + clickD);
+
+        cctx.shadowColor = 'rgba(12, 18, 28, 0.34)';
+        cctx.shadowBlur = 10;
+        cctx.shadowOffsetY = 3;
+
+        // Crisp 2.2px white outer outline (verified in OA4coY6IbQ4 00:40.250–00:42.250)
+        cctx.lineJoin = 'round';
+        cctx.lineCap = 'round';
+        cctx.lineWidth = 4.2;
+        cctx.strokeStyle = '#ffffff';
+        cctx.stroke(cursorPathTip);
+
+        cctx.shadowColor = 'transparent';
+        const arrowGrad = cctx.createLinearGradient(-8, 0, 8, 26);
+        arrowGrad.addColorStop(0, '#2a313c');
+        arrowGrad.addColorStop(1, '#1b2028');
+        cctx.fillStyle = arrowGrad;
+        cctx.fill(cursorPathTip);
+
+        cctx.restore();
+      }
+
+      // =====================================================================
+      // 12. On-Screen Vector Drawing & Tapered Ink Trail Renderer
+      // =====================================================================
+      function renderDrawCanvas(now) {
+        dctx.clearRect(0, 0, window.innerWidth, window.innerHeight);
+
+        // 0. Cinematic Spotlight Vignette Dimming Layer
+        for (let i = spotlights.length - 1; i >= 0; i--) {
+          const sp = spotlights[i];
+          if (sp.fading) {
+            sp.alpha -= 0.055;
+            if (sp.alpha <= 0) {
+              spotlights.splice(i, 1);
+              continue;
+            }
+          } else {
+            sp.alpha = Math.min(1, sp.alpha + 0.08);
+          }
+        }
+        if (spotlights.length > 0) {
+          const maxAlpha = Math.max(...spotlights.map(sp => sp.alpha));
+          spotMaskCtx.clearRect(0, 0, window.innerWidth, window.innerHeight);
+          spotMaskCtx.save();
+          spotMaskCtx.fillStyle = state.lightTheme
+            ? `rgba(18, 28, 44, ${(0.34 * maxAlpha).toFixed(3)})`
+            : `rgba(4, 6, 12, ${(0.56 * maxAlpha).toFixed(3)})`;
+          spotMaskCtx.fillRect(0, 0, window.innerWidth, window.innerHeight);
+          spotMaskCtx.globalCompositeOperation = 'destination-out';
+          spotlights.forEach(sp => {
+            const breathe = 1;
+            const rx = sp.rx * breathe * Math.max(0.05, sp.scale);
+            const ry = sp.ry * breathe * Math.max(0.05, sp.scale);
+            const grad = spotMaskCtx.createRadialGradient(sp.cx, sp.cy, Math.min(rx, ry) * 0.55, sp.cx, sp.cy, Math.max(rx, ry) * 1.18);
+            grad.addColorStop(0, `rgba(0,0,0,${sp.alpha.toFixed(3)})`);
+            grad.addColorStop(0.82, `rgba(0,0,0,${(sp.alpha * 0.92).toFixed(3)})`);
+            grad.addColorStop(1, 'rgba(0,0,0,0)');
+            spotMaskCtx.fillStyle = grad;
+            spotMaskCtx.beginPath();
+            spotMaskCtx.ellipse(sp.cx, sp.cy, rx * 1.18, ry * 1.18, 0, 0, Math.PI * 2);
+            spotMaskCtx.fill();
+          });
+          spotMaskCtx.restore();
+          dctx.drawImage(spotMaskCanvas, 0, 0, window.innerWidth, window.innerHeight);
+
+          spotlights.forEach(sp => {
+            if (!sp.fading && sp.scale < 1) sp.scale = Math.min(1, sp.scale + 0.085);
+            const breathe = 1;
+            const rx = sp.rx * breathe * Math.max(0.05, sp.scale);
+            const ry = sp.ry * breathe * Math.max(0.05, sp.scale);
+            dctx.save();
+            dctx.globalAlpha = sp.alpha;
+            dctx.strokeStyle = sp.color;
+            dctx.lineWidth = 2.4;
+            dctx.shadowColor = sp.color;
+            dctx.shadowBlur = 16;
+            dctx.beginPath();
+            dctx.ellipse(sp.cx, sp.cy, rx, ry, 0, 0, Math.PI * 2);
+            dctx.stroke();
+
+            dctx.strokeStyle = 'rgba(255,255,255,0.68)';
+            dctx.lineWidth = 1.1;
+            dctx.shadowBlur = 0;
+            dctx.beginPath();
+            dctx.ellipse(sp.cx, sp.cy, Math.max(4, rx - 3), Math.max(4, ry - 3), 0, 0, Math.PI * 2);
+            dctx.stroke();
+            dctx.restore();
+          });
+        }
+
+        // 1. Subtle drag preview while user is dragging to define a shape
+        if (state.dragging && state.dragStart && state.dragCurrent) {
+          dctx.save();
+          dctx.strokeStyle = state.inkColor;
+          dctx.globalAlpha = 0.42;
+          dctx.lineWidth = 2;
+          dctx.setLineDash([5, 5]);
+          if (state.tool === 'arrow') {
+            const ar = buildCurvedArrowPoints(state.dragStart.x, state.dragStart.y, state.dragCurrent.x, state.dragCurrent.y);
+            dctx.beginPath();
+            ar.points.forEach((p, i) => (i === 0 ? dctx.moveTo(p.x, p.y) : dctx.lineTo(p.x, p.y)));
+            dctx.stroke();
+          } else if (state.tool === 'circle') {
+            const cx = (state.dragStart.x + state.dragCurrent.x) / 2;
+            const cy = (state.dragStart.y + state.dragCurrent.y) / 2;
+            const rx = Math.max(24, Math.abs(state.dragCurrent.x - state.dragStart.x) / 2);
+            const ry = Math.max(24, Math.abs(state.dragCurrent.y - state.dragStart.y) / 2);
+            dctx.beginPath();
+            dctx.ellipse(cx, cy, rx, ry, 0, 0, Math.PI * 2);
+            dctx.stroke();
+          } else if (state.tool === 'box') {
+            const x = Math.min(state.dragStart.x, state.dragCurrent.x);
+            const y = Math.min(state.dragStart.y, state.dragCurrent.y);
+            const w = Math.abs(state.dragCurrent.x - state.dragStart.x);
+            const h = Math.abs(state.dragCurrent.y - state.dragStart.y);
+            dctx.beginPath();
+            dctx.roundRect(x, y, w, h, 12);
+            dctx.stroke();
+          } else if ((state.tool === 'line' || state.tool === 'highlighter' || state.tool === 'laser') && state.dragPoints.length > 1) {
+            dctx.setLineDash([]);
+            dctx.lineWidth = state.tool === 'highlighter' ? 18 : 2.4;
+            dctx.globalAlpha = state.tool === 'highlighter' ? 0.24 : 0.48;
+            dctx.beginPath();
+            state.dragPoints.forEach((p, i) => (i === 0 ? dctx.moveTo(p.x, p.y) : dctx.lineTo(p.x, p.y)));
+            dctx.stroke();
+          } else if (state.tool === 'spotlight') {
+            const cx = (state.dragStart.x + state.dragCurrent.x) / 2;
+            const cy = (state.dragStart.y + state.dragCurrent.y) / 2;
+            const rx = Math.max(42, Math.abs(state.dragCurrent.x - state.dragStart.x) / 2);
+            const ry = Math.max(36, Math.abs(state.dragCurrent.y - state.dragStart.y) / 2);
+            dctx.beginPath();
+            dctx.ellipse(cx, cy, rx, ry, 0, 0, Math.PI * 2);
+            dctx.stroke();
+          }
+          dctx.restore();
+        }
+
+        // 2. Render all active Skydive annotations (progressive stroke draw-on!)
+        for (let i = annotations.length - 1; i >= 0; i--) {
+          const a = annotations[i];
+          if (a.fading) {
+            a.alpha -= 0.06;
+            if (a.alpha <= 0) {
+              annotations.splice(i, 1);
+              continue;
+            }
+          }
+
+          if (a.progress <= 0.001) continue;
+          const samp = samplePointAtProgress(a.points, a.cum, a.progress);
+
+          dctx.save();
+          dctx.globalAlpha = a.alpha;
+
+          // Highlight Box translucent breathing fill once drawn
+          if (a.type === 'box' && a.rect && a.progress > 0.7) {
+            const fillFade = Math.min(1, (a.progress - 0.7) / 0.3);
+            const pulse = 0.065;
+            dctx.fillStyle = a.color;
+            dctx.globalAlpha = a.alpha * fillFade * pulse;
+            dctx.beginPath();
+            dctx.roundRect(a.rect.x, a.rect.y, a.rect.w, a.rect.h, a.rect.r);
+            dctx.fill();
+            dctx.globalAlpha = a.alpha;
+          }
+
+          if (a.type === 'highlighter') {
+            dctx.lineCap = 'round';
+            dctx.lineJoin = 'round';
+            dctx.lineWidth = a.lineWidth || 20;
+            dctx.strokeStyle = a.color;
+            dctx.globalAlpha = a.alpha * (state.lightTheme ? 0.34 : 0.28);
+            dctx.shadowColor = a.color;
+            dctx.shadowBlur = 14;
+
+            dctx.beginPath();
+            dctx.moveTo(a.points[0].x, a.points[0].y);
+            for (let j = 1; j < samp.idx; j++) dctx.lineTo(a.points[j].x, a.points[j].y);
+            dctx.lineTo(samp.x, samp.y);
+            dctx.stroke();
+
+
+          } else {
+            // Main vector stroke with soft ambient legibility halo
+            dctx.lineCap = 'round';
+            dctx.lineJoin = 'round';
+            dctx.lineWidth = a.lineWidth || 2.8;
+            dctx.strokeStyle = a.color;
+            dctx.shadowColor = a.color;
+            dctx.shadowBlur = state.lightTheme ? 4 : 10;
+
+            dctx.beginPath();
+            dctx.moveTo(a.points[0].x, a.points[0].y);
+            for (let j = 1; j < samp.idx; j++) {
+              dctx.lineTo(a.points[j].x, a.points[j].y);
+            }
+            dctx.lineTo(samp.x, samp.y);
+            dctx.stroke();
+          }
+
+          // Elastic pop-in Arrowhead (for curved arrows)
+          if (a.type === 'arrow' && a.progress > 0.82) {
+            const headT = Math.min(1, (a.progress - 0.82) / 0.18);
+            const hs = Math.max(0.01, easeOutBack(headT));
+            dctx.save();
+            dctx.translate(a.tip.x, a.tip.y);
+            dctx.rotate(a.headAngle);
+            dctx.scale(hs, hs);
+            dctx.beginPath();
+            dctx.moveTo(-10, -5.8);
+            dctx.lineTo(0, 0);
+            dctx.lineTo(-10, 5.8);
+            dctx.stroke();
+            dctx.restore();
+          }
+
+          dctx.restore();
+        }
+
+        // 3. Tapered sky-blue ink trail behind moving cursor tip
+        const lifeMs = 150;
+        while (trailSamples.length && now - trailSamples[0].t > lifeMs) {
+          trailSamples.shift();
+        }
+        if (trailSamples.length > 1) {
+          dctx.save();
+          dctx.lineCap = 'round';
+          for (let i = 1; i < trailSamples.length; i++) {
+            const p0 = trailSamples[i - 1];
+            const p1 = trailSamples[i];
+            const age = (now - p1.t) / lifeMs;
+            const alpha = Math.pow(1 - age, 1.9) * 0.34;
+            dctx.strokeStyle = `rgba(130, 198, 255, ${alpha.toFixed(3)})`;
+            dctx.lineWidth = Math.max(0.6, 3.2 * (1 - age * 0.75));
+            dctx.beginPath();
+            dctx.moveTo(p0.x, p0.y);
+            dctx.lineTo(p1.x, p1.y);
+            dctx.stroke();
+          }
+          dctx.restore();
+        }
+
+        // 4. Connected Step Badges (① -> ② -> ③ with glowing curved flow connectors & travelling pulse)
+        for (let i = stepBadges.length - 1; i >= 0; i--) {
+          const b = stepBadges[i];
+          if (b.fading) {
+            b.alpha -= 0.065;
+            if (b.alpha <= 0) { stepBadges.splice(i, 1); continue; }
+          }
+        }
+        for (let i = 1; i < stepBadges.length; i++) {
+          const prev = stepBadges[i - 1];
+          const curr = stepBadges[i];
+          if (!curr.linkPts) {
+            const ar = buildCurvedArrowPoints(prev.x, prev.y, curr.x, curr.y);
+            curr.linkPts = ar.points;
+            curr.linkCum = computeArcLengths(ar.points);
+          }
+          const age = Math.min(1, (now - curr.createdAt) / 360);
+          const linkProg = easeInOutCubic(age);
+          const samp = samplePointAtProgress(curr.linkPts, curr.linkCum, linkProg);
+
+          dctx.save();
+          dctx.globalAlpha = Math.min(prev.alpha, curr.alpha) * 0.78;
+          dctx.strokeStyle = curr.color;
+          dctx.lineWidth = 2.0;
+          dctx.setLineDash([5, 6]);
+          dctx.beginPath();
+          dctx.moveTo(curr.linkPts[0].x, curr.linkPts[0].y);
+          for (let j = 1; j < samp.idx; j++) dctx.lineTo(curr.linkPts[j].x, curr.linkPts[j].y);
+          dctx.lineTo(samp.x, samp.y);
+          dctx.stroke();
+          dctx.restore();
+        }
+        stepBadges.forEach(b => {
+          const popT = Math.min(1, (now - b.createdAt) / 320);
+          const sc = Math.max(0.01, easeOutBack(popT));
+          dctx.save();
+          dctx.translate(b.x, b.y);
+          dctx.scale(sc, sc);
+          dctx.globalAlpha = b.alpha;
+
+          dctx.fillStyle = state.lightTheme ? 'rgba(255, 255, 255, 0.92)' : 'rgba(28, 31, 38, 0.92)';
+          dctx.shadowColor = b.color;
+          dctx.shadowBlur = 14;
+          dctx.beginPath();
+          dctx.arc(0, 0, 16, 0, Math.PI * 2);
+          dctx.fill();
+
+          dctx.shadowBlur = 0;
+          dctx.strokeStyle = b.color;
+          dctx.lineWidth = 2.2;
+          dctx.beginPath();
+          dctx.arc(0, 0, 16, 0, Math.PI * 2);
+          dctx.stroke();
+
+          dctx.fillStyle = state.lightTheme ? '#18202c' : '#ffffff';
+          dctx.font = '700 13px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+          dctx.textAlign = 'center';
+          dctx.textBaseline = 'middle';
+          dctx.fillText(String(b.num), 0, 0.5);
+          dctx.restore();
+        });
+
+        // 5. Ephemeral Vaporizing Laser Comet Strokes
+        for (let i = laserStrokes.length - 1; i >= 0; i--) {
+          const ls = laserStrokes[i];
+          const age = now - ls.createdAt;
+          if (ls.fading || age > ls.life) {
+            ls.alpha -= 0.045;
+            if (ls.alpha <= 0) { laserStrokes.splice(i, 1); continue; }
+          }
+          if (ls.progress <= 0.001) continue;
+          const samp = samplePointAtProgress(ls.points, ls.cum, ls.progress);
+
+
+
+          dctx.save();
+          dctx.lineCap = 'round';
+          dctx.lineJoin = 'round';
+          dctx.globalAlpha = ls.alpha * 0.55;
+          dctx.strokeStyle = ls.color;
+          dctx.lineWidth = 8.5;
+          dctx.shadowColor = ls.color;
+          dctx.shadowBlur = 18;
+          dctx.beginPath();
+          dctx.moveTo(ls.points[0].x, ls.points[0].y);
+          for (let j = 1; j < samp.idx; j++) dctx.lineTo(ls.points[j].x, ls.points[j].y);
+          dctx.lineTo(samp.x, samp.y);
+          dctx.stroke();
+
+          dctx.globalAlpha = ls.alpha * 0.96;
+          dctx.strokeStyle = '#ffffff';
+          dctx.lineWidth = 2.6;
+          dctx.shadowBlur = 6;
+          dctx.stroke();
+
+          if (ls.progress < 0.99) {
+            dctx.fillStyle = '#ffffff';
+            dctx.shadowColor = ls.color;
+            dctx.shadowBlur = 16;
+            dctx.beginPath();
+            dctx.arc(samp.x, samp.y, 4.5, 0, Math.PI * 2);
+            dctx.fill();
+          }
+          dctx.restore();
+        }
+
+        // 6. Luminous Liquid-Glass Motes
+        for (let i = glassMotes.length - 1; i >= 0; i--) {
+          const m = glassMotes[i];
+          const age = now - m.born;
+          if (age >= m.life) {
+            glassMotes.splice(i, 1);
+            continue;
+          }
+          const p = age / m.life;
+          m.x += m.vx;
+          m.y += m.vy;
+          m.vx *= 0.965;
+          m.vy = m.vy * 0.965 - 0.018;
+
+          const alpha = Math.sin(Math.min(1, p) * Math.PI) * 0.85;
+          dctx.save();
+          dctx.globalAlpha = alpha;
+          dctx.fillStyle = m.color;
+          dctx.shadowColor = m.color;
+          dctx.shadowBlur = 8;
+          dctx.beginPath();
+          dctx.arc(m.x, m.y, m.r * (1 - p * 0.45), 0, Math.PI * 2);
+          dctx.fill();
+          dctx.restore();
+        }
+      }
+
+      // =====================================================================
+      // 13. Main 60fps Loop
+      // =====================================================================
+      let lastTime = performance.now();
+
+      function tick(now) {
+        const dt = Math.min((now - lastTime) / 1000, 1 / 30);
+        lastTime = now;
+        const t = now / 1000;
+
+        // Advance active cursor-synced drawing job (0px lag between cursor tip & stroke!)
+        if (activeDrawJob) {
+          const job = activeDrawJob;
+          const rawT = Math.min(1, (now - job.startTime) / job.duration);
+          const eased = easeInOutCubic(rawT);
+          job.annotation.progress = eased;
+
+          const pt = samplePointAtProgress(job.annotation.points, job.annotation.cum, eased);
+          cursorTipXSpring.snap(pt.x);
+          cursorTipYSpring.snap(pt.y);
+
+          if (rawT >= 1) {
+            const doneJob = activeDrawJob;
+            activeDrawJob = null;
+            state.cursorDrawing = false;
+
+            if (doneJob.callout) {
+              spawnStreamingCallout(
+                doneJob.callout.x,
+                doneJob.callout.y,
+                doneJob.callout.text,
+                { bare: doneJob.callout.bare, linkedAnnotation: doneJob.annotation }
+              );
+            }
+            if (doneJob.onComplete) doneJob.onComplete();
+            if (doneJob.autoReturn) {
+              state.dockTimers.push(setTimeout(() => dockCursorBack(), 340));
+            }
+          }
+        }
+
+        const home = getOrbHomePosition();
+        orbXSpring.set(home.x);
+        orbYSpring.set(state.mode === 'listening' ? home.y : home.y + 24);
+
+        const pw = pillWidthSpring.update(dt);
+        const ps = pillScaleSpring.update(dt);
+        const os = Math.max(0.01, orbScaleSpring.update(dt));
+        const oo = Math.max(0, Math.min(1, orbOpacitySpring.update(dt)));
+        const ox = orbXSpring.update(dt);
+        const oy = orbYSpring.update(dt);
+
+        cloudStretchSpring.update(dt);
+        cloudPullSpring.update(dt);
+        slotHollowSpring.update(dt);
+        dockedArrowScaleSpring.update(dt);
+
+        const tipX = cursorTipXSpring.update(dt);
+        const tipY = cursorTipYSpring.update(dt);
+        const cScale = Math.max(0.01, cursorScaleSpring.update(dt));
+        const cOpacity = Math.max(0, Math.min(1, cursorOpacitySpring.update(dt)));
+        cursorClickSquashSpring.update(dt);
+
+        // Append ink trail sample when detached cursor is moving fast
+        if (cOpacity > 0.3 && Math.hypot(cursorTipXSpring.velocity, cursorTipYSpring.velocity) > 120) {
+          trailSamples.push({ x: tipX, y: tipY, t: now });
+        }
+
+
+        pillCapsule.style.width = `${pw.toFixed(2)}px`;
+        pillCapsule.style.transform = `scale(${ps.toFixed(4)})`;
+
+        const breath = evalBreathPhase(t, state.breathPeriod);
+        const kissY = state.mode === 'listening' ? -breath * 1.5 : 0;
+
+        orbStage.style.opacity = oo.toFixed(3);
+        orbStage.style.pointerEvents = oo > 0.3 ? 'auto' : 'none';
+        orbStage.style.transform = `translate3d(${(ox - ORB_CSS / 2).toFixed(2)}px, ${(oy - ORB_CSS / 2 + kissY).toFixed(2)}px, 0) scale(${os.toFixed(4)})`;
+
+        if (oo > 0.01) renderOrb(t);
+
+        detachedCursorStage.style.opacity = cOpacity.toFixed(3);
+        detachedCursorStage.style.transform = `translate3d(${(tipX - CURSOR_CSS / 2).toFixed(2)}px, ${(tipY - CURSOR_CSS / 2).toFixed(2)}px, 0) scale(${cScale.toFixed(4)})`;
+        if (cOpacity > 0.01) renderDetachedCursor();
+
+        renderDrawCanvas(now);
+
+        if (state.mode === 'talk') {
+          const simWave = 0.28 + 0.25 * Math.sin(t * 2.8) * Math.sin(t * 1.1 + 0.5);
+          const phases = [0.0, 1.3, 2.5, 3.7];
+          const weights = [0.7, 1.0, 0.94, 0.68];
+          for (let i = 0; i < 4; i++) {
+            const osc = 0.5 + 0.5 * Math.sin(t * (7.0 + i * 1.05) + phases[i]);
+            const h = 3.5 + simWave * 12 * weights[i] * (0.35 + 0.65 * osc);
+            waveBars[i].style.height = `${Math.max(3.5, Math.min(15, h)).toFixed(1)}px`;
+          }
+        }
+
+        requestAnimationFrame(tick);
+      }
+
+      // =====================================================================
+      // 14. Autonomous Multi-Step Skydive Screen-Drawing Showcase
+      // =====================================================================
+      function stopGuidedDemo() {
+        state.demoRunning = false;
+        btnGuidedDemo.classList.remove('active');
+        clearTimers(state.demoTimers);
+      }
+
+      function launchSkydiveSpotlight(cx, cy, rx, ry, color, options = {}) {
+        const ringPts = buildOrganicCirclePoints(cx, cy, rx, ry);
+        const dummy = {
+          type: 'line',
+          points: ringPts,
+          color,
+          lineWidth: 1.5,
+          alpha: 0.01,
+          cum: computeArcLengths(ringPts),
+          progress: 0,
+          fading: false,
+          createdAt: performance.now()
+        };
+        ensureCursorOut(ringPts[0].x, ringPts[0].y, () => {
+          if (spotlights.length >= 2) spotlights[0].fading = true;
+          spotlights.push({ cx, cy, rx, ry, color, alpha: 0.01, scale: 0.25, fading: false, createdAt: performance.now() });
+          playGlassSound('shimmer');
+          state.cursorDrawing = true;
+          activeDrawJob = {
+            annotation: dummy,
+            startTime: performance.now(),
+            duration: options.duration || 460,
+            callout: options.callout || null,
+            autoReturn: options.autoReturn !== false,
+            onComplete: options.onComplete || null
+          };
+        });
+      }
+
+      function launchSkydiveStepBadge(x, y, color, options = {}) {
+        ensureCursorOut(x, y, () => {
+          state.stepCounter += 1;
+          spawnClickRipple(x, y);
+          playGlassSound('stamp');
+          cursorScaleSpring.kick(-1.0);
+          stepBadges.push({
+            num: state.stepCounter,
+            x,
+            y,
+            color,
+            alpha: 1,
+            fading: false,
+            createdAt: performance.now(),
+            linkPts: null,
+            linkCum: null
+          });
+          if (options.callout) {
+            spawnStreamingCallout(options.callout.x, options.callout.y, options.callout.text, { bare: options.callout.bare });
+          }
+          if (options.onComplete) options.onComplete();
+          if (options.autoReturn !== false) {
+            state.dockTimers.push(setTimeout(() => dockCursorBack(), 380));
+          }
+        });
+      }
+
+      function launchSkydiveLaser(points, color, options = {}) {
+        const ls = {
+          type: 'laser',
+          points,
+          cum: computeArcLengths(points),
+          progress: 0,
+          color,
+          alpha: 1,
+          fading: false,
+          createdAt: performance.now(),
+          life: options.life || 1650
+        };
+        laserStrokes.push(ls);
+        ensureCursorOut(points[0].x, points[0].y, () => {
+          playGlassSound('shimmer');
+          state.cursorDrawing = true;
+          activeDrawJob = {
+            annotation: ls,
+            startTime: performance.now(),
+            duration: options.duration || 520,
+            callout: options.callout || null,
+            autoReturn: options.autoReturn !== false,
+            onComplete: options.onComplete || null
+          };
+        });
+      }
+
+      function runGuidedDrawDemo() {
+        stopGuidedDemo();
+        clearAllAnnotations();
+        state.demoRunning = true;
+        btnGuidedDemo.classList.add('active');
+        setMode('listening');
+
+        const cx = window.innerWidth / 2;
+        const cy = Math.max(295, window.innerHeight * 0.54);
+        const spanX = Math.min(255, window.innerWidth * 0.30);
+
+        // Step 1: Cinematic Spotlight Focus Portal + Dark Pill Callout
+        state.demoTimers.push(setTimeout(() => {
+          if (!state.demoRunning) return;
+          launchSkydiveSpotlight(cx - spanX + 12, cy - 10, 74, 54, '#5aa8ff', {
+            duration: 460,
+            autoReturn: false,
+            callout: { x: cx - spanX + 12, y: cy - 86, text: 'Focus key panel', bare: false }
+          });
+        }, 260));
+
+        // Step 2: Liquid-Glass Shimmer Highlighter Sweep
+        state.demoTimers.push(setTimeout(() => {
+          if (!state.demoRunning) return;
+          const hlPts = sampleQuadBezier(
+            { x: cx - spanX - 44, y: cy + 68 },
+            { x: cx - spanX + 14, y: cy + 62 },
+            { x: cx - spanX + 74, y: cy + 68 },
+            28
+          );
+          launchSkydiveDraw(
+            { type: 'highlighter', points: hlPts, color: '#f5c842', lineWidth: 20 },
+            { duration: 360, autoReturn: false }
+          );
+        }, 1250));
+
+        // Step 3: Auto-Linked Step Badges (① -> ② -> ③)
+        state.demoTimers.push(setTimeout(() => {
+          if (!state.demoRunning) return;
+          launchSkydiveStepBadge(cx - 18, cy - 36, '#5aa8ff', { autoReturn: false });
+        }, 2050));
+
+        state.demoTimers.push(setTimeout(() => {
+          if (!state.demoRunning) return;
+          launchSkydiveStepBadge(cx + 82, cy + 28, '#34d399', { autoReturn: false });
+        }, 2620));
+
+        state.demoTimers.push(setTimeout(() => {
+          if (!state.demoRunning) return;
+          launchSkydiveStepBadge(cx + spanX - 8, cy - 24, '#f5c842', {
+            autoReturn: false,
+            callout: { x: cx + spanX - 8, y: cy - 68, text: 'Refine & ship', bare: true }
+          });
+        }, 3200));
+
+        // Step 4: Golden Curved Arrow pointing from Step ② toward Spotlight
+        state.demoTimers.push(setTimeout(() => {
+          if (!state.demoRunning) return;
+          const ar = buildCurvedArrowPoints(cx + 60, cy + 44, cx - spanX + 86, cy + 16);
+          launchSkydiveDraw(
+            { type: 'arrow', points: ar.points, tip: ar.tip, headAngle: ar.headAngle, color: '#f5c842', lineWidth: 2.8 },
+            {
+              duration: 420,
+              autoReturn: false,
+              callout: { x: cx + 10, y: cy + 78, text: 'Click Picture Format', bare: false }
+            }
+          );
+        }, 3950));
+
+        // Step 5: Ephemeral Vaporizing Laser Comet Flourish -> Q-Elastic Dive Back into Cloud Orb!
+        state.demoTimers.push(setTimeout(() => {
+          if (!state.demoRunning) return;
+          const laserPts = [];
+          for (let i = 0; i <= 40; i++) {
+            const u = i / 40;
+            laserPts.push({
+              x: (cx + spanX - 60) + u * 130,
+              y: (cy + 34) + Math.sin(u * Math.PI * 2) * 26
+            });
+          }
+          launchSkydiveLaser(laserPts, '#5aa8ff', {
+            duration: 500,
+            life: 1700,
+            autoReturn: true,
+            onComplete: () => {
+              state.demoRunning = false;
+              btnGuidedDemo.classList.remove('active');
+            }
+          });
+        }, 4950));
+      }
+
+      // =====================================================================
+      // 15. Interactive Canvas Click & Drag to Trigger Skydive Live Drawing
+      // =====================================================================
+      stage.addEventListener('pointerdown', (e) => {
+        if (
+          e.target.closest('.pill-capsule') ||
+          e.target.closest('.orb-stage') ||
+          e.target.closest('.studio-dock') ||
+          e.target.closest('.skydive-callout')
+        ) return;
+
+        stopGuidedDemo();
+        if (state.mode !== 'listening') setMode('listening');
+
+        state.dragging = true;
+        state.dragStart = { x: e.clientX, y: e.clientY };
+        state.dragCurrent = { x: e.clientX, y: e.clientY };
+        state.dragPoints = [{ x: e.clientX, y: e.clientY }];
+      });
+
+      window.addEventListener('pointermove', (e) => {
+        if (!state.dragging) return;
+        state.dragCurrent = { x: e.clientX, y: e.clientY };
+        if (state.tool === 'line' || state.tool === 'highlighter' || state.tool === 'laser') {
+          const last = state.dragPoints[state.dragPoints.length - 1];
+          if (Math.hypot(e.clientX - last.x, e.clientY - last.y) > 6) {
+            state.dragPoints.push({ x: e.clientX, y: e.clientY });
+          }
+        }
+      });
+
+      window.addEventListener('pointerup', (e) => {
+        if (!state.dragging) return;
+        state.dragging = false;
+        const p0 = state.dragStart;
+        const p1 = { x: e.clientX, y: e.clientY };
+        const dist = Math.hypot(p1.x - p0.x, p1.y - p0.y);
+
+        if (state.tool === 'text') {
+          const txt = calloutTextInput.value.trim() || 'Click here to inspect';
+          ensureCursorOut(p1.x, p1.y, () => {
+            spawnClickRipple(p1.x, p1.y);
+            spawnStreamingCallout(p1.x, p1.y - 26, txt, { bare: state.bareNoteStyle });
+            state.dockTimers.push(setTimeout(() => dockCursorBack(), 480));
+          });
+          return;
+        }
+
+        if (state.tool === 'arrow') {
+          const endPt = dist > 26 ? p1 : { x: p0.x - 105, y: p0.y - 54 };
+          const startPt = dist > 26 ? p0 : { x: p0.x + 28, y: p0.y + 42 };
+          const ar = buildCurvedArrowPoints(startPt.x, startPt.y, endPt.x, endPt.y);
+          launchSkydiveDraw(
+            { type: 'arrow', points: ar.points, tip: ar.tip, headAngle: ar.headAngle, color: state.inkColor, lineWidth: 2.8 },
+            { duration: 380, autoReturn: true }
+          );
+        } else if (state.tool === 'circle') {
+          const cx = dist > 24 ? (p0.x + p1.x) / 2 : p0.x;
+          const cy = dist > 24 ? (p0.y + p1.y) / 2 : p0.y;
+          const rx = dist > 24 ? Math.max(28, Math.abs(p1.x - p0.x) / 2) : 52;
+          const ry = dist > 24 ? Math.max(24, Math.abs(p1.y - p0.y) / 2) : 44;
+          const pts = buildOrganicCirclePoints(cx, cy, rx, ry);
+          launchSkydiveDraw(
+            { type: 'circle', points: pts, color: state.inkColor, lineWidth: 2.8 },
+            { duration: 480, autoReturn: true }
+          );
+        } else if (state.tool === 'box') {
+          const x = dist > 24 ? Math.min(p0.x, p1.x) : p0.x - 70;
+          const y = dist > 24 ? Math.min(p0.y, p1.y) : p0.y - 38;
+          const w = dist > 24 ? Math.max(44, Math.abs(p1.x - p0.x)) : 140;
+          const h = dist > 24 ? Math.max(34, Math.abs(p1.y - p0.y)) : 76;
+          const boxData = buildRoundedBoxPoints(x, y, w, h, 12);
+          launchSkydiveDraw(
+            { type: 'box', points: boxData.points, rect: boxData.rect, color: state.inkColor, lineWidth: 2.6 },
+            { duration: 480, autoReturn: true }
+          );
+        } else if (state.tool === 'line') {
+          const pts = state.dragPoints.length > 3
+            ? state.dragPoints.slice()
+            : sampleQuadBezier(
+                { x: p0.x - 75, y: p0.y + 8 },
+                { x: p0.x, y: p0.y - 16 },
+                { x: p0.x + 75, y: p0.y + 4 },
+                36
+              );
+          launchSkydiveDraw(
+            { type: 'line', points: pts, color: state.inkColor, lineWidth: 3.0 },
+            { duration: Math.min(680, Math.max(300, pts.length * 10)), autoReturn: true }
+          );
+        } else if (state.tool === 'highlighter') {
+          const pts = state.dragPoints.length > 3
+            ? state.dragPoints.slice()
+            : sampleQuadBezier(
+                { x: p0.x - 90, y: p0.y },
+                { x: p0.x, y: p0.y - 4 },
+                { x: p0.x + 90, y: p0.y },
+                28
+              );
+          launchSkydiveDraw(
+            { type: 'highlighter', points: pts, color: state.inkColor, lineWidth: 20 },
+            { duration: Math.min(540, Math.max(280, pts.length * 9)), autoReturn: true }
+          );
+        } else if (state.tool === 'spotlight') {
+          const cx = dist > 24 ? (p0.x + p1.x) / 2 : p0.x;
+          const cy = dist > 24 ? (p0.y + p1.y) / 2 : p0.y;
+          const rx = dist > 24 ? Math.max(46, Math.abs(p1.x - p0.x) / 2) : 78;
+          const ry = dist > 24 ? Math.max(38, Math.abs(p1.y - p0.y) / 2) : 56;
+          launchSkydiveSpotlight(cx, cy, rx, ry, state.inkColor, { duration: 460, autoReturn: true });
+        } else if (state.tool === 'step') {
+          launchSkydiveStepBadge(p1.x, p1.y, state.inkColor, { autoReturn: true });
+        } else if (state.tool === 'laser') {
+          const pts = state.dragPoints.length > 3
+            ? state.dragPoints.slice()
+            : sampleQuadBezier(
+                { x: p0.x - 85, y: p0.y + 12 },
+                { x: p0.x, y: p0.y - 24 },
+                { x: p0.x + 85, y: p0.y + 8 },
+                34
+              );
+          launchSkydiveLaser(pts, state.inkColor, {
+            duration: Math.min(620, Math.max(300, pts.length * 10)),
+            life: 1650,
+            autoReturn: true
+          });
+        }
+      });
+
+      // Cloud orb click -> quick pop out / dock back
+      orbStage.addEventListener('click', (e) => {
+        e.stopPropagation();
+        stopGuidedDemo();
+        if (state.cursorOut) {
+          dockCursorBack();
+        } else {
+          const home = getOrbHomePosition();
+          ensureCursorOut(home.x - 110, home.y + 85, () => {
+            spawnClickRipple(home.x - 110, home.y + 85);
+            cursorScaleSpring.kick(-1.1);
+          });
+        }
+      });
+
+      pillActionBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        stopGuidedDemo();
+        if (state.mode === 'idle') setMode('listening');
+        else setMode('idle');
+      });
+
+      pillCapsule.addEventListener('click', () => {
+        stopGuidedDemo();
+        if (state.mode === 'listening') setMode('talk', { focusInput: true });
+        else if (state.mode === 'idle') pillInput.focus();
+      });
+
+      pillInput.addEventListener('focus', () => {
+        stopGuidedDemo();
+        if (state.mode === 'idle') setMode('talk');
+      });
+
+      pillInput.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+          const cmd = pillInput.value.trim();
+          pillInput.value = '';
+          if (cmd) {
+            calloutTextInput.value = cmd;
+            setMode('listening');
+            const tx = window.innerWidth / 2;
+            const ty = Math.max(260, window.innerHeight * 0.5);
+            ensureCursorOut(tx, ty, () => {
+              spawnClickRipple(tx, ty);
+              spawnStreamingCallout(tx, ty - 26, cmd, { bare: false });
+              state.dockTimers.push(setTimeout(() => dockCursorBack(), 520));
+            });
+          } else {
+            runGuidedDrawDemo();
+          }
+        } else if (e.key === 'Escape') {
+          pillInput.blur();
+          setMode('idle');
+        }
+      });
+
+      waveformWrap.addEventListener('click', (e) => {
+        e.stopPropagation();
+        stopGuidedDemo();
+        setMode('listening');
+      });
+
+      dockModeBtns.forEach(btn => {
+        btn.addEventListener('click', () => {
+          stopGuidedDemo();
+          setMode(btn.dataset.mode);
+        });
+      });
+
+      dockToolBtns.forEach(btn => {
+        btn.addEventListener('click', () => {
+          state.tool = btn.dataset.tool;
+          dockToolBtns.forEach(b => b.classList.toggle('active', b === btn));
+          textPromptBar.classList.toggle('open', state.tool === 'text');
+          if (state.tool === 'text') setTimeout(() => calloutTextInput.focus(), 60);
+        });
+      });
+
+      swatchDots.forEach(dot => {
+        dot.addEventListener('click', () => {
+          state.inkColor = dot.dataset.color;
+          swatchDots.forEach(d => d.classList.toggle('active', d === dot));
+        });
+      });
+
+      btnNoteStyleToggle.addEventListener('click', () => {
+        state.bareNoteStyle = !state.bareNoteStyle;
+        btnNoteStyleToggle.textContent = state.bareNoteStyle ? '无框批注' : '胶囊样式';
+      });
+
+      btnGuidedDemo.addEventListener('click', () => {
+        if (state.demoRunning) stopGuidedDemo();
+        else runGuidedDrawDemo();
+      });
+
+      btnClearDraw.addEventListener('click', () => {
+        stopGuidedDemo();
+        clearAllAnnotations();
+      });
+
+      btnSound.addEventListener('click', () => {
+        state.soundEnabled = !state.soundEnabled;
+        btnSound.classList.toggle('active', state.soundEnabled);
+        if (state.soundEnabled) playGlassSound('stamp');
+        showToast(state.soundEnabled ? '已开启液态玻璃音效' : '已静音');
+      });
+
+      btnTheme.addEventListener('click', () => {
+        state.lightTheme = !state.lightTheme;
+        document.body.classList.toggle('light-theme', state.lightTheme);
+        btnTheme.classList.toggle('active', state.lightTheme);
+      });
+
+      // Double-Escape clears screen & returns cursor (matching real Skydive kill switch!)
+      window.addEventListener('keydown', (e) => {
+        if (document.activeElement === pillInput || document.activeElement === calloutTextInput) return;
+        if (e.key === 'Escape') {
+          const now = performance.now();
+          stopGuidedDemo();
+          dockCursorBack();
+          if (now - state.lastEscTime < 900) {
+            clearAllAnnotations();
+            setMode('idle');
+          }
+          state.lastEscTime = now;
+        } else if (e.code === 'Space') {
+          e.preventDefault();
+          stopGuidedDemo();
+          const seq = ['idle', 'talk', 'listening'];
+          setMode(seq[(seq.indexOf(state.mode) + 1) % seq.length]);
+        }
+      });
+
+      // Boot & run a crisp opening guided draw preview after 650ms so user sees it immediately!
+      requestAnimationFrame(() => {
+        const home = getOrbHomePosition();
+        const tipHome = getDockedTipHome();
+        orbXSpring.snap(home.x);
+        orbYSpring.snap(home.y);
+        cursorTipXSpring.snap(tipHome.x);
+        cursorTipYSpring.snap(tipHome.y);
+        setMode('listening');
+        requestAnimationFrame(tick);
+      });
+    })();
+  </script>
+</body>
+</html>

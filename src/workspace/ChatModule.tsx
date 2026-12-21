@@ -1575,17 +1575,6 @@ function ChatPane({
                 >
                   语音
                 </button>
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => selectMode("control")}
-                  title="操控模式：顶部 Skydive 悬浮控制栏与安全护栏"
-                  className={`h-6 px-2.5 rounded-full flex items-center gap-1 cursor-pointer transition-colors disabled:opacity-50 ${
-                    interactionMode === "control" ? "bg-[var(--bg-surface)] text-[var(--text-primary)] font-medium shadow-2xs" : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-                  }`}
-                >
-                  操控
-                </button>
               </div>
 
               {useAgent ? (

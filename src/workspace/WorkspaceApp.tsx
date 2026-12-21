@@ -266,17 +266,6 @@ export function WorkspaceApp() {
           void api.setInteractionMode("deep").catch(() => {});
         },
       },
-      {
-        id: "mode-control",
-        group: "操作",
-        label: "进入操控模式（Skydive 顶部控制栏）",
-        keywords: "control skydive 操控 桌面",
-        hint: "Alt+Shift+C",
-        icon: <AgentIcon className="w-4 h-4" />,
-        run: () => {
-          void api.setInteractionMode("control").catch(() => {});
-        },
-      },
       ...MODULES.map(({ id, label, Icon }) => ({
         id: `go:${id}`,
         group: "前往",

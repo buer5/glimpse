@@ -414,6 +414,9 @@ pub fn open_panel_window(app: &AppHandle, active_tab: Option<&str>) {
         let _ = capsule.hide();
     }
     if let Some(panel) = app.get_webview_window("panel") {
+        if panel.is_minimized().unwrap_or(false) {
+            let _ = panel.unminimize();
+        }
         ensure_panel_on_screen(&panel);
         let _ = panel.show();
         apply_capture_affinity(&panel);

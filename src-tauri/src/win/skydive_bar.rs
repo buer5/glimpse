@@ -4,7 +4,7 @@
 
 use crate::win::overlay;
 use std::sync::atomic::{AtomicBool, Ordering};
-use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
+use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
 
 pub const LABEL: &str = "skydive";
 const BAR_W: f64 = 640.0;
@@ -108,6 +108,13 @@ fn ensure_bar_window(app: &AppHandle) -> Result<WebviewWindow, String> {
         .build()
         .map_err(|e| format!("创建 Skydive 悬浮控制栏失败：{e}"))?;
     apply_topmost_tool_style(&w, false);
+    let bar_app = app.clone();
+    w.on_window_event(move |event| {
+        if let WindowEvent::CloseRequested { api, .. } = event {
+            api.prevent_close();
+            hide_bar(&bar_app);
+        }
+    });
     Ok(w)
 }
 
@@ -155,8 +162,10 @@ pub fn resize_bar(app: &AppHandle, logical_w: f64, logical_h: f64) -> Result<(),
         return Ok(());
     };
     let (scale, work) = top_center_work_area();
-    let w_px = (logical_w.clamp(420.0, 860.0) * scale).round() as i32;
-    let h_px = (logical_h.clamp(52.0, 480.0) * scale).round() as i32;
+    let max_w = (work.2 - work.0 - 16).max(320);
+    let max_h = (((work.3 - work.1) as f64) * 0.72).round() as i32;
+    let w_px = ((logical_w.clamp(420.0, 860.0) * scale).round() as i32).min(max_w);
+    let h_px = ((logical_h.clamp(52.0, 480.0) * scale).round() as i32).min(max_h.max(52));
     // Keep existing X if already positioned on screen, clamping strictly within work area.
     let cur_pos = w.outer_position().ok();
     let x = cur_pos

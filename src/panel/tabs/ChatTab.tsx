@@ -1629,24 +1629,14 @@ export function ChatTab() {
                         >
                           语音
                         </button>
-                        <button
-                          type="button"
-                          data-active={modeSynced === "control" && !agentEnabled}
-                          onClick={() => {
-                            pickPanelMode("control");
-                            setPlusOpen(false);
-                          }}
-                        >
-                          操控
-                        </button>
                       </div>
                     </div>
 
                     {!agentEnabled && (
                       <div className="border-t border-[var(--border-hairline)] pt-1.5 px-1 space-y-1">
-                        <div className="flex items-center justify-between gap-2 py-1">
+                        <div className="w-full h-7 px-1.5 rounded-[7px] flex items-center justify-between gap-2 hover:bg-[var(--bg-subtle)] transition-colors">
                           <span className="flex items-center gap-1.5 text-[12px] text-[var(--text-primary)]">
-                            <ScanIcon className="w-3.5 h-3.5 text-[var(--text-secondary)]" />
+                            <ScanIcon className="w-3.5 h-3.5 shrink-0 text-[var(--text-secondary)]" />
                             <span>附带当前屏幕</span>
                           </span>
                           <Switch label="附带当前屏幕" checked={attachScreen} onChange={setAttachScreen} />
@@ -1660,7 +1650,7 @@ export function ChatTab() {
                           }}
                           className="w-full h-7 px-1.5 rounded-[7px] flex items-center gap-1.5 text-[12px] text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)] cursor-pointer disabled:opacity-40 disabled:pointer-events-none"
                         >
-                          <ClockIcon className="w-3.5 h-3.5" />
+                          <ClockIcon className="w-3.5 h-3.5 shrink-0" />
                           <span>交给后台深度分析</span>
                         </button>
                       </div>
@@ -1669,7 +1659,7 @@ export function ChatTab() {
                 )}
               </div>
 
-              <span className="inline-flex items-center gap-1 px-2 h-6 rounded-full bg-[var(--bg-subtle)] text-[11px] text-[var(--text-secondary)] shrink-0">
+              <span className="inline-flex items-center gap-1.5 px-2.5 h-7 rounded-full bg-[var(--bg-subtle)] text-[11.5px] text-[var(--text-secondary)] shrink-0">
                 {agentEnabled ? (
                   <>
                     <AgentIcon className="w-3 h-3 text-[var(--accent)]" />

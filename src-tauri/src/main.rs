@@ -131,7 +131,12 @@ fn open_workspace_logged(app: &tauri::AppHandle) {
 }
 
 fn toggle_panel(app: &tauri::AppHandle) {
-    let is_open = { app.state::<AppState>().runtime.lock().unwrap().panel_open };
+    let state_open = { app.state::<AppState>().runtime.lock().unwrap().panel_open };
+    let win_visible = app
+        .get_webview_window("panel")
+        .and_then(|w| w.is_visible().ok())
+        .unwrap_or(false);
+    let is_open = state_open || win_visible;
     let just_hidden = PANEL_BLUR_CLOSED.lock().unwrap().is_some_and(|t| t.elapsed() < TRAY_DOUBLE_CLICK * 3);
     if is_open {
         close_panel_window(app);
@@ -371,7 +376,11 @@ fn main() {
                         let hidden = { app.state::<AppState>().runtime.lock().unwrap().stealth_hidden };
                         apply_stealth(app, !hidden);
                     } else if !summon.is_empty() && pressed == normalize_shortcut(&summon) {
-                        let is_open = { app.state::<AppState>().runtime.lock().unwrap().panel_open };
+                        let is_open = app.state::<AppState>().runtime.lock().unwrap().panel_open
+                            || app
+                                .get_webview_window("panel")
+                                .and_then(|w| w.is_visible().ok())
+                                .unwrap_or(false);
                         if is_open {
                             close_panel_window(app);
                         } else {
@@ -444,7 +453,9 @@ fn main() {
                         let win_delayed = panel_win.clone();
                         tauri::async_runtime::spawn(async move {
                             tokio::time::sleep(std::time::Duration::from_millis(120)).await;
+                            let visible = win_delayed.is_visible().unwrap_or(false);
                             let focused = win_delayed.is_focused().unwrap_or(false);
+                            let owned_modal = win::overlay::is_owned_modal_foreground(&win_delayed);
                             let pinned = {
                                 app_delayed
                                     .state::<AppState>()
@@ -453,7 +464,7 @@ fn main() {
                                     .unwrap()
                                     .panel_pinned
                             };
-                            if !focused && !pinned {
+                            if visible && !focused && !owned_modal && !pinned {
                                 *PANEL_BLUR_CLOSED.lock().unwrap() = Some(Instant::now());
                                 close_panel_window(&app_delayed);
                             }
@@ -822,11 +833,11 @@ fn main() {
         .run(|app, event| {
             if let tauri::RunEvent::Exit = event {
                 engine::computer_use::abort_run(app, false);
-                win::skydive_bar::hide_bar(app);
+                win::window_coordinator::shutdown_cleanup(app);
                 // A server that ignores its closed stdin would outlive Glimpse.
                 let hub = app.state::<engine::mcp::McpHub>();
                 tauri::async_runtime::block_on(async {
-                    let _ = tokio::time::timeout(std::time::Duration::from_secs(4), hub.stop_all()).await;
+                    let _ = tokio::time::timeout(std::time::Duration::from_millis(1200), hub.stop_all()).await;
                 });
             }
         });

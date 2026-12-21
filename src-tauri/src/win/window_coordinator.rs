@@ -46,6 +46,21 @@ fn load_geometry() -> Option<Geometry> {
     serde_json::from_str(&std::fs::read_to_string(geometry_path()).ok()?).ok()
 }
 
+/// Whether enough of the window's title bar lies on one of the monitors to grab it.
+fn reachable(g: &Geometry, monitors: &[Rect]) -> bool {
+    const GRAB: i32 = 80;
+    monitors.iter().any(|&(mx, my, mw, mh)| {
+        let (right, bottom) = (mx + mw as i32, my + mh as i32);
+        if g.maximized {
+            let cx = g.x + (g.width as i32) / 2;
+            let cy = g.y + 24;
+            return cx >= mx && cx < right && cy >= my && cy < bottom;
+        }
+        let visible_x = (g.x + g.width as i32).min(right) - g.x.max(mx);
+        visible_x >= GRAB && g.y + 8 >= my && g.y + 12 < bottom
+    })
+}
+
 fn save_geometry(window: &Window) {
     let (Ok(pos), Ok(size), Ok(maximized)) = (window.outer_position(), window.inner_size(), window.is_maximized()) else {
         return;
@@ -54,20 +69,24 @@ fn save_geometry(window: &Window) {
     if window.is_minimized().unwrap_or(false) {
         return;
     }
-    let g = Geometry { x: pos.x, y: pos.y, width: size.width, height: size.height, maximized };
+    let g = if maximized {
+        // Preserve the last non-maximized bounds so unmaximizing restores a sane window size.
+        let prev = load_geometry().filter(|p| !p.maximized && p.width >= 640 && p.height >= 480);
+        Geometry {
+            x: prev.map(|p| p.x).unwrap_or(100),
+            y: prev.map(|p| p.y).unwrap_or(80),
+            width: prev.map(|p| p.width).unwrap_or(WIDTH as u32),
+            height: prev.map(|p| p.height).unwrap_or(HEIGHT as u32),
+            maximized: true,
+        }
+    } else if size.width < 320 || size.height < 240 {
+        return;
+    } else {
+        Geometry { x: pos.x, y: pos.y, width: size.width, height: size.height, maximized: false }
+    };
     if let Ok(text) = serde_json::to_string(&g) {
         let _ = std::fs::write(geometry_path(), text);
     }
-}
-
-/// Whether enough of the window's title bar lies on one of the monitors to grab it.
-fn reachable(g: &Geometry, monitors: &[Rect]) -> bool {
-    const GRAB: i32 = 80;
-    monitors.iter().any(|&(mx, my, mw, mh)| {
-        let (right, bottom) = (mx + mw as i32, my + mh as i32);
-        let visible_x = (g.x + g.width as i32).min(right) - g.x.max(mx);
-        visible_x >= GRAB && g.y >= my && g.y + 8 < bottom
-    })
 }
 
 fn monitor_rects(app: &AppHandle) -> Vec<Rect> {
@@ -79,16 +98,36 @@ fn monitor_rects(app: &AppHandle) -> Vec<Rect> {
 }
 
 fn restore_geometry(app: &AppHandle, window: &Window) {
+    let monitors = monitor_rects(app);
     let Some(g) = load_geometry() else {
         let _ = window.center();
         return;
     };
-    if !reachable(&g, &monitor_rects(app)) {
+    if !reachable(&g, &monitors) {
         let _ = window.center();
         return;
     }
-    let _ = window.set_size(PhysicalSize::new(g.width, g.height));
-    let _ = window.set_position(PhysicalPosition::new(g.x, g.y));
+    let target_mon = monitors
+        .iter()
+        .copied()
+        .find(|&(mx, my, mw, mh)| {
+            let cx = g.x + (g.width as i32) / 2;
+            let cy = g.y + 24;
+            cx >= mx && cx < mx + mw as i32 && cy >= my && cy < my + mh as i32
+        })
+        .or_else(|| monitors.first().copied());
+    let (clamped_w, clamped_h, clamped_x, clamped_y) = if let Some((mx, my, mw, mh)) = target_mon {
+        let w = g.width.clamp(640, mw.max(640));
+        let h = g.height.clamp(480, mh.max(480));
+        let max_x = (mx + mw as i32 - 120).max(mx);
+        let max_y = (my + mh as i32 - 80).max(my);
+        (w, h, g.x.clamp(mx - 16, max_x), g.y.clamp(my, max_y))
+    } else {
+        (g.width.max(640), g.height.max(480), g.x, g.y)
+    };
+    // Position before sizing so Windows applies the target monitor's DPI before layout.
+    let _ = window.set_position(PhysicalPosition::new(clamped_x, clamped_y));
+    let _ = window.set_size(PhysicalSize::new(clamped_w, clamped_h));
     if g.maximized {
         let _ = window.maximize();
     }
@@ -182,7 +221,7 @@ pub fn take_settings_handoff() -> Option<String> {
 /// `WebviewWindowBuilder::build()` waits on the Windows event loop.
 pub fn open_workspace(app: &AppHandle) -> Result<(), String> {
     let _guard = BUILD_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let window = match app.get_window(LABEL) {
+    let mut window = match app.get_window(LABEL) {
         Some(w) => w,
         None => build(app)?,
     };
@@ -190,9 +229,34 @@ pub fn open_workspace(app: &AppHandle) -> Result<(), String> {
     if window.is_minimized().unwrap_or(false) {
         let _ = window.unminimize();
     }
-    window.show().map_err(|e| format!("打开大窗口失败：{e}"))?;
+    if window.show().is_err() {
+        // Recover cleanly if a previous dormant destroy left a stale window handle.
+        let _ = window.destroy();
+        window = build(app)?;
+        window.show().map_err(|e| format!("打开大窗口失败：{e}"))?;
+    }
     let _ = window.set_focus();
     Ok(())
+}
+
+/// Saves geometry and cleanly tears down all windows during app exit so hidden tool windows
+/// never block shutdown.
+pub fn shutdown_cleanup(app: &AppHandle) {
+    HIDDEN_GEN.fetch_add(1, Ordering::SeqCst);
+    crate::engine::browser::hide_all(app);
+    if let Some(w) = app.get_window(LABEL) {
+        save_geometry(&w);
+        let _ = w.hide();
+        let _ = w.destroy();
+    }
+    crate::win::skydive_bar::hide_bar(app);
+    crate::win::selection_menu::hide_popup(app, true);
+    for label in ["panel", "capsule", "skydive", "selection"] {
+        if let Some(w) = app.get_webview_window(label) {
+            let _ = w.hide();
+            let _ = w.destroy();
+        }
+    }
 }
 
 #[cfg(test)]

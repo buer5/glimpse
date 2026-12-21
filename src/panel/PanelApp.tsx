@@ -328,9 +328,9 @@ function PanelShell() {
 
   const handleClose = useCallback(() => {
     setClosing(true);
+    void api.closePanel().catch(() => {});
     window.setTimeout(() => {
       setClosing(false);
-      api.closePanel().catch(() => {});
     }, 120);
   }, []);
 

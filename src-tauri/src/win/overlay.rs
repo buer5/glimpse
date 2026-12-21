@@ -214,6 +214,24 @@ pub fn hwnd_from_window(window: &WebviewWindow) -> Option<HWND> {
 pub fn primary_work_area() -> (i32, i32, i32, i32) {
     unsafe {
         let monitor = MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY);
+        let mut mi = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        if GetMonitorInfoW(monitor, &mut mi).as_bool() {
+            let r = mi.rcWork;
+            (r.left, r.top, r.right, r.bottom)
+        } else {
+            (0, 0, 1920, 1040)
+        }
+    }
+}
+
+#[cfg(windows)]
+pub fn work_area_for_hwnd(hwnd: HWND) -> (i32, i32, i32, i32) {
+    use windows::Win32::Graphics::Gdi::{MonitorFromWindow, MONITOR_DEFAULTTONEAREST};
+    unsafe {
+        let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
         let mut info = MONITORINFO {
             cbSize: std::mem::size_of::<MONITORINFO>() as u32,
             ..Default::default()
@@ -222,9 +240,31 @@ pub fn primary_work_area() -> (i32, i32, i32, i32) {
             let r = info.rcWork;
             (r.left, r.top, r.right, r.bottom)
         } else {
-            (0, 0, 1920, 1040)
+            primary_work_area()
         }
     }
+}
+
+/// Returns true when the current OS foreground window is a native modal dialog owned by `owner`
+/// (e.g. confirm / file-picker dialogs), so blur-to-hide does not dismiss the panel behind it.
+#[cfg(windows)]
+pub fn is_owned_modal_foreground(owner: &WebviewWindow) -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindow, GW_OWNER};
+    let Some(owner_hwnd) = hwnd_from_window(owner) else {
+        return false;
+    };
+    unsafe {
+        let fg = GetForegroundWindow();
+        if fg.0.is_null() {
+            return false;
+        }
+        fg == owner_hwnd || GetWindow(fg, GW_OWNER).ok() == Some(owner_hwnd)
+    }
+}
+
+#[cfg(not(windows))]
+pub fn is_owned_modal_foreground(_owner: &WebviewWindow) -> bool {
+    false
 }
 
 #[cfg(windows)]
@@ -688,14 +728,16 @@ pub fn apply_panel_liquid_glass(window: &WebviewWindow, dark: bool) {
 pub fn ensure_panel_on_screen(window: &WebviewWindow) {
     #[cfg(windows)]
     if let Some(hwnd) = hwnd_from_window(window) {
-        let (left, top, right, bottom) = primary_work_area();
+        let (left, top, right, bottom) = work_area_for_hwnd(hwnd);
         let mut rect = RECT::default();
-        let inside = unsafe { GetWindowRect(hwnd, &mut rect).is_ok() }
+        let fits = unsafe { GetWindowRect(hwnd, &mut rect).is_ok() }
             && rect.left >= left
             && rect.top >= top
             && rect.right <= right
-            && rect.bottom <= bottom;
-        if !inside {
+            && rect.bottom <= bottom
+            && (rect.right - rect.left) <= (right - left)
+            && (rect.bottom - rect.top) <= (bottom - top);
+        if !fits {
             position_panel_above_capsule(window);
         }
         return;
@@ -703,15 +745,18 @@ pub fn ensure_panel_on_screen(window: &WebviewWindow) {
     position_panel_above_capsule(window);
 }
 
-/// Positions the main popover panel floating 12px off the bottom-left corner of the primary work area.
+/// Positions the main popover panel floating 12px off the anchored screen edge, clamped cleanly
+/// within the target monitor's work area at any DPI scale.
 pub fn position_panel_above_capsule(window: &WebviewWindow) {
     #[cfg(windows)]
     if let Some(hwnd) = hwnd_from_window(window) {
-        let (left, top, right, bottom) = primary_work_area();
+        let (left, top, right, bottom) = work_area_for_hwnd(hwnd);
         let scale = window_dpi(hwnd) as f64 / 96.0;
-        let width_px = (PANEL_WIDTH * scale).round() as i32;
-        let height_px = (PANEL_HEIGHT * scale).round() as i32;
         let margin = (12.0 * scale).round() as i32;
+        let max_avail_w = (right - left - margin * 2).max(280);
+        let max_avail_h = (bottom - top - margin * 2).max(320);
+        let width_px = ((PANEL_WIDTH * scale).round() as i32).min(max_avail_w);
+        let height_px = ((PANEL_HEIGHT * scale).round() as i32).min(max_avail_h);
 
         let anchor = get_orb_anchor_mode();
         let edge_pos = get_orb_edge_pos();
@@ -733,8 +778,8 @@ pub fn position_panel_above_capsule(window: &WebviewWindow) {
             }
             _ => max_px_y,
         };
-        let _ = window.set_size(PhysicalSize::new(width_px as u32, height_px as u32));
         let _ = window.set_position(PhysicalPosition::new(x, y));
+        let _ = window.set_size(PhysicalSize::new(width_px as u32, height_px as u32));
         return;
     }
 

@@ -1,5 +1,15 @@
 # Changelog
 
+## 4.0.0-beta.2
+
+-   **窗口管理全面深度优化**（[window_coordinator.rs](src-tauri/src/win/window_coordinator.rs)、[overlay.rs](src-tauri/src/win/overlay.rs)、[skydive_bar.rs](src-tauri/src/win/skydive_bar.rs)、[selection_menu.rs](src-tauri/src/win/selection_menu.rs)、[state.rs](src-tauri/src/state.rs)、[main.rs](src-tauri/src/main.rs)、[PanelApp.tsx](src/panel/PanelApp.tsx)）：
+    -   **修复大窗口最大化与多显示器 DPI 尺寸/位置恢复**：修正 Windows 最大化窗口 `(-8, -8)` 坐标在 `reachable` 判定中被误判为越界的问题；持久化最近非最大化尺寸避免取消最大化后撑满屏幕；`restore_geometry` 调整为「先定位目标监视器，再按监视器工作区钳制并设置尺寸，最后恢复最大化」，消除跨 DPI 缩放异常；`show()` 失败时自动重建恢复。
+    -   **修复小窗与浮窗关闭/退出卡死**：托盘与快捷键切换小窗同步校验实际可见性；小窗失焦关闭检测排除由小窗自身弹出的原生模态框（`is_owned_modal_foreground`）；点击小窗关闭按钮立即触发 `closePanel`；`skydive` 与 `selection` 浮窗拦截 `CloseRequested` 转为安全隐藏；应用退出前执行 `shutdown_cleanup` 统一保存几何并释放所有隐藏窗口与子视图，避免阻塞退出。
+    -   **修复小窗与浮窗越界**：`position_panel_above_capsule` 与 `ensure_panel_on_screen` 按当前监视器工作区动态钳制最大宽高，防止高 DPI 或小屏设备下小窗高度超出屏幕。
+-   **对齐小窗 `+` 菜单与底栏胶囊高度，收口操控入口**（[ChatTab.tsx](src/panel/tabs/ChatTab.tsx)、[ChatModule.tsx](src/workspace/ChatModule.tsx)、[QuickPalette.tsx](src/panel/QuickPalette.tsx)、[WorkspaceApp.tsx](src/workspace/WorkspaceApp.tsx)）：
+    -   小窗 `+` 菜单中「附带当前屏幕」与「交给后台深度分析」统一内边距与图标对齐；底栏左侧「对话 / Agents / 语音」状态胶囊高度统一为 `h-7`（28px），与 `+` 按钮及右侧控件完全齐平。
+    -   对话模式栏及命令面板仅保留「对话（快速）/ Agents / 语音」，桌面操控能力继续作为内置 `ComputerUse` 工具集成在 Agent、Bots、Team 与例行任务中。
+
 ## 4.0.0-beta.1
 
 -   **统一 `openSkydive` 高速操控内核（MIT）与云地混合路由**（[computer_use/](src-tauri/src/engine/computer_use/mod.rs)、[protocol.rs](src-tauri/src/engine/computer_use/protocol.rs)）：

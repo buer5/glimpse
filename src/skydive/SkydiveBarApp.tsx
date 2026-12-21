@@ -7,6 +7,14 @@ import type { ControlRunSnapshot, ControlSafetyTier } from "../shared/types";
 import { SkydiveDemo } from "./SkydiveDemo";
 import { SkydiveOrbCanvas } from "./SkydiveOrbCanvas";
 
+function SendArrowIcon({ className = "w-[15px] h-[15px]" }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 16 16" className={className} fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M8 12.5V3.5M4 7.5 8 3.5l4 4" />
+    </svg>
+  );
+}
+
 function LiveWaveform() {
   const barsRef = useRef<(HTMLSpanElement | null)[]>([]);
   useEffect(() => {
@@ -54,12 +62,13 @@ function StopCircleButton({
   onClick: () => void;
   size?: "sm" | "md";
 }) {
-  const dim = size === "sm" ? "w-[26px] h-[26px]" : "w-[28px] h-[28px]";
+  const dim = size === "sm" ? "w-[28px] h-[28px]" : "w-[28px] h-[28px]";
   const sq = size === "sm" ? "w-[9px] h-[9px]" : "w-[10px] h-[10px]";
   return (
     <button
       type="button"
       title={title}
+      onMouseDown={(e) => e.stopPropagation()}
       onClick={onClick}
       className={`${dim} rounded-full bg-[#ECECEE] hover:bg-white text-[#202022] flex items-center justify-center cursor-pointer shrink-0 transition-transform active:scale-90`}
     >
@@ -99,48 +108,80 @@ export function SkydiveBarCanvas({
   const isRunning = snap?.status === "running" || snap?.status === "waiting_approval" || snap?.status === "paused_takeover";
   const hasApproval = snap?.status === "waiting_approval" && Boolean(snap.pending_approval);
   const isGuide = tier === "dry_run";
+  const hasTypedText = goalInput.trim().length > 0;
 
   return (
     <div onMouseDown={onMouseDown} className="w-full flex flex-col items-center justify-start select-none cursor-grab">
       {isListeningOnly ? (
-        <div className="flex flex-col items-center pt-0.5">
-          <div className="-mb-3.5 z-10 pointer-events-none">
-            <SkydiveOrbCanvas size={64} />
+        <div className="relative pt-1.5 pr-2 flex flex-col items-center">
+          <button
+            type="button"
+            title="关闭 Skydive"
+            onMouseDown={(e) => e.stopPropagation()}
+            onClick={onClose}
+            className="absolute top-1 right-1 z-20 w-[20px] h-[20px] rounded-full bg-[#3C3C3C] hover:bg-[#4E4E4E] border border-white/[0.1] text-[#E6E6E6] flex items-center justify-center cursor-pointer shadow-[0_2px_6px_rgba(0,0,0,0.45)] transition-transform active:scale-90"
+          >
+            <CloseIcon className="w-2.5 h-2.5" />
+          </button>
+          <div className="-mb-7 z-10 pointer-events-none">
+            <SkydiveOrbCanvas size={128} />
           </div>
-          <div className="h-[38px] pl-4 pr-1.5 rounded-full bg-[#363636] border border-white/[0.075] shadow-[0_0_0_1px_rgba(0,0,0,0.28),0_6px_20px_rgba(0,0,0,0.28)] flex items-center gap-3">
-            <span className="text-[14px] font-medium tracking-[-0.01em] text-white">Listening</span>
+          <div className="h-[40px] pl-4 pr-1.5 rounded-full bg-[#363636] border border-white/[0.075] shadow-[0_0_0_1px_rgba(0,0,0,0.28),0_6px_20px_rgba(0,0,0,0.28)] flex items-center gap-3 transition-all duration-200">
+            <span className="text-[14.5px] font-medium tracking-[-0.01em] text-white">Listening</span>
             <StopCircleButton size="sm" title="停止监听" onClick={onStop} />
           </div>
         </div>
       ) : isRunning ? (
-        <div className="pt-1.5 px-1.5 w-full flex flex-col items-center gap-1.5">
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              onSubmit();
-            }}
-            className="w-[264px] h-[42px] pl-4 pr-1.5 rounded-full bg-[#363636] hover:bg-[#3d3d40] border border-white/[0.075] shadow-[0_0_0_1px_rgba(0,0,0,0.28),0_6px_20px_rgba(0,0,0,0.28)] flex items-center gap-2.5 transition-all"
-          >
-            <input
-              aria-label="Talk or type"
-              value={goalInput}
-              onChange={(e) => onGoalInputChange(e.target.value)}
-              placeholder={snap?.step ? "Working…" : "Talk or type"}
-              className="flex-1 min-w-0 bg-transparent text-[14.5px] text-white placeholder:text-[#D1D1D1] focus:outline-none"
-            />
-            <LiveWaveform />
-            <StopCircleButton size="md" title="停止运行 (Esc+Esc)" onClick={onStop} />
-          </form>
-        </div>
-      ) : (
-        <div className="pt-2 pr-2 w-full flex justify-center">
+        <div className="pt-2 pr-2 w-full flex flex-col items-center gap-1.5">
           <div className="relative">
             <form
               onSubmit={(e) => {
                 e.preventDefault();
                 onSubmit();
               }}
-              className="w-[264px] h-[42px] pl-4 pr-2.5 rounded-full bg-[#363636] hover:bg-[#3d3d40] border border-white/[0.075] shadow-[0_0_0_1px_rgba(0,0,0,0.28),0_6px_20px_rgba(0,0,0,0.28)] flex items-center gap-1.5 transition-colors"
+              className="w-[288px] h-[44px] pl-4 pr-1.5 rounded-full bg-[#363636] hover:bg-[#3d3d40] border border-white/[0.075] shadow-[0_0_0_1px_rgba(0,0,0,0.28),0_6px_20px_rgba(0,0,0,0.28)] flex items-center gap-2.5 transition-all duration-200"
+            >
+              <input
+                aria-label="Talk or type"
+                value={goalInput}
+                onChange={(e) => onGoalInputChange(e.target.value)}
+                placeholder={snap?.step ? "Working…" : "Talk or type"}
+                className="flex-1 min-w-0 bg-transparent text-[14.5px] text-white placeholder:text-[#D1D1D1] focus:outline-none"
+              />
+              {hasTypedText ? (
+                <button
+                  type="submit"
+                  title="并行发送新指令"
+                  onMouseDown={(e) => e.stopPropagation()}
+                  className="w-7 h-7 rounded-full bg-[#ECECEE] hover:bg-white text-[#202022] flex items-center justify-center cursor-pointer shrink-0 transition-transform active:scale-90"
+                >
+                  <SendArrowIcon className="w-[14px] h-[14px]" />
+                </button>
+              ) : (
+                <LiveWaveform />
+              )}
+              <StopCircleButton size="md" title="停止运行 (Esc+Esc)" onClick={onStop} />
+            </form>
+            <button
+              type="button"
+              title="关闭 Skydive"
+              onMouseDown={(e) => e.stopPropagation()}
+              onClick={onClose}
+              className="absolute -top-1.5 -right-1.5 w-[20px] h-[20px] rounded-full bg-[#3C3C3C] hover:bg-[#4E4E4E] border border-white/[0.1] text-[#E6E6E6] flex items-center justify-center cursor-pointer shadow-[0_2px_6px_rgba(0,0,0,0.45)] transition-transform active:scale-90"
+            >
+              <CloseIcon className="w-2.5 h-2.5" />
+            </button>
+          </div>
+        </div>
+      ) : (
+        <div className="pt-2.5 pr-2.5 w-full flex justify-center">
+          <div className="relative">
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                onSubmit();
+              }}
+              className="w-[288px] h-[44px] pl-4 pr-2 rounded-full bg-[#363636] hover:bg-[#3d3d40] border border-white/[0.075] shadow-[0_0_0_1px_rgba(0,0,0,0.28),0_6px_20px_rgba(0,0,0,0.28)] flex items-center gap-1.5 transition-all duration-200"
             >
               <input
                 aria-label="Control computer"
@@ -153,6 +194,7 @@ export function SkydiveBarCanvas({
                 <button
                   type="button"
                   title={isGuide ? "Guide 模式：仅标注不操作（点击切换 Drive）" : "Drive 模式：护栏内自动接管（点击切换 Guide）"}
+                  onMouseDown={(e) => e.stopPropagation()}
                   onClick={onToggleTier}
                   className={`h-5 px-1.5 rounded-full text-[10px] font-medium shrink-0 cursor-pointer transition-colors ${
                     isGuide
@@ -163,21 +205,33 @@ export function SkydiveBarCanvas({
                   {isGuide ? "Guide" : "Drive"}
                 </button>
               )}
-              <button
-                type="button"
-                title="语音操控"
-                onClick={onToggleVoice}
-                className="w-7 h-7 rounded-full text-[#D1D1D1] hover:text-white flex items-center justify-center cursor-pointer shrink-0 transition-colors"
-              >
-                <MicIcon className="w-[16px] h-[16px]" />
-              </button>
+              {hasTypedText ? (
+                <button
+                  type="submit"
+                  title="发送指令"
+                  onMouseDown={(e) => e.stopPropagation()}
+                  className="w-7 h-7 rounded-full bg-[#ECECEE] hover:bg-white text-[#202022] flex items-center justify-center cursor-pointer shrink-0 transition-transform active:scale-90"
+                >
+                  <SendArrowIcon className="w-[14px] h-[14px]" />
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  title="语音操控"
+                  onMouseDown={(e) => e.stopPropagation()}
+                  onClick={onToggleVoice}
+                  className="w-7 h-7 rounded-full text-[#D1D1D1] hover:text-white flex items-center justify-center cursor-pointer shrink-0 transition-colors"
+                >
+                  <MicIcon className="w-[16px] h-[16px]" />
+                </button>
+              )}
             </form>
             <button
               type="button"
               title="关闭"
               onMouseDown={(e) => e.stopPropagation()}
               onClick={onClose}
-              className="absolute -top-1.5 -right-1.5 w-[20px] h-[20px] rounded-full bg-[#3C3C3C] hover:bg-[#4E4E4E] border border-white/[0.1] text-[#E6E6E6] flex items-center justify-center cursor-pointer shadow-[0_2px_6px_rgba(0,0,0,0.45)]"
+              className="absolute -top-1.5 -right-1.5 w-[20px] h-[20px] rounded-full bg-[#3C3C3C] hover:bg-[#4E4E4E] border border-white/[0.1] text-[#E6E6E6] flex items-center justify-center cursor-pointer shadow-[0_2px_6px_rgba(0,0,0,0.45)] transition-transform active:scale-90"
             >
               <CloseIcon className="w-2.5 h-2.5" />
             </button>
@@ -186,13 +240,14 @@ export function SkydiveBarCanvas({
       )}
 
       {hasApproval && snap?.pending_approval && (
-        <div className="mt-1.5 w-[264px] h-[40px] px-3.5 rounded-full bg-[#363636] border border-white/[0.12] shadow-[0_6px_20px_rgba(0,0,0,0.45)] flex items-center justify-between gap-2">
+        <div className="mt-1.5 w-[288px] h-[40px] px-3.5 rounded-full bg-[#363636] border border-white/[0.12] shadow-[0_6px_20px_rgba(0,0,0,0.45)] flex items-center justify-between gap-2">
           <span className="min-w-0 flex-1 truncate text-[11.5px] text-white">
             {snap.pending_approval.action}
           </span>
           <div className="flex items-center gap-1.5 shrink-0">
             <button
               type="button"
+              onMouseDown={(e) => e.stopPropagation()}
               onClick={() => onApproval(false)}
               className="h-6 px-2.5 rounded-full bg-[#4A4A4E] hover:bg-[#5A5A5E] text-[11px] text-[#ECECEE] cursor-pointer"
             >
@@ -200,6 +255,7 @@ export function SkydiveBarCanvas({
             </button>
             <button
               type="button"
+              onMouseDown={(e) => e.stopPropagation()}
               onClick={() => onApproval(true)}
               className="h-6 px-2.5 rounded-full bg-[#ECECEE] hover:bg-white text-[11px] font-medium text-[#202022] cursor-pointer"
             >
@@ -241,11 +297,11 @@ export function SkydiveBarApp() {
   useEffect(() => {
     if (!inTauri) return;
     if (isListeningOnly) {
-      void api.resizeSkydiveBar(200, hasApproval ? 154 : 104);
+      void api.resizeSkydiveBar(220, hasApproval ? 222 : 172);
     } else if (hasApproval) {
-      void api.resizeSkydiveBar(312, 112);
+      void api.resizeSkydiveBar(324, 118);
     } else {
-      void api.resizeSkydiveBar(312, 58);
+      void api.resizeSkydiveBar(324, 62);
     }
   }, [inTauri, isListeningOnly, hasApproval]);
 

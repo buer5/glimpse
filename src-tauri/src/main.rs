@@ -80,7 +80,11 @@ pub fn register_all_shortcuts_checked(app: &tauri::AppHandle) -> Result<(), Stri
         if clean.is_empty() {
             return Ok(());
         }
+        // Single-key PTT triggers like Mouse4 / RightAlt are handled by the low-level input hook.
         if !clean.contains('+') {
+            if matches!(clean.to_ascii_lowercase().as_str(), "mouse4" | "rightalt") {
+                return Ok(());
+            }
             return Err(format!("{label} 快捷键「{clean}」需要包含修饰键（如 Alt+X / Ctrl+Shift+X）"));
         }
         gs.register(clean.as_str())

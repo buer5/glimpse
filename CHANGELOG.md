@@ -1,5 +1,18 @@
 # Changelog
 
+## 4.0.0-beta.7
+
+-   **Skydive 云朵尺寸、交互与动效完善**（[SkydiveOrbCanvas.tsx](src/skydive/SkydiveOrbCanvas.tsx)、[SkydiveBarApp.tsx](src/skydive/SkydiveBarApp.tsx)、[SkydiveDemo.tsx](src/skydive/SkydiveDemo.tsx)）：
+    -   云朵尺寸与物理弹簧参数同步升级为 `164px` 画布 / `46px` 半径基准（悬浮监听窗渲染 `128px`），补齐 `Spring` 果冻形变与离巢/归巢回弹、抗色带微噪点纹理、嵌入式凹槽与 Web Demo 离巢批注/流式 Callout/音效动画。
+    -   Skydive 输入框输入文本时，右侧语音按钮自动切换为发送按钮；各状态（待命、监听、运行中）均提供可点击关闭的 `×` 按钮。
+-   **无边框浮窗彻底去标题栏与关闭修复**（[overlay.rs](src-tauri/src/win/overlay.rs)、[skydive_bar.rs](src-tauri/src/win/skydive_bar.rs)、[selection_menu.rs](src-tauri/src/win/selection_menu.rs)）：
+    -   抽出 `strip_native_frame` 统一剥离 `WS_CAPTION | WS_THICKFRAME | WS_SYSMENU` 等原生边框样式并触发 `SWP_FRAMECHANGED`，彻底解决划词窗与 Skydive 窗口顶部出现系统标题栏及 `×` 关闭失效的问题。
+-   **Skydive 与 Glimpse 语音完全隔离及并行打断**（[commands.rs](src-tauri/src/commands.rs)、[voice_live.rs](src-tauri/src/engine/voice_live.rs)、[computer_use/mod.rs](src-tauri/src/engine/computer_use/mod.rs)）：
+    -   进入 Skydive 时自动暂停 Glimpse 自有语音会话与双工监听；Skydive 运行期间屏蔽左下角悬浮球语音识别与状态浮层推送，使两者保持独立。
+    -   Glimpse 语音与 Skydive 均支持并行式打断：新语音/文字指令下达时旧任务继续运行，仅在明确停止指令或点击停止/`×` 时终止。
+-   **快捷键保存持久化与单键注册修复**（[main.rs](src-tauri/src/main.rs)、[SettingsTab.tsx](src/panel/tabs/SettingsTab.tsx)、[config.rs](src-tauri/src/storage/config.rs)）：
+    -   修复 `Mouse4`/`RightAlt` 等单键触发器导致全局快捷键注册回滚的问题，并在保存后同步拉取并刷新前后端配置基准。
+
 ## 4.0.0-beta.6
 
 -   **Skydive 液态玻璃云朵指针前端升级**（[SkydiveOrbCanvas.tsx](src/skydive/SkydiveOrbCanvas.tsx)、[SkydiveBarApp.tsx](src/skydive/SkydiveBarApp.tsx)、[SkydiveDemo.tsx](src/skydive/SkydiveDemo.tsx)）：

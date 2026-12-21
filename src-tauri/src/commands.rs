@@ -3429,6 +3429,7 @@ pub fn save_voice_config(
     if needs_mic_sync {
         crate::engine::voice_live::sync(&app);
     }
+    crate::state::emit_state(&app);
     Ok(crate::engine::voice::build_status_view(&state))
 }
 
@@ -3671,6 +3672,14 @@ pub fn set_interaction_mode(
         prev
     };
     if mode == crate::storage::config::InteractionMode::Control {
+        // Treat Skydive as an independent surface: pause Glimpse's own voice session on entry.
+        if prev_mode != crate::storage::config::InteractionMode::Control {
+            crate::engine::voice_live::cancel(&app);
+            if crate::engine::voice_live::is_duplex_active() {
+                crate::engine::voice_live::set_duplex_mode(&app, false);
+            }
+            crate::engine::computer_use::set_voice_listening_flag(&app, false);
+        }
         crate::win::skydive_bar::show_bar(&app)?;
     } else {
         if prev_mode == crate::storage::config::InteractionMode::Control {

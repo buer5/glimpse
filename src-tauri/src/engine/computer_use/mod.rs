@@ -340,13 +340,13 @@ pub fn respond_approval(app: &AppHandle, approved: bool) -> Result<(), String> {
 }
 
 /// Handles spoken barge-in or top-bar command steering while Skydive mode is active.
+/// Normal instructions run in parallel without aborting existing tasks; explicit stop/cancel
+/// phrases or Stop/X clicks still terminate active execution.
 pub fn steer_from_voice(app: &AppHandle, spoken_text: &str) -> Result<String, String> {
     let clean = spoken_text.trim();
     if clean.is_empty() {
         return Ok(String::new());
     }
-    // Barge-in epoch bump immediately invalidates any queued stale actions.
-    bump_epoch();
     let low = clean.to_lowercase();
     if ["停止", "急停", "停下", "别动", "取消操控", "stop", "abort", "cancel"]
         .iter()
@@ -368,14 +368,6 @@ pub fn steer_from_voice(app: &AppHandle, spoken_text: &str) -> Result<String, St
         return Ok("已恢复操控".into());
     }
 
-    // Interrupt previous running loop if any, then launch the steered goal immediately.
-    let status = current_snapshot().status;
-    if matches!(
-        status,
-        ControlRunStatus::Running | ControlRunStatus::PausedTakeover | ControlRunStatus::WaitingApproval
-    ) {
-        abort_run(app, false);
-    }
     let cur_tier = current_snapshot().safety_tier;
     let _ = start_task_with_tier(app.clone(), clean.to_string(), Some(cur_tier))?;
     Ok(format!("已通过语音下达操控指令：{clean}"))

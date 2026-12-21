@@ -277,6 +277,33 @@ pub fn window_dpi(hwnd: HWND) -> u32 {
     }
 }
 
+/// Strips native Win32 caption/frame bits (`WS_CAPTION | WS_THICKFRAME | WS_SYSMENU | ...`)
+/// so transparent frameless WebView2 windows never render a classic OS title bar.
+pub fn strip_native_frame(window: &WebviewWindow) {
+    #[cfg(windows)]
+    if let Some(hwnd) = hwnd_from_window(window) {
+        unsafe {
+            let style = GetWindowLongPtrW(hwnd, GWL_STYLE);
+            let frame_bits = (WS_CAPTION.0 | WS_THICKFRAME.0 | WS_SYSMENU.0 | WS_MINIMIZEBOX.0
+                | WS_MAXIMIZEBOX.0) as isize;
+            if style & frame_bits != 0 {
+                SetWindowLongPtrW(hwnd, GWL_STYLE, style & !frame_bits);
+                let _ = SetWindowPos(
+                    hwnd,
+                    HWND::default(),
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+                );
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = window;
+}
+
 /// Applies `WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST` and subclasses WndProc
 /// so clicking the corner wisp never steals focus and small `64x64` / `14x64` sizes are never clamped.
 pub fn configure_capsule_window(app: &AppHandle, window: &WebviewWindow) {
@@ -295,21 +322,7 @@ pub fn configure_capsule_window(app: &AppHandle, window: &WebviewWindow) {
 
             // Once SetWindowRgn is applied DWM stops compositing the frame, and any leftover
             // caption styles make Windows paint a classic "Glimpse Capsule" title bar over the orb.
-            let style = GetWindowLongPtrW(hwnd, GWL_STYLE);
-            let frame_bits = (WS_CAPTION.0 | WS_THICKFRAME.0 | WS_SYSMENU.0 | WS_MINIMIZEBOX.0
-                | WS_MAXIMIZEBOX.0) as isize;
-            if style & frame_bits != 0 {
-                SetWindowLongPtrW(hwnd, GWL_STYLE, style & !frame_bits);
-                let _ = SetWindowPos(
-                    hwnd,
-                    HWND::default(),
-                    0,
-                    0,
-                    0,
-                    0,
-                    SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
-                );
-            }
+            strip_native_frame(window);
 
             if ORIG_CAPSULE_WNDPROC.get().is_none() {
                 let prev = SetWindowLongPtrW(

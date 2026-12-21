@@ -195,6 +195,9 @@ pub fn is_duplex_active() -> bool {
 }
 
 fn emit_duplex(app: &AppHandle, phase: &str) {
+    if crate::win::skydive_bar::is_visible() {
+        return;
+    }
     let _ = app.emit(
         "glimpse://voice-duplex",
         VoiceDuplexEvent {
@@ -424,6 +427,10 @@ fn ensure_thread_with_ready(app: &AppHandle, ready: Option<Sender<()>>) -> Sende
 // ---------- events ----------
 
 fn emit(app: &AppHandle, ev: VoiceEvent) {
+    // Keep Skydive completely independent from Glimpse's bottom-left voice/STT capsule UI.
+    if crate::win::skydive_bar::is_visible() && ev.target == Target::Assistant {
+        return;
+    }
     let _ = app.emit("glimpse://voice", ev);
 }
 
@@ -441,6 +448,9 @@ fn event(phase: &'static str, target: Target, text: impl Into<String>) -> VoiceE
 }
 
 fn set_visual(app: &AppHandle, vs: Option<VisualState>) {
+    if crate::win::skydive_bar::is_visible() {
+        return;
+    }
     {
         let st = app.state::<AppState>();
         let mut rt = st.runtime.lock().unwrap();
@@ -1507,6 +1517,9 @@ fn asr_thread(app: AppHandle, rx: Receiver<Job>, busy: Arc<AtomicBool>) {
 
 /// Emits an immediate local receipt on the orb island without hitting any cloud LLM.
 fn emit_local_receipt(app: &AppHandle, target: Target, user_text: &str, receipt: &str, meta: &str) {
+    if crate::win::skydive_bar::is_visible() {
+        return;
+    }
     let sid = format!("local-{}", uuid::Uuid::new_v4());
     set_visual(app, Some(VisualState::Chatting));
     let mut ev = event("final", target, user_text);

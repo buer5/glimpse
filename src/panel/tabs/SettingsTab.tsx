@@ -254,6 +254,10 @@ function ShortcutsSection({
       };
       setVoiceDraft(savedDraft);
       setVoiceBaseline(JSON.stringify(savedDraft));
+      const freshGlobal = await api.getConfig().catch(() => null);
+      if (freshGlobal && onSyncSavedGlobal) {
+        onSyncSavedGlobal(freshGlobal);
+      }
       setMsg({ tone: "ok", text: "全部快捷键已保存并向系统重新注册生效。" });
       return true;
     } catch (e) {

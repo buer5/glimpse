@@ -1727,4 +1727,26 @@ mod tests {
         assert!(!cfg.is_process_blacklisted("msedge.exe"));
         assert!(!cfg.is_process_blacklisted("Code.exe"));
     }
+
+    #[test]
+    fn shortcuts_round_trip_serialize_and_deserialize() {
+        let mut cfg = AppConfig::default();
+        cfg.hotkey_summon = "Ctrl+Alt+G".into();
+        cfg.hotkey_stealth = "Ctrl+Alt+H".into();
+        cfg.hotkey_control = "Ctrl+Alt+C".into();
+        cfg.voice.ptt_hotkey = "Ctrl+Alt+V".into();
+        cfg.voice.hotkey_rewrite = "Ctrl+Alt+D".into();
+        cfg.voice.hotkey_duplex = "Ctrl+Alt+X".into();
+        cfg.voice.hotkey_transcript = "Ctrl+Alt+M".into();
+
+        let json = serde_json::to_string_pretty(&cfg).unwrap();
+        let loaded: AppConfig = serde_json::from_str(&json).unwrap();
+        assert_eq!(loaded.hotkey_summon, "Ctrl+Alt+G");
+        assert_eq!(loaded.hotkey_stealth, "Ctrl+Alt+H");
+        assert_eq!(loaded.hotkey_control, "Ctrl+Alt+C");
+        assert_eq!(loaded.voice.ptt_hotkey, "Ctrl+Alt+V");
+        assert_eq!(loaded.voice.hotkey_rewrite, "Ctrl+Alt+D");
+        assert_eq!(loaded.voice.hotkey_duplex, "Ctrl+Alt+X");
+        assert_eq!(loaded.voice.hotkey_transcript, "Ctrl+Alt+M");
+    }
 }

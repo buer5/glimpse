@@ -140,6 +140,7 @@ fn configure_noactivate_style(window: &WebviewWindow) {
             SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
         );
     }
+    overlay::strip_native_frame(window);
 }
 
 #[cfg(not(windows))]

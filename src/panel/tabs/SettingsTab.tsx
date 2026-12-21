@@ -247,10 +247,10 @@ function ShortcutsSection({
       const updated = await api.saveVoiceConfig(nextVoicePayload);
       setVoiceView(updated);
       const savedDraft = {
-        ptt_hotkey: updated.config.ptt_hotkey,
-        hotkey_rewrite: updated.config.hotkey_rewrite,
-        hotkey_duplex: updated.config.hotkey_duplex,
-        hotkey_transcript: updated.config.hotkey_transcript,
+        ptt_hotkey: updated.config.ptt_hotkey ?? "",
+        hotkey_rewrite: updated.config.hotkey_rewrite ?? "",
+        hotkey_duplex: updated.config.hotkey_duplex ?? "",
+        hotkey_transcript: updated.config.hotkey_transcript ?? "",
       };
       setVoiceDraft(savedDraft);
       setVoiceBaseline(JSON.stringify(savedDraft));

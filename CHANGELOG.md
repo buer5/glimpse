@@ -1,5 +1,11 @@
 # Changelog
 
+## 4.0.0-beta.4
+
+-   **应用全新 Skydive 前端与 1:1 云朵指针图标**（[SkydiveBarApp.tsx](src/skydive/SkydiveBarApp.tsx)、[SkydiveDemo.tsx](src/skydive/SkydiveDemo.tsx)）：
+    -   **高精度重绘 `SkydiveCloudMascot`**：以 6 瓣有机重叠圆构造云朵主体并配垂直天蓝渐变与 `feGaussianBlur` 内发光乳白磨砂边缘，中心嵌入左上角圆角粗体深灰指针箭头与柔和呼吸动画。
+    -   **三态胶囊比例与配色精校**：统一 `#363636` 深灰圆角胶囊、细微描边与 `#EBEBEB` 停止圆钮，精准还原 `Control computer`（带右上角圆形 `×` 角标）、`Listening`（上方悬浮云朵指针）与 `Talk or type`（四点动态波形）三态体验，并保留在非 Tauri 浏览器环境下直接打开交互式 Web Demo。
+
 ## 4.0.0-beta.3
 
 -   **彻底修复快捷键保存与组合键捕获**（[SettingsTab.tsx](src/panel/tabs/SettingsTab.tsx)、[config.rs](src-tauri/src/storage/config.rs)）：

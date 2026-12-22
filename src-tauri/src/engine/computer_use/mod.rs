@@ -763,24 +763,37 @@ pub async fn run_ephemeral_subtask(
     let (use_api, api_key, bl_procs, bl_kw, workspace) = {
         let st = app.state::<AppState>();
         let rt = st.runtime.lock().unwrap();
+        let session_model = if !rt.config.deep_model.trim().is_empty() {
+            rt.config.deep_model.clone()
+        } else {
+            rt.config.light_model.clone()
+        };
+        if session_model.trim().is_empty() || rt.config.base_url.trim().is_empty() {
+            return Err("当前会话模型尚未配置，请在「设置 → 模型」中配置主模型。".into());
+        }
         let key = rt
             .config
-            .use_api
-            .cloud_api_key_encrypted
+            .api_key_encrypted
             .as_deref()
             .filter(|s| !s.is_empty())
             .and_then(|s| crate::win::crypto::decrypt_secret(s).ok());
+        // Built-in ComputerUse tool uses the active conversation/session model directly,
+        // keeping the dedicated UseAPI channel exclusively for Skydive mode.
+        let mut session_use_api = rt.config.use_api.clone();
+        session_use_api.enabled = true;
+        session_use_api.backend = crate::storage::config::UseApiBackend::Cloud;
+        session_use_api.routing_mode = UseApiRoutingMode::CloudOnly;
+        session_use_api.cloud_provider = rt.config.provider;
+        session_use_api.cloud_base_url = rt.config.base_url.clone();
+        session_use_api.cloud_model = session_model;
         (
-            rt.config.use_api.clone(),
+            session_use_api,
             key,
             rt.config.blacklist_processes.clone(),
             rt.config.blacklist_keywords.clone(),
             PathBuf::from(&rt.config.agent_workspace),
         )
     };
-    if !use_api.enabled {
-        return Err("尚未在「设置 → 模型 → 操控档模型 · 独立通道设置」中启用 UseAPI。".into());
-    }
 
     input_monitor::arm_control_kill_switch(!dry_run)?;
     let _guard = EphemeralCleanupGuard;

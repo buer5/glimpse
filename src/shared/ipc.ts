@@ -1794,4 +1794,8 @@ export const api = {
     isTauriRuntime()
       ? safeListen<AgentComputerUseProgress>("glimpse://agent-computer-use", cb)
       : Promise.resolve(() => {}),
+  onSkydiveVoice: (cb: (ev: { phase: string; text: string }) => void): Promise<UnlistenFn> =>
+    isTauriRuntime()
+      ? safeListen<{ phase: string; text: string }>("glimpse://skydive-voice", cb)
+      : Promise.resolve(() => {}),
 };

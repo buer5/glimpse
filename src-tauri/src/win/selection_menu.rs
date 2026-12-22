@@ -13,8 +13,8 @@ use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindow, WebviewWindo
 use tokio::sync::mpsc::unbounded_channel;
 
 pub const LABEL: &str = "selection";
-const PILL_LOGICAL_W: f64 = 164.0;
-const PILL_LOGICAL_H: f64 = 38.0;
+const PILL_LOGICAL_W: f64 = 178.0;
+const PILL_LOGICAL_H: f64 = 40.0;
 
 static PINNED: AtomicBool = AtomicBool::new(false);
 static VISIBLE: AtomicBool = AtomicBool::new(false);

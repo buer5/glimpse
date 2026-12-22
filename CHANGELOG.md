@@ -1,5 +1,15 @@
 # Changelog
 
+## 4.0.0-beta.9
+
+-   **划词框 UI 重做**（[SelectionApp.tsx](src/selection/SelectionApp.tsx)、[selection_menu.rs](src-tauri/src/win/selection_menu.rs)）：
+    -   重构悬浮胶囊条与翻译/解释结果卡片：采用 60-30-10 纯扁平发丝线风格、中间细竖分割线、引用条左强调线与更舒适的留白及动效反馈。
+-   **Skydive 语音识别字幕与输入框发送修复**（[voice_live.rs](src-tauri/src/engine/voice_live.rs)、[ipc.ts](src/shared/ipc.ts)、[SkydiveBarApp.tsx](src/skydive/SkydiveBarApp.tsx)）：
+    -   Skydive 语音识别内容通过独立事件 `glimpse://skydive-voice` 实时展示在 Skydive 胶囊下方（不触碰左下角悬浮球）。
+    -   修复 Skydive 输入框右侧发送按钮点击无响应的问题，并在发生错误（如未开启 UseAPI）时在胶囊下方直接给出清晰提示。
+-   **内置 `ComputerUse` 工具直连会话模型**（[computer_use/mod.rs](src-tauri/src/engine/computer_use/mod.rs)）：
+    -   Agent / Bots / 例行任务调用内置 `ComputerUse` 工具时直接使用当前会话主模型执行，不再要求单独启用 `UseAPI`（独立 `UseAPI` 通道专供 Skydive 常驻操控使用）。
+
 ## 4.0.0-beta.8
 
 -   **Skydive 前端全面同步 `next3.html`**：

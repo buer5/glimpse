@@ -427,8 +427,21 @@ fn ensure_thread_with_ready(app: &AppHandle, ready: Option<Sender<()>>) -> Sende
 // ---------- events ----------
 
 fn emit(app: &AppHandle, ev: VoiceEvent) {
-    // Keep Skydive completely independent from Glimpse's bottom-left voice/STT capsule UI.
+    // Keep Skydive completely independent from Glimpse's bottom-left voice/STT capsule UI,
+    // while forwarding Assistant transcripts to Skydive's own subtitle channel.
     if crate::win::skydive_bar::is_visible() && ev.target == Target::Assistant {
+        #[derive(serde::Serialize, Clone)]
+        struct SkydiveVoicePayload<'a> {
+            phase: &'a str,
+            text: &'a str,
+        }
+        let _ = app.emit(
+            "glimpse://skydive-voice",
+            SkydiveVoicePayload {
+                phase: ev.phase,
+                text: &ev.text,
+            },
+        );
         return;
     }
     let _ = app.emit("glimpse://voice", ev);
@@ -1784,6 +1797,8 @@ fn deliver(app: &AppHandle, target: Target, text: String) {
         set_visual(app, None);
         if let Err(err) = crate::engine::computer_use::steer_from_voice(app, &text) {
             emit(app, event("error", target, err));
+        } else {
+            emit(app, event("final", target, text.clone()));
         }
         if is_duplex_active() && !SESSION_ACTIVE.load(Ordering::Relaxed) {
             send(app, Cmd::StartFollowUp { timeout_secs: 25 });

@@ -76,6 +76,7 @@ function StopCircleButton({
 export function SkydiveBarCanvas({
   snap,
   goalInput,
+  recognizedText,
   err,
   tier = "guarded_auto",
   onGoalInputChange,
@@ -89,6 +90,7 @@ export function SkydiveBarCanvas({
 }: {
   snap: ControlRunSnapshot | null;
   goalInput: string;
+  recognizedText?: string;
   err?: string;
   tier?: ControlSafetyTier;
   onGoalInputChange: (val: string) => void;
@@ -149,6 +151,11 @@ export function SkydiveBarCanvas({
                   type="submit"
                   title="并行发送新指令"
                   onMouseDown={(e) => e.stopPropagation()}
+                  onClick={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    onSubmit();
+                  }}
                   className="w-[21px] h-[21px] rounded-full bg-[#f4f4f5] hover:bg-white text-[#1c1c1e] flex items-center justify-center cursor-pointer shrink-0 transition-transform active:scale-90"
                 >
                   <SendArrowIcon className="w-[12px] h-[12px]" />
@@ -206,6 +213,11 @@ export function SkydiveBarCanvas({
                   type="submit"
                   title="发送指令"
                   onMouseDown={(e) => e.stopPropagation()}
+                  onClick={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    onSubmit();
+                  }}
                   className="w-[21px] h-[21px] rounded-full bg-[#f4f4f5] hover:bg-white text-[#1c1c1e] flex items-center justify-center cursor-pointer shrink-0 transition-transform active:scale-90"
                 >
                   <SendArrowIcon className="w-[12px] h-[12px]" />
@@ -232,6 +244,19 @@ export function SkydiveBarCanvas({
               <CloseIcon className="w-2.5 h-2.5" />
             </button>
           </div>
+        </div>
+      )}
+
+      {(recognizedText || err) && (
+        <div
+          className={`mt-1.5 max-w-[276px] px-3 py-1 rounded-full border text-[11.5px] leading-snug truncate shadow-[0_6px_18px_rgba(0,0,0,0.4)] ${
+            err
+              ? "bg-[#3a1f22] border-[#f87171]/35 text-[#fecaca]"
+              : "bg-[#2e2e32] border-white/[0.1] text-[#f4f4f5]"
+          }`}
+          title={err || recognizedText}
+        >
+          {err || recognizedText}
         </div>
       )}
 
@@ -269,6 +294,7 @@ export function SkydiveBarApp() {
   const [snap, setSnap] = useState<ControlRunSnapshot | null>(null);
   const [tier, setTier] = useState<ControlSafetyTier>("guarded_auto");
   const [goalInput, setGoalInput] = useState("");
+  const [recognizedText, setRecognizedText] = useState("");
   const [err, setErr] = useState("");
 
   useEffect(() => {
@@ -282,24 +308,34 @@ export function SkydiveBarApp() {
         setGoalInput("");
       }
     });
+    const unVoice = api.onSkydiveVoice((ev) => {
+      if (ev.phase === "error") {
+        setErr(ev.text);
+        return;
+      }
+      if (ev.text.trim()) {
+        setRecognizedText(ev.text.trim());
+      }
+    });
     return () => {
       un.then((f) => f());
+      unVoice.then((f) => f());
     };
   }, [inTauri]);
 
   const isListeningOnly = Boolean(snap?.voice_listening) && snap?.status !== "running" && snap?.status !== "waiting_approval";
   const hasApproval = snap?.status === "waiting_approval" && Boolean(snap.pending_approval);
+  const hasSubline = Boolean(recognizedText || err);
 
   useEffect(() => {
     if (!inTauri) return;
+    const extraH = (hasApproval ? 44 : 0) + (hasSubline ? 34 : 0);
     if (isListeningOnly) {
-      void api.resizeSkydiveBar(148, hasApproval ? 168 : 120);
-    } else if (hasApproval) {
-      void api.resizeSkydiveBar(300, 106);
+      void api.resizeSkydiveBar(hasSubline ? 280 : 148, 120 + extraH);
     } else {
-      void api.resizeSkydiveBar(300, 52);
+      void api.resizeSkydiveBar(300, 52 + extraH);
     }
-  }, [inTauri, isListeningOnly, hasApproval]);
+  }, [inTauri, isListeningOnly, hasApproval, hasSubline]);
 
   if (!inTauri) {
     return <SkydiveDemo />;
@@ -345,6 +381,8 @@ export function SkydiveBarApp() {
     if (snap?.status === "running" || snap?.status === "waiting_approval" || snap?.status === "paused_takeover") {
       await api.abortComputerUseTask().catch(() => {});
     }
+    setRecognizedText("");
+    setErr("");
     setSnap((prev) => (prev ? { ...prev, voice_listening: false } : prev));
   };
 
@@ -359,6 +397,7 @@ export function SkydiveBarApp() {
       <SkydiveBarCanvas
         snap={snap}
         goalInput={goalInput}
+        recognizedText={recognizedText}
         err={err}
         tier={tier}
         onGoalInputChange={setGoalInput}

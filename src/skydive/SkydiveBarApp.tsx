@@ -7,7 +7,7 @@ import type { ControlRunSnapshot, ControlSafetyTier } from "../shared/types";
 import { SkydiveDemo } from "./SkydiveDemo";
 import { SkydiveOrbCanvas } from "./SkydiveOrbCanvas";
 
-function SendArrowIcon({ className = "w-[15px] h-[15px]" }: { className?: string }) {
+function SendArrowIcon({ className = "w-[13px] h-[13px]" }: { className?: string }) {
   return (
     <svg viewBox="0 0 16 16" className={className} fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round">
       <path d="M8 12.5V3.5M4 7.5 8 3.5l4 4" />
@@ -29,8 +29,8 @@ function LiveWaveform() {
         const el = barsRef.current[i];
         if (!el) continue;
         const osc = 0.5 + 0.5 * Math.sin(t * (7.0 + i * 1.05) + phases[i]);
-        const h = 3.5 + simWave * 12 * weights[i] * (0.35 + 0.65 * osc);
-        el.style.height = `${Math.max(3.5, Math.min(15, h)).toFixed(1)}px`;
+        const h = 2.8 + simWave * 8.5 * weights[i] * (0.35 + 0.65 * osc);
+        el.style.height = `${Math.max(2.6, Math.min(10.5, h)).toFixed(1)}px`;
       }
       rafId = requestAnimationFrame(tick);
     };
@@ -39,14 +39,14 @@ function LiveWaveform() {
   }, []);
 
   return (
-    <span className="flex items-center gap-[3px] h-[18px] shrink-0 mr-0.5" aria-hidden="true">
+    <span className="flex items-center gap-[3px] h-[14px] shrink-0 mr-1" aria-hidden="true">
       {[0, 1, 2, 3].map((i) => (
         <span
           key={i}
           ref={(el) => {
             barsRef.current[i] = el;
           }}
-          className="w-[2.2px] h-[4px] rounded-full bg-[#ECECEE]"
+          className="w-[2.2px] h-[2.6px] rounded-full bg-[#e4e4e7]"
         />
       ))}
     </span>
@@ -56,23 +56,19 @@ function LiveWaveform() {
 function StopCircleButton({
   title,
   onClick,
-  size = "md",
 }: {
   title: string;
   onClick: () => void;
-  size?: "sm" | "md";
 }) {
-  const dim = size === "sm" ? "w-[28px] h-[28px]" : "w-[28px] h-[28px]";
-  const sq = size === "sm" ? "w-[9px] h-[9px]" : "w-[10px] h-[10px]";
   return (
     <button
       type="button"
       title={title}
       onMouseDown={(e) => e.stopPropagation()}
       onClick={onClick}
-      className={`${dim} rounded-full bg-[#ECECEE] hover:bg-white text-[#202022] flex items-center justify-center cursor-pointer shrink-0 transition-transform active:scale-90`}
+      className="w-[21px] h-[21px] rounded-full bg-[#f4f4f5] hover:bg-white text-[#1c1c1e] flex items-center justify-center cursor-pointer shrink-0 transition-transform active:scale-90"
     >
-      <span className={`${sq} rounded-[2.2px] bg-[#202022]`} />
+      <span className="w-[7.5px] h-[7.5px] rounded-[1.8px] bg-[#1c1c1e]" />
     </button>
   );
 }
@@ -113,22 +109,22 @@ export function SkydiveBarCanvas({
   return (
     <div onMouseDown={onMouseDown} className="w-full flex flex-col items-center justify-start select-none cursor-grab">
       {isListeningOnly ? (
-        <div className="relative pt-1.5 pr-2 flex flex-col items-center">
+        <div className="relative pt-1 pr-2 flex flex-col items-center">
           <button
             type="button"
             title="关闭 Skydive"
             onMouseDown={(e) => e.stopPropagation()}
             onClick={onClose}
-            className="absolute top-1 right-1 z-20 w-[20px] h-[20px] rounded-full bg-[#3C3C3C] hover:bg-[#4E4E4E] border border-white/[0.1] text-[#E6E6E6] flex items-center justify-center cursor-pointer shadow-[0_2px_6px_rgba(0,0,0,0.45)] transition-transform active:scale-90"
+            className="absolute top-1 right-1 z-20 w-[18px] h-[18px] rounded-full bg-[#3C3C3C] hover:bg-[#4E4E4E] border border-white/[0.1] text-[#E6E6E6] flex items-center justify-center cursor-pointer shadow-[0_2px_6px_rgba(0,0,0,0.45)] transition-transform active:scale-90"
           >
             <CloseIcon className="w-2.5 h-2.5" />
           </button>
-          <div className="-mb-9 z-10 pointer-events-none">
-            <SkydiveOrbCanvas size={164} />
+          <div className="-mb-[19px] z-10 pointer-events-none">
+            <SkydiveOrbCanvas size={92} detached={false} speaking={false} />
           </div>
-          <div className="h-[40px] pl-4 pr-1.5 rounded-full bg-[#363636] border border-white/[0.075] shadow-[0_0_0_1px_rgba(0,0,0,0.28),0_6px_20px_rgba(0,0,0,0.28)] flex items-center gap-3 transition-all duration-200">
-            <span className="text-[14.5px] font-medium tracking-[-0.01em] text-white">Listening</span>
-            <StopCircleButton size="sm" title="停止监听" onClick={onStop} />
+          <div className="h-[34px] min-w-[104px] pl-[13px] pr-[6px] rounded-full bg-[#2e2e32] border border-white/[0.08] shadow-[0_10px_30px_rgba(0,0,0,0.34),inset_0_1px_0_rgba(255,255,255,0.06)] flex items-center justify-between gap-2 transition-all duration-200">
+            <span className="text-[13px] font-medium tracking-[-0.01em] text-[#f4f4f5] whitespace-nowrap">Listening</span>
+            <StopCircleButton title="停止监听" onClick={onStop} />
           </div>
         </div>
       ) : isRunning ? (
@@ -139,56 +135,56 @@ export function SkydiveBarCanvas({
                 e.preventDefault();
                 onSubmit();
               }}
-              className="w-[288px] h-[44px] pl-4 pr-1.5 rounded-full bg-[#363636] hover:bg-[#3d3d40] border border-white/[0.075] shadow-[0_0_0_1px_rgba(0,0,0,0.28),0_6px_20px_rgba(0,0,0,0.28)] flex items-center gap-2.5 transition-all duration-200"
+              className="w-[272px] h-[34px] pl-[15px] pr-[6px] rounded-full bg-[#2e2e32] hover:bg-[#35353a] border border-white/[0.08] shadow-[0_10px_30px_rgba(0,0,0,0.34),inset_0_1px_0_rgba(255,255,255,0.06)] flex items-center gap-2 transition-all duration-200"
             >
               <input
                 aria-label="Talk or type"
                 value={goalInput}
                 onChange={(e) => onGoalInputChange(e.target.value)}
                 placeholder={snap?.step ? "Working…" : "Talk or type"}
-                className="flex-1 min-w-0 bg-transparent text-[14.5px] text-white placeholder:text-[#D1D1D1] focus:outline-none"
+                className="flex-1 min-w-0 bg-transparent text-[13px] text-[#e4e4e7] placeholder:text-white/50 focus:outline-none"
               />
               {hasTypedText ? (
                 <button
                   type="submit"
                   title="并行发送新指令"
                   onMouseDown={(e) => e.stopPropagation()}
-                  className="w-7 h-7 rounded-full bg-[#ECECEE] hover:bg-white text-[#202022] flex items-center justify-center cursor-pointer shrink-0 transition-transform active:scale-90"
+                  className="w-[21px] h-[21px] rounded-full bg-[#f4f4f5] hover:bg-white text-[#1c1c1e] flex items-center justify-center cursor-pointer shrink-0 transition-transform active:scale-90"
                 >
-                  <SendArrowIcon className="w-[14px] h-[14px]" />
+                  <SendArrowIcon className="w-[12px] h-[12px]" />
                 </button>
               ) : (
                 <LiveWaveform />
               )}
-              <StopCircleButton size="md" title="停止运行 (Esc+Esc)" onClick={onStop} />
+              <StopCircleButton title="停止运行 (Esc+Esc)" onClick={onStop} />
             </form>
             <button
               type="button"
               title="关闭 Skydive"
               onMouseDown={(e) => e.stopPropagation()}
               onClick={onClose}
-              className="absolute -top-1.5 -right-1.5 w-[20px] h-[20px] rounded-full bg-[#3C3C3C] hover:bg-[#4E4E4E] border border-white/[0.1] text-[#E6E6E6] flex items-center justify-center cursor-pointer shadow-[0_2px_6px_rgba(0,0,0,0.45)] transition-transform active:scale-90"
+              className="absolute -top-1.5 -right-1.5 w-[18px] h-[18px] rounded-full bg-[#3C3C3C] hover:bg-[#4E4E4E] border border-white/[0.1] text-[#E6E6E6] flex items-center justify-center cursor-pointer shadow-[0_2px_6px_rgba(0,0,0,0.45)] transition-transform active:scale-90"
             >
               <CloseIcon className="w-2.5 h-2.5" />
             </button>
           </div>
         </div>
       ) : (
-        <div className="pt-2.5 pr-2.5 w-full flex justify-center">
+        <div className="pt-2 pr-2 w-full flex justify-center">
           <div className="relative">
             <form
               onSubmit={(e) => {
                 e.preventDefault();
                 onSubmit();
               }}
-              className="w-[288px] h-[44px] pl-4 pr-2 rounded-full bg-[#363636] hover:bg-[#3d3d40] border border-white/[0.075] shadow-[0_0_0_1px_rgba(0,0,0,0.28),0_6px_20px_rgba(0,0,0,0.28)] flex items-center gap-1.5 transition-all duration-200"
+              className="w-[264px] h-[34px] pl-[15px] pr-[8px] rounded-full bg-[#2e2e32] hover:bg-[#35353a] border border-white/[0.08] shadow-[0_10px_30px_rgba(0,0,0,0.34),inset_0_1px_0_rgba(255,255,255,0.06)] flex items-center gap-1.5 transition-all duration-200"
             >
               <input
                 aria-label="Control computer"
                 value={goalInput}
                 onChange={(e) => onGoalInputChange(e.target.value)}
                 placeholder={err || "Control computer"}
-                className="flex-1 min-w-0 bg-transparent text-[14.5px] text-white placeholder:text-[#D1D1D1] focus:outline-none"
+                className="flex-1 min-w-0 bg-transparent text-[13px] text-[#e4e4e7] placeholder:text-white/50 focus:outline-none"
               />
               {onToggleTier && (
                 <button
@@ -196,7 +192,7 @@ export function SkydiveBarCanvas({
                   title={isGuide ? "Guide 模式：仅标注不操作（点击切换 Drive）" : "Drive 模式：护栏内自动接管（点击切换 Guide）"}
                   onMouseDown={(e) => e.stopPropagation()}
                   onClick={onToggleTier}
-                  className={`h-5 px-1.5 rounded-full text-[10px] font-medium shrink-0 cursor-pointer transition-colors ${
+                  className={`h-[18px] px-1.5 rounded-full text-[10px] font-medium shrink-0 cursor-pointer transition-colors ${
                     isGuide
                       ? "bg-[#2563EB]/25 text-[#93C5FD]"
                       : "bg-white/10 text-[#D1D1D1] hover:text-white"
@@ -210,9 +206,9 @@ export function SkydiveBarCanvas({
                   type="submit"
                   title="发送指令"
                   onMouseDown={(e) => e.stopPropagation()}
-                  className="w-7 h-7 rounded-full bg-[#ECECEE] hover:bg-white text-[#202022] flex items-center justify-center cursor-pointer shrink-0 transition-transform active:scale-90"
+                  className="w-[21px] h-[21px] rounded-full bg-[#f4f4f5] hover:bg-white text-[#1c1c1e] flex items-center justify-center cursor-pointer shrink-0 transition-transform active:scale-90"
                 >
-                  <SendArrowIcon className="w-[14px] h-[14px]" />
+                  <SendArrowIcon className="w-[12px] h-[12px]" />
                 </button>
               ) : (
                 <button
@@ -220,9 +216,9 @@ export function SkydiveBarCanvas({
                   title="语音操控"
                   onMouseDown={(e) => e.stopPropagation()}
                   onClick={onToggleVoice}
-                  className="w-7 h-7 rounded-full text-[#D1D1D1] hover:text-white flex items-center justify-center cursor-pointer shrink-0 transition-colors"
+                  className="w-6 h-6 rounded-full text-[#f4f4f5]/85 hover:text-white flex items-center justify-center cursor-pointer shrink-0 transition-colors"
                 >
-                  <MicIcon className="w-[16px] h-[16px]" />
+                  <MicIcon className="w-[14px] h-[14px]" />
                 </button>
               )}
             </form>
@@ -231,7 +227,7 @@ export function SkydiveBarCanvas({
               title="关闭"
               onMouseDown={(e) => e.stopPropagation()}
               onClick={onClose}
-              className="absolute -top-1.5 -right-1.5 w-[20px] h-[20px] rounded-full bg-[#3C3C3C] hover:bg-[#4E4E4E] border border-white/[0.1] text-[#E6E6E6] flex items-center justify-center cursor-pointer shadow-[0_2px_6px_rgba(0,0,0,0.45)] transition-transform active:scale-90"
+              className="absolute -top-1.5 -right-1.5 w-[18px] h-[18px] rounded-full bg-[#3C3C3C] hover:bg-[#4E4E4E] border border-white/[0.1] text-[#E6E6E6] flex items-center justify-center cursor-pointer shadow-[0_2px_6px_rgba(0,0,0,0.45)] transition-transform active:scale-90"
             >
               <CloseIcon className="w-2.5 h-2.5" />
             </button>
@@ -240,7 +236,7 @@ export function SkydiveBarCanvas({
       )}
 
       {hasApproval && snap?.pending_approval && (
-        <div className="mt-1.5 w-[288px] h-[40px] px-3.5 rounded-full bg-[#363636] border border-white/[0.12] shadow-[0_6px_20px_rgba(0,0,0,0.45)] flex items-center justify-between gap-2">
+        <div className="mt-1.5 w-[272px] h-[36px] px-3 rounded-full bg-[#2e2e32] border border-white/[0.12] shadow-[0_6px_20px_rgba(0,0,0,0.45)] flex items-center justify-between gap-2">
           <span className="min-w-0 flex-1 truncate text-[11.5px] text-white">
             {snap.pending_approval.action}
           </span>
@@ -249,7 +245,7 @@ export function SkydiveBarCanvas({
               type="button"
               onMouseDown={(e) => e.stopPropagation()}
               onClick={() => onApproval(false)}
-              className="h-6 px-2.5 rounded-full bg-[#4A4A4E] hover:bg-[#5A5A5E] text-[11px] text-[#ECECEE] cursor-pointer"
+              className="h-5 px-2.5 rounded-full bg-[#4A4A4E] hover:bg-[#5A5A5E] text-[11px] text-[#ECECEE] cursor-pointer"
             >
               拒绝
             </button>
@@ -257,7 +253,7 @@ export function SkydiveBarCanvas({
               type="button"
               onMouseDown={(e) => e.stopPropagation()}
               onClick={() => onApproval(true)}
-              className="h-6 px-2.5 rounded-full bg-[#ECECEE] hover:bg-white text-[11px] font-medium text-[#202022] cursor-pointer"
+              className="h-5 px-2.5 rounded-full bg-[#f4f4f5] hover:bg-white text-[11px] font-medium text-[#1c1c1e] cursor-pointer"
             >
               允许
             </button>
@@ -297,11 +293,11 @@ export function SkydiveBarApp() {
   useEffect(() => {
     if (!inTauri) return;
     if (isListeningOnly) {
-      void api.resizeSkydiveBar(220, hasApproval ? 256 : 206);
+      void api.resizeSkydiveBar(148, hasApproval ? 168 : 120);
     } else if (hasApproval) {
-      void api.resizeSkydiveBar(324, 118);
+      void api.resizeSkydiveBar(300, 106);
     } else {
-      void api.resizeSkydiveBar(324, 62);
+      void api.resizeSkydiveBar(300, 52);
     }
   }, [inTauri, isListeningOnly, hasApproval]);
 

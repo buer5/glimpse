@@ -1,5 +1,12 @@
 # Changelog
 
+## 4.0.0-beta.8
+
+-   **Skydive 前端全面同步 `next3.html`**：
+    -   完整保留原版 HTML 到 [skydive-next3.html](public/skydive-next3.html)（含 OS 模拟卡片/笔记打字与拖动、纯文字/胶囊/引线/划掉/计分/区间尺/矢量图批注、极简主义最小加加速度离巢指针与微音效），由 [SkydiveDemo.tsx](src/skydive/SkydiveDemo.tsx) 原样呈现。
+    -   [SkydiveOrbCanvas.tsx](src/skydive/SkydiveOrbCanvas.tsx) 升级为 `next3.html` 极坐标傅里叶亚像素 SDF 云朵渲染器（`92px` 画布、`R0 = 32.71`、静态/说话双色平滑融合、零色带边界、精准脚本提取指针轮廓 `OFFICIAL_CURSOR_REL_CENTER`）。
+    -   [SkydiveBarApp.tsx](src/skydive/SkydiveBarApp.tsx) 同步校准为 `34px` 胶囊高度、`-19px` 云朵咬合重叠与 4 点波形；输入框键入文本时自动将语音键切换为发送键。
+
 ## 4.0.0-beta.7
 
 -   **Skydive 云朵尺寸、交互与动效完善**（[SkydiveOrbCanvas.tsx](src/skydive/SkydiveOrbCanvas.tsx)、[SkydiveBarApp.tsx](src/skydive/SkydiveBarApp.tsx)、[SkydiveDemo.tsx](src/skydive/SkydiveDemo.tsx)）：

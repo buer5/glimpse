@@ -1,0 +1,2500 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Skydive — OpenAI Computer-Use HUD & Overlay</title>
+  <style>
+    :root {
+      --bg-stage-top: #1d1e20;
+      --bg-stage-bot: #151618;
+      --pill-bg: #363636;
+      --pill-border: rgba(255, 255, 255, 0.06);
+      --pill-inset: rgba(255, 255, 255, 0.04);
+      --pill-text: #ffffff;
+      --pill-muted: #d1d1d1;
+      --stop-bg: #f1f3f7;
+      --stop-sq: #1e2026;
+      --wave-dot: #f1f3f7;
+      --dock-bg: rgba(24, 27, 34, 0.76);
+      --dock-border: rgba(255, 255, 255, 0.10);
+      --dock-text: rgba(232, 238, 248, 0.70);
+      --dock-active-bg: rgba(255, 255, 255, 0.14);
+      --dock-active-text: #ffffff;
+      --bare-text: rgba(244, 247, 252, 0.94);
+      --card-bg: rgba(26, 29, 36, 0.88);
+      --card-border: rgba(255, 255, 255, 0.13);
+      --card-text: #f1f5f9;
+      --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", "PingFang SC", "Segoe UI", sans-serif;
+      --font-mono: "SF Mono", "JetBrains Mono", ui-monospace, monospace;
+    }
+
+    body.light-theme {
+      --bg-stage-top: #e7eef8;
+      --bg-stage-bot: #d4e1f2;
+      --pill-bg: rgba(250, 252, 255, 0.78);
+      --pill-border: rgba(15, 23, 42, 0.08);
+      --pill-inset: rgba(255, 255, 255, 0.90);
+      --pill-text: #181c24;
+      --pill-muted: rgba(24, 28, 36, 0.56);
+      --stop-bg: #1c2028;
+      --stop-sq: #ffffff;
+      --wave-dot: #1c2028;
+      --dock-bg: rgba(252, 253, 255, 0.82);
+      --dock-border: rgba(15, 23, 42, 0.09);
+      --dock-text: rgba(15, 23, 42, 0.64);
+      --dock-active-bg: rgba(15, 23, 42, 0.09);
+      --dock-active-text: #0f172a;
+      --bare-text: rgba(18, 26, 38, 0.92);
+      --card-bg: rgba(255, 255, 255, 0.90);
+      --card-border: rgba(15, 23, 42, 0.10);
+      --card-text: #0f172a;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+
+    html, body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      font-family: var(--font-sans);
+      background: linear-gradient(180deg, var(--bg-stage-top) 0%, var(--bg-stage-bot) 100%);
+      color: var(--pill-text);
+      -webkit-font-smoothing: antialiased;
+      user-select: none;
+      transition: background 0.35s ease;
+    }
+
+    body.light-theme {
+      background:
+        radial-gradient(ellipse 58% 55% at 22% 28%, rgba(114, 198, 255, 0.42), transparent 62%),
+        radial-gradient(ellipse 52% 52% at 72% 62%, rgba(255, 196, 140, 0.34), transparent 62%),
+        radial-gradient(ellipse 48% 48% at 54% 18%, rgba(164, 214, 255, 0.36), transparent 60%),
+        linear-gradient(180deg, #e9eff8 0%, #dce6f5 100%);
+    }
+
+    .stage {
+      position: relative;
+      width: 100%;
+      height: 100%;
+      cursor: default;
+    }
+
+    /* Full-screen Vector Overlay Canvas */
+    .draw-canvas {
+      position: fixed;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      pointer-events: none;
+      z-index: 15;
+    }
+
+    /* Callouts, Counters & OS Windows Layer */
+    .overlay-layer {
+      position: fixed;
+      inset: 0;
+      pointer-events: none;
+      z-index: 20;
+    }
+
+    /* =====================================================================
+       1. Official Skydive Cloud Orb + Capsule Pill HUD (Rock-Solid & Poised)
+       ===================================================================== */
+    .hud-stack {
+      position: fixed;
+      top: 32px;
+      left: 50%;
+      transform: translateX(-50%);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      z-index: 40;
+      pointer-events: none;
+    }
+
+    .orb-wrap {
+      position: relative;
+      width: 92px;
+      height: 92px;
+      margin-bottom: -19px; /* exact 7px visual overlap with pill top (21.2% of 33px pill) */
+      pointer-events: auto;
+      cursor: pointer;
+      z-index: 2;
+      transition: opacity 0.30s cubic-bezier(0.22, 1, 0.36, 1),
+                  transform 0.30s cubic-bezier(0.22, 1, 0.36, 1),
+                  filter 0.30s ease;
+    }
+
+    .orb-wrap.is-hidden {
+      opacity: 0;
+      transform: scale(0.92) translateY(8px);
+      pointer-events: none;
+    }
+
+    .orb-wrap.is-connecting {
+      filter: blur(2.5px);
+      opacity: 0.88;
+    }
+
+    .orb-canvas {
+      width: 92px;
+      height: 92px;
+      display: block;
+    }
+
+    .pill-capsule {
+      position: relative;
+      height: 34px;
+      width: 104px;
+      padding: 0 6px 0 13px;
+      border-radius: 999px;
+      background: var(--pill-bg);
+      border: 1px solid var(--pill-border);
+      box-shadow: 0 10px 30px rgba(0, 0, 0, 0.34), inset 0 1px 0 var(--pill-inset);
+      backdrop-filter: blur(24px) saturate(160%);
+      -webkit-backdrop-filter: blur(24px) saturate(160%);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      pointer-events: auto;
+      z-index: 1;
+      transition: width 0.28s cubic-bezier(0.22, 1, 0.36, 1),
+                  background 0.22s ease,
+                  border-color 0.22s ease;
+    }
+
+    .pill-capsule[data-mode="idle"] { width: 248px; padding: 0 12px 0 15px; }
+    .pill-capsule[data-mode="talk"] { width: 272px; padding: 0 6px 0 15px; }
+    .pill-capsule[data-mode="listening"] { width: 104px; padding: 0 6px 0 13px; }
+
+    .pill-left {
+      position: relative;
+      display: flex;
+      align-items: center;
+      min-width: 58px;
+      height: 100%;
+    }
+
+    .pill-status {
+      font-size: 13px;
+      font-weight: 500;
+      letter-spacing: -0.01em;
+      color: var(--pill-text);
+      white-space: nowrap;
+      transition: opacity 0.18s ease;
+    }
+
+    .pill-input {
+      width: 174px;
+      border: none;
+      outline: none;
+      background: transparent;
+      color: #e4e4e7;
+      font-family: var(--font-sans);
+      font-size: 13px;
+      font-weight: 400;
+      letter-spacing: -0.005em;
+      display: none;
+    }
+
+    .pill-input::placeholder { color: var(--pill-muted); }
+
+    .pill-capsule[data-mode="idle"] .pill-status,
+    .pill-capsule[data-mode="talk"] .pill-status { display: none; }
+
+    .pill-capsule[data-mode="idle"] .pill-input,
+    .pill-capsule[data-mode="talk"] .pill-input { display: block; }
+
+    .pill-right {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-shrink: 0;
+    }
+
+    .pill-action-btn {
+      position: relative;
+      width: 20px;
+      height: 20px;
+      border-radius: 50%;
+      border: none;
+      background: transparent;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 0;
+      color: var(--pill-text);
+      transition: opacity 0.16s ease, transform 0.16s cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    .pill-action-btn:active { transform: scale(0.92); }
+
+    .stop-disc {
+      width: 21px;
+      height: 21px;
+      border-radius: 50%;
+      background: var(--stop-bg);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      transition: background 0.22s ease;
+    }
+
+    .stop-sq {
+      width: 7.5px;
+      height: 7.5px;
+      border-radius: 1.8px;
+      background: var(--stop-sq);
+      transition: background 0.22s ease;
+    }
+
+    .mic-svg {
+      width: 14px;
+      height: 14px;
+      display: none;
+      opacity: 0.85;
+    }
+
+    /* Exact 4-dot waveform in Talk or type mode (image_45bc27.png) */
+    .talk-wave {
+      display: none;
+      align-items: center;
+      gap: 3px;
+      height: 14px;
+      margin-right: 4px;
+    }
+
+    .talk-wave span {
+      width: 2.2px;
+      height: 2.6px;
+      border-radius: 99px;
+      background: var(--wave-dot);
+      transition: height 0.14s ease, background 0.22s ease;
+    }
+
+    .pill-capsule[data-mode="talk"] .talk-wave { display: inline-flex; }
+
+    .pill-capsule[data-mode="talk"].is-speaking .talk-wave span:nth-child(1) { animation: talkBar 0.72s ease-in-out infinite 0.00s; }
+    .pill-capsule[data-mode="talk"].is-speaking .talk-wave span:nth-child(2) { animation: talkBar 0.72s ease-in-out infinite 0.14s; }
+    .pill-capsule[data-mode="talk"].is-speaking .talk-wave span:nth-child(3) { animation: talkBar 0.72s ease-in-out infinite 0.28s; }
+    .pill-capsule[data-mode="talk"].is-speaking .talk-wave span:nth-child(4) { animation: talkBar 0.72s ease-in-out infinite 0.42s; }
+
+    @keyframes talkBar {
+      0%, 100% { height: 2.8px; }
+      50% { height: 10.5px; }
+    }
+
+    /* Official button mapping:
+       idle ('Control computer'): Mic icon only
+       talk ('Talk or type'): 4-dot waveform + White Stop disc
+       listening ('Listening'): White Stop disc */
+    .pill-capsule[data-mode="idle"] .stop-disc { display: none; }
+    .pill-capsule[data-mode="idle"] .mic-svg { display: block; }
+    .pill-capsule[data-mode="talk"] .stop-disc,
+    .pill-capsule[data-mode="listening"] .stop-disc { display: flex; }
+    .pill-capsule[data-mode="talk"] .mic-svg,
+    .pill-capsule[data-mode="listening"] .mic-svg { display: none; }
+
+    /* =====================================================================
+       2. Detached Surgical macOS Cursor Canvas + Click Ripple
+       ===================================================================== */
+    .cursor-canvas {
+      position: fixed;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      pointer-events: none;
+      z-index: 60;
+    }
+
+    .click-ripple {
+      position: fixed;
+      width: 14px;
+      height: 14px;
+      border-radius: 50%;
+      border: 1.5px solid rgba(255, 255, 255, 0.88);
+      background: rgba(255, 255, 255, 0.10);
+      pointer-events: none;
+      transform: translate(-50%, -50%) scale(0.45);
+      z-index: 58;
+      animation: rippleOut 0.36s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+    }
+
+    @keyframes rippleOut {
+      0% { opacity: 0.88; transform: translate(-50%, -50%) scale(0.45); }
+      100% { opacity: 0; transform: translate(-50%, -50%) scale(2.35); }
+    }
+
+    /* =====================================================================
+       3. Real OS Control Targets (Calendar Event Card & Quick Note Input)
+       ===================================================================== */
+    .drag-card {
+      position: fixed;
+      left: 0;
+      top: 0;
+      width: 176px;
+      padding: 10px 13px;
+      border-radius: 11px;
+      background: var(--card-bg);
+      border: 1px solid var(--card-border);
+      box-shadow: 0 10px 28px rgba(0, 0, 0, 0.30);
+      backdrop-filter: blur(18px);
+      -webkit-backdrop-filter: blur(18px);
+      color: var(--card-text);
+      pointer-events: none;
+      z-index: 24;
+      opacity: 0;
+      transform: translate(-50%, -50%);
+      transition: opacity 0.22s ease, box-shadow 0.18s ease, border-color 0.18s ease;
+    }
+
+    .drag-card.visible { opacity: 1; }
+
+    .drag-card.grabbed {
+      border-color: rgba(74, 158, 255, 0.55);
+      box-shadow: 0 18px 42px rgba(0, 0, 0, 0.42);
+    }
+
+    .drag-card-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 12.5px;
+      font-weight: 600;
+      margin-bottom: 3px;
+    }
+
+    .drag-card-sub {
+      font-family: var(--font-mono);
+      font-size: 10.5px;
+      opacity: 0.62;
+    }
+
+    .os-note-win {
+      position: fixed;
+      left: 0;
+      top: 0;
+      width: 300px;
+      border-radius: 12px;
+      background: var(--card-bg);
+      border: 1px solid var(--card-border);
+      box-shadow: 0 14px 36px rgba(0, 0, 0, 0.36);
+      backdrop-filter: blur(20px);
+      -webkit-backdrop-filter: blur(20px);
+      color: var(--card-text);
+      pointer-events: none;
+      z-index: 25;
+      opacity: 0;
+      transform: translate(-50%, -50%);
+      transition: opacity 0.22s ease;
+      overflow: hidden;
+    }
+
+    .os-note-win.visible { opacity: 1; }
+
+    .os-note-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 8px 11px;
+      border-bottom: 1px solid var(--card-border);
+      font-size: 11px;
+      opacity: 0.72;
+    }
+
+    .os-dots {
+      display: flex;
+      gap: 5px;
+    }
+
+    .os-dots span {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: currentColor;
+      opacity: 0.26;
+    }
+
+    .os-note-status {
+      font-family: var(--font-mono);
+      font-size: 10px;
+    }
+
+    .os-note-status.saved {
+      color: #5ec2b7;
+      opacity: 1;
+    }
+
+    .os-note-body {
+      padding: 10px 11px 12px;
+    }
+
+    .os-input-field {
+      min-height: 52px;
+      padding: 8px 10px;
+      border-radius: 8px;
+      background: rgba(0, 0, 0, 0.22);
+      border: 1.5px solid var(--card-border);
+      font-size: 13px;
+      line-height: 1.45;
+      word-break: break-word;
+      transition: border-color 0.16s ease, box-shadow 0.16s ease;
+    }
+
+    body.light-theme .os-input-field {
+      background: rgba(15, 23, 42, 0.04);
+    }
+
+    .os-input-field.focused {
+      border-color: rgba(74, 158, 255, 0.78);
+      box-shadow: 0 0 0 3px rgba(74, 158, 255, 0.16);
+    }
+
+    .os-placeholder { opacity: 0.38; }
+
+    .os-caret {
+      display: inline-block;
+      width: 1.6px;
+      height: 14px;
+      background: #4a9eff;
+      vertical-align: -2px;
+      margin-left: 1px;
+      opacity: 0;
+    }
+
+    .os-input-field.focused .os-caret {
+      opacity: 1;
+      animation: caretBlink 0.95s steps(1) infinite;
+    }
+
+    @keyframes caretBlink {
+      0%, 50% { opacity: 1; }
+      51%, 100% { opacity: 0; }
+    }
+
+    .keycap-badge {
+      position: fixed;
+      transform: translate(-50%, -50%);
+      padding: 5px 11px;
+      border-radius: 8px;
+      background: rgba(20, 22, 26, 0.90);
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      box-shadow: 0 8px 20px rgba(0, 0, 0, 0.30);
+      color: #f8fafc;
+      font-family: var(--font-mono);
+      font-size: 12px;
+      font-weight: 600;
+      pointer-events: none;
+      z-index: 48;
+      opacity: 0;
+      transition: opacity 0.18s ease;
+    }
+
+    .keycap-badge.visible { opacity: 1; }
+
+    /* =====================================================================
+       4. Official Skydive Screen Annotations (Zero Jitter, Zero Bounce)
+       ===================================================================== */
+    .write-dot {
+      position: fixed;
+      left: 0;
+      top: 0;
+      width: 11px;
+      height: 11px;
+      border-radius: 50%;
+      transform: translate(-50%, -50%);
+      pointer-events: none;
+      z-index: 46;
+      opacity: 0;
+      transition: left 0.105s cubic-bezier(0.22, 1, 0.36, 1),
+                  top 0.105s cubic-bezier(0.22, 1, 0.36, 1),
+                  opacity 0.14s ease,
+                  background 0.08s ease;
+    }
+
+    .write-dot.visible { opacity: 1; }
+    .write-dot.no-fly { transition: opacity 0.12s ease, background 0.08s ease; }
+
+    .write-dot.seed-black {
+      background: #111214;
+      width: 14px;
+      height: 14px;
+    }
+
+    .write-dot.ring-white {
+      background: #ffffff;
+      border: 3.2px solid #111214;
+      width: 15px;
+      height: 15px;
+    }
+
+    .write-dot.ring-red {
+      background: #ef4444;
+      border: 3.2px solid #111214;
+      width: 15px;
+      height: 15px;
+    }
+
+    .write-dot.ink-white {
+      background: #ffffff;
+      width: 9px;
+      height: 9px;
+    }
+
+    .write-dot.ink-red {
+      background: #ef4444;
+      width: 9px;
+      height: 9px;
+    }
+
+    .write-dot.parked-dark {
+      background: #23262c;
+      width: 7px;
+      height: 7px;
+    }
+
+    .skydive-callout {
+      position: fixed;
+      transform: translate(-50%, -50%);
+      padding: 7px 14px;
+      border-radius: 999px;
+      background: #111214;
+      color: #ffffff;
+      font-size: 14.5px;
+      font-weight: 500;
+      letter-spacing: -0.01em;
+      white-space: nowrap;
+      pointer-events: auto;
+      cursor: pointer;
+      z-index: 32;
+      transition: padding 0.24s cubic-bezier(0.22, 1, 0.36, 1),
+                  font-size 0.24s cubic-bezier(0.22, 1, 0.36, 1),
+                  opacity 0.18s ease,
+                  outline-color 0.18s ease;
+      outline: 1px dashed transparent;
+      outline-offset: 6px;
+    }
+
+    .skydive-callout.seed-dot {
+      padding: 0;
+      width: 14px;
+      height: 14px;
+      overflow: hidden;
+    }
+
+    .skydive-callout.is-red { color: #f87171; }
+    .skydive-callout.show-marquee { outline-color: rgba(255, 255, 255, 0.55); }
+    body.light-theme .skydive-callout.show-marquee { outline-color: rgba(15, 23, 42, 0.45); }
+
+    .skydive-callout.is-large {
+      padding: 12px 24px;
+      font-size: 24px;
+    }
+
+    .skydive-callout.wiping-out {
+      clip-path: inset(0 0 0 100%);
+      transition: clip-path 0.075s linear;
+    }
+
+    .skydive-callout.bare-note {
+      background: transparent;
+      padding: 2px 4px;
+      border-radius: 4px;
+      color: var(--bare-text);
+      font-size: 13.5px;
+      font-weight: 500;
+      outline: none;
+    }
+
+    .callout-text {
+      position: relative;
+      display: inline-block;
+    }
+
+    .callout-text::after {
+      content: '';
+      position: absolute;
+      left: -2px;
+      right: -2px;
+      top: 52%;
+      height: 1.7px;
+      background: currentColor;
+      transform: scaleX(0);
+      transform-origin: left center;
+      transition: transform 0.30s cubic-bezier(0.22, 1, 0.36, 1);
+      opacity: 0.85;
+    }
+
+    .skydive-callout.is-struck .callout-text::after { transform: scaleX(1); }
+    .skydive-callout.is-struck .callout-text { opacity: 0.52; transition: opacity 0.26s ease; }
+
+    /* Official Counter Label (suIHOhNhgao 07:21-07:37) */
+    .counter-tag {
+      position: fixed;
+      transform: translate(-50%, -50%);
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      padding: 4px 10px;
+      border-radius: 8px;
+      background: rgba(18, 20, 24, 0.54);
+      backdrop-filter: blur(8px);
+      -webkit-backdrop-filter: blur(8px);
+      color: #f8fafc;
+      font-size: 16px;
+      font-weight: 600;
+      letter-spacing: -0.01em;
+      pointer-events: auto;
+      cursor: pointer;
+      z-index: 34;
+      opacity: 0;
+      transition: opacity 0.22s ease;
+    }
+
+    body.light-theme .counter-tag {
+      background: rgba(255, 255, 255, 0.78);
+      color: #0f172a;
+      box-shadow: 0 2px 10px rgba(15, 23, 42, 0.08);
+    }
+
+    .counter-tag.visible { opacity: 1; }
+
+    .counter-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: currentColor;
+      opacity: 0;
+      transition: opacity 0.16s ease;
+    }
+
+    .counter-tag.flash .counter-dot { opacity: 0.9; }
+
+    /* =====================================================================
+       5. Minimalist Bottom Dock
+       ===================================================================== */
+    .dock-wrap {
+      position: fixed;
+      bottom: 20px;
+      left: 50%;
+      transform: translateX(-50%);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 8px;
+      z-index: 50;
+      max-width: 96vw;
+    }
+
+    .prompt-strip {
+      display: none;
+      align-items: center;
+      gap: 6px;
+      padding: 5px 10px;
+      border-radius: 999px;
+      background: var(--dock-bg);
+      border: 1px solid var(--dock-border);
+      backdrop-filter: blur(18px);
+      -webkit-backdrop-filter: blur(18px);
+    }
+
+    .prompt-strip.open { display: flex; }
+
+    .prompt-strip input {
+      width: 260px;
+      border: none;
+      outline: none;
+      background: transparent;
+      color: var(--dock-active-text);
+      font-family: var(--font-sans);
+      font-size: 12px;
+    }
+
+    .prompt-strip input::placeholder { color: var(--dock-text); opacity: 0.75; }
+
+    .dock-bar {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      padding: 6px 11px;
+      border-radius: 16px;
+      background: var(--dock-bg);
+      border: 1px solid var(--dock-border);
+      box-shadow: 0 10px 30px rgba(0, 0, 0, 0.24);
+      backdrop-filter: blur(20px) saturate(130%);
+      -webkit-backdrop-filter: blur(20px) saturate(130%);
+    }
+
+    .dock-row {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex-wrap: nowrap;
+      gap: 2px;
+    }
+    @media (max-width: 720px) {
+      .dock-row { flex-wrap: wrap; }
+    }
+
+    .dock-tag {
+      font-size: 10px;
+      letter-spacing: 0.04em;
+      color: var(--dock-text);
+      opacity: 0.56;
+      padding: 0 5px 0 2px;
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+
+    .dock-sep {
+      width: 1px;
+      height: 13px;
+      background: var(--dock-border);
+      margin: 0 4px;
+    }
+
+    .dock-btn {
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--dock-text);
+      font-family: var(--font-sans);
+      font-size: 11.5px;
+      font-weight: 500;
+      padding: 4px 7.5px;
+      border-radius: 999px;
+      cursor: pointer;
+      white-space: nowrap;
+      transition: background 0.15s ease, color 0.15s ease;
+    }
+
+    .dock-btn:hover {
+      background: rgba(128, 140, 160, 0.12);
+      color: var(--dock-active-text);
+    }
+
+    .dock-btn.active {
+      background: var(--dock-active-bg);
+      border-color: var(--dock-border);
+      color: var(--dock-active-text);
+    }
+
+    .swatch-row {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      margin-left: 4px;
+      padding-left: 6px;
+      border-left: 1px solid var(--dock-border);
+    }
+
+    .swatch {
+      width: 11px;
+      height: 11px;
+      border-radius: 50%;
+      border: 1.5px solid transparent;
+      cursor: pointer;
+      padding: 0;
+      transition: transform 0.15s ease;
+    }
+
+    .swatch.active {
+      border-color: var(--dock-active-text);
+      transform: scale(1.16);
+    }
+  </style>
+</head>
+<body>
+  <div class="stage" id="stage">
+    <canvas class="draw-canvas" id="drawCanvas"></canvas>
+
+    <div class="overlay-layer" id="overlayLayer">
+      <div class="write-dot" id="writeDot"></div>
+
+      <div class="drag-card" id="dragCard">
+        <div class="drag-card-row"><span>Creative review</span><span style="opacity:0.45;">⋮⋮</span></div>
+        <div class="drag-card-sub" id="dragCardSub">Thu 11:00 AM</div>
+      </div>
+
+      <div class="os-note-win" id="osNoteWin">
+        <div class="os-note-bar">
+          <div class="os-dots"><span></span><span></span><span></span></div>
+          <span>Notes</span>
+          <span class="os-note-status" id="osNoteStatus">Ready</span>
+        </div>
+        <div class="os-note-body">
+          <div class="os-input-field" id="osInputField">
+            <span id="osTypedSpan"></span><span class="os-caret"></span><span class="os-placeholder" id="osPlaceholder">Click to type...</span>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Official Top-Center Skydive HUD -->
+    <div class="hud-stack" id="hudStack">
+      <div class="orb-wrap" id="orbWrap" title="点击云朵切换静默 / 说话状态">
+        <canvas class="orb-canvas" id="orbCanvas"></canvas>
+      </div>
+
+      <div class="pill-capsule" id="pillCapsule" data-mode="listening">
+        <div class="pill-left">
+          <span class="pill-status" id="pillStatus">Listening</span>
+          <input type="text" class="pill-input" id="pillInput" placeholder="Control computer" autocomplete="off" spellcheck="false" />
+        </div>
+        <div class="pill-right">
+          <div class="talk-wave" id="talkWave" aria-hidden="true"><span></span><span></span><span></span><span></span></div>
+          <button class="pill-action-btn" id="pillActionBtn" type="button" aria-label="Toggle Listening">
+            <span class="stop-disc"><span class="stop-sq"></span></span>
+            <svg class="mic-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="9" y="2.5" width="6" height="11" rx="3"></rect>
+              <path d="M5 10.5a7 7 0 0 0 14 0"></path>
+              <line x1="12" y1="17.5" x2="12" y2="21"></line>
+              <line x1="8.5" y1="21" x2="15.5" y2="21"></line>
+            </svg>
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <canvas class="cursor-canvas" id="cursorCanvas"></canvas>
+
+    <!-- Minimalist Monochrome Bottom Dock -->
+    <div class="dock-wrap">
+      <div class="prompt-strip" id="promptStrip">
+        <input type="text" id="customTextInput" placeholder="输入自定义文本，再点击画布执行..." />
+      </div>
+
+      <div class="dock-bar">
+        <div class="dock-row">
+          <span class="dock-tag">HUD</span>
+          <button class="dock-btn" data-mode="idle" type="button">Control</button>
+          <button class="dock-btn" data-mode="talk" type="button">Talk</button>
+          <button class="dock-btn active" data-mode="listening" type="button">Listening</button>
+          <button class="dock-btn" id="btnSpeak" type="button" title="按住 V 也可模拟说话呼吸">说话中</button>
+
+          <div class="dock-sep"></div>
+
+          <span class="dock-tag">操控</span>
+          <button class="dock-btn active" data-tool="os_type" type="button">打字</button>
+          <button class="dock-btn" data-tool="drag" type="button">拖动</button>
+          <button class="dock-btn" data-tool="key" type="button">按键</button>
+
+          <div class="dock-sep"></div>
+
+          <button class="dock-btn" id="btnDemo" type="button">自动演示</button>
+          <button class="dock-btn active" id="btnSound" type="button">音效</button>
+          <button class="dock-btn" id="btnClear" type="button">清空</button>
+          <button class="dock-btn" id="btnTheme" type="button">亮/暗</button>
+        </div>
+
+        <div class="dock-row">
+          <span class="dock-tag">批注</span>
+          <button class="dock-btn" data-tool="bare_text" type="button">纯文字</button>
+          <button class="dock-btn" data-tool="pill_text" type="button">文字胶囊</button>
+          <button class="dock-btn" data-tool="leader" type="button">引线批注</button>
+          <button class="dock-btn" data-tool="strike" type="button">划掉</button>
+          <button class="dock-btn" data-tool="counter" type="button">计分</button>
+          <button class="dock-btn" data-tool="range" type="button">区间尺</button>
+          <button class="dock-btn" data-tool="sketch" type="button">矢量图</button>
+          <button class="dock-btn" data-tool="circle" type="button">画圈</button>
+          <button class="dock-btn" data-tool="box" type="button">画框</button>
+          <button class="dock-btn" data-tool="arrow" type="button">划箭头</button>
+
+          <div class="swatch-row">
+            <button class="swatch active" data-color="#f1f5f9" style="background:#f1f5f9;" type="button" aria-label="White"></button>
+            <button class="swatch" data-color="#5ec2b7" style="background:#5ec2b7;" type="button" aria-label="Teal"></button>
+            <button class="swatch" data-color="#4a9eff" style="background:#4a9eff;" type="button" aria-label="Blue"></button>
+            <button class="swatch" data-color="#e5bd4b" style="background:#e5bd4b;" type="button" aria-label="Amber"></button>
+            <button class="swatch" data-color="#f87171" style="background:#f87171;" type="button" aria-label="Red"></button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    (() => {
+      // =====================================================================
+      // 1. Easing & State
+      // =====================================================================
+      const easeOutCubic = t => 1 - Math.pow(1 - Math.max(0, Math.min(1, t)), 3);
+      const easeInOutCubic = t => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
+      const easeOutQuint = t => 1 - Math.pow(1 - Math.max(0, Math.min(1, t)), 5);
+      const lerp = (a, b, t) => a + (b - a) * t;
+      const mixRGB = (a, b, t) => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
+      function hexToRgba(hex, a) {
+        const h = (hex || '#4a9eff').replace('#', '');
+        const n = parseInt(h.length === 3 ? h.split('').map(c => c + c).join('') : h, 16);
+        return `rgba(${(n >> 16) & 255}, ${(n >> 8) & 255}, ${n & 255}, ${a})`;
+      }
+
+      const stage = document.getElementById('stage');
+      const drawCanvas = document.getElementById('drawCanvas');
+      const dctx = drawCanvas.getContext('2d');
+      const cursorCanvas = document.getElementById('cursorCanvas');
+      const cctx = cursorCanvas.getContext('2d');
+      const orbCanvas = document.getElementById('orbCanvas');
+      const octx = orbCanvas.getContext('2d');
+
+      const overlayLayer = document.getElementById('overlayLayer');
+      const writeDotEl = document.getElementById('writeDot');
+      const orbWrap = document.getElementById('orbWrap');
+      const pillCapsule = document.getElementById('pillCapsule');
+      const pillStatus = document.getElementById('pillStatus');
+      const pillInput = document.getElementById('pillInput');
+      const pillActionBtn = document.getElementById('pillActionBtn');
+
+      const dragCard = document.getElementById('dragCard');
+      const dragCardSub = document.getElementById('dragCardSub');
+      const osNoteWin = document.getElementById('osNoteWin');
+      const osNoteStatus = document.getElementById('osNoteStatus');
+      const osInputField = document.getElementById('osInputField');
+      const osTypedSpan = document.getElementById('osTypedSpan');
+      const osPlaceholder = document.getElementById('osPlaceholder');
+
+      const promptStrip = document.getElementById('promptStrip');
+      const customTextInput = document.getElementById('customTextInput');
+      const btnSpeak = document.getElementById('btnSpeak');
+      const btnDemo = document.getElementById('btnDemo');
+      const btnSound = document.getElementById('btnSound');
+      const btnClear = document.getElementById('btnClear');
+      const btnTheme = document.getElementById('btnTheme');
+      const modeBtns = Array.from(document.querySelectorAll('[data-mode]'));
+      const toolBtns = Array.from(document.querySelectorAll('[data-tool]'));
+      const swatchBtns = Array.from(document.querySelectorAll('.swatch'));
+
+      const state = {
+        mode: 'listening', // 'idle' | 'talk' | 'listening'
+        tool: 'os_type',
+        color: '#f1f5f9',
+        soundOn: true,
+        speaking: false,
+        speakBlend: 0,
+        slotHollow: 0,
+        demoRunning: false,
+        demoTimers: [],
+        typingTimers: [],
+        statusTimer: null,
+        dragging: false,
+        dragStart: null,
+        dragCurrent: null,
+        lastEscAt: 0
+      };
+
+      // =====================================================================
+      // 2. Whisper-Quiet Authentic OpenAI Skydive Acoustics
+      //    (Verified from suIHOhNhgao 02:10.7 live macOS audio: soft muffled
+      //     marimba-like 2-tone upward chime, zero bright bells/sci-fi SFX)
+      // =====================================================================
+      let audioCtx = null;
+      function getAudio() {
+        if (!state.soundOn) return null;
+        if (!audioCtx) {
+          const AC = window.AudioContext || window.webkitAudioContext;
+          if (AC) audioCtx = new AC();
+        }
+        if (audioCtx && audioCtx.state === 'suspended') audioCtx.resume();
+        return audioCtx;
+      }
+
+      function playSoftTone(ctx, freqStart, freqEnd, startOff, dur, peakGain, lpfHz) {
+        const now = ctx.currentTime + startOff;
+        const osc = ctx.createOscillator();
+        const filt = ctx.createBiquadFilter();
+        const gain = ctx.createGain();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(freqStart, now);
+        if (freqEnd !== freqStart) {
+          osc.frequency.exponentialRampToValueAtTime(freqEnd, now + dur * 0.72);
+        }
+        filt.type = 'lowpass';
+        filt.frequency.setValueAtTime(lpfHz, now);
+        gain.gain.setValueAtTime(0.0001, now);
+        gain.gain.linearRampToValueAtTime(peakGain, now + Math.min(0.014, dur * 0.2));
+        gain.gain.exponentialRampToValueAtTime(0.0001, now + dur);
+        osc.connect(filt);
+        filt.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start(now);
+        osc.stop(now + dur + 0.02);
+      }
+
+      function playNoiseTap(ctx, bpHz, q, dur, peakGain) {
+        const now = ctx.currentTime;
+        const len = Math.max(1, Math.floor(ctx.sampleRate * dur));
+        const buf = ctx.createBuffer(1, len, ctx.sampleRate);
+        const data = buf.getChannelData(0);
+        for (let i = 0; i < len; i++) {
+          data[i] = (Math.random() * 2 - 1) * Math.exp(-i / (len * 0.24));
+        }
+        const src = ctx.createBufferSource();
+        src.buffer = buf;
+        const bp = ctx.createBiquadFilter();
+        bp.type = 'bandpass';
+        bp.frequency.setValueAtTime(bpHz, now);
+        bp.Q.setValueAtTime(q, now);
+        const gain = ctx.createGain();
+        gain.gain.setValueAtTime(peakGain, now);
+        gain.gain.exponentialRampToValueAtTime(0.0001, now + dur);
+        src.connect(bp);
+        bp.connect(gain);
+        gain.connect(ctx.destination);
+        src.start(now);
+      }
+
+      function playSkydiveSFX(kind) {
+        const ctx = getAudio();
+        if (!ctx) return;
+        if (kind === 'connect') {
+          // suIHOhNhgao 02:10.7: warm, muffled wooden/glassy 2-note upward bloop (E4 -> B4)
+          playSoftTone(ctx, 329.63, 329.63, 0.00, 0.11, 0.055, 1050);
+          playSoftTone(ctx, 493.88, 493.88, 0.07, 0.16, 0.062, 1180);
+        } else if (kind === 'disconnect') {
+          // Soft descending muted close (B4 -> E4)
+          playSoftTone(ctx, 493.88, 493.88, 0.00, 0.09, 0.042, 950);
+          playSoftTone(ctx, 329.63, 329.63, 0.06, 0.14, 0.038, 880);
+        } else if (kind === 'popout') {
+          // Whisper-quiet soft lift
+          playSoftTone(ctx, 220, 325, 0.00, 0.075, 0.028, 780);
+        } else if (kind === 'dock') {
+          // Whisper-quiet soft magnetic settle
+          playSoftTone(ctx, 255, 155, 0.00, 0.07, 0.028, 620);
+        } else if (kind === 'click') {
+          // Authentic muted macOS trackpad click
+          playNoiseTap(ctx, 1450, 1.5, 0.018, 0.042);
+          playSoftTone(ctx, 125, 76, 0.00, 0.028, 0.032, 340);
+        } else if (kind === 'key') {
+          // Authentic quiet MacBook scissor-switch tap
+          playNoiseTap(ctx, 2150 + (Math.random() - 0.5) * 240, 1.9, 0.014, 0.028);
+          playSoftTone(ctx, 235 + (Math.random() - 0.5) * 24, 130, 0.00, 0.020, 0.016, 620);
+        }
+      }
+
+      // =====================================================================
+      // 3. Canvas Sizing
+      // =====================================================================
+      const ORB_CSS = 92;
+      let dpr = Math.min(window.devicePixelRatio || 1, 2);
+
+      function resizeCanvases() {
+        dpr = Math.min(window.devicePixelRatio || 1, 2);
+        [drawCanvas, cursorCanvas].forEach(cv => {
+          cv.width = Math.round(window.innerWidth * dpr);
+          cv.height = Math.round(window.innerHeight * dpr);
+        });
+        orbCanvas.width = Math.round(ORB_CSS * dpr);
+        orbCanvas.height = Math.round(ORB_CSS * dpr);
+      }
+      resizeCanvases();
+      window.addEventListener('resize', resizeCanvases);
+
+      // =====================================================================
+      // 4. Official Rock-Solid 6-Lobe Liquid Glass Cloud Orb Renderer
+      //    (Zero jelly stretch, zero bounce — pure luminous frosted glass)
+      // =====================================================================
+      // Script-extracted 1:1 subpixel cursor contour from official image_4572a7.png
+      // Coordinates are relative to cloud center; tip is at (-8.25, -8.25).
+      const OFFICIAL_CURSOR_REL_CENTER = [
+        [-6.39, -9.39], [-8.25, -8.25], [-9.21, -6.30], [-9.16, -4.03],
+        [-8.64, -1.72], [-7.95,  0.55], [-7.29,  2.85], [-6.66,  5.16],
+        [-5.92,  7.42], [-4.91,  9.50], [-3.32, 11.02], [-1.23, 11.53],
+        [ 0.82, 10.85], [ 2.29,  9.19], [ 3.17,  7.03], [ 4.18,  5.00],
+        [ 5.90,  3.59], [ 7.97,  2.52], [ 9.76,  1.12], [10.68, -0.86],
+        [10.46, -3.03], [ 9.15, -4.78], [ 7.14, -5.89], [ 4.92, -6.74],
+        [ 2.67, -7.51], [ 0.38, -8.18], [-1.88, -8.90], [-4.14, -9.49]
+      ];
+      const CURSOR_TIP_X = -8.25;
+      const CURSOR_TIP_Y = -8.25;
+
+      function tracePointerArrow(c, scale = 1, fromCloudCenter = false) {
+        // Draws the exact script-extracted Skydive cursor silhouette via smooth closed quadratic spline.
+        // When fromCloudCenter=false (detached cursor), tip (-8.25, -8.25) is placed at (0, 0).
+        const pts = OFFICIAL_CURSOR_REL_CENTER;
+        const n = pts.length;
+        const ox = fromCloudCenter ? 0 : -CURSOR_TIP_X;
+        const oy = fromCloudCenter ? 0 : -CURSOR_TIP_Y;
+        const px = i => (pts[(i + n) % n][0] + ox) * scale;
+        const py = i => (pts[(i + n) % n][1] + oy) * scale;
+
+        c.beginPath();
+        const sx = (px(n - 1) + px(0)) * 0.5;
+        const sy = (py(n - 1) + py(0)) * 0.5;
+        c.moveTo(sx, sy);
+        for (let i = 0; i < n; i++) {
+          const x1 = px(i), y1 = py(i);
+          const x2 = (px(i) + px(i + 1)) * 0.5;
+          const y2 = (py(i) + py(i + 1)) * 0.5;
+          c.quadraticCurveTo(x1, y1, x2, y2);
+        }
+        c.closePath();
+      }
+
+      function getDockedTipWorld() {
+        const r = orbWrap.getBoundingClientRect();
+        return { x: r.left + r.width / 2 + CURSOR_TIP_X, y: r.top + r.height / 2 + CURSOR_TIP_Y };
+      }
+
+      // Per-pixel contour-following SDF buffer for zero banding and zero hard edge (matches image_4572a7.png 1:1)
+      const orbOff = document.createElement('canvas');
+      let orbImgData = null;
+
+      function smoothstep(e0, e1, x) {
+        const t = Math.max(0, Math.min(1, (x - e0) / (e1 - e0)));
+        return t * t * (3 - 2 * t);
+      }
+
+      // Infinitely smooth C-infinity analytical contour-following cloud shading
+      // Eliminates ALL Mach-band / mid-cloud boundary rings while matching official video
+      // silent (suIHOhNhgao 02:13.0) & speaking (suIHOhNhgao 02:13.5-02:15.0, OA4coY6IbQ4 00:11.5) 1:1
+      function renderOrb(nowSec, dt) {
+        const targetSpeak = state.speaking ? 1 : 0;
+        state.speakBlend += (targetSpeak - state.speakBlend) * Math.min(1, dt * 4.5);
+        const targetHollow = cursor.out ? 1 : 0;
+        state.slotHollow += (targetHollow - state.slotHollow) * Math.min(1, dt * 11);
+
+        const W = Math.round(ORB_CSS * dpr);
+        const H = Math.round(ORB_CSS * dpr);
+        if (orbOff.width !== W || orbOff.height !== H) {
+          orbOff.width = W;
+          orbOff.height = H;
+          orbImgData = orbOff.getContext('2d').createImageData(W, H);
+        }
+
+        const sb = state.speakBlend;
+        // Official silent meditative 5.4s breath & smooth speaking vocal modulation
+        const silentBreath = 0.5 - 0.5 * Math.cos((nowSec / 5.4) * Math.PI * 2);
+        const speechEnv = 0.5 + 0.28 * Math.sin(nowSec * 2.4) + 0.15 * Math.sin(nowSec * 3.85 + 0.9) + 0.07 * Math.cos(nowSec * 5.3);
+        const breath = lerp(silentBreath, Math.max(0, Math.min(1, speechEnv)), sb);
+
+        // Exact subpixel polar Fourier contour from image_4572a7.png
+        const R0 = 32.71 * (1 + silentBreath * 0.012 + sb * (0.020 + breath * 0.028));
+        const A6 = R0 * (0.0649 + sb * (0.008 + breath * 0.006));
+        const A12 = R0 * 0.0160;
+        const phi6 = (13.14 * Math.PI) / 180;
+        const phi12 = (-1.80 * Math.PI) / 180;
+        const cx = ORB_CSS * 0.5;
+        const cy = ORB_CSS * 0.5;
+
+        // Official Silent colors (suIHOhNhgao 02:13.0 & image_4572a7.png):
+        // Smooth periwinkle core -> soft frosted ice-blue rim (zero step/ring!)
+        const sCoreR = 128 + (silentBreath - 0.5) * 6;
+        const sCoreG = 160 + (silentBreath - 0.5) * 7;
+        const sCoreB = 200 + (silentBreath - 0.5) * 8;
+        const sRimR  = 198 + (silentBreath - 0.5) * 6;
+        const sRimG  = 214 + (silentBreath - 0.5) * 6;
+        const sRimB  = 231 + (silentBreath - 0.5) * 5;
+
+        // Official Speaking colors (suIHOhNhgao 02:13.5-02:15.0 & OA4coY6IbQ4 00:11.5):
+        // Vibrant translucent sky-cerulean core -> luminous azure-ice rim
+        const vCoreR = 18 + breath * 22;
+        const vCoreG = 118 + breath * 28;
+        const vCoreB = 238 + breath * 14;
+        const vRimR  = 136 + breath * 30;
+        const vRimG  = 202 + breath * 24;
+        const vRimB  = 252 + breath * 3;
+
+        // Smooth blend between Silent and Speaking
+        const coreR = lerp(sCoreR, vCoreR, sb);
+        const coreG = lerp(sCoreG, vCoreG, sb);
+        const coreB = lerp(sCoreB, vCoreB, sb);
+        const rimR  = lerp(sRimR,  vRimR,  sb);
+        const rimG  = lerp(sRimG,  vRimG,  sb);
+        const rimB  = lerp(sRimB,  vRimB,  sb);
+
+        // Exponent smoothly controls rim softness (single C-infinity power curve -> ZERO boundary ring!)
+        const rimPow = lerp(2.25, 2.05, sb);
+
+        const data = orbImgData.data;
+        const invDpr = 1 / dpr;
+        let idx = 0;
+
+        for (let py = 0; py < H; py++) {
+          const dy = py * invDpr - cy;
+          // Smooth linear top-to-bottom skylight (Top brighter cyan-ice, Bottom subtly deeper)
+          const yNorm = Math.max(-1, Math.min(1, dy / R0));
+          const skyR = -yNorm * lerp(10, 12, sb);
+          const skyG = -yNorm * lerp(14, 15, sb);
+          const skyB = -yNorm * lerp(9, 7, sb);
+
+          for (let px = 0; px < W; px++) {
+            const dx = px * invDpr - cx;
+            const r = Math.hypot(dx, dy);
+            if (r > R0 + A6 + A12 + 2.4) {
+              data[idx] = 0; data[idx + 1] = 0; data[idx + 2] = 0; data[idx + 3] = 0;
+              idx += 4;
+              continue;
+            }
+            const th = Math.atan2(dy, dx);
+            const Rth = R0 + A6 * Math.cos(6 * (th - phi6)) + A12 * Math.cos(12 * (th - phi12));
+            const s = Rth - r; // signed distance inward from exact 6-lobe contour (px)
+            if (s <= -1.4) {
+              data[idx] = 0; data[idx + 1] = 0; data[idx + 2] = 0; data[idx + 3] = 0;
+              idx += 4;
+              continue;
+            }
+            const alpha = smoothstep(-1.4, 1.4, s);
+
+            // Normalized radial position u in [0 at center .. 1 at contour edge]
+            // Single monotonic C-infinity curve: u^rimPow (mathematically ZERO Mach bands or mid-ring!)
+            const u = Math.max(0, Math.min(1, 1 - s / Rth));
+            const w = Math.pow(u, rimPow);
+
+            const rr = coreR + (rimR - coreR) * w + skyR;
+            const gg = coreG + (rimG - coreG) * w + skyG;
+            const bb = coreB + (rimB - coreB) * w + skyB;
+
+            data[idx]     = Math.max(0, Math.min(255, Math.round(rr)));
+            data[idx + 1] = Math.max(0, Math.min(255, Math.round(gg)));
+            data[idx + 2] = Math.max(0, Math.min(255, Math.round(bb)));
+            data[idx + 3] = Math.round(alpha * 255);
+            idx += 4;
+          }
+        }
+
+        const offCtx = orbOff.getContext('2d');
+        offCtx.putImageData(orbImgData, 0, 0);
+
+        octx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        octx.clearRect(0, 0, ORB_CSS, ORB_CSS);
+
+        // Composite SDF cloud with subtle authentic floating drop shadow
+        octx.save();
+        octx.shadowColor = sb > 0.3 ? 'rgba(20, 116, 232, 0.28)' : 'rgba(0, 0, 0, 0.34)';
+        octx.shadowBlur = 9;
+        octx.shadowOffsetY = 2.5;
+        octx.drawImage(orbOff, 0, 0, ORB_CSS, ORB_CSS);
+        octx.restore();
+
+        // Docked exact script-extracted cursor (#2e3946) centered at (cx, cy)
+        octx.save();
+        octx.translate(cx, cy);
+        if (state.slotHollow > 0.02) {
+          octx.globalAlpha = state.slotHollow * 0.20;
+          tracePointerArrow(octx, 1.0, true);
+          octx.fillStyle = 'rgba(18, 38, 72, 0.55)';
+          octx.fill();
+        }
+        if (state.slotHollow < 0.98) {
+          octx.globalAlpha = 1 - state.slotHollow;
+          tracePointerArrow(octx, 1.0, true);
+          octx.fillStyle = '#2e3946';
+          octx.fill();
+        }
+        octx.restore();
+      }
+
+      // =====================================================================
+      // 5. Surgical Minimum-Jerk Detached Cursor Engine (Zero Spring Drift!)
+      // =====================================================================
+      const cursor = {
+        out: false,
+        x: window.innerWidth / 2,
+        y: 72,
+        vx: 0,
+        vy: 0,
+        alpha: 0,
+        scale: 1,
+        anim: null,
+        trail: []
+      };
+
+      function spawnClickRipple(x, y) {
+        const el = document.createElement('div');
+        el.className = 'click-ripple';
+        el.style.left = `${x}px`;
+        el.style.top = `${y}px`;
+        overlayLayer.appendChild(el);
+        setTimeout(() => el.remove(), 380);
+      }
+
+      function moveCursorTo(tx, ty, duration, onArrive) {
+        const sx = cursor.x;
+        const sy = cursor.y;
+        const t0 = performance.now();
+        cursor.anim = { sx, sy, tx, ty, t0, dur: Math.max(90, duration), onArrive };
+      }
+
+      function ensureCursorAt(tx, ty, onReady) {
+        const home = getDockedTipWorld();
+        if (!cursor.out) {
+          cursor.out = true;
+          cursor.x = home.x;
+          cursor.y = home.y;
+          cursor.alpha = 1;
+          cursor.scale = 1;
+          playSkydiveSFX('popout');
+          const dist = Math.hypot(tx - home.x, ty - home.y);
+          const dur = Math.min(340, Math.max(175, dist * 0.55));
+          moveCursorTo(tx, ty, dur, onReady);
+        } else {
+          const dist = Math.hypot(tx - cursor.x, ty - cursor.y);
+          const dur = Math.min(300, Math.max(140, dist * 0.52));
+          moveCursorTo(tx, ty, dur, onReady);
+        }
+      }
+
+      let cursorTaskToken = 0;
+      let cursorDockTimer = null;
+
+      function cancelCursorTasks() {
+        cursorTaskToken += 1;
+        clearTimeout(cursorDockTimer);
+        cursor.anim = null;
+      }
+
+      function scheduleDock(delayMs = 240, onDone) {
+        clearTimeout(cursorDockTimer);
+        const tok = cursorTaskToken;
+        cursorDockTimer = setTimeout(() => {
+          if (tok !== cursorTaskToken) return;
+          dockCursor(onDone);
+        }, delayMs);
+      }
+
+      function traceCursorAlongPoints(pts, dur, onDone) {
+        if (!pts || pts.length < 2) {
+          if (onDone) onDone();
+          return;
+        }
+        const tok = cursorTaskToken;
+        const cum = [0];
+        for (let i = 1; i < pts.length; i++) {
+          cum.push(cum[i - 1] + Math.hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y));
+        }
+        const total = cum[cum.length - 1] || 1;
+        const t0 = performance.now();
+        cursor.anim = null;
+
+        function step(now) {
+          if (tok !== cursorTaskToken) return;
+          const u = Math.min(1, (now - t0) / dur);
+          const p = easeOutCubic(u);
+          const targetLen = total * p;
+          let x = pts[pts.length - 1].x;
+          let y = pts[pts.length - 1].y;
+          for (let j = 1; j < pts.length; j++) {
+            if (cum[j] >= targetLen) {
+              const seg = cum[j] - cum[j - 1] || 1;
+              const f = Math.max(0, (targetLen - cum[j - 1]) / seg);
+              x = lerp(pts[j - 1].x, pts[j].x, f);
+              y = lerp(pts[j - 1].y, pts[j].y, f);
+              break;
+            }
+          }
+          cursor.x = x;
+          cursor.y = y;
+          if (u < 1) {
+            requestAnimationFrame(step);
+          } else if (onDone) {
+            onDone();
+          }
+        }
+        requestAnimationFrame(step);
+      }
+
+      function dockCursor(onDone) {
+        if (!cursor.out) {
+          if (onDone) onDone();
+          return;
+        }
+        const home = getDockedTipWorld();
+        const dist = Math.hypot(home.x - cursor.x, home.y - cursor.y);
+        const dur = Math.min(320, Math.max(180, dist * 0.55));
+        moveCursorTo(home.x, home.y, dur, () => {
+          cursor.out = false;
+          cursor.alpha = 0;
+          cursor.trail.length = 0;
+          setPillLabel(null);
+          playSkydiveSFX('dock');
+          if (onDone) onDone();
+        });
+      }
+
+      function updateAndRenderCursor(now) {
+        cctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        cctx.clearRect(0, 0, window.innerWidth, window.innerHeight);
+
+        if (cursor.anim) {
+          const a = cursor.anim;
+          const u = Math.min(1, (now - a.t0) / a.dur);
+          const e = easeInOutCubic(u);
+          const nx = lerp(a.sx, a.tx, e);
+          const ny = lerp(a.sy, a.ty, e);
+          cursor.vx = nx - cursor.x;
+          cursor.vy = ny - cursor.y;
+          cursor.x = nx;
+          cursor.y = ny;
+          if (Math.hypot(cursor.vx, cursor.vy) > 6) {
+            cursor.trail.push({ x: nx, y: ny, life: 1 });
+            if (cursor.trail.length > 6) cursor.trail.shift();
+          }
+          if (u >= 1) {
+            const cb = a.onArrive;
+            cursor.anim = null;
+            cursor.vx = 0;
+            cursor.vy = 0;
+            if (cb) cb();
+          }
+        }
+
+        // Fade subtle motion trail
+        for (let i = cursor.trail.length - 1; i >= 0; i--) {
+          cursor.trail[i].life -= 0.22;
+          if (cursor.trail[i].life <= 0) cursor.trail.splice(i, 1);
+        }
+
+        if (!cursor.out || cursor.alpha <= 0.01) return;
+
+        // Subtle high-speed needle smear only during fast leaps
+        if (cursor.trail.length > 1) {
+          cctx.save();
+          cctx.lineCap = 'round';
+          for (let i = 1; i < cursor.trail.length; i++) {
+            const p0 = cursor.trail[i - 1];
+            const p1 = cursor.trail[i];
+            cctx.strokeStyle = `rgba(215, 232, 255, ${p1.life * 0.22})`;
+            cctx.lineWidth = p1.life * 2.2;
+            cctx.beginPath();
+            cctx.moveTo(p0.x + 2, p0.y + 4);
+            cctx.lineTo(p1.x + 2, p1.y + 4);
+            cctx.stroke();
+          }
+          cctx.restore();
+        }
+
+        // Crisp macOS dark pointer with pure white 1.8px outline + soft shadow
+        cctx.save();
+        cctx.translate(cursor.x, cursor.y);
+        cctx.scale(cursor.scale, cursor.scale);
+        cctx.shadowColor = 'rgba(0, 0, 0, 0.34)';
+        cctx.shadowBlur = 7;
+        cctx.shadowOffsetY = 2.5;
+        tracePointerArrow(cctx, 1.08);
+        cctx.fillStyle = '#1b212a';
+        cctx.fill();
+        cctx.shadowColor = 'transparent';
+        cctx.lineWidth = 1.8;
+        cctx.lineJoin = 'round';
+        cctx.strokeStyle = '#ffffff';
+        cctx.stroke();
+        cctx.restore();
+      }
+
+      // =====================================================================
+      // 6. HUD Pill State Machine
+      // =====================================================================
+      function setPillLabel(label, autoResetMs = 0) {
+        clearTimeout(state.statusTimer);
+        if (state.mode !== 'listening') return;
+        pillStatus.textContent = label || 'Listening';
+        if (label && autoResetMs > 0) {
+          state.statusTimer = setTimeout(() => {
+            if (!state.demoRunning && !cursor.out) pillStatus.textContent = 'Listening';
+          }, autoResetMs);
+        }
+      }
+
+      function setMode(nextMode) {
+        const prev = state.mode;
+        state.mode = nextMode;
+        pillCapsule.dataset.mode = nextMode;
+        modeBtns.forEach(b => b.classList.toggle('active', b.dataset.mode === nextMode));
+
+        if (nextMode === 'idle') {
+          orbWrap.classList.add('is-hidden');
+          pillInput.placeholder = 'Control computer';
+          if (prev === 'listening') playSkydiveSFX('disconnect');
+        } else if (nextMode === 'talk') {
+          orbWrap.classList.add('is-hidden');
+          pillInput.placeholder = 'Talk or type';
+          setTimeout(() => pillInput.focus(), 40);
+          if (prev === 'listening') playSkydiveSFX('disconnect');
+        } else {
+          orbWrap.classList.remove('is-hidden');
+          if (prev !== 'listening') {
+            orbWrap.classList.add('is-connecting');
+            pillStatus.textContent = 'Connecting...';
+            setTimeout(() => {
+              orbWrap.classList.remove('is-connecting');
+              if (state.mode === 'listening' && !state.demoRunning) {
+                pillStatus.textContent = 'Listening';
+                playSkydiveSFX('connect');
+              }
+            }, 340);
+          }
+        }
+      }
+
+      function setSpeaking(on) {
+        state.speaking = !!on;
+        btnSpeak.classList.toggle('active', state.speaking);
+        pillCapsule.classList.toggle('is-speaking', state.speaking);
+      }
+
+      // =====================================================================
+      // 7. Real OS Control Actions (Typing, Dragging, Shortcuts)
+      // =====================================================================
+      const TYPING_SAMPLES = [
+        'Move Creative review to Friday 11:00 AM',
+        'Send final deck to design team before 4pm',
+        'npm run build && deploy --prod'
+      ];
+      let typingIdx = 0;
+
+      function clearTypingTimers() {
+        state.typingTimers.forEach(clearTimeout);
+        state.typingTimers.length = 0;
+      }
+
+      function runOSTyping(x, y, textOverride, autoDock = true, onDone) {
+        clearTypingTimers();
+        const text = (textOverride && textOverride.trim())
+          ? textOverride.trim()
+          : TYPING_SAMPLES[(typingIdx++) % TYPING_SAMPLES.length];
+        const cx = Math.max(175, Math.min(window.innerWidth - 175, x));
+        const cy = Math.max(195, Math.min(window.innerHeight - 165, y));
+
+        osNoteWin.style.left = `${cx}px`;
+        osNoteWin.style.top = `${cy}px`;
+        osTypedSpan.textContent = '';
+        osPlaceholder.style.display = '';
+        osInputField.classList.remove('focused');
+        osNoteStatus.textContent = 'Ready';
+        osNoteStatus.classList.remove('saved');
+        osNoteWin.classList.add('visible');
+
+        const clickX = cx - 76;
+        const clickY = cy + 12;
+        ensureCursorAt(clickX, clickY, () => {
+          setPillLabel('Typing...');
+          spawnClickRipple(clickX, clickY);
+          playSkydiveSFX('click');
+          osInputField.classList.add('focused');
+          osPlaceholder.style.display = 'none';
+          osNoteStatus.textContent = 'Editing';
+
+          // Politely glide cursor to lower-right corner while typing
+          moveCursorTo(cx + 114, cy + 34, 190);
+
+          let i = 0;
+          function step() {
+            if (i < text.length) {
+              const ch = text[i++];
+              osTypedSpan.textContent += ch;
+              playSkydiveSFX('key');
+              const delay = ch === ' ' ? 64 : (/[.,!?:-]/.test(ch) ? 88 : 34 + Math.random() * 28);
+              state.typingTimers.push(setTimeout(step, delay));
+            } else {
+              state.typingTimers.push(setTimeout(() => {
+                osNoteStatus.textContent = 'Saved ✓';
+                osNoteStatus.classList.add('saved');
+                playSkydiveSFX('key');
+                showKeycap(cx + 105, cy - 52, '⌘ + S', 520, () => {
+                  osInputField.classList.remove('focused');
+                  if (autoDock) dockCursor(onDone);
+                  else if (onDone) onDone();
+                });
+              }, 160));
+            }
+          }
+          state.typingTimers.push(setTimeout(step, 140));
+        });
+      }
+
+      function runOSDrag(fromX, fromY, toX, toY, autoDock = true, onDone) {
+        dragCard.style.left = `${fromX}px`;
+        dragCard.style.top = `${fromY}px`;
+        dragCardSub.textContent = 'Thu 11:00 AM';
+        dragCard.classList.add('visible');
+        dragCard.classList.remove('grabbed');
+
+        ensureCursorAt(fromX, fromY, () => {
+          setPillLabel('Moving event');
+          spawnClickRipple(fromX, fromY);
+          playSkydiveSFX('click');
+          dragCard.classList.add('grabbed');
+          cursor.scale = 0.94;
+
+          const t0 = performance.now();
+          const dur = 480;
+          function step(now) {
+            const u = Math.min(1, (now - t0) / dur);
+            const e = easeInOutCubic(u);
+            const x = lerp(fromX, toX, e);
+            const y = lerp(fromY, toY, e);
+            cursor.x = x;
+            cursor.y = y;
+            dragCard.style.left = `${x}px`;
+            dragCard.style.top = `${y}px`;
+            dragCardSub.textContent = `ΔX ${Math.round(x - fromX)}  ΔY ${Math.round(y - fromY)}`;
+            if (u < 1) {
+              requestAnimationFrame(step);
+            } else {
+              dragCard.classList.remove('grabbed');
+              dragCardSub.textContent = 'Fri 11:00 AM ✓';
+              cursor.scale = 1;
+              playSkydiveSFX('click');
+              spawnClickRipple(toX, toY);
+              if (autoDock) {
+                setTimeout(() => dockCursor(onDone), 220);
+              } else if (onDone) {
+                onDone();
+              }
+            }
+          }
+          requestAnimationFrame(step);
+        });
+      }
+
+      const KEY_COMBOS = ['⌘ + S', '⌘ + C', '⌘ + V', '⏎ Enter'];
+      let keyIdx = 0;
+
+      function showKeycap(x, y, label, holdMs = 640, onDone) {
+        const el = document.createElement('div');
+        el.className = 'keycap-badge';
+        el.textContent = label;
+        el.style.left = `${x}px`;
+        el.style.top = `${y}px`;
+        overlayLayer.appendChild(el);
+        requestAnimationFrame(() => el.classList.add('visible'));
+        setTimeout(() => {
+          el.classList.remove('visible');
+          setTimeout(() => el.remove(), 200);
+          if (onDone) onDone();
+        }, holdMs);
+      }
+
+      function runOSKey(x, y, labelOverride, autoDock = true, onDone) {
+        const combo = labelOverride || KEY_COMBOS[(keyIdx++) % KEY_COMBOS.length];
+        ensureCursorAt(x, y, () => {
+          setPillLabel(`Press ${combo}`);
+          playSkydiveSFX('key');
+          showKeycap(x, y - 28, combo, 680, () => {
+            if (autoDock) dockCursor(onDone);
+            else if (onDone) onDone();
+          });
+        });
+      }
+
+      // =====================================================================
+      // 8. Official Skydive Annotations (Composed, Crisp, Zero Jitter)
+      // =====================================================================
+      const strokes = [];
+      const rangeBars = [];
+      const sketches = [];
+      const callouts = [];
+      const counters = [];
+      let dotHideTimer = null;
+
+      const writeDot = {
+        visible: false,
+        move(x, y, cls, fly = false) {
+          clearTimeout(dotHideTimer);
+          writeDotEl.classList.toggle('no-fly', !fly);
+          writeDotEl.className = `write-dot visible ${fly ? '' : 'no-fly'} ${cls}`;
+          writeDotEl.style.left = `${x}px`;
+          writeDotEl.style.top = `${y}px`;
+          this.visible = true;
+        },
+        parkRight(el, ms = 1800) {
+          const r = el.getBoundingClientRect();
+          this.move(r.right + 10, r.top + r.height / 2, 'parked-dark', false);
+          clearTimeout(dotHideTimer);
+          dotHideTimer = setTimeout(() => this.hide(), ms);
+        },
+        hide() {
+          clearTimeout(dotHideTimer);
+          writeDotEl.classList.remove('visible');
+          this.visible = false;
+        }
+      };
+
+      function smoothRevealText(span, text, dur, dotCls, onDone) {
+        span.textContent = text;
+        span.style.clipPath = 'inset(0 100% 0 0)';
+        const t0 = performance.now();
+        function frame(now) {
+          const u = Math.min(1, (now - t0) / dur);
+          const e = easeInOutCubic(u);
+          span.style.clipPath = `inset(0 ${((1 - e) * 100).toFixed(2)}% 0 0)`;
+          const r = span.getBoundingClientRect();
+          writeDot.move(r.left + r.width * e + 6, r.top + r.height / 2, dotCls, false);
+          if (u < 1) requestAnimationFrame(frame);
+          else {
+            span.style.clipPath = '';
+            if (onDone) onDone();
+          }
+        }
+        requestAnimationFrame(frame);
+      }
+
+      function spawnCallout(x, y, text, opts = {}) {
+        const bare = !!opts.bare;
+        const col = opts.color || state.color;
+        const isLight = document.body.classList.contains('light-theme');
+        const el = document.createElement('div');
+        el.className = `skydive-callout${bare ? ' bare-note' : ' seed-dot'}`;
+        el.style.left = `${x}px`;
+        el.style.top = `${y}px`;
+        if (col && !(bare && isLight && col.toLowerCase() === '#f1f5f9')) {
+          el.style.color = col;
+        }
+        const span = document.createElement('span');
+        span.className = 'callout-text';
+        el.appendChild(span);
+        overlayLayer.appendChild(el);
+
+        const rec = { el, span, timers: [] };
+        callouts.push(rec);
+
+        rec.rewriteRed = () => {
+          const r0 = el.getBoundingClientRect();
+          const cx0 = r0.left + r0.width / 2;
+          const cy0 = r0.top + r0.height / 2;
+          el.classList.add('wiping-out');
+          writeDot.hide();
+          rec.timers.push(setTimeout(() => {
+            el.classList.remove('wiping-out');
+            el.classList.add('seed-dot', 'is-red');
+            span.textContent = '';
+            writeDot.move(cx0, cy0, 'seed-black', false);
+          }, 110));
+          rec.timers.push(setTimeout(() => {
+            writeDot.move(cx0, cy0, 'ring-red', false);
+          }, 155));
+          rec.timers.push(setTimeout(() => {
+            el.classList.remove('seed-dot');
+            smoothRevealText(span, text, 320, 'ink-red', () => {
+              rec.timers.push(setTimeout(() => writeDot.parkRight(el, 1800), 66));
+            });
+          }, 290));
+        };
+
+        rec.revise = (nextText) => {
+          const r0 = el.getBoundingClientRect();
+          writeDot.move(r0.left + 2, r0.top + r0.height / 2, 'ink-white', writeDot.visible);
+          rec.timers.push(setTimeout(() => {
+            smoothRevealText(span, nextText, 300, 'ink-white', () => {
+              rec.timers.push(setTimeout(() => writeDot.parkRight(el, 1500), 66));
+            });
+          }, 105));
+        };
+
+        // Interactive click: strike mode strikes through; pill mode cycles red -> marquee -> enlarge
+        let stageIdx = 0;
+        el.addEventListener('click', (e) => {
+          e.stopPropagation();
+          if (state.tool === 'strike') {
+            el.classList.toggle('is-struck');
+            setPillLabel('Checked off', 600);
+            return;
+          }
+          if (!bare) {
+            stageIdx = (stageIdx + 1) % 4;
+            if (stageIdx === 1) rec.rewriteRed();
+            else if (stageIdx === 2) el.classList.add('show-marquee');
+            else if (stageIdx === 3) {
+              el.classList.add('is-large');
+              setTimeout(() => el.classList.remove('show-marquee'), 500);
+            } else {
+              el.classList.remove('is-red', 'is-large', 'show-marquee');
+            }
+          }
+        });
+
+        const shouldFly = writeDot.visible;
+        if (!bare) {
+          writeDot.move(x, y, 'seed-black', shouldFly);
+          rec.timers.push(setTimeout(() => writeDot.move(x, y, 'ring-white', false), 35));
+          rec.timers.push(setTimeout(() => {
+            el.classList.remove('seed-dot');
+            smoothRevealText(span, text, 300, 'ink-white', () => {
+              rec.timers.push(setTimeout(() => writeDot.parkRight(el, 1800), 66));
+            });
+          }, 140));
+        } else {
+          writeDot.move(x - 40, y, 'ink-white', shouldFly);
+          rec.timers.push(setTimeout(() => {
+            smoothRevealText(span, text, 290, 'ink-white', () => {
+              if (!opts.keepDot) rec.timers.push(setTimeout(() => writeDot.parkRight(el, 1400), 66));
+            });
+          }, shouldFly ? 105 : 20));
+        }
+        return rec;
+      }
+
+      const COUNTER_NAMES = ['Luke', 'Ryan', 'Score'];
+      let counterIdx = 0;
+      function spawnCounter(x, y, nameOverride, startVal = 0) {
+        const name = (nameOverride && nameOverride.trim())
+          ? nameOverride.trim()
+          : COUNTER_NAMES[(counterIdx++) % COUNTER_NAMES.length];
+        const el = document.createElement('div');
+        el.className = 'counter-tag';
+        el.style.left = `${x}px`;
+        el.style.top = `${y}px`;
+        if (state.color && !(document.body.classList.contains('light-theme') && state.color.toLowerCase() === '#f1f5f9')) {
+          el.style.color = state.color;
+        }
+        const tSpan = document.createElement('span');
+        let val = startVal;
+        tSpan.textContent = `${name} ${val}`;
+        const dSpan = document.createElement('span');
+        dSpan.className = 'counter-dot';
+        el.append(tSpan, dSpan);
+        overlayLayer.appendChild(el);
+        const rec = {
+          el,
+          increment() {
+            val += 1;
+            tSpan.textContent = `${name} ${val}`;
+            el.classList.add('flash');
+            setTimeout(() => el.classList.remove('flash'), 340);
+          }
+        };
+        el.addEventListener('click', (e) => { e.stopPropagation(); rec.increment(); });
+        counters.push(rec);
+        requestAnimationFrame(() => {
+          el.classList.add('visible', 'flash');
+          setTimeout(() => el.classList.remove('flash'), 360);
+        });
+        return rec;
+      }
+
+      const RANGE_LABELS = ['Day 1 · 7–9h', 'Day 2 · 1½–2½h', 'Phase 1 · 12m'];
+      let rangeIdx = 0;
+      function spawnRangeBar(x0, x1, y, labelOverride) {
+        const left = Math.min(x0, x1);
+        const w = Math.max(116, Math.abs(x1 - x0));
+        const label = (labelOverride && labelOverride.trim())
+          ? labelOverride.trim()
+          : RANGE_LABELS[(rangeIdx++) % RANGE_LABELS.length];
+        const rbColor = (state.color.toLowerCase() === '#f1f5f9') ? '#4a9eff' : state.color;
+        rangeBars.push({ x: left, y, w, label, color: rbColor, t0: performance.now(), dur: 380, alpha: 1, fading: false });
+        setPillLabel('Adding range', 680);
+      }
+
+      let sketchIdx = 0;
+      function spawnVectorSketch(x, y, kindOverride) {
+        const kind = kindOverride || ((sketchIdx++) % 2 === 0 ? 'clock' : 'scissors');
+        const skColor = (state.color.toLowerCase() === '#f1f5f9') ? '#4a9eff' : state.color;
+        sketches.push({ x, y, kind, color: skColor, t0: performance.now(), dur: kind === 'clock' ? 1100 : 680, alpha: 1, fading: false });
+        setPillLabel(kind === 'clock' ? 'Swiss clock ideas' : 'Drawing Scissors', 900);
+      }
+
+      function addStroke(points, opts = {}) {
+        const cum = [0];
+        for (let i = 1; i < points.length; i++) {
+          cum.push(cum[i - 1] + Math.hypot(points[i].x - points[i - 1].x, points[i].y - points[i - 1].y));
+        }
+        strokes.push({
+          points,
+          cum,
+          totalLen: cum[cum.length - 1] || 1,
+          color: opts.color || state.color,
+          width: opts.width || 2.0,
+          arrowTip: opts.arrowTip || null,
+          arrowAngle: opts.arrowAngle || 0,
+          t0: performance.now(),
+          dur: opts.dur || 380,
+          alpha: 1,
+          fading: false
+        });
+      }
+
+      function sampleQuad(p0, p1, p2, n = 44) {
+        const out = [];
+        for (let i = 0; i <= n; i++) {
+          const u = i / n;
+          const m = 1 - u;
+          out.push({
+            x: m * m * p0.x + 2 * m * u * p1.x + u * u * p2.x,
+            y: m * m * p0.y + 2 * m * u * p1.y + u * u * p2.y
+          });
+        }
+        return out;
+      }
+
+      function buildLeaderPts(tx, ty, ex, ey) {
+        return sampleQuad({ x: tx, y: ty }, { x: tx + (ex - tx) * 0.56, y: ty + (ey - ty) * 0.06 }, { x: ex, y: ey }, 40);
+      }
+
+      function buildCirclePts(cx, cy, rx, ry) {
+        const pts = [];
+        for (let i = 0; i <= 64; i++) {
+          const ang = -Math.PI / 2 + (i / 64) * Math.PI * 2.01;
+          pts.push({ x: cx + Math.cos(ang) * rx, y: cy + Math.sin(ang) * ry });
+        }
+        return pts;
+      }
+
+      function buildBoxPts(x, y, w, h, r = 10) {
+        const rad = Math.min(r, w / 2, h / 2);
+        const pts = [];
+        const addArc = (acx, acy, a0, a1) => {
+          for (let i = 0; i <= 8; i++) {
+            const a = lerp(a0, a1, i / 8);
+            pts.push({ x: acx + Math.cos(a) * rad, y: acy + Math.sin(a) * rad });
+          }
+        };
+        addArc(x + w - rad, y + rad, -Math.PI / 2, 0);
+        addArc(x + w - rad, y + h - rad, 0, Math.PI / 2);
+        addArc(x + rad, y + h - rad, Math.PI / 2, Math.PI);
+        addArc(x + rad, y + rad, Math.PI, Math.PI * 1.5);
+        pts.push(pts[0]);
+        return pts;
+      }
+
+      function renderOverlayCanvas(now, dt) {
+        dctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        dctx.clearRect(0, 0, window.innerWidth, window.innerHeight);
+
+        // Subtle live drag preview
+        if (state.dragging && state.dragStart && state.dragCurrent) {
+          const p0 = state.dragStart;
+          const p1 = state.dragCurrent;
+          if (['circle', 'box', 'arrow', 'leader', 'range'].includes(state.tool)) {
+            dctx.save();
+            dctx.strokeStyle = state.color;
+            dctx.globalAlpha = 0.35;
+            dctx.lineWidth = 1.5;
+            dctx.setLineDash([4, 4]);
+            if (state.tool === 'circle') {
+              dctx.beginPath();
+              dctx.ellipse((p0.x + p1.x) / 2, (p0.y + p1.y) / 2, Math.max(18, Math.abs(p1.x - p0.x) / 2), Math.max(18, Math.abs(p1.y - p0.y) / 2), 0, 0, Math.PI * 2);
+              dctx.stroke();
+            } else if (state.tool === 'box') {
+              dctx.strokeRect(Math.min(p0.x, p1.x), Math.min(p0.y, p1.y), Math.abs(p1.x - p0.x), Math.abs(p1.y - p0.y));
+            } else if (state.tool === 'range') {
+              dctx.strokeRect(Math.min(p0.x, p1.x), p1.y - 11, Math.abs(p1.x - p0.x), 22);
+            } else {
+              dctx.beginPath();
+              dctx.moveTo(p0.x, p0.y);
+              dctx.lineTo(p1.x, p1.y);
+              dctx.stroke();
+            }
+            dctx.restore();
+          }
+        }
+
+        // 1. Clean Geometric Strokes (Leaders, Circles, Boxes, Arrows)
+        for (let i = strokes.length - 1; i >= 0; i--) {
+          const s = strokes[i];
+          if (s.fading) {
+            s.alpha -= dt * 3.2;
+            if (s.alpha <= 0) { strokes.splice(i, 1); continue; }
+          }
+          const u = Math.min(1, (now - s.t0) / s.dur);
+          const p = easeOutCubic(u);
+          const drawLen = s.totalLen * p;
+
+          dctx.save();
+          dctx.globalAlpha = s.alpha;
+          dctx.strokeStyle = s.color;
+          dctx.lineWidth = s.width;
+          dctx.lineCap = 'round';
+          dctx.lineJoin = 'round';
+          dctx.beginPath();
+          dctx.moveTo(s.points[0].x, s.points[0].y);
+          for (let j = 1; j < s.points.length; j++) {
+            if (s.cum[j] <= drawLen) {
+              dctx.lineTo(s.points[j].x, s.points[j].y);
+            } else {
+              const seg = s.cum[j] - s.cum[j - 1] || 1;
+              const f = Math.max(0, (drawLen - s.cum[j - 1]) / seg);
+              dctx.lineTo(lerp(s.points[j - 1].x, s.points[j].x, f), lerp(s.points[j - 1].y, s.points[j].y, f));
+              break;
+            }
+          }
+          dctx.stroke();
+
+          if (s.arrowTip && p > 0.78) {
+            const hp = easeOutCubic((p - 0.78) / 0.22);
+            dctx.translate(s.arrowTip.x, s.arrowTip.y);
+            dctx.rotate(s.arrowAngle);
+            dctx.scale(hp, hp);
+            dctx.beginPath();
+            dctx.moveTo(-10, -5);
+            dctx.lineTo(0, 0);
+            dctx.lineTo(-10, 5);
+            dctx.stroke();
+          }
+          dctx.restore();
+        }
+
+        // 2. Official Range Bars (PTuBIC_1tmc 01:14)
+        for (let i = rangeBars.length - 1; i >= 0; i--) {
+          const rb = rangeBars[i];
+          if (rb.fading) {
+            rb.alpha -= dt * 3.2;
+            if (rb.alpha <= 0) { rangeBars.splice(i, 1); continue; }
+          }
+          const p = easeOutCubic(Math.min(1, (now - rb.t0) / rb.dur));
+          const curW = rb.w * p;
+          dctx.save();
+          dctx.globalAlpha = rb.alpha;
+          const rCol = rb.color || '#4a9eff';
+          dctx.fillStyle = hexToRgba(rCol, 0.16);
+          dctx.fillRect(rb.x, rb.y - 12, curW, 24);
+          dctx.strokeStyle = rCol;
+          dctx.lineWidth = 1.5;
+          dctx.beginPath();
+          dctx.moveTo(rb.x, rb.y - 12);
+          dctx.lineTo(rb.x + curW, rb.y - 12);
+          dctx.moveTo(rb.x, rb.y - 15);
+          dctx.lineTo(rb.x, rb.y + 12);
+          if (p > 0.85) {
+            dctx.moveTo(rb.x + curW, rb.y - 15);
+            dctx.lineTo(rb.x + curW, rb.y + 12);
+          }
+          dctx.stroke();
+          if (p > 0.35) {
+            dctx.globalAlpha = rb.alpha * Math.min(1, (p - 0.35) / 0.35);
+            dctx.fillStyle = rCol;
+            dctx.font = '600 12px -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif';
+            dctx.textAlign = 'center';
+            dctx.textBaseline = 'middle';
+            dctx.fillText(rb.label, rb.x + curW / 2, rb.y + 1);
+          }
+          dctx.restore();
+        }
+
+        // 3. Official Multi-Primitive Vector Sketches (Swiss Railway Clock & Scissors)
+        for (let i = sketches.length - 1; i >= 0; i--) {
+          const sk = sketches[i];
+          if (sk.fading) {
+            sk.alpha -= dt * 3.2;
+            if (sk.alpha <= 0) { sketches.splice(i, 1); continue; }
+          }
+          const p = easeOutCubic(Math.min(1, (now - sk.t0) / sk.dur));
+          dctx.save();
+          dctx.globalAlpha = sk.alpha;
+          if (sk.kind === 'clock') {
+            const s = 128;
+            const x0 = sk.x - s / 2;
+            const y0 = sk.y - s / 2;
+            dctx.save();
+            dctx.globalAlpha = sk.alpha * Math.min(1, p / 0.20);
+            dctx.fillStyle = 'rgba(234, 236, 240, 0.95)';
+            dctx.beginPath();
+            dctx.roundRect(x0, y0, s, s, 6);
+            dctx.fill();
+            dctx.restore();
+
+            if (p > 0.16) {
+              const rp = Math.min(1, (p - 0.16) / 0.28);
+              dctx.strokeStyle = '#1e2228';
+              dctx.lineWidth = 1.6;
+              dctx.beginPath();
+              dctx.arc(sk.x, sk.y, 48, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * rp);
+              dctx.stroke();
+            }
+            if (p > 0.40) {
+              const tp = Math.min(1, (p - 0.40) / 0.30);
+              const count = Math.floor(tp * 12);
+              for (let k = 0; k < count; k++) {
+                const ang = (k / 12) * Math.PI * 2 - Math.PI / 2;
+                const major = k % 3 === 0;
+                dctx.strokeStyle = '#15181c';
+                dctx.lineWidth = major ? 3.2 : 2.0;
+                dctx.beginPath();
+                dctx.moveTo(sk.x + Math.cos(ang) * (major ? 35 : 37), sk.y + Math.sin(ang) * (major ? 35 : 37));
+                dctx.lineTo(sk.x + Math.cos(ang) * 44, sk.y + Math.sin(ang) * 44);
+                dctx.stroke();
+              }
+            }
+            if (p > 0.66) {
+              const hp = Math.min(1, (p - 0.66) / 0.20);
+              dctx.strokeStyle = '#111316';
+              dctx.lineWidth = 4.0;
+              dctx.beginPath();
+              dctx.moveTo(sk.x, sk.y);
+              dctx.lineTo(sk.x - 16 * hp, sk.y - 22 * hp);
+              dctx.stroke();
+              dctx.lineWidth = 3.0;
+              dctx.beginPath();
+              dctx.moveTo(sk.x, sk.y);
+              dctx.lineTo(sk.x + 28 * hp, sk.y - 24 * hp);
+              dctx.stroke();
+            }
+            if (p > 0.80) {
+              const sp = Math.min(1, (p - 0.80) / 0.20);
+              const ex = sk.x + 22 * sp;
+              const ey = sk.y + 26 * sp;
+              dctx.strokeStyle = '#d93025';
+              dctx.lineWidth = 1.8;
+              dctx.beginPath();
+              dctx.moveTo(sk.x - 6 * sp, sk.y - 7 * sp);
+              dctx.lineTo(ex, ey);
+              dctx.stroke();
+              dctx.fillStyle = '#d93025';
+              dctx.beginPath();
+              dctx.arc(ex, ey, 3.8 * sp, 0, Math.PI * 2);
+              dctx.fill();
+            }
+          } else {
+            dctx.strokeStyle = sk.color || '#4a9eff';
+            dctx.lineWidth = 2.2;
+            dctx.lineCap = 'round';
+            dctx.beginPath();
+            dctx.moveTo(sk.x - 24, sk.y + 15);
+            dctx.lineTo(sk.x - 24 + 54 * Math.min(1, p * 1.4), sk.y + 15 - 42 * Math.min(1, p * 1.4));
+            dctx.moveTo(sk.x - 20, sk.y - 16);
+            dctx.lineTo(sk.x - 20 + 50 * Math.min(1, Math.max(0, (p - 0.14) * 1.4)), sk.y - 16 + 36 * Math.min(1, Math.max(0, (p - 0.14) * 1.4)));
+            dctx.stroke();
+            if (p > 0.44) {
+              const rp = Math.min(1, (p - 0.44) / 0.44);
+              dctx.beginPath();
+              dctx.arc(sk.x - 30, sk.y + 21, 9.5, 0, Math.PI * 2 * rp);
+              dctx.stroke();
+              dctx.beginPath();
+              dctx.arc(sk.x - 28, sk.y - 20, 9.5, 0, Math.PI * 2 * rp);
+              dctx.stroke();
+            }
+            if (p > 0.72) {
+              dctx.fillStyle = document.body.classList.contains('light-theme') ? '#0f172a' : '#f1f5f9';
+              dctx.font = '600 13px -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif';
+              dctx.textAlign = 'center';
+              dctx.fillText('Scissors', sk.x + 2, sk.y + 44);
+            }
+          }
+          dctx.restore();
+        }
+      }
+
+      // =====================================================================
+      // 9. Clear & Full Guided Demo
+      // =====================================================================
+      function stopDemo() {
+        state.demoRunning = false;
+        state.demoTimers.forEach(clearTimeout);
+        state.demoTimers.length = 0;
+        clearTypingTimers();
+        btnDemo.classList.remove('active');
+        setSpeaking(false);
+      }
+
+      function clearAll() {
+        stopDemo();
+        strokes.forEach(s => { s.fading = true; });
+        rangeBars.forEach(r => { r.fading = true; });
+        sketches.forEach(sk => { sk.fading = true; });
+        callouts.forEach(c => { c.timers.forEach(clearTimeout); c.el.remove(); });
+        callouts.length = 0;
+        counters.forEach(ct => ct.el.remove());
+        counters.length = 0;
+        writeDot.hide();
+        dragCard.classList.remove('visible', 'grabbed');
+        osNoteWin.classList.remove('visible');
+        osInputField.classList.remove('focused');
+        dockCursor();
+        setPillLabel(null);
+      }
+
+      function runGuidedDemo() {
+        clearAll();
+        if (state.mode !== 'listening') setMode('listening');
+        state.demoRunning = true;
+        btnDemo.classList.add('active');
+
+        const cx = window.innerWidth / 2;
+        const cy = Math.max(290, window.innerHeight * 0.50);
+        const dx = Math.min(240, window.innerWidth * 0.25);
+
+        // Beat 1: Calm Real OS Control (Drag Calendar Card -> Click Notes & Type -> ⌘+S -> Dock)
+        setSpeaking(true);
+        state.demoTimers.push(setTimeout(() => setSpeaking(false), 1200));
+
+        state.demoTimers.push(setTimeout(() => {
+          if (!state.demoRunning) return;
+          runOSDrag(cx + dx - 60, cy - 55, cx + dx + 45, cy + 5, false, () => {
+            state.demoTimers.push(setTimeout(() => {
+              if (!state.demoRunning) return;
+              runOSTyping(cx - dx + 40, cy + 15, 'Move Creative review to Fri 11am', true);
+            }, 180));
+          });
+        }, 160));
+
+        // Beat 2: Official Streaming Pill (cursor pops out -> ◉ bloom -> L->R wipe red -> marquee -> enlarge)
+        let pill = null;
+        state.demoTimers.push(setTimeout(() => {
+          if (!state.demoRunning) return;
+          ensureCursorAt(cx, cy - 118, () => {
+            if (!state.demoRunning) return;
+            setPillLabel('Writing caption');
+            spawnClickRipple(cx, cy - 118);
+            pill = spawnCallout(cx, cy - 118, 'Yes, I can hear you', { bare: false });
+            moveCursorTo(cx + 112, cy - 92, 300);
+          });
+        }, 4300));
+
+        state.demoTimers.push(setTimeout(() => {
+          if (state.demoRunning && pill) pill.rewriteRed();
+        }, 5250));
+
+        state.demoTimers.push(setTimeout(() => {
+          if (state.demoRunning && pill) pill.el.classList.add('show-marquee');
+        }, 6150));
+
+        state.demoTimers.push(setTimeout(() => {
+          if (!state.demoRunning || !pill) return;
+          pill.el.classList.add('is-large');
+          state.demoTimers.push(setTimeout(() => pill.el.classList.remove('show-marquee'), 550));
+        }, 6450));
+
+        // Beat 3: Official Swiss Clock Vector Sketch + Strikethrough + Teal Leader + Counter + Range Bar
+        let reviseNote = null;
+        state.demoTimers.push(setTimeout(() => {
+          if (!state.demoRunning) return;
+          const l1 = buildLeaderPts(cx - dx + 38, cy - 42, cx - 18, cy - 42);
+          ensureCursorAt(l1[0].x, l1[0].y, () => {
+            if (!state.demoRunning) return;
+            setPillLabel('Swiss clock ideas');
+            spawnVectorSketch(cx + dx * 0.42, cy - 12, 'clock');
+            addStroke(l1, { color: '#5ec2b7', width: 1.5, dur: 320 });
+            reviseNote = spawnCallout(cx - dx - 38, cy - 42, 'Finish the center hub', { bare: true, keepDot: true });
+            traceCursorAlongPoints(l1, 320);
+          });
+        }, 7250));
+
+        state.demoTimers.push(setTimeout(() => {
+          if (!state.demoRunning) return;
+          if (reviseNote) reviseNote.revise('Add a solid hub cap');
+          const task = spawnCallout(cx + dx * 0.42, cy + 72, 'Bold bars, not numerals', { bare: true });
+          state.demoTimers.push(setTimeout(() => task.el.classList.add('is-struck'), 560));
+          const cnt = spawnCounter(cx - dx * 0.48, cy + 88, 'Luke', 0);
+          state.demoTimers.push(setTimeout(() => cnt.increment(), 520));
+          ensureCursorAt(cx - 108, cy + 132, () => {
+            if (!state.demoRunning) return;
+            spawnRangeBar(cx - 108, cx + 108, cy + 132, 'Day 1 · 7–9h');
+            traceCursorAlongPoints([{ x: cx - 108, y: cy + 132 }, { x: cx + 108, y: cy + 132 }], 380, () => {
+              scheduleDock(280, () => {
+                setPillLabel(null);
+                state.demoRunning = false;
+                btnDemo.classList.remove('active');
+              });
+            });
+          });
+        }, 8350));
+      }
+
+      // =====================================================================
+      // 10. Pointer & UI Event Wiring
+      // =====================================================================
+      stage.addEventListener('pointerdown', (e) => {
+        if (e.target.closest('.hud-stack') || e.target.closest('.dock-wrap') || e.target.closest('.skydive-callout') || e.target.closest('.counter-tag')) return;
+        stopDemo();
+        if (state.mode !== 'listening') setMode('listening');
+        state.dragging = true;
+        state.dragStart = { x: e.clientX, y: e.clientY };
+        state.dragCurrent = { x: e.clientX, y: e.clientY };
+      });
+
+      window.addEventListener('pointermove', (e) => {
+        if (!state.dragging) return;
+        state.dragCurrent = { x: e.clientX, y: e.clientY };
+      });
+
+      window.addEventListener('pointerup', (e) => {
+        if (!state.dragging) return;
+        state.dragging = false;
+        const p0 = state.dragStart;
+        const p1 = { x: e.clientX, y: e.clientY };
+        const dist = Math.hypot(p1.x - p0.x, p1.y - p0.y);
+        const custom = customTextInput.value.trim();
+
+        cancelCursorTasks();
+        const tok = cursorTaskToken;
+
+        if (state.tool === 'os_type') {
+          runOSTyping(p1.x, p1.y, custom, true);
+        } else if (state.tool === 'drag') {
+          const from = dist > 26 ? p0 : { x: p1.x - 70, y: p1.y - 20 };
+          const to = dist > 26 ? p1 : { x: p1.x + 80, y: p1.y + 24 };
+          runOSDrag(from.x, from.y, to.x, to.y, true);
+        } else if (state.tool === 'key') {
+          runOSKey(p1.x, p1.y, null, true);
+        } else if (state.tool === 'bare_text') {
+          const textSamples = ['Reviewing the latest designs with Alex.', 'Check alignment here', 'Looks good to ship'];
+          ensureCursorAt(p1.x - 40, p1.y, () => {
+            if (tok !== cursorTaskToken) return;
+            setPillLabel('Writing note');
+            spawnCallout(p1.x, p1.y, custom || textSamples[callouts.length % textSamples.length], { bare: true, color: state.color });
+            moveCursorTo(p1.x + 92, p1.y, 320, () => scheduleDock(240));
+          });
+        } else if (state.tool === 'pill_text') {
+          ensureCursorAt(p1.x, p1.y - 16, () => {
+            if (tok !== cursorTaskToken) return;
+            setPillLabel('Writing caption');
+            spawnClickRipple(p1.x, p1.y - 16);
+            spawnCallout(p1.x, p1.y - 16, custom || 'Yes, I can hear you', { bare: false, color: state.color });
+            moveCursorTo(p1.x + 88, p1.y + 10, 320, () => scheduleDock(260));
+          });
+        } else if (state.tool === 'leader') {
+          const target = dist > 24 ? p1 : { x: p0.x + 120, y: p0.y - 14 };
+          const pts = buildLeaderPts(p0.x, p0.y, target.x, target.y);
+          const leftSide = p0.x <= target.x;
+          const lCol = state.color.toLowerCase() === '#f1f5f9' ? '#5ec2b7' : state.color;
+          ensureCursorAt(pts[0].x, pts[0].y, () => {
+            if (tok !== cursorTaskToken) return;
+            setPillLabel('Annotating');
+            addStroke(pts, { color: lCol, width: 1.5, dur: 320 });
+            spawnCallout(p0.x + (leftSide ? -72 : 72), p0.y, custom || 'Add fine minute ticks', { bare: true, color: state.color });
+            traceCursorAlongPoints(pts, 320, () => scheduleDock(240));
+          });
+        } else if (state.tool === 'strike') {
+          const samples = ['Bold bars, not numerals', 'Broad black hands', 'Red seconds paddle'];
+          ensureCursorAt(p1.x - 62, p1.y - 10, () => {
+            if (tok !== cursorTaskToken) return;
+            setPillLabel('Checked off');
+            const rec = spawnCallout(p1.x, p1.y - 10, custom || samples[callouts.length % samples.length], { bare: true });
+            setTimeout(() => {
+              if (tok !== cursorTaskToken) return;
+              rec.el.classList.add('is-struck');
+              moveCursorTo(p1.x + 68, p1.y - 10, 280, () => scheduleDock(240));
+            }, 340);
+          });
+        } else if (state.tool === 'counter') {
+          ensureCursorAt(p1.x, p1.y, () => {
+            if (tok !== cursorTaskToken) return;
+            setPillLabel('Scoreboard');
+            spawnClickRipple(p1.x, p1.y);
+            playSkydiveSFX('click');
+            spawnCounter(p1.x, p1.y, custom, 0);
+            scheduleDock(300);
+          });
+        } else if (state.tool === 'range') {
+          const x0 = dist > 24 ? Math.min(p0.x, p1.x) : p1.x - 95;
+          const x1 = dist > 24 ? Math.max(p0.x, p1.x) : p1.x + 95;
+          ensureCursorAt(x0, p1.y, () => {
+            if (tok !== cursorTaskToken) return;
+            spawnRangeBar(x0, x1, p1.y, custom);
+            traceCursorAlongPoints([{ x: x0, y: p1.y }, { x: x1, y: p1.y }], 380, () => scheduleDock(240));
+          });
+        } else if (state.tool === 'sketch') {
+          ensureCursorAt(p1.x - 24, p1.y - 24, () => {
+            if (tok !== cursorTaskToken) return;
+            spawnVectorSketch(p1.x, p1.y);
+            const orbit = buildCirclePts(p1.x, p1.y, 44, 44);
+            traceCursorAlongPoints(orbit, 680, () => scheduleDock(260));
+          });
+        } else if (state.tool === 'circle') {
+          const cx = dist > 24 ? (p0.x + p1.x) / 2 : p1.x;
+          const cy = dist > 24 ? (p0.y + p1.y) / 2 : p1.y;
+          const rx = dist > 24 ? Math.max(24, Math.abs(p1.x - p0.x) / 2) : 52;
+          const ry = dist > 24 ? Math.max(24, Math.abs(p1.y - p0.y) / 2) : 38;
+          const pts = buildCirclePts(cx, cy, rx, ry);
+          ensureCursorAt(pts[0].x, pts[0].y, () => {
+            if (tok !== cursorTaskToken) return;
+            setPillLabel('Circling');
+            addStroke(pts, { color: state.color, width: 2.0, dur: 400 });
+            traceCursorAlongPoints(pts, 400, () => scheduleDock(220));
+          });
+        } else if (state.tool === 'box') {
+          const x = dist > 24 ? Math.min(p0.x, p1.x) : p1.x - 64;
+          const y = dist > 24 ? Math.min(p0.y, p1.y) : p1.y - 36;
+          const w = dist > 24 ? Math.max(40, Math.abs(p1.x - p0.x)) : 128;
+          const h = dist > 24 ? Math.max(28, Math.abs(p1.y - p0.y)) : 72;
+          const pts = buildBoxPts(x, y, w, h, 10);
+          ensureCursorAt(pts[0].x, pts[0].y, () => {
+            if (tok !== cursorTaskToken) return;
+            setPillLabel('Framing');
+            addStroke(pts, { color: state.color, width: 2.0, dur: 400 });
+            traceCursorAlongPoints(pts, 400, () => scheduleDock(220));
+          });
+        } else if (state.tool === 'arrow') {
+          const end = dist > 24 ? p1 : { x: p0.x + 110, y: p0.y - 36 };
+          const cp = { x: (p0.x + end.x) / 2, y: Math.min(p0.y, end.y) - 22 };
+          const pts = sampleQuad(p0, cp, end, 40);
+          const prev = pts[pts.length - 2];
+          ensureCursorAt(pts[0].x, pts[0].y, () => {
+            if (tok !== cursorTaskToken) return;
+            setPillLabel('Pointing');
+            addStroke(pts, {
+              color: state.color,
+              width: 2.0,
+              dur: 360,
+              arrowTip: end,
+              arrowAngle: Math.atan2(end.y - prev.y, end.x - prev.x)
+            });
+            traceCursorAlongPoints(pts, 360, () => scheduleDock(220));
+          });
+        }
+      });
+
+      modeBtns.forEach(b => b.addEventListener('click', () => { stopDemo(); setMode(b.dataset.mode); }));
+      pillActionBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        stopDemo();
+        setMode(state.mode === 'listening' ? 'idle' : 'listening');
+      });
+      orbWrap.addEventListener('click', (e) => {
+        e.stopPropagation();
+        setSpeaking(!state.speaking);
+      });
+      pillInput.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          const v = pillInput.value.trim();
+          pillInput.value = '';
+          setMode('listening');
+          if (v) setTimeout(() => runOSTyping(window.innerWidth / 2, window.innerHeight * 0.5, v, true), 420);
+        } else if (e.key === 'Escape') {
+          setMode('idle');
+        }
+      });
+
+      toolBtns.forEach(b => b.addEventListener('click', () => {
+        state.tool = b.dataset.tool;
+        toolBtns.forEach(x => x.classList.toggle('active', x === b));
+        const showPrompt = ['os_type', 'bare_text', 'pill_text', 'leader', 'strike', 'counter', 'range'].includes(state.tool);
+        promptStrip.classList.toggle('open', showPrompt);
+      }));
+
+      swatchBtns.forEach(s => s.addEventListener('click', () => {
+        state.color = s.dataset.color;
+        swatchBtns.forEach(x => x.classList.toggle('active', x === s));
+      }));
+
+      btnSpeak.addEventListener('click', () => setSpeaking(!state.speaking));
+      btnDemo.addEventListener('click', () => (state.demoRunning ? stopDemo() : runGuidedDemo()));
+      btnSound.addEventListener('click', () => {
+        state.soundOn = !state.soundOn;
+        btnSound.classList.toggle('active', state.soundOn);
+        if (state.soundOn) playSkydiveSFX('connect');
+      });
+      btnClear.addEventListener('click', clearAll);
+      btnTheme.addEventListener('click', () => document.body.classList.toggle('light-theme'));
+
+      window.addEventListener('keydown', (e) => {
+        if (document.activeElement && document.activeElement.tagName === 'INPUT') return;
+        if (e.key === 'v' || e.key === 'V') setSpeaking(true);
+        if (e.key === 'Escape') {
+          const now = performance.now();
+          if (now - state.lastEscAt < 500) clearAll();
+          state.lastEscAt = now;
+        }
+      });
+      window.addEventListener('keyup', (e) => {
+        if (e.key === 'v' || e.key === 'V') setSpeaking(false);
+      });
+
+      // =====================================================================
+      // 11. Main 60/120Hz Render Loop
+      // =====================================================================
+      let lastTs = performance.now();
+      function loop(now) {
+        const dt = Math.min(0.05, (now - lastTs) / 1000);
+        lastTs = now;
+        renderOrb(now / 1000, dt);
+        renderOverlayCanvas(now, dt);
+        updateAndRenderCursor(now);
+        requestAnimationFrame(loop);
+      }
+      requestAnimationFrame(loop);
+    })();
+  </script>
+</body>
+</html>

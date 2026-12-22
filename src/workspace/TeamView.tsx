@@ -34,15 +34,27 @@ const TASK_STATE: Record<TeamTask["status"], BotState> = {
 export function NewTeam({
   bots,
   initialProjectId = null,
+  initialKind = "group",
+  initialBotId = null,
   onStarted,
 }: {
   bots: Bot[];
   initialProjectId?: string | null;
+  initialKind?: "group" | "team";
+  initialBotId?: string | null;
   onStarted: (id: string) => void;
 }) {
   const lead = bots.find((b) => b.handle.toLowerCase() === "lead") ?? bots[0];
+  const [kind, setKind] = useState<"group" | "team">(initialKind);
   const [goal, setGoal] = useState("");
-  const [members, setMembers] = useState<string[]>(() => bots.filter((b) => b.id !== lead?.id).map((b) => b.id));
+  const [members, setMembers] = useState<string[]>(() => {
+    if (initialKind === "group") {
+      return initialBotId
+        ? [initialBotId, ...bots.filter((b) => b.id !== initialBotId).slice(0, 2).map((b) => b.id)]
+        : bots.slice(0, 3).map((b) => b.id);
+    }
+    return bots.filter((b) => b.id !== lead?.id).map((b) => b.id);
+  });
   const [projects, setProjects] = useState<Project[]>([]);
   const [projectId, setProjectId] = useState<string>(initialProjectId ?? "");
   const [error, setError] = useState("");
@@ -65,31 +77,57 @@ export function NewTeam({
     if (!goal.trim() || members.length === 0 || busy) return;
     setBusy(true);
     setError("");
+    const payloadGoal =
+      kind === "group"
+        ? `[自由群聊] 请各位参与的 Bot 围绕以下话题自由讨论并互相补充，可用 @handle 互相点名回应：\n${goal.trim()}`
+        : goal.trim();
     api
-      .startTeam(goal.trim(), members, projectId || null)
+      .startTeam(payloadGoal, members, projectId || null)
       .then(onStarted)
       .catch((e) => setError(String(e)))
       .finally(() => setBusy(false));
   };
 
+  const candidateBots = kind === "group" ? bots : bots.filter((b) => b.id !== lead?.id);
+
   return (
     <main className="flex-1 min-w-0 overflow-y-auto glass-scroll px-10 py-8">
       <div className="max-w-[640px] space-y-6">
-        <header>
-          <h2 className="text-[18px] font-semibold tracking-tight">新团队任务</h2>
-          <p className="mt-1 text-[12.5px] text-[var(--text-muted)]">
-            {lead ? `@${lead.handle} 把目标拆成任务卡，空闲的 Bot 领了并行去做，最后由它汇总交付` : "先建一个 Bot"}
-          </p>
+        <header className="flex items-start justify-between gap-4">
+          <div>
+            <h2 className="text-[18px] font-semibold tracking-tight">
+              {kind === "group" ? "新建 Bot 群聊" : "新团队任务"}
+            </h2>
+            <p className="mt-1 text-[12.5px] text-[var(--text-muted)]">
+              {kind === "group"
+                ? "像 GrokBot 一样拉多个 Bot 进同一个群聊，随时用 @handle 点名接力"
+                : lead
+                  ? `@${lead.handle} 把目标拆成任务卡，空闲的 Bot 领了并行去做，最后由它汇总交付`
+                  : "先建一个 Bot"}
+            </p>
+          </div>
+          <div className="ui-seg shrink-0">
+            <button type="button" data-active={kind === "group"} onClick={() => setKind("group")}>
+              自由群聊
+            </button>
+            <button type="button" data-active={kind === "team"} onClick={() => setKind("team")}>
+              团队任务
+            </button>
+          </div>
         </header>
 
         <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-4 py-3">
           <textarea
-            aria-label="团队目标"
+            aria-label={kind === "group" ? "群聊开场话题" : "团队目标"}
             value={goal}
             onChange={(e) => setGoal(e.target.value)}
             rows={4}
             autoFocus
-            placeholder="要团队完成什么？写清目标、范围和做完的标准"
+            placeholder={
+              kind === "group"
+                ? "输入群聊话题或第一句话，选中的 Bot 会在群里一起讨论、互相 @ 回应"
+                : "要团队完成什么？写清目标、范围和做完的标准"
+            }
             className="w-full resize-none bg-transparent outline-none text-[13.5px] leading-relaxed placeholder:text-[var(--text-muted)]"
           />
         </div>
@@ -115,11 +153,11 @@ export function NewTeam({
         </section>
 
         <section className="space-y-2">
-          <h3 className="text-[12px] text-[var(--text-muted)]">谁来干活</h3>
+          <h3 className="text-[12px] text-[var(--text-muted)]">
+            {kind === "group" ? "拉谁进群" : "谁来干活"}
+          </h3>
           <div className="flex flex-wrap gap-2">
-            {bots
-              .filter((b) => b.id !== lead?.id)
-              .map((b) => {
+            {candidateBots.map((b) => {
                 const on = members.includes(b.id);
                 return (
                   <button

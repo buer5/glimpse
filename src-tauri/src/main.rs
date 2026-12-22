@@ -75,32 +75,38 @@ pub fn register_all_shortcuts_checked(app: &tauri::AppHandle) -> Result<(), Stri
     };
     let gs = app.global_shortcut();
     let _ = gs.unregister_all();
-    let try_reg = |label: &str, hk: &str| -> Result<(), String> {
+    let mut reg_errors: Vec<String> = Vec::new();
+    let mut try_reg = |label: &str, hk: &str| {
         let clean = canonical_shortcut(hk);
         if clean.is_empty() {
-            return Ok(());
+            return;
         }
         // Single-key PTT triggers like Mouse4 / RightAlt are handled by the low-level input hook.
         if !clean.contains('+') {
             if matches!(clean.to_ascii_lowercase().as_str(), "mouse4" | "rightalt") {
-                return Ok(());
+                return;
             }
-            return Err(format!("{label} 快捷键「{clean}」需要包含修饰键（如 Alt+X / Ctrl+Shift+X）"));
+            reg_errors.push(format!("{label} 快捷键「{clean}」需要包含修饰键（如 Alt+X / Ctrl+Shift+X）"));
+            return;
         }
-        gs.register(clean.as_str())
-            .map_err(|e| format!("{label} 快捷键「{clean}」注册失败：{e}"))
+        if let Err(e) = gs.register(clean.as_str()) {
+            reg_errors.push(format!("{label} 快捷键「{clean}」注册失败：{e}"));
+        }
     };
-    try_reg("唤出面板", &summon)?;
-    try_reg("应急隐身", &stealth)?;
+    try_reg("唤出面板", &summon);
+    try_reg("应急隐身", &stealth);
     if ptt_enabled {
-        try_reg("按住说话", &ptt_hk)?;
+        try_reg("按住说话", &ptt_hk);
     }
-    try_reg("划词改写", &rewrite_hk)?;
-    try_reg("自由语音对讲", &duplex_hk)?;
-    try_reg("实时会议转录", &transcript_hk)?;
-    try_reg("操控模式", &control_hk)?;
+    try_reg("划词改写", &rewrite_hk);
+    try_reg("自由语音对讲", &duplex_hk);
+    try_reg("实时会议转录", &transcript_hk);
+    try_reg("操控模式", &control_hk);
     let _ = gs.register(WORKSPACE_HOTKEY);
     let _ = gs.register(SCAN_HOTKEY);
+    if !reg_errors.is_empty() {
+        engine::voice::log_voice(&format!("shortcut register warnings: {}", reg_errors.join("; ")));
+    }
     Ok(())
 }
 

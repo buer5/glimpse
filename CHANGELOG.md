@@ -1,5 +1,22 @@
 # Changelog
 
+## 4.0.0-beta.10
+
+-   **Skydive UseAPI 与流式传输修复**（[UseApiSettings.tsx](src/panel/tabs/UseApiSettings.tsx)、[computer_use/mod.rs](src-tauri/src/engine/computer_use/mod.rs)）：
+    -   在设置中填写操控档模型或密钥时自动启用 `UseAPI`，且未单独配置独立通道时自动回退主会话模型，不再阻断 Skydive 启动。
+    -   为 `call_planner_endpoint` 接入实时流式思考增量回调（`glimpse://agent-computer-use` 与 `ControlRunSnapshot.message`），修复规划阶段无流式进度的问题。
+-   **大窗对话每轮小球与工具/正文间距对齐**（[ChatModule.tsx](src/workspace/ChatModule.tsx)）：
+    -   按助手回合聚合渲染工具卡片与正文，恢复每轮左侧 `20px` 小球头像（`AssistantAvatar`），并将工具与正文间距统一为与小窗一致的 `space-y-1.5`。
+-   **导航重构与设置页精简**（[WorkspaceApp.tsx](src/workspace/WorkspaceApp.tsx)、[SettingsTab.tsx](src/panel/tabs/SettingsTab.tsx)）：
+    -   侧栏「知识」更名为「项目」并直达项目视图；「记忆本与知识库」迁入「生态」二级页签。
+    -   设置页整合重构为 7 个清晰分区（将权限矩阵收拢至「Agents 与权限」、将划词菜单收拢至「连接与划词」）。
+-   **快捷键注册韧性增强**（[main.rs](src-tauri/src/main.rs)、[SettingsTab.tsx](src/panel/tabs/SettingsTab.tsx)）：
+    -   全局快捷键改为逐项独立注册，单个热键被系统占用时不再回滚已保存配置或阻塞其他热键，并支持 `Backspace` / `Delete` 一键清空绑定。
+-   **Bots 自由群聊（GrokBot 式多 Bot 对话）**（[BotsView.tsx](src/workspace/BotsView.tsx)、[TeamView.tsx](src/workspace/TeamView.tsx)）：
+    -   在 Bots 房间与侧栏新增「发起群聊」入口，支持自由拉取多个 Bot 进入同一群聊并用 `@handle` 接力讨论。
+-   **`WebSearch` 检索准确度修复**（[agent_tools.rs](src-tauri/src/engine/agent_tools.rs)）：
+    -   优先使用 Bing RSS（带中文语言头）并修复 DuckDuckGo HTML 按结果块绑定摘要及过滤广告链接，消除结果错位与偏差。
+
 ## 4.0.0-beta.9
 
 -   **划词框 UI 重做**（[SelectionApp.tsx](src/selection/SelectionApp.tsx)、[selection_menu.rs](src-tauri/src/win/selection_menu.rs)）：

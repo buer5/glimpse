@@ -291,6 +291,7 @@ function BotRoom({
   panelOpen,
   onTogglePanel,
   onEdit,
+  onStartGroup,
   onStarted,
 }: {
   bot: Bot;
@@ -301,6 +302,7 @@ function BotRoom({
   panelOpen: boolean;
   onTogglePanel: () => void;
   onEdit: () => void;
+  onStartGroup?: () => void;
   onStarted: (sid: string) => void;
 }) {
   const sid = thread?.session_id ?? null;
@@ -382,6 +384,15 @@ function BotRoom({
             {status.state !== "idle" && status.state !== "done" ? ` · ${status.line}` : ""}
           </div>
         </div>
+        {onStartGroup && (
+          <button
+            type="button"
+            onClick={onStartGroup}
+            className="h-8 px-2.5 rounded-md text-[12px] text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)] cursor-pointer"
+          >
+            发起群聊
+          </button>
+        )}
         {sid && (
           <button
             type="button"
@@ -752,6 +763,7 @@ const selectionOf = (request: BotRequest): Selection => (request.team ? { team: 
 export function BotsView({ request }: { request: BotRequest | null }) {
   const [sel, setSel] = useState<Selection | null>(() => (request ? selectionOf(request) : null));
   const [teamProjectId, setTeamProjectId] = useState<string | null>(() => request?.projectId ?? null);
+  const [teamSeedBotId, setTeamSeedBotId] = useState<string | null>(null);
   const [packOpen, setPackOpen] = useState(false);
   useEffect(() => {
     if (request) {
@@ -926,8 +938,16 @@ export function BotsView({ request }: { request: BotRequest | null }) {
             );
           })}
           <div className="pt-4 pb-1 pl-2.5 pr-1 flex items-center text-[11px] text-[var(--text-muted)]">
-            <span className="flex-1">团队任务</span>
-            <button type="button" title="新团队任务" onClick={() => pick({ team: "" })} className="ui-icon-btn !w-6 !h-6">
+            <span className="flex-1">群聊与团队</span>
+            <button
+              type="button"
+              title="新建 Bot 群聊或团队任务"
+              onClick={() => {
+                setTeamSeedBotId(null);
+                pick({ team: "" });
+              }}
+              className="ui-icon-btn !w-6 !h-6"
+            >
               <PlusIcon className="w-3.5 h-3.5" />
             </button>
           </div>
@@ -1017,6 +1037,10 @@ export function BotsView({ request }: { request: BotRequest | null }) {
             panelOpen={panelOpen}
             onTogglePanel={togglePanel}
             onEdit={() => setEditing(true)}
+            onStartGroup={() => {
+              setTeamSeedBotId(bot.id);
+              pick({ team: "" });
+            }}
             onStarted={(sid) => {
               setLive((prev) => ({ ...prev, [sid]: emptyLive() }));
               setRunning((prev) => new Set(prev).add(sid));
@@ -1041,8 +1065,10 @@ export function BotsView({ request }: { request: BotRequest | null }) {
         <NewTeam
           bots={bots}
           initialProjectId={teamProjectId}
+          initialBotId={teamSeedBotId}
           onStarted={(id) => {
             setTeamProjectId(null);
+            setTeamSeedBotId(null);
             api.listTeams().then(setTeams).catch(() => {});
             setSel({ team: id });
           }}

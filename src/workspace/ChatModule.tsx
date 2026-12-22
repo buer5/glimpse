@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { confirm } from "@tauri-apps/plugin-dialog";
 import { AskBar, askAnswer } from "../shared/AskBar";
+import { AssistantAvatar } from "../shared/AgentCloud";
 import { BotAvatar } from "../shared/BotAvatar";
 import { composeImages, type EncodedImage } from "../shared/composeImages";
 import { MarkdownView } from "../shared/MarkdownView";
@@ -124,19 +125,26 @@ function fileToImage(file: File): Promise<EncodedImage> {
   });
 }
 
-type TimelineItem =
-  | { kind: "user"; index: number; m: MessageItem }
+type TurnPart =
   | { kind: "assistant"; m: MessageItem }
-  | { kind: "summary"; m: MessageItem }
   | { kind: "ask"; id: string; card: ToolCard }
   | { kind: "tools"; id: string; cards: ToolCard[] };
 
+type TimelineItem =
+  | { kind: "user"; index: number; m: MessageItem }
+  | { kind: "summary"; m: MessageItem }
+  | { kind: "turn"; id: string; parts: TurnPart[] };
+
 function buildTimeline(messages: MessageItem[]): TimelineItem[] {
-  const out: TimelineItem[] = [];
+  const raw: (
+    | { kind: "user"; index: number; m: MessageItem }
+    | { kind: "summary"; m: MessageItem }
+    | TurnPart
+  )[] = [];
   let pendingTools: ToolCard[] = [];
   const flushTools = () => {
     if (pendingTools.length === 0) return;
-    out.push({ kind: "tools", id: pendingTools[0].id, cards: pendingTools });
+    raw.push({ kind: "tools", id: pendingTools[0].id, cards: pendingTools });
     pendingTools = [];
   };
   for (let i = 0; i < messages.length; i++) {
@@ -147,18 +155,33 @@ function buildTimeline(messages: MessageItem[]): TimelineItem[] {
       if (!card) continue;
       if (card.tool === "Ask" && card.status === "done") {
         flushTools();
-        out.push({ kind: "ask", id: card.id, card });
+        raw.push({ kind: "ask", id: card.id, card });
       } else {
         pendingTools.push(card);
       }
       continue;
     }
     flushTools();
-    if (m.role === "user") out.push({ kind: "user", index: i, m });
-    else if (m.role === "assistant") out.push({ kind: "assistant", m });
-    else if (m.role === "summary") out.push({ kind: "summary", m });
+    if (m.role === "user") raw.push({ kind: "user", index: i, m });
+    else if (m.role === "assistant") raw.push({ kind: "assistant", m });
+    else if (m.role === "summary") raw.push({ kind: "summary", m });
   }
   flushTools();
+
+  const out: TimelineItem[] = [];
+  for (const item of raw) {
+    if (item.kind === "user" || item.kind === "summary") {
+      out.push(item);
+      continue;
+    }
+    const prev = out[out.length - 1];
+    if (prev && prev.kind === "turn") {
+      prev.parts.push(item);
+    } else {
+      const id = item.kind === "assistant" ? item.m.id : item.id;
+      out.push({ kind: "turn", id, parts: [item] });
+    }
+  }
   return out;
 }
 
@@ -1198,43 +1221,68 @@ function ChatPane({
                   </div>
                 );
               }
-              if (item.kind === "assistant") {
-                const text = displayText(item.m.content);
-                if (!text) return null;
-                return (
-                  <div key={item.m.id} className="msg-cv text-[13.5px] leading-[1.75]">
-                    <MarkdownView content={text} />
-                  </div>
-                );
-              }
               if (item.kind === "summary") {
                 return <SummaryDivider key={item.m.id} text={item.m.content} />;
               }
-              if (item.kind === "ask") {
-                return (
-                  <div key={item.id} className="text-[12.5px] leading-relaxed border-l border-[var(--border-hairline)] pl-3">
-                    <div className="text-[var(--text-muted)]">{item.card.summary}</div>
-                    <div>{askAnswer(item.card)}</div>
+              const hasVisiblePart = item.parts.some(
+                (p) => p.kind !== "assistant" || Boolean(displayText(p.m.content)),
+              );
+              if (!hasVisiblePart) return null;
+              return (
+                <div key={item.id} className="msg-cv flex items-start gap-2.5">
+                  <span className="mt-0.5 shrink-0 inline-flex">
+                    <AssistantAvatar size={20} agent={interactionMode === "deep" ? "idle" : null} />
+                  </span>
+                  <div className="min-w-0 flex-1 space-y-1.5">
+                    {item.parts.map((p) => {
+                      if (p.kind === "assistant") {
+                        const text = displayText(p.m.content);
+                        if (!text) return null;
+                        return (
+                          <div key={p.m.id} className="text-[13.5px] leading-[1.75]">
+                            <MarkdownView content={text} />
+                          </div>
+                        );
+                      }
+                      if (p.kind === "ask") {
+                        return (
+                          <div key={p.id} className="text-[12.5px] leading-relaxed border-l border-[var(--border-hairline)] pl-3">
+                            <div className="text-[var(--text-muted)]">{p.card.summary}</div>
+                            <div>{askAnswer(p.card)}</div>
+                          </div>
+                        );
+                      }
+                      return <ToolActivity key={p.id} cards={p.cards} onUndo={onUndoCard} />;
+                    })}
                   </div>
-                );
-              }
-              return <ToolActivity key={item.id} cards={item.cards} onUndo={onUndoCard} />;
+                </div>
+              );
             })}
 
             {reply && !reply.done && (
-              <div className="space-y-2">
-                {reply.cards.length > 0 && <ToolActivity cards={reply.cards} onUndo={onUndoCard} />}
-                <div className="text-[13.5px] leading-[1.75]">
-                  {reply.text ? <MarkdownView content={displayText(reply.text)} /> : <span className="text-[var(--text-muted)]">正在想…</span>}
+              <div className="flex items-start gap-2.5">
+                <span className="mt-0.5 shrink-0 inline-flex">
+                  <AssistantAvatar size={20} agent={interactionMode === "deep" ? "run" : null} />
+                </span>
+                <div className="min-w-0 flex-1 space-y-1.5">
+                  {reply.cards.length > 0 && <ToolActivity cards={reply.cards} onUndo={onUndoCard} />}
+                  <div className="text-[13.5px] leading-[1.75]">
+                    {reply.text ? <MarkdownView content={displayText(reply.text)} /> : <span className="text-[var(--text-muted)]">正在想…</span>}
+                  </div>
                 </div>
               </div>
             )}
 
             {(agentRunning || (agentLive && !agentLive.done)) && (
-              <div className="space-y-2">
-                {agentLive && agentLive.cards.length > 0 && <ToolActivity cards={agentLive.cards} />}
-                <div className="text-[13.5px] leading-[1.75]">
-                  {liveAgentText ? <MarkdownView content={displayText(liveAgentText)} /> : <span className="text-[var(--text-muted)]">Agent 正在处理…</span>}
+              <div className="flex items-start gap-2.5">
+                <span className="mt-0.5 shrink-0 inline-flex">
+                  <AssistantAvatar size={20} agent="run" />
+                </span>
+                <div className="min-w-0 flex-1 space-y-1.5">
+                  {agentLive && agentLive.cards.length > 0 && <ToolActivity cards={agentLive.cards} />}
+                  <div className="text-[13.5px] leading-[1.75]">
+                    {liveAgentText ? <MarkdownView content={displayText(liveAgentText)} /> : <span className="text-[var(--text-muted)]">Agent 正在处理…</span>}
+                  </div>
                 </div>
               </div>
             )}

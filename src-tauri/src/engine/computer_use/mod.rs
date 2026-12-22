@@ -394,25 +394,53 @@ pub fn start_task_with_tier(
     let (use_api, api_key, bl_procs, bl_kw, workspace) = {
         let st = app.state::<AppState>();
         let rt = st.runtime.lock().unwrap();
-        let key = rt
-            .config
-            .use_api
+        let mut cfg = rt.config.use_api.clone();
+        let has_custom_cloud = !cfg.cloud_model.trim().is_empty();
+        let has_custom_local = !cfg.local_model.trim().is_empty();
+        if cfg.enabled || has_custom_cloud || has_custom_local {
+            cfg.enabled = true;
+            if cfg.cloud_base_url.trim().is_empty() {
+                cfg.cloud_base_url = rt.config.base_url.clone();
+            }
+            if has_custom_cloud && !has_custom_local && cfg.routing_mode == UseApiRoutingMode::Hybrid {
+                cfg.routing_mode = UseApiRoutingMode::CloudOnly;
+            }
+        } else {
+            let main_model = if !rt.config.deep_model.trim().is_empty() {
+                rt.config.deep_model.clone()
+            } else {
+                rt.config.light_model.clone()
+            };
+            if main_model.trim().is_empty() || rt.config.base_url.trim().is_empty() {
+                return Err("请先在「设置 → 模型」中配置主模型或 UseAPI".to_string());
+            }
+            cfg.enabled = true;
+            cfg.backend = crate::storage::config::UseApiBackend::Cloud;
+            cfg.routing_mode = UseApiRoutingMode::CloudOnly;
+            cfg.cloud_provider = rt.config.provider;
+            cfg.cloud_base_url = rt.config.base_url.clone();
+            cfg.cloud_model = main_model;
+        }
+        let key = cfg
             .cloud_api_key_encrypted
             .as_deref()
             .filter(|s| !s.is_empty())
-            .and_then(|s| crate::win::crypto::decrypt_secret(s).ok());
+            .and_then(|s| crate::win::crypto::decrypt_secret(s).ok())
+            .or_else(|| {
+                rt.config
+                    .api_key_encrypted
+                    .as_deref()
+                    .filter(|s| !s.is_empty())
+                    .and_then(|s| crate::win::crypto::decrypt_secret(s).ok())
+            });
         (
-            rt.config.use_api.clone(),
+            cfg,
             key,
             rt.config.blacklist_processes.clone(),
             rt.config.blacklist_keywords.clone(),
             PathBuf::from(&rt.config.agent_workspace),
         )
     };
-
-    if !use_api.enabled {
-        return Err("请先在「设置 → 模型 → 操控档模型 · 独立通道设置」中启用 UseAPI".to_string());
-    }
     let safety_tier = tier_override.unwrap_or(use_api.safety_tier);
     let dry_run = safety_tier == ControlSafetyTier::DryRun;
     input_monitor::arm_control_kill_switch(!dry_run)?;
@@ -1418,8 +1446,58 @@ async fn call_planner_endpoint(
     }];
 
     let client = crate::engine::agent_tools::proxied_client(timeout);
-    let (reply_text, usage) =
-        stream_completion(&client, provider, base, api_key, m, system, &msgs, |_| {}).await?;
+    let mut streamed = String::new();
+    let mut last_emit = Instant::now();
+    let (reply_text, usage) = stream_completion(
+        &client,
+        provider,
+        base,
+        api_key,
+        m,
+        system,
+        &msgs,
+        |delta| {
+            streamed.push_str(delta);
+            if last_emit.elapsed() >= Duration::from_millis(220) {
+                last_emit = Instant::now();
+                let preview: String = streamed
+                    .replace('\n', " ")
+                    .trim()
+                    .chars()
+                    .rev()
+                    .take(54)
+                    .collect::<Vec<_>>()
+                    .into_iter()
+                    .rev()
+                    .collect();
+                if !preview.is_empty() {
+                    if let Some(sid) = session_id {
+                        let _ = app.emit(
+                            "glimpse://agent-computer-use",
+                            AgentComputerUseProgress {
+                                run_id: sid.to_string(),
+                                session_id: sid.to_string(),
+                                step,
+                                status: ControlRunStatus::Running,
+                                action: "规划中".into(),
+                                router_tier: "stream".into(),
+                                outcome: preview,
+                                done: false,
+                                pending_approval: None,
+                            },
+                        );
+                    } else {
+                        let mut snap = current_snapshot();
+                        if snap.status == ControlRunStatus::Running {
+                            snap.message = format!("规划中：{preview}");
+                            emit_snapshot(app, &snap);
+                        }
+                    }
+                }
+            }
+        },
+    )
+    .await?;
 
     let cost_usd = {
         let st = app.state::<AppState>();

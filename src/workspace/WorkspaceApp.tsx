@@ -48,9 +48,9 @@ const NAV_ITEMS = [
   { id: "home", label: "首页", Icon: HomeIcon, matches: (m: ModuleId) => m === "home" },
   { id: "chat", label: "对话", Icon: ChatIcon, matches: (m: ModuleId) => m === "chat" },
   { id: "schedule", label: "规划", Icon: TodayIcon, matches: (m: ModuleId) => m === "schedule" || m === "life" },
-  { id: "memory", label: "知识", Icon: BrainIcon, matches: (m: ModuleId) => m === "memory" || m === "projects" },
+  { id: "projects", label: "项目", Icon: FolderIcon, matches: (m: ModuleId) => m === "projects" },
   { id: "bots", label: "Bots", Icon: AgentIcon, matches: (m: ModuleId) => m === "bots" },
-  { id: "ecosystem", label: "生态", Icon: PlugIcon, matches: (m: ModuleId) => m === "ecosystem" || m === "node" || m === "token" },
+  { id: "ecosystem", label: "生态", Icon: PlugIcon, matches: (m: ModuleId) => m === "ecosystem" || m === "memory" || m === "node" || m === "token" },
 ] as const;
 
 const MODULES = [
@@ -517,20 +517,27 @@ export function WorkspaceApp() {
               </div>
             </div>
           )}
-          {(active === "memory" || active === "projects") && (
+          {active === "projects" && (
+            <div className="h-full flex flex-col min-h-0 overflow-hidden">
+              <ProjectsView request={projectRequest} onStartTeam={(pid) => openTeam("", pid)} />
+            </div>
+          )}
+          {active === "bots" && <BotsView request={botRequest} />}
+          {(active === "ecosystem" || active === "memory" || active === "node" || active === "token") && (
             <div className="h-full flex flex-col min-h-0">
               <SubTabs
                 items={[
+                  { id: "ecosystem", label: "技能与 MCP" },
                   { id: "memory", label: "记忆本与知识库" },
-                  { id: "projects", label: "项目" },
+                  { id: "node", label: "常开节点" },
+                  { id: "token", label: "Token 统计" },
                 ]}
                 active={active}
                 onChange={setActive}
               />
-              <div className={`flex-1 min-h-0 ${active === "projects" ? "overflow-hidden" : "overflow-y-auto glass-scroll"}`}>
-                {active === "projects" ? (
-                  <ProjectsView request={projectRequest} onStartTeam={(pid) => openTeam("", pid)} />
-                ) : (
+              <div className={`flex-1 min-h-0 ${active === "token" || active === "memory" ? "overflow-y-auto glass-scroll" : "overflow-hidden"}`}>
+                {active === "ecosystem" && <EcosystemView tabRequest={ecosystemRequest} />}
+                {active === "memory" && (
                   <div className="max-w-[1120px] mx-auto px-10 py-8 space-y-6">
                     <header className="flex items-center justify-between gap-4 border-b border-[var(--border-hairline)] pb-4">
                       <h1 className="text-[18px] font-semibold tracking-tight">记忆、知识库与工具调试</h1>
@@ -565,23 +572,6 @@ export function WorkspaceApp() {
                     {memorySub === "mcp-debug" && <McpDebugView />}
                   </div>
                 )}
-              </div>
-            </div>
-          )}
-          {active === "bots" && <BotsView request={botRequest} />}
-          {(active === "ecosystem" || active === "node" || active === "token") && (
-            <div className="h-full flex flex-col min-h-0">
-              <SubTabs
-                items={[
-                  { id: "ecosystem", label: "技能与 MCP" },
-                  { id: "node", label: "常开节点" },
-                  { id: "token", label: "Token 统计" },
-                ]}
-                active={active}
-                onChange={setActive}
-              />
-              <div className={`flex-1 min-h-0 ${active === "token" ? "overflow-y-auto glass-scroll" : "overflow-hidden"}`}>
-                {active === "ecosystem" && <EcosystemView tabRequest={ecosystemRequest} />}
                 {active === "node" && <NodeView onOpenChat={() => setActive("chat")} />}
                 {active === "token" && <TokenView />}
               </div>

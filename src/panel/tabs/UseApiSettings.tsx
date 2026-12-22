@@ -51,9 +51,14 @@ export function UseApiSettings() {
   const save = async (next: UseApiConfigView = cfg, clearKey = false) => {
     setSaving(true);
     setStatusMsg("");
+    const hasConfiguredModel =
+      Boolean(next.cloud_model.trim()) ||
+      Boolean(next.local_model.trim()) ||
+      Boolean(keyInput.trim());
+    const effectiveEnabled = next.enabled || hasConfiguredModel;
     try {
       const saved = await api.saveUseApiConfig({
-        enabled: next.enabled,
+        enabled: effectiveEnabled,
         backend: next.backend,
         cloud_provider: next.cloud_provider,
         cloud_base_url: next.cloud_base_url,

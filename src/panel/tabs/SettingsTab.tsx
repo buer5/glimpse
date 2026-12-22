@@ -73,15 +73,13 @@ const THEME_OPTIONS = [
 ] as const;
 
 const SECTIONS = [
-  { id: "model", label: "模型", studioLabel: "模型与单价", desc: "Provider、多套配置与费用单价" },
-  { id: "privacy", label: "感知", studioLabel: "感知与隐私", desc: "扫屏频率、黑名单、Today 与省电" },
+  { id: "model", label: "模型", studioLabel: "模型与计费", desc: "Provider、UseAPI、本地模型与费用单价" },
+  { id: "privacy", label: "感知", studioLabel: "感知与隐私", desc: "扫屏频率、黑名单与节电策略" },
   { id: "voice", label: "语音", studioLabel: "语音", desc: "唤醒词、离线识别与朗读音色" },
-  { id: "agents", label: "Agents", studioLabel: "Agents 与项目", desc: "权限模式、工作区与项目" },
-  { id: "permissions", label: "权限", studioLabel: "权限矩阵", desc: "非文件能力域与外部服务的 CRUD 三态控制" },
-  { id: "connections", label: "连接", studioLabel: "连接与知识库", desc: "云端日历/待办双向同步、iCal、MCP 与本地知识库" },
-  { id: "selection", label: "划词", studioLabel: "划词菜单", desc: "全局鼠标划词、翻译引擎回退链与黑名单" },
+  { id: "agents", label: "Agents", studioLabel: "Agents 与权限", desc: "工作区、预算上限与三态 CRUD 权限矩阵" },
+  { id: "connections", label: "连接", studioLabel: "连接与划词", desc: "日历/待办双向同步、iCal 与全局划词菜单" },
   { id: "shortcuts", label: "快捷键", studioLabel: "快捷键", desc: "全局热键自定义、冲突检测与恢复默认" },
-  { id: "lab", label: "外观", studioLabel: "外观", desc: "主题与版本更新" },
+  { id: "lab", label: "外观", studioLabel: "外观与更新", desc: "主题配色、预览版源与版本列表" },
 ] as const;
 
 const DEFAULT_HOTKEYS = {
@@ -383,6 +381,15 @@ function ShortcutsSection({
                   placeholder="直接按下组合键"
                   value={b.value}
                   onKeyDown={(e) => {
+                    if ((e.key === "Backspace" || e.key === "Delete") && !e.ctrlKey && !e.altKey && !e.metaKey) {
+                      e.preventDefault();
+                      if (b.kind === "global") {
+                        onChangeGlobal({ [b.key]: "" });
+                      } else {
+                        setVoiceDraft((cur) => ({ ...cur, [b.key]: "" }));
+                      }
+                      return;
+                    }
                     const combo = captureKeyCombo(e);
                     if (!combo) return;
                     e.preventDefault();
@@ -1308,9 +1315,26 @@ export function SettingsTab({
   }, [panelStore]);
   const snap = panelStore ? panelStore.snap : localSnap;
   const updateInfo = panelStore ? panelStore.updateInfo : null;
-  const [section, setSection] = useState<SettingsSection>(initialSection);
+  const [section, setSection] = useState<SettingsSection>(() =>
+    initialSection === "permissions" ? "agents" : initialSection === "selection" ? "connections" : initialSection
+  );
+  const [agentsSub, setAgentsSub] = useState<"config" | "permissions">(() =>
+    initialSection === "permissions" ? "permissions" : "config"
+  );
+  const [connectionsSub, setConnectionsSub] = useState<"sync" | "selection">(() =>
+    initialSection === "selection" ? "selection" : "sync"
+  );
   useEffect(() => {
-    if (sectionRequest) setSection(sectionRequest.section);
+    if (!sectionRequest) return;
+    if (sectionRequest.section === "permissions") {
+      setSection("agents");
+      setAgentsSub("permissions");
+    } else if (sectionRequest.section === "selection") {
+      setSection("connections");
+      setConnectionsSub("selection");
+    } else {
+      setSection(sectionRequest.section);
+    }
   }, [sectionRequest]);
   const [cfg, setCfg] = useState<ConfigView | null>(null);
   const [usage, setUsage] = useState<UsageSummary | null>(null);
@@ -1594,11 +1618,33 @@ export function SettingsTab({
 
       <div className="flex-1 min-w-0 flex flex-col">
       <div className={`flex-1 overflow-y-auto glass-scroll ${isStudio ? "px-10 py-8" : "px-3 py-3"} space-y-4`}>
-        <div className={isStudio ? (section === "permissions" ? "max-w-[980px] space-y-5" : "max-w-[720px] space-y-5") : "space-y-4"}>
+        <div className={isStudio ? (section === "agents" && agentsSub === "permissions" ? "max-w-[980px] space-y-5" : "max-w-[740px] space-y-5") : "space-y-4"}>
         {isStudio && (
-          <header className="pb-1">
-            <h2 className="text-[18px] font-semibold tracking-tight">{currentSection.studioLabel}</h2>
-            <p className="mt-1 text-[12.5px] text-[var(--text-muted)]">{currentSection.desc}</p>
+          <header className="pb-1 border-b border-[var(--border-hairline)] flex items-end justify-between gap-4">
+            <div className="pb-3">
+              <h2 className="text-[18px] font-semibold tracking-tight">{currentSection.studioLabel}</h2>
+              <p className="mt-1 text-[12px] text-[var(--text-muted)]">{currentSection.desc}</p>
+            </div>
+            {section === "agents" && (
+              <div className="pb-2.5 ui-seg shrink-0">
+                <button type="button" data-active={agentsSub === "config"} onClick={() => setAgentsSub("config")}>
+                  Agent 与项目
+                </button>
+                <button type="button" data-active={agentsSub === "permissions"} onClick={() => setAgentsSub("permissions")}>
+                  权限矩阵
+                </button>
+              </div>
+            )}
+            {section === "connections" && (
+              <div className="pb-2.5 ui-seg shrink-0">
+                <button type="button" data-active={connectionsSub === "sync"} onClick={() => setConnectionsSub("sync")}>
+                  日历与待办同步
+                </button>
+                <button type="button" data-active={connectionsSub === "selection"} onClick={() => setConnectionsSub("selection")}>
+                  全局划词菜单
+                </button>
+              </div>
+            )}
           </header>
         )}
         {section === "model" && (
@@ -1911,7 +1957,9 @@ export function SettingsTab({
           />
         )}
 
-        {section === "agents" && (
+        {section === "agents" && agentsSub === "permissions" && <PermissionsSettings />}
+
+        {section === "agents" && agentsSub === "config" && (
           <>
             <Group title="工作区">
               <div className="ui-block space-y-2">
@@ -1999,11 +2047,9 @@ export function SettingsTab({
           </>
         )}
 
-        {section === "permissions" && <PermissionsSettings />}
+        {section === "connections" && connectionsSub === "sync" && <ConnectionsSettings />}
 
-        {section === "connections" && <ConnectionsSettings />}
-
-        {section === "selection" && <SelectionMenuSettings />}
+        {section === "connections" && connectionsSub === "selection" && <SelectionMenuSettings />}
 
         {section === "shortcuts" && (
           <ShortcutsSection

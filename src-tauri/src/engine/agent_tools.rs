@@ -1307,12 +1307,33 @@ pub fn parse_ddg_hits(html: &str, max: usize) -> Vec<WebSearchHit> {
     let Ok(snip_re) = regex::Regex::new(r#"(?is)class="[^"]*result__snippet[^"]*"[^>]*>([\s\S]*?)</(?:a|div|span)>"#) else {
         return Vec::new();
     };
-    let snippets: Vec<String> = snip_re.captures_iter(html).map(|c| strip_inline_html(&c[1])).collect();
+    // Split by DDG result blocks so snippets always stay paired with their own anchor and ads are filtered.
+    let blocks: Vec<&str> = html.split("result__body").skip(1).collect();
     let mut hits = Vec::new();
+    if !blocks.is_empty() {
+        for block in blocks {
+            let Some(cap) = anchor_re.captures(block) else { continue };
+            let url = unwrap_ddg_url(&cap[1]);
+            let title = strip_inline_html(&cap[2]);
+            if !url.starts_with("http") || title.is_empty() || url.contains("duckduckgo.com/y.js") || url.contains("ad_provider") {
+                continue;
+            }
+            let snippet = snip_re
+                .captures(block)
+                .map(|c| strip_inline_html(&c[1]))
+                .unwrap_or_default();
+            hits.push(WebSearchHit { title, url, snippet });
+            if hits.len() >= max {
+                break;
+            }
+        }
+        return hits;
+    }
+    let snippets: Vec<String> = snip_re.captures_iter(html).map(|c| strip_inline_html(&c[1])).collect();
     for (idx, cap) in anchor_re.captures_iter(html).enumerate() {
         let url = unwrap_ddg_url(&cap[1]);
         let title = strip_inline_html(&cap[2]);
-        if !url.starts_with("http") || title.is_empty() {
+        if !url.starts_with("http") || title.is_empty() || url.contains("duckduckgo.com/y.js") {
             continue;
         }
         hits.push(WebSearchHit {
@@ -1360,29 +1381,32 @@ pub async fn web_search(client: &reqwest::Client, query: &str) -> Result<Vec<Web
         return Err("搜索关键词不能为空".into());
     }
     let encoded = url_encode_query(q);
-    if let Ok(resp) = client
-        .get(format!("https://html.duckduckgo.com/html/?q={encoded}"))
-        .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Glimpse")
+    // Prefer Bing RSS first for cleaner, region-accurate results and zero CAPTCHA/ad noise.
+    if let Ok(rss_resp) = client
+        .get(format!("https://www.bing.com/search?format=rss&q={encoded}"))
+        .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36")
+        .header("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.8")
         .send()
         .await
     {
-        if resp.status().is_success() {
-            if let Ok(body) = resp.text().await {
-                let hits = parse_ddg_hits(&body, 5);
+        if rss_resp.status().is_success() {
+            if let Ok(rss) = rss_resp.text().await {
+                let hits = parse_bing_rss_hits(&rss, 6);
                 if !hits.is_empty() {
                     return Ok(hits);
                 }
             }
         }
     }
-    let rss_resp = client
-        .get(format!("https://www.bing.com/search?format=rss&q={encoded}"))
-        .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Glimpse")
+    let resp = client
+        .get(format!("https://html.duckduckgo.com/html/?q={encoded}"))
+        .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36")
+        .header("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.8")
         .send()
         .await
         .map_err(|e| format!("联网搜索请求失败：{e}"))?;
-    let rss = rss_resp.text().await.map_err(|e| format!("读取搜索结果失败：{e}"))?;
-    let hits = parse_bing_rss_hits(&rss, 5);
+    let body = resp.text().await.map_err(|e| format!("读取搜索结果失败：{e}"))?;
+    let hits = parse_ddg_hits(&body, 6);
     if hits.is_empty() {
         return Err(format!("没有找到与「{q}」相关的网页结果"));
     }

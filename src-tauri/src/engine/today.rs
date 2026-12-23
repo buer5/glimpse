@@ -1,7 +1,8 @@
 //! Today: the daily brief shown on the first panel opening of the day, built from free public
 //! APIs that need no key: Open-Meteo (weather, air, place search), 60s (news, this day in
-//! history), Hitokoto (a line to read), ExchangeRate-API (rates) and ipwho.is (where the user
-//! is). The same lookups back the agent's `Info` tool and chat's `INFO:` line.
+//! history; China News and Baidu Baike stand in when it is out of reach), Hitokoto (a line to
+//! read), ExchangeRate-API (rates) and ipwho.is (where the user is). The same lookups back the
+//! agent's `Info` tool and chat's `INFO:` line.
 use crate::storage::config::{app_data_dir, local_day, Place};
 use chrono::{Local, Timelike, Utc};
 use serde::{Deserialize, Serialize};
@@ -445,16 +446,18 @@ pub async fn news() -> Result<News, String> {
     Ok(News { items, link: Some("https://www.chinanews.com.cn/scroll-news/news1.html".into()), source: "中国新闻网".into() })
 }
 
-fn parse_history(v: &Value, max: usize) -> Vec<HistoryItem> {
-    let Some(items) = v.get("data").and_then(|d| d.get("items")).and_then(Value::as_array) else { return Vec::new() };
+/// A day's events. 60s calls the kind `event_type`; Baidu Baike calls it `type` and leaves
+/// links inside its titles.
+fn parse_history(items: &Value, max: usize) -> Vec<HistoryItem> {
+    let Some(items) = items.as_array() else { return Vec::new() };
+    let tag = regex::Regex::new(r"<[^>]*>").expect("valid regex");
     let mut out: Vec<(bool, HistoryItem)> = items
         .iter()
         .filter_map(|x| {
             let s = |k: &str| x.get(k).and_then(Value::as_str).map(str::to_string);
-            Some((
-                s("event_type").as_deref() == Some("event"),
-                HistoryItem { year: s("year")?, title: s("title")?, link: s("link") },
-            ))
+            let kind = s("event_type").or_else(|| s("type"));
+            let title = tag.replace_all(&s("title")?, "").trim().to_string();
+            Some((kind.as_deref() == Some("event"), HistoryItem { year: s("year")?, title, link: s("link") }))
         })
         .collect();
     // Events read better than birthdays; the order within each kind stays chronological.
@@ -463,8 +466,17 @@ fn parse_history(v: &Value, max: usize) -> Vec<HistoryItem> {
 }
 
 pub async fn history() -> Result<Vec<HistoryItem>, String> {
-    let v = get_json(&client(), "https://60s.viki.moe/v2/today-in-history").await?;
-    let items = parse_history(&v, 8);
+    let client = client();
+    if let Ok(v) = get_json(&client, "https://60s.viki.moe/v2/today-in-history").await {
+        let items = parse_history(&v["data"]["items"], 8);
+        if !items.is_empty() {
+            return Ok(items);
+        }
+    }
+    let now = Local::now();
+    let (month, day) = (now.format("%m").to_string(), now.format("%m%d").to_string());
+    let v = get_json(&client, &format!("https://baike.baidu.com/cms/home/eventsOnHistory/{month}.json")).await?;
+    let items = parse_history(&v[&month][&day], 8);
     if items.is_empty() {
         return Err("今天的历史条目暂时取不到".into());
     }
@@ -572,7 +584,13 @@ pub async fn brief(manual: Option<Place>, force: bool) -> TodayBrief {
             }
         },
         news(),
-        history(),
+        async {
+            // What happened on this day stays the same until midnight.
+            match prev.as_ref().filter(|b| !b.history.is_empty()) {
+                Some(b) => b.history.clone(),
+                None => history().await.unwrap_or_default(),
+            }
+        },
         quote()
     );
     let same_place = prev.as_ref().is_some_and(|b| place_matches(b, manual.as_ref()));
@@ -582,7 +600,7 @@ pub async fn brief(manual: Option<Place>, force: bool) -> TodayBrief {
         place: place.ok(),
         weather: w.or_else(|| prev.as_ref().filter(|_| same_place).and_then(|b| b.weather.clone())),
         news: n.ok().or_else(|| prev.as_ref().and_then(|b| b.news.clone())),
-        history: h.ok().or_else(|| prev.as_ref().map(|b| b.history.clone())).unwrap_or_default(),
+        history: h,
         quote: q.ok().or_else(|| prev.as_ref().and_then(|b| b.quote.clone())),
         insight: prev.as_ref().filter(|_| same_place).and_then(|b| b.insight.clone()),
         fetched_at: now,
@@ -881,8 +899,15 @@ mod tests {
             { "year": "1427", "title": "某人出生", "event_type": "birth" },
             { "year": "1947", "title": "某项决议通过", "event_type": "event", "link": "https://example.com" }
         ]}});
-        let items = parse_history(&hist, 5);
+        let items = parse_history(&hist["data"]["items"], 5);
         assert_eq!(items[0].year, "1947");
+        let baike = serde_json::json!([
+            { "year": "1901", "title": "妇产科专家<a target=\"_blank\" href=\"https://example.com/a\">林巧稚</a>出生", "type": "birth", "link": "https://example.com/a" },
+            { "year": "208", "title": "<a href=\"https://example.com/b\">周瑜</a>火烧赤壁\n", "type": "event", "link": "https://example.com/b" }
+        ]);
+        let titles: Vec<_> = parse_history(&baike, 5).into_iter().map(|h| h.title).collect();
+        assert_eq!(titles, vec!["周瑜火烧赤壁", "妇产科专家林巧稚出生"]);
+        assert!(parse_history(&hist["data"]["none"], 5).is_empty());
         let q = parse_hitokoto(&serde_json::json!({ "hitokoto": "月有盈亏花有开谢", "from": "普天乐·咏世", "from_who": "张鸣善" })).unwrap();
         assert_eq!(quote_text(&q), "「月有盈亏花有开谢」 —— 张鸣善《普天乐·咏世》");
     }

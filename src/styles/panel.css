@@ -442,6 +442,110 @@
   border-radius: var(--r-row);
 }
 
+/* Today: the day on one sheet, read at a glance. It keeps the type of the system, in close lines with a hairline between
+   the parts. */
+.today {
+  --font-sans: "Segoe UI", "Microsoft YaHei UI", sans-serif;
+  --fs-caption: 11px;
+  --fs-ui: 11.5px;
+  --fs-body: 12.5px;
+  --fs-heading: 22px;
+  font-family: var(--font-sans);
+  font-size: var(--fs-body);
+}
+
+.today > .panel-page {
+  display: flex;
+  flex-direction: column;
+  /* The scrollbar keeps its place, so opening a part moves nothing sideways. */
+  padding: 0 17px 10px 27px;
+  scrollbar-gutter: stable;
+}
+
+.today > .panel-page > * {
+  flex: none;
+}
+
+.today-says {
+  min-height: 1.65em;
+  margin-bottom: 9px;
+  font-size: var(--fs-title);
+  line-height: 1.65;
+}
+
+.today-part {
+  padding: 7px 0;
+  border-top: 1px solid var(--border-hairline);
+}
+
+.today-part > header {
+  display: flex;
+  align-items: center;
+  height: 18px;
+  margin-bottom: 3px;
+  font-size: var(--fs-caption);
+}
+
+.today-part > header > h2 {
+  flex: 1;
+  color: var(--text-secondary);
+  font-weight: 600;
+  letter-spacing: 0.025em;
+}
+
+/* A line is 24px high. Pointed at, it is a little wider than its text. */
+.today-line {
+  position: relative;
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 0 -8px;
+  padding: 3px 8px;
+  border-radius: var(--r-inner);
+  line-height: 18px;
+}
+
+.today .ui-check {
+  width: 16px;
+  height: 16px;
+}
+
+.today .ui-check::before {
+  inset: -4px -5px;
+}
+
+/* Wide enough for such lines, as what is folded away is cut off at its edges. */
+.today .unfold {
+  margin: 0 -8px;
+}
+
+.today .unfold > div {
+  padding: 0 8px;
+}
+
+.today-hours {
+  display: grid;
+  grid-auto-columns: 1fr;
+  grid-auto-flow: column;
+  padding: 5px 0;
+  border-radius: var(--r-row);
+  background: var(--bg-subtle);
+}
+
+/* Two lines at most, so the sheet still fits the window. */
+.today-quote {
+  display: -webkit-box;
+  overflow: hidden;
+  margin-top: auto;
+  padding-top: 7px;
+  border-top: 1px solid var(--border-hairline);
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 17px;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
 /* The weather now, over the days to come. */
 .sky {
   flex: none;

@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { greeting } from "../../shared/format";
 import { MapPinIcon, RefreshIcon, WeatherIcon } from "../../shared/icons";
 import { api } from "../../shared/ipc";
 import { daysUntil, formatDaysLeft, todayKey } from "../../shared/lifeParser";
-import { PanelSection, Unfold } from "../../shared/panels";
+import { Unfold } from "../../shared/panels";
 import { useReminders } from "../../shared/planner/reminders";
 import { compareOrder, eventLead, eventPlace, isAllDay, momentKey, useCalendarEvents, WEEKDAY } from "../../shared/schedule";
 import type { LifeOverview, ScheduleView, TodayBrief, TodayInsight, TodayWeather } from "../../shared/types";
@@ -37,8 +38,26 @@ const isDayHour = (hm: string) => {
   return h >= 6 && h < 18;
 };
 
-/** The next twelve hours, how it feels, and three days. */
-function Weather({ w }: { w: TodayWeather }) {
+/** Every other hour of the next twelve. */
+function Hours({ w }: { w: TodayWeather }) {
+  return (
+    <div className="today-hours">
+      {w.hours
+        .filter((_, i) => i % 2 === 0)
+        .slice(0, 6)
+        .map((h, i) => (
+          <div key={h.time} className="flex flex-col items-center gap-[2px]">
+            <span className="text-caption tabular-nums text-[var(--text-muted)]">{i === 0 ? "现在" : h.time}</span>
+            <WeatherIcon code={h.code} day={isDayHour(h.time)} className="w-4 h-4 text-[var(--text-secondary)]" />
+            <span className="tabular-nums">{degrees(h.temp)}</span>
+          </div>
+        ))}
+    </div>
+  );
+}
+
+/** How it feels outside, and three days. */
+function Outlook({ w }: { w: TodayWeather }) {
   const facts: [string, string | null][] = [
     ["体感", degrees(w.feels)],
     ["湿度", `${Math.round(w.humidity)}%`],
@@ -50,34 +69,22 @@ function Weather({ w }: { w: TodayWeather }) {
     ["日落", w.sunset],
   ];
   return (
-    <div className="pt-4 space-y-3">
-      <div className="ui-panel grid grid-flow-col auto-cols-fr py-2.5">
-        {w.hours
-          .filter((_, i) => i % 2 === 0)
-          .slice(0, 6)
-          .map((h, i) => (
-            <div key={h.time} className="flex flex-col items-center gap-1">
-              <span className="text-caption tabular-nums text-[var(--text-muted)]">{i === 0 ? "现在" : h.time}</span>
-              <WeatherIcon code={h.code} day={isDayHour(h.time)} className="w-[18px] h-[18px] text-[var(--text-secondary)]" />
-              <span className="tabular-nums">{degrees(h.temp)}</span>
-            </div>
-          ))}
-      </div>
-      <dl className="px-row grid grid-cols-4 gap-x-3 gap-y-2">
+    <div className="pt-2 pb-1 space-y-2">
+      <dl className="grid grid-cols-4 gap-x-3 gap-y-1.5">
         {facts.map(([name, value]) => (
           <div key={name} className="min-w-0">
             <dt className="text-caption text-[var(--text-muted)]">{name}</dt>
-            <dd className="text-ui tabular-nums truncate">{value ?? "没有"}</dd>
+            <dd className="tabular-nums truncate">{value ?? "没有"}</dd>
           </div>
         ))}
       </dl>
-      <ul className="px-row">
+      <ul>
         {w.days.map((d, i) => (
-          <li key={d.date} className="h-8 grid grid-cols-[38px_18px_minmax(0,1fr)_auto_72px] items-center gap-2 text-ui">
-            <span className="text-[var(--text-muted)]">{["今天", "明天", "后天"][i] ?? d.date.slice(5)}</span>
+          <li key={d.date} className="h-[26px] grid grid-cols-[40px_16px_minmax(0,1fr)_auto_64px] items-center gap-[8px]">
+            <span className="text-ui text-[var(--text-muted)]">{["今天", "明天", "后天"][i] ?? d.date.slice(5)}</span>
             <WeatherIcon code={d.code} className="w-4 h-4 text-[var(--text-secondary)]" />
             <span className="truncate">{d.text}</span>
-            <span className="tabular-nums text-[var(--text-muted)]">{d.rain ? `降水 ${d.rain}%` : ""}</span>
+            <span className="text-ui tabular-nums text-[var(--text-muted)]">{d.rain ? `降水 ${d.rain}%` : ""}</span>
             <span className="tabular-nums text-right">
               {degrees(d.min)} / {degrees(d.max)}
             </span>
@@ -109,13 +116,13 @@ function Line({
 }) {
   const text = (
     <>
-      <span className="shrink-0 w-[42px] text-ui tabular-nums text-[var(--text-muted)]">{lead}</span>
+      <span className="shrink-0 min-w-[40px] text-ui leading-none tabular-nums whitespace-nowrap text-[var(--text-muted)]">{lead}</span>
       <span className={`min-w-0 flex-1 ${whole ? "" : "truncate"}`}>{children}</span>
     </>
   );
-  const body = "min-w-0 flex-1 flex items-baseline gap-2 text-left after:absolute after:inset-0 after:rounded-[inherit]";
+  const body = "min-w-0 flex-1 flex items-baseline gap-[8px] text-left after:absolute after:inset-0 after:rounded-[inherit]";
   return (
-    <li className={`ui-line relative flex items-start gap-3 ${onClick || href ? "ui-list-item" : ""}`}>
+    <li className={`today-line ${onClick || href ? "ui-list-item" : ""}`}>
       {onClick ? (
         <button type="button" title={title} onClick={onClick} className={`${body} cursor-pointer`}>
           {text}
@@ -125,47 +132,71 @@ function Line({
           {text}
         </a>
       ) : (
-        <span className="min-w-0 flex-1 flex items-baseline gap-2">{text}</span>
+        <span className="min-w-0 flex-1 flex items-baseline gap-[8px]">{text}</span>
       )}
-      {end && <span className="relative z-[1] shrink-0 mt-[1.5px] flex">{end}</span>}
+      {end && <span className="relative z-[1] shrink-0 h-[18px] flex items-center gap-[8px]">{end}</span>}
     </li>
   );
 }
 
-/** A few lines, with the rest one click away in the same place. */
-function Part<T>({
+/** A part of the sheet, under a hairline of its own. */
+function Part({ title, action, children }: { title: string; action?: ReactNode; children: ReactNode }) {
+  return (
+    <section className="today-part">
+      <header>
+        <h2>{title}</h2>
+        {action}
+      </header>
+      {children}
+    </section>
+  );
+}
+
+/** Shows the rest of a part in the same place, or folds it away again. */
+function More({ open, onClick, children }: { open: boolean; onClick: () => void; children: ReactNode }) {
+  return (
+    <button type="button" aria-expanded={open} onClick={onClick} className="ui-link">
+      {open ? "收起" : children}
+    </button>
+  );
+}
+
+/** A part made of lines: a few of them, then all. */
+function Lines<T>({
   title,
   items,
+  unit = "条",
   first = SHOWN,
   foot,
   children,
 }: {
   title: string;
   items: T[];
+  unit?: string;
   first?: number;
   /** Comes with the rest. */
   foot?: ReactNode;
   children: (item: T, whole: boolean, index: number) => ReactNode;
 }) {
   const [open, setOpen] = useState(false);
-  const rest = items.length > first || foot;
+  const more = items.length > first ? `全部 ${items.length} ${unit}` : foot && "更多";
   return (
-    <PanelSection
+    <Part
       title={title}
       action={
-        rest && (
-          <button type="button" aria-expanded={open} onClick={() => setOpen((v) => !v)} className="ui-link pr-[7px] text-ui">
-            {open ? "收起" : items.length > first ? `全部 ${items.length} 条` : "更多"}
-          </button>
+        more && (
+          <More open={open} onClick={() => setOpen((v) => !v)}>
+            {more}
+          </More>
         )
       }
     >
       <ul>{items.slice(0, first).map((item, i) => children(item, open, i))}</ul>
       <Unfold open={open}>
         <ul>{items.slice(first).map((item, i) => children(item, true, first + i))}</ul>
-        {foot && <div className="px-row pt-1.5 pb-1 text-ui">{foot}</div>}
+        {foot && <div className="pt-1 pb-0.5 text-ui">{foot}</div>}
       </Unfold>
-    </PanelSection>
+    </Part>
   );
 }
 
@@ -180,7 +211,7 @@ interface Plan {
   end?: ReactNode;
 }
 
-/** The day at a glance: the weather, what is due, the news, and what happened on this day. */
+/** The day on one sheet: what is due, the weather, the news, and what happened on this day. */
 export function TodayPage({
   onClose,
   onOpenSettings,
@@ -200,6 +231,7 @@ export function TodayPage({
   const [brief, setBrief] = useState<TodayBrief | null>(todayBriefCache);
   const [insight, setInsight] = useState<TodayInsight | null>(todayInsightCache ?? todayBriefCache?.insight ?? null);
   const [loading, setLoading] = useState(false);
+  const [writing, setWriting] = useState(false);
   const [sky, setSky] = useState(false);
   const [now, setNow] = useState(() => new Date());
   const [life, setLife] = useState<LifeOverview | null>(null);
@@ -216,8 +248,11 @@ export function TodayPage({
 
   const loadInsight = useCallback(async () => {
     const cfg = await api.getConfig().catch(() => null);
+    if (!cfg?.has_api_key) return;
+    setWriting(true);
     // The rest of the page stands on its own; the refresh button asks again.
-    if (cfg?.has_api_key) await api.todayInsight(false).then(setInsight).catch(() => {});
+    await api.todayInsight(false).then(setInsight).catch(() => {});
+    setWriting(false);
   }, []);
   const load = useCallback(
     async (force: boolean) => {
@@ -314,7 +349,12 @@ export function TodayPage({
         text: h.title,
         title: h.streak > 0 ? `连续 ${h.streak} 天` : undefined,
         onClick: tick,
-        end: <Checkbox checked={h.done_today} label={`今天完成：${h.title}`} onChange={tick} />,
+        end: (
+          <>
+            {h.streak > 0 && <span className="text-caption tabular-nums text-[var(--text-muted)]">{h.streak} 天</span>}
+            <Checkbox checked={h.done_today} label={`今天完成：${h.title}`} onChange={tick} />
+          </>
+        ),
       };
     });
   const tips: Plan[] = (insight?.tips ?? []).map((t) => ({ key: t, lead: "建议", text: t, title: "打开随手记", onClick: onOpenLife }));
@@ -326,12 +366,19 @@ export function TodayPage({
   const w = brief?.weather;
   const news = brief?.news;
   const history = brief?.history ?? [];
+  const missing = brief && [!news?.items.length && "新闻", !history.length && "历史上的今天"].filter(Boolean).join("和");
   const quote = brief?.quote;
+  const saying = quote && (
+    <>
+      {quote.text}
+      {quote.from && <span className="text-[var(--text-muted)]"> · {quote.from}</span>}
+    </>
+  );
 
   return (
-    <div className="panel-sheet">
+    <div className="panel-sheet today">
       <PageHead
-        title="今天"
+        title="Today"
         onBack={onClose}
         actions={
           <IconButton label="刷新天气和新闻" disabled={loading} onClick={() => void load(true)}>
@@ -339,68 +386,59 @@ export function TodayPage({
           </IconButton>
         }
       />
-      <div className="panel-page glass-scroll space-y-5">
-        <div>
-          <div className="px-row pt-1 flex items-end justify-between gap-4">
-            <div className="min-w-0">
-              <h2 className="text-heading font-semibold tracking-tight tabular-nums">
-                {now.getMonth() + 1} 月 {now.getDate()} 日
-              </h2>
-              <p className="flex items-center text-ui text-[var(--text-muted)] whitespace-nowrap">
-                周{WEEKDAY[now.getDay()]}
-                {lunar && ` · ${lunar}`}
-                {brief?.place && (
-                  <button type="button" title="在设置里换个地方" onClick={onOpenSettings} className="ui-link min-w-0 flex items-center">
-                    &nbsp;· <MapPinIcon className="w-3.5 h-3.5 mx-0.5 shrink-0" />
-                    <span className="truncate">{brief.place.name}</span>
-                  </button>
-                )}
-              </p>
-            </div>
-            {w && (
-              <button type="button" title="看接下来几小时和三天" aria-expanded={sky} onClick={() => setSky((v) => !v)} className="sky">
-                <span className="flex items-center justify-end gap-2 text-heading font-medium leading-none tabular-nums">
-                  <WeatherIcon code={w.code} day={w.is_day} className="w-6 h-6 text-[var(--accent-text)]" />
-                  {degrees(w.temp)}
-                </span>
-                <span className="block pt-1 text-ui text-[var(--text-muted)] whitespace-nowrap">
-                  {[w.text, w.days[0] && `${degrees(w.days[0].min)} / ${degrees(w.days[0].max)}`].filter(Boolean).join(" · ")}
-                </span>
-              </button>
-            )}
-          </div>
-          {w && (
-            <Unfold open={sky}>
-              <Weather w={w} />
-            </Unfold>
-          )}
-          {!w && (
-            <p className="px-row pt-2 text-ui text-[var(--text-muted)]">
-              {!brief ? "正在看天气和新闻" : (brief.place_error ?? "天气暂时取不到，过一会儿再刷新")}
-              {brief?.place_error && (
-                <button type="button" onClick={onOpenSettings} className="ui-link pl-2 !text-[var(--accent-text)]">
-                  去设置
+      <div className="panel-page glass-scroll">
+        <div className="flex items-end justify-between gap-4 pb-[8px]">
+          <div className="min-w-0">
+            <p className="text-ui text-[var(--text-muted)]">{greeting(now)}</p>
+            <h2 className="mt-[2px] text-heading leading-tight font-semibold tracking-tight tabular-nums">
+              {now.getMonth() + 1} 月 {now.getDate()} 日
+            </h2>
+            <p className="mt-[4px] flex items-center text-ui text-[var(--text-muted)] whitespace-nowrap">
+              星期{WEEKDAY[now.getDay()]}
+              {lunar && ` · 农历${lunar}`}
+              {brief?.place && (
+                <button
+                  type="button"
+                  title="在设置里换个地方"
+                  onClick={onOpenSettings}
+                  className="ui-link min-w-0 -my-[6px] py-[6px] flex items-center overflow-hidden"
+                >
+                  &nbsp;· <MapPinIcon className="w-3 h-3 mx-0.5 shrink-0" />
+                  <span className="truncate">{brief.place.name}</span>
                 </button>
               )}
             </p>
+          </div>
+          {w && (
+            <button type="button" title="天气详情" aria-expanded={sky} onClick={() => setSky((v) => !v)} className="sky">
+              <span className="flex items-center justify-end gap-[8px] text-display font-medium leading-none tabular-nums">
+                <WeatherIcon code={w.code} day={w.is_day} className="w-[28px] h-[28px] text-[var(--accent)]" />
+                {degrees(w.temp)}
+              </span>
+              <span className="block mt-[6px] text-ui text-[var(--text-muted)] whitespace-nowrap">
+                {[w.text, w.days[0] && `${degrees(w.days[0].min)} / ${degrees(w.days[0].max)}`, w.aqi_text && `空气${w.aqi_text}`]
+                  .filter(Boolean)
+                  .join(" · ")}
+              </span>
+            </button>
           )}
         </div>
 
-        {says && (
-          <p className="px-row text-title leading-[1.75]" style={{ fontFamily: SERIF }}>
-            {says}
+        {(says || writing || quote || !brief) && (
+          <p className="today-says" style={{ fontFamily: SERIF }}>
+            {says ?? <span className="text-ui text-[var(--text-muted)]">{writing ? "正在写今天的一句话" : saying}</span>}
           </p>
         )}
 
         {plan.length === 0 ? (
-          <PanelSection title="安排">
-            <p className="px-row text-[var(--text-muted)]">还没有安排，在对话里说“下午三点开会”就能加</p>
-          </PanelSection>
+          <Part title="今天">
+            <p className="text-[var(--text-muted)]">还没有安排，在对话里说“下午三点开会”就能加</p>
+          </Part>
         ) : (
-          <Part
-            title="安排"
+          <Lines
+            title="今天"
             items={plan}
-            first={4}
+            unit="项"
             foot={
               <span className="flex gap-4">
                 <button
@@ -422,11 +460,41 @@ export function TodayPage({
                 {p.text}
               </Line>
             )}
-          </Part>
+          </Lines>
         )}
 
+        <Part
+          title="天气"
+          action={
+            w ? (
+              <More open={sky} onClick={() => setSky((v) => !v)}>
+                详情
+              </More>
+            ) : (
+              brief?.place_error && (
+                <button type="button" onClick={onOpenSettings} className="ui-link">
+                  去设置
+                </button>
+              )
+            )
+          }
+        >
+          {w ? (
+            <>
+              <Hours w={w} />
+              <Unfold open={sky}>
+                <Outlook w={w} />
+              </Unfold>
+            </>
+          ) : (
+            <p className="text-[var(--text-muted)]">
+              {!brief ? "正在看天气和新闻" : (brief.place_error ?? "天气暂时取不到，过一会儿再刷新")}
+            </p>
+          )}
+        </Part>
+
         {news && news.items.length > 0 && (
-          <Part
+          <Lines
             title="新闻"
             items={news.items}
             foot={
@@ -440,27 +508,37 @@ export function TodayPage({
             }
           >
             {(n, whole, i) => (
-              <Line key={n} lead={String(i + 1)} title="问问来龙去脉" whole={whole} onClick={() => onAskNews(n)}>
+              <Line key={n} lead={String(i + 1).padStart(2, "0")} title="问问来龙去脉" whole={whole} onClick={() => onAskNews(n)}>
                 {n}
               </Line>
             )}
-          </Part>
+          </Lines>
         )}
 
         {history.length > 0 && (
-          <Part title="历史上的今天" items={history} first={1}>
+          <Lines title="历史上的今天" items={history} first={1}>
             {(h, whole) => (
               <Line key={`${h.year}-${h.title}`} lead={h.year} whole={whole} href={h.link}>
                 {h.title}
               </Line>
             )}
-          </Part>
+          </Lines>
         )}
 
-        {quote && (
-          <p className="px-row pb-1 text-ui leading-[1.75] text-[var(--text-muted)]" style={{ fontFamily: SERIF }}>
-            {quote.text}
-            {quote.from && ` · ${quote.from}`}
+        {missing && (
+          <section className="today-part">
+            <header>
+              <p className="flex-1 text-ui text-[var(--text-muted)]">{missing}暂时取不到</p>
+              <button type="button" disabled={loading} onClick={() => void load(true)} className="ui-link">
+                {loading ? "正在取" : "再试一次"}
+              </button>
+            </header>
+          </section>
+        )}
+
+        {quote && says && (
+          <p className="today-quote" title={`${quote.text} ${quote.from}`.trim()} style={{ fontFamily: SERIF }}>
+            {saying}
           </p>
         )}
       </div>

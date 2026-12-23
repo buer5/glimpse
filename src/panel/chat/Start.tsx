@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { AssistantAvatar } from "../../shared/AgentCloud";
+import { greeting } from "../../shared/format";
 import { CheckIcon } from "../../shared/icons";
 import { api } from "../../shared/ipc";
 import { daysUntil, formatDaysLeft, todayKey } from "../../shared/lifeParser";
@@ -16,15 +17,6 @@ const ASKS = [
 ];
 const SHOWN = 3;
 const SOON_DAYS = 7;
-
-function greeting(): string {
-  const h = new Date().getHours();
-  if (h < 5) return "夜深了";
-  if (h < 11) return "早上好";
-  if (h < 13) return "中午好";
-  if (h < 18) return "下午好";
-  return "晚上好";
-}
 
 interface Line {
   key: string;
@@ -104,7 +96,7 @@ export function Start() {
     <div className="flex-1 min-h-0 overflow-y-auto glass-scroll">
       <div className="chat-column min-h-full flex flex-col pt-6">
         <AssistantAvatar size={40} agent={agentEnabled ? "idle" : null} />
-        <h1 className="mt-4 text-display font-semibold tracking-tight">{greeting()}</h1>
+        <h1 className="mt-4 text-display font-semibold tracking-tight">{greeting(now)}</h1>
         <button type="button" title="看今天的天气、安排和新闻" onClick={() => setTodayOpen(true)} className="ui-link mt-0.5 self-start !text-[var(--text-muted)]">
           {now.getMonth() + 1}月{now.getDate()}日 周{WEEKDAY[now.getDay()]}
           {weather && ` · ${weather.text} ${Math.round(weather.temp)}°`}

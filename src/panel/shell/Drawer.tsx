@@ -87,7 +87,7 @@ export function Drawer({ onClose }: { onClose: () => void }) {
           </button>
           <button type="button" onClick={then(() => setTodayOpen(true))} className="side-item">
             <TodayIcon />
-            <span className="flex-1">今天</span>
+            <span className="flex-1">Today</span>
             {weather && (
               <span className="text-ui text-[var(--text-muted)]">
                 {weather.text} {Math.round(weather.temp)}°

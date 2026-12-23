@@ -20,6 +20,15 @@ export function formatWhen(unixSecs: number): string {
   return `${d.toLocaleDateString("zh-CN", { month: "2-digit", day: "2-digit" })} ${hm}`;
 }
 
+export function greeting(now: Date): string {
+  const h = now.getHours();
+  if (h < 5) return "夜深了";
+  if (h < 11) return "早上好";
+  if (h < 13) return "中午好";
+  if (h < 18) return "下午好";
+  return "晚上好";
+}
+
 /** A length of time in hours and minutes: `42 分`, `2 小时 44 分`. */
 export function formatDuration(secs: number): string {
   const m = Math.round(secs / 60);

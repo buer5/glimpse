@@ -127,7 +127,7 @@ export function QuickPalette({ onClose }: { onClose: () => void }) {
           startNewChat();
         },
       },
-      { id: "act-today", group: "动作", label: "今天", keywords: "today 天气 新闻 概览", quick: true, icon: icon(TodayIcon), run: () => setTodayOpen(true) },
+      { id: "act-today", group: "动作", label: "Today", keywords: "今天 天气 新闻 概览", quick: true, icon: icon(TodayIcon), run: () => setTodayOpen(true) },
       {
         id: "act-voice-duplex",
         group: "动作",

@@ -258,7 +258,7 @@ export function GeneralSection({ config }: { config: Config }) {
         <Toggle label="开机时启动" desc="只出现角落的小球" checked={cfg.autostart_silent} onChange={(autostart_silent) => void update({ autostart_silent })} />
         <Toggle label="提示音" desc="任务做完或有要紧的提醒时" checked={cfg.sound_enabled} onChange={(sound_enabled) => void update({ sound_enabled })} />
         <Toggle
-          label="小窗每天第一次打开时先看今天"
+          label="小窗每天第一次打开时先看 Today"
           checked={todayFirst}
           onChange={(on) => {
             setTodayFirst(on);

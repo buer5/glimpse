@@ -188,13 +188,13 @@ export function PreviewShowcase({
                   type="button"
                   data-active={v180.followUpSecs === sec}
                   onClick={() => patchV180State({ followUpSecs: sec })}
-                  className="ui-chip text-[10.5px] h-6 px-2 font-mono-num"
+                  className="ui-chip font-mono-num"
                 >
                   {sec === 0 ? "关闭" : `${sec} 秒`}
                 </button>
               ))}
             </div>
-            <pre className="p-2 rounded-[6px] border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[10.5px] font-mono-num text-[var(--text-secondary)] whitespace-pre-wrap">
+            <pre className="px-3 py-2 rounded-[10px] bg-[var(--bg-subtle)] text-caption font-code text-[var(--text-secondary)] whitespace-pre-wrap">
               {JSON.stringify(
                 {
                   duplex_active: v180.duplexActive,
@@ -246,15 +246,15 @@ export function PreviewShowcase({
                     setRewriteSrc(p.src);
                     setRewriteCmd(p.cmd);
                   }}
-                  className="ui-chip text-[10.5px] h-6 px-2"
+                  className="ui-chip"
                 >
                   {p.label}
                 </button>
               ))}
             </div>
-            <input value={rewriteSrc} onChange={(e) => setRewriteSrc(e.target.value)} className="ui-input !h-7 !text-[11px]" />
-            <input value={rewriteCmd} onChange={(e) => setRewriteCmd(e.target.value)} className="ui-input !h-7 !text-[11px]" />
-            <pre className="p-2 rounded-[6px] border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[10.5px] font-mono-num text-[var(--text-secondary)] whitespace-pre-wrap">
+            <input value={rewriteSrc} onChange={(e) => setRewriteSrc(e.target.value)} className="ui-input w-full" />
+            <input value={rewriteCmd} onChange={(e) => setRewriteCmd(e.target.value)} className="ui-input w-full" />
+            <pre className="px-3 py-2 rounded-[10px] bg-[var(--bg-subtle)] text-caption font-code text-[var(--text-secondary)] whitespace-pre-wrap">
               {JSON.stringify(rewriteEval, null, 2)}
             </pre>
           </>
@@ -306,14 +306,14 @@ export function PreviewShowcase({
                   type="button"
                   data-active={visionInput === s}
                   onClick={() => setVisionInput(s)}
-                  className="ui-chip text-[10.5px] h-6 px-2"
+                  className="ui-chip"
                 >
                   {s.slice(0, 8)}…
                 </button>
               ))}
             </div>
-            <input value={visionInput} onChange={(e) => setVisionInput(e.target.value)} className="ui-input !h-7 !text-[11px]" />
-            <pre className="p-2 rounded-[6px] border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[10.5px] font-mono-num text-[var(--text-secondary)] whitespace-pre-wrap">
+            <input value={visionInput} onChange={(e) => setVisionInput(e.target.value)} className="ui-input w-full" />
+            <pre className="px-3 py-2 rounded-[10px] bg-[var(--bg-subtle)] text-caption font-code text-[var(--text-secondary)] whitespace-pre-wrap">
               {JSON.stringify(visionEval, null, 2)}
             </pre>
           </>
@@ -360,17 +360,17 @@ export function PreviewShowcase({
                     type="button"
                     data-active={localCmdInput === s}
                     onClick={() => setLocalCmdInput(s)}
-                    className="ui-chip text-[10.5px] h-6 px-2"
+                    className="ui-chip"
                   >
                     {s}
                   </button>
                 ))}
               </div>
-              <input value={localCmdInput} onChange={(e) => setLocalCmdInput(e.target.value)} className="ui-input !h-7 !text-[11px]" />
+              <input value={localCmdInput} onChange={(e) => setLocalCmdInput(e.target.value)} className="ui-input w-full" />
               <div className="ui-meter" data-level={localCmdEval.matched ? undefined : "warn"}>
                 <span style={{ width: `${Math.max(4, pct)}%` }} />
               </div>
-              <pre className="p-2 rounded-[6px] border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[10.5px] font-mono-num text-[var(--text-secondary)] whitespace-pre-wrap">
+              <pre className="px-3 py-2 rounded-[10px] bg-[var(--bg-subtle)] text-caption font-code text-[var(--text-secondary)] whitespace-pre-wrap">
                 {JSON.stringify(localCmdEval, null, 2)}
               </pre>
             </>
@@ -397,8 +397,8 @@ export function PreviewShowcase({
         closedLabel: "测前导剥离",
         render: () => (
           <>
-            <input value={oneShotInput} onChange={(e) => setOneShotInput(e.target.value)} className="ui-input !h-7 !text-[11px]" />
-            <pre className="p-2 rounded-[6px] border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[10.5px] font-mono-num text-[var(--text-secondary)] whitespace-pre-wrap">
+            <input value={oneShotInput} onChange={(e) => setOneShotInput(e.target.value)} className="ui-input w-full" />
+            <pre className="px-3 py-2 rounded-[10px] bg-[var(--bg-subtle)] text-caption font-code text-[var(--text-secondary)] whitespace-pre-wrap">
               {JSON.stringify(oneShotEval, null, 2)}
             </pre>
           </>
@@ -445,8 +445,8 @@ export function PreviewShowcase({
         closedLabel: "测词典替换",
         render: () => (
           <>
-            <input value={lexiconInput} onChange={(e) => setLexiconInput(e.target.value)} className="ui-input !h-7 !text-[11px]" />
-            <pre className="p-2 rounded-[6px] border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[10.5px] font-mono-num text-[var(--text-secondary)] whitespace-pre-wrap">
+            <input value={lexiconInput} onChange={(e) => setLexiconInput(e.target.value)} className="ui-input w-full" />
+            <pre className="px-3 py-2 rounded-[10px] bg-[var(--bg-subtle)] text-caption font-code text-[var(--text-secondary)] whitespace-pre-wrap">
               {JSON.stringify(lexiconEval, null, 2)}
             </pre>
           </>
@@ -477,11 +477,11 @@ export function PreviewShowcase({
           const ratioPct = Math.min(100, Math.round((ttsEval.firstAudioMs / Math.max(1, ttsEval.waitAllMs)) * 100));
           return (
             <>
-              <input value={ttsInput} onChange={(e) => setTtsInput(e.target.value)} className="ui-input !h-7 !text-[11px]" />
+              <input value={ttsInput} onChange={(e) => setTtsInput(e.target.value)} className="ui-input w-full" />
               <div className="ui-meter">
                 <span style={{ width: `${ratioPct}%` }} />
               </div>
-              <pre className="p-2 rounded-[6px] border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[10.5px] font-mono-num text-[var(--text-secondary)] whitespace-pre-wrap">
+              <pre className="px-3 py-2 rounded-[10px] bg-[var(--bg-subtle)] text-caption font-code text-[var(--text-secondary)] whitespace-pre-wrap">
                 {JSON.stringify(ttsEval, null, 2)}
               </pre>
             </>
@@ -512,7 +512,7 @@ export function PreviewShowcase({
                   type="button"
                   data-active={v180.ttsSpeed === sp}
                   onClick={() => patchV180State({ ttsSpeed: sp })}
-                  className="ui-chip text-[10.5px] h-6 px-2 font-mono-num"
+                  className="ui-chip font-mono-num"
                 >
                   {sp}×
                 </button>
@@ -525,7 +525,7 @@ export function PreviewShowcase({
                   type="button"
                   data-active={v180.kokoroSpeaker === spk.id}
                   onClick={() => patchV180State({ kokoroSpeaker: spk.id })}
-                  className="ui-chip text-[10.5px] h-6 px-2"
+                  className="ui-chip"
                 >
                   {spk.label}
                 </button>
@@ -558,13 +558,13 @@ export function PreviewShowcase({
                   type="button"
                   data-active={v180.micDevice === dev}
                   onClick={() => patchV180State({ micDevice: dev })}
-                  className="ui-chip text-[10.5px] h-6 px-2"
+                  className="ui-chip"
                 >
                   {dev.split(" ")[0]}
                 </button>
               ))}
             </div>
-            <pre className="p-2 rounded-[6px] border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[10.5px] font-mono-num text-[var(--text-secondary)] whitespace-pre-wrap">
+            <pre className="px-3 py-2 rounded-[10px] bg-[var(--bg-subtle)] text-caption font-code text-[var(--text-secondary)] whitespace-pre-wrap">
               {JSON.stringify(micEval, null, 2)}
             </pre>
           </>
@@ -654,8 +654,8 @@ export function PreviewShowcase({
         closedLabel: "测水词过滤",
         render: () => (
           <>
-            <input value={fillerInput} onChange={(e) => setFillerInput(e.target.value)} className="ui-input !h-7 !text-[11px]" />
-            <pre className="p-2 rounded-[6px] border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[10.5px] font-mono-num text-[var(--text-secondary)] whitespace-pre-wrap">
+            <input value={fillerInput} onChange={(e) => setFillerInput(e.target.value)} className="ui-input w-full" />
+            <pre className="px-3 py-2 rounded-[10px] bg-[var(--bg-subtle)] text-caption font-code text-[var(--text-secondary)] whitespace-pre-wrap">
               {JSON.stringify(fillerEval, null, 2)}
             </pre>
           </>
@@ -719,9 +719,9 @@ export function PreviewShowcase({
               value={mathInput}
               onChange={(e) => setMathInput(e.target.value)}
               placeholder="试试 100 usd、2 gb、= 128 * 3.5"
-              className="ui-input !h-7 !text-[11px] font-mono-num"
+              className="ui-input w-full font-mono-num"
             />
-            <pre className="p-2 rounded-[6px] border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[10.5px] font-mono-num text-[var(--text-secondary)] whitespace-pre-wrap">
+            <pre className="px-3 py-2 rounded-[10px] bg-[var(--bg-subtle)] text-caption font-code text-[var(--text-secondary)] whitespace-pre-wrap">
               {JSON.stringify(mathEval.valid ? mathEval : unitEval, null, 2)}
             </pre>
           </>
@@ -752,14 +752,14 @@ export function PreviewShowcase({
                   type="button"
                   data-active={clipInput === s.text}
                   onClick={() => setClipInput(s.text)}
-                  className="ui-chip text-[10.5px] h-6 px-2"
+                  className="ui-chip"
                 >
                   {s.label}
                 </button>
               ))}
             </div>
-            <input value={clipInput} onChange={(e) => setClipInput(e.target.value)} className="ui-input !h-7 !text-[11px]" />
-            <pre className="p-2 rounded-[6px] border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[10.5px] font-mono-num text-[var(--text-secondary)] whitespace-pre-wrap">
+            <input value={clipInput} onChange={(e) => setClipInput(e.target.value)} className="ui-input w-full" />
+            <pre className="px-3 py-2 rounded-[10px] bg-[var(--bg-subtle)] text-caption font-code text-[var(--text-secondary)] whitespace-pre-wrap">
               {JSON.stringify(clipEval, null, 2)}
             </pre>
           </>
@@ -841,7 +841,7 @@ export function PreviewShowcase({
   return (
     <div
       className={`min-h-screen w-full flex items-center justify-center px-4 py-6 lg:px-8 ${
-        isDark ? "bg-[#09090b] text-[#f4f4f5]" : "bg-[#e9e9e7] text-[#18181b]"
+        isDark ? "bg-[#050506]" : "bg-[#e9e9e7]"
       }`}
     >
       <div className="w-full max-w-[1320px] grid grid-cols-1 xl:grid-cols-[268px_420px_minmax(0,1fr)] gap-5 items-start justify-items-center xl:justify-items-stretch">
@@ -864,7 +864,7 @@ export function PreviewShowcase({
                   setTab("chat");
                 }}
                 className={`hover:text-[var(--text-primary)] cursor-pointer ${
-                  !todayOpen && tab === "chat" ? "text-[var(--accent)] font-medium" : ""
+                  !todayOpen && tab === "chat" ? "text-[var(--accent-text)] font-medium" : ""
                 }`}
               >
                 对话
@@ -876,7 +876,7 @@ export function PreviewShowcase({
                   patchV180State({ transcriptOpen: true });
                 }}
                 className={`hover:text-[var(--text-primary)] cursor-pointer ${
-                  v180.transcriptOpen ? "text-[var(--accent)] font-medium" : ""
+                  v180.transcriptOpen ? "text-[var(--accent-text)] font-medium" : ""
                 }`}
               >
                 实时转录
@@ -884,9 +884,7 @@ export function PreviewShowcase({
               <button
                 type="button"
                 onClick={onOpenSettingsVoice}
-                className={`hover:text-[var(--text-primary)] cursor-pointer ${
-                  !todayOpen && tab === "settings" ? "text-[var(--accent)] font-medium" : ""
-                }`}
+                className="hover:text-[var(--text-primary)] cursor-pointer"
               >
                 语音设置
               </button>
@@ -917,13 +915,13 @@ export function PreviewShowcase({
             </div>
           </div>
 
-          <div className="relative w-[420px] h-[620px] rounded-[12px] border border-[var(--border-hairline)] overflow-hidden">
+          <div className="relative w-[420px] h-[620px]">
             {children}
 
             {v180.clipboardBanner && (
-              <div className="absolute left-3 right-3 top-14 z-30 rounded-[8px] border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-3 py-2 flex items-center justify-between gap-2 shadow-[0_8px_20px_rgba(0,0,0,0.18)]">
+              <div className="absolute left-3 right-3 top-14 z-30 rounded-[14px] border border-[var(--border-strong)] bg-[var(--bg-elevated)] pl-4 pr-2 py-2 flex items-center justify-between gap-2 shadow-[0_8px_20px_rgba(0,0,0,0.18)]">
                 <div className="min-w-0 flex-1">
-                  <div className="text-[11.5px] font-medium text-[var(--accent)] truncate">
+                  <div className="text-[11.5px] font-medium text-[var(--accent-text)] truncate">
                     {v180.clipboardBanner.label}
                   </div>
                   <div className="text-[11px] text-[var(--text-muted)] font-mono-num truncate">
@@ -941,7 +939,7 @@ export function PreviewShowcase({
                       void sendMessage(b.prompt, false);
                     }
                   }}
-                  className="h-6 px-2 rounded-[5px] bg-[var(--accent)] text-white text-[11px] shrink-0 cursor-pointer"
+                  data-tone="primary" className="ui-pill"
                 >
                   立即处理
                 </button>
@@ -958,14 +956,14 @@ export function PreviewShowcase({
           </div>
         </div>
 
-        <aside className="w-full max-w-[420px] xl:max-w-none xl:mt-[27px] h-[540px] xl:h-[620px] rounded-[12px] border border-[var(--border-hairline)] bg-[var(--bg-elevated)] flex flex-col overflow-hidden">
-          <div className="h-12 px-4 shrink-0 border-b border-[var(--border-hairline)] flex items-center justify-between gap-2">
+        <aside className="w-full max-w-[420px] xl:max-w-none xl:mt-[27px] h-[540px] xl:h-[620px] ui-panel flex flex-col overflow-hidden">
+          <div className="px-5 pt-3.5 pb-3 shrink-0 border-b border-[var(--border-hairline)] flex flex-wrap items-center justify-between gap-2">
             <div className="min-w-0 flex items-baseline gap-2">
-              <h2 className="text-[13.5px] font-semibold tracking-tight text-[var(--text-primary)] truncate">
+              <h2 className="text-title font-semibold">
                 Glimpse 1.8.0 · 语音重构 Demo
               </h2>
-              <span className="text-[11px] font-mono-num text-[var(--text-muted)] shrink-0">
-                {items.length} 项深度升级 · 实机可交互
+              <span className="text-ui text-[var(--text-muted)] shrink-0">
+                {items.length} 项，点一下就能试
               </span>
             </div>
             <div className="ui-seg shrink-0">
@@ -991,13 +989,13 @@ export function PreviewShowcase({
               return (
                 <li
                   key={item.id}
-                  className={`px-4 py-3 transition-colors ${
+                  className={`px-5 py-3 transition-colors ${
                     active ? "bg-[var(--accent-soft)]" : "hover:bg-[var(--bg-subtle)]"
                   }`}
                 >
                   <div className="flex items-start justify-between gap-3">
                     <div className="min-w-0 flex-1 space-y-1">
-                      <div className="flex items-center gap-2 text-[11px] text-[var(--text-muted)]">
+                      <div className="flex items-center gap-2 text-caption text-[var(--text-muted)]">
                         <span className="font-mono-num">{item.id}</span>
                         <span>·</span>
                         <span>{item.area}</span>
@@ -1005,16 +1003,16 @@ export function PreviewShowcase({
                           <button
                             type="button"
                             onClick={() => toggleDrawer(item.id)}
-                            className="ml-1 text-[var(--accent)] hover:underline cursor-pointer"
+                            className="ml-1 text-[var(--accent-text)] hover:underline cursor-pointer"
                           >
                             {open ? item.inspector.openLabel : item.inspector.closedLabel}
                           </button>
                         )}
                       </div>
-                      <div className="text-[13px] font-medium text-[var(--text-primary)] leading-snug">
+                      <div className="font-medium leading-snug">
                         {item.title}
                       </div>
-                      <p className="text-[11.5px] leading-relaxed text-[var(--text-secondary)]">
+                      <p className="text-ui leading-relaxed text-[var(--text-secondary)]">
                         {item.desc}
                       </p>
                       {item.inspector && open && (
@@ -1029,7 +1027,7 @@ export function PreviewShowcase({
                         setActiveId(item.id);
                         item.run();
                       }}
-                      className="mt-1 h-7 px-2.5 shrink-0 rounded-[6px] border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[11.5px] text-[var(--text-primary)] hover:border-[var(--accent)] hover:text-[var(--accent)] flex items-center gap-1 transition-colors cursor-pointer"
+                      className="mt-1 ui-btn ui-btn-sm shrink-0"
                     >
                       <span>{item.actionLabel}</span>
                       <ChevronRightIcon className="w-3 h-3" />

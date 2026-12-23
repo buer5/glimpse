@@ -14,7 +14,7 @@ use crate::state::{
 };
 use crate::storage::config::{save_config_to_disk, AppMode};
 use crate::win::overlay::{
-    apply_capsule_region, apply_panel_liquid_glass, configure_capsule_window,
+    apply_capsule_region, configure_capsule_window, configure_panel_window,
     position_capsule_bottom_left, position_panel_above_capsule, set_exclude_from_capture,
     show_window_no_activate, spawn_hit_test_loop,
 };
@@ -317,8 +317,9 @@ fn spawn_history_retention_loop(app: tauri::AppHandle) {
                 let st = app.state::<AppState>();
                 let days = st.runtime.lock().unwrap().config.history_retention_days;
                 let result = storage::db::apply_history_retention(&st.db.lock().unwrap(), days);
-                if let Err(e) = result {
-                    storage::logs::append("app", &format!("history retention: {e}"));
+                match result {
+                    Ok(expired) => state::sessions_deleted(&app, &expired),
+                    Err(e) => storage::logs::append("app", &format!("history retention: {e}")),
                 }
             }
             tokio::time::sleep(std::time::Duration::from_secs(24 * 3600)).await;
@@ -423,13 +424,12 @@ fn main() {
             setup_tray(app)?;
 
             let app_handle = app.handle().clone();
-            let (exclude, autostart, theme_is_dark, orb_anchor, orb_edge_pos, hit_rects, alt_passthrough) = {
+            let (exclude, autostart, orb_anchor, orb_edge_pos, hit_rects, alt_passthrough) = {
                 let st = app.state::<AppState>();
                 let rt = st.runtime.lock().unwrap();
                 (
                     rt.config.exclude_from_capture,
                     rt.config.autostart_silent,
-                    rt.config.theme != "light",
                     rt.config.voice.orb_anchor.clone(),
                     rt.config.voice.orb_edge_pos,
                     st.hit_rects.clone(),
@@ -448,7 +448,7 @@ fn main() {
             }
 
             if let Some(panel) = app.get_webview_window("panel") {
-                apply_panel_liquid_glass(&panel, theme_is_dark);
+                configure_panel_window(&panel);
                 set_exclude_from_capture(&panel, exclude);
                 position_panel_above_capsule(&panel);
                 let panel_app = app_handle.clone();
@@ -554,9 +554,9 @@ fn main() {
             commands::set_docked,
             commands::toggle_panel,
             commands::close_panel,
+            commands::set_active_session,
             commands::open_unread_session,
             commands::dismiss_unread_session,
-            commands::sync_panel_theme,
             commands::set_panel_pinned,
             commands::set_temp_privacy,
             commands::clear_temp_privacy,
@@ -695,7 +695,7 @@ fn main() {
             commands::browser_bounds,
             commands::browser_navigate,
             commands::browser_state,
-            commands::browser_close_panel,
+            commands::browser_panel,
             commands::browser_takeover,
             commands::browser_new_tab,
             commands::browser_switch_tab,

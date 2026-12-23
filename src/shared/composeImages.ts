@@ -46,3 +46,16 @@ export async function composeImages(images: EncodedImage[]): Promise<EncodedImag
   const url = canvas.toDataURL("image/jpeg", 0.9);
   return { mime: "image/jpeg", base64: url.slice(url.indexOf(",") + 1) };
 }
+
+/** Reads a pasted or picked picture. */
+export function readImage(file: File): Promise<EncodedImage> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const url = String(reader.result);
+      resolve({ mime: file.type, base64: url.slice(url.indexOf(",") + 1) });
+    };
+    reader.onerror = () => reject(new Error("图片无法读取"));
+    reader.readAsDataURL(file);
+  });
+}

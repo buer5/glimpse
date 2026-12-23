@@ -285,7 +285,7 @@ export function CustomSelect({
                       </div>
                     )}
                   </div>
-                  {isSelected && <CheckIcon className="w-3.5 h-3.5 shrink-0 text-[var(--accent)]" />}
+                  {isSelected && <CheckIcon className="w-3.5 h-3.5 shrink-0 text-[var(--accent-text,var(--accent))]" />}
                 </button>
               );
             })}

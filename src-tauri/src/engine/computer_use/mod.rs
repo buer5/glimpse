@@ -16,7 +16,7 @@ use crate::llm::provider::{stream_completion, ChatMessageInput, ImageInput};
 use crate::llm::quota;
 use crate::state::AppState;
 use crate::storage::config::{
-    ControlSafetyTier, ProviderKind, UseApiConfig, UseApiRoutingMode,
+    AppConfig, ControlSafetyTier, ProviderKind, UseApiBackend, UseApiConfig, UseApiRoutingMode,
 };
 use crate::storage::ledger;
 use crate::win::capture::{capture_control_frame, get_foreground_context, ControlFrameResult};
@@ -382,6 +382,40 @@ pub fn start_task(app: AppHandle, goal: String, dry_run: bool) -> Result<Control
     start_task_with_tier(app, goal, tier)
 }
 
+/// The model that works the desktop, and its key: the channel set up for it, with the main connection's address and key
+/// where it has none of its own, or the main model while none was picked.
+pub fn model_channel(config: &AppConfig) -> Result<(UseApiConfig, Option<String>), String> {
+    let decrypt = |key: &Option<String>| {
+        key.as_deref()
+            .filter(|s| !s.is_empty())
+            .and_then(|s| crate::win::crypto::decrypt_secret(s).ok())
+    };
+    let mut channel = config.use_api.clone();
+    let key = decrypt(&channel.cloud_api_key_encrypted).or_else(|| decrypt(&config.api_key_encrypted));
+    let has_cloud = !channel.cloud_model.trim().is_empty();
+    let has_local = !channel.local_model.trim().is_empty();
+    if channel.enabled || has_cloud || has_local {
+        if channel.cloud_base_url.trim().is_empty() {
+            channel.cloud_base_url = config.base_url.clone();
+        }
+        if has_cloud && !has_local && channel.routing_mode == UseApiRoutingMode::Hybrid {
+            channel.routing_mode = UseApiRoutingMode::CloudOnly;
+        }
+    } else {
+        let main_model = if config.deep_model.trim().is_empty() { &config.light_model } else { &config.deep_model };
+        if main_model.trim().is_empty() || config.base_url.trim().is_empty() {
+            return Err("请先在「设置 → 模型与计费」里填好接口和模型".to_string());
+        }
+        channel.backend = UseApiBackend::Cloud;
+        channel.routing_mode = UseApiRoutingMode::CloudOnly;
+        channel.cloud_provider = config.provider;
+        channel.cloud_base_url = config.base_url.clone();
+        channel.cloud_model = main_model.clone();
+    }
+    channel.enabled = true;
+    Ok((channel, key))
+}
+
 pub fn start_task_with_tier(
     app: AppHandle,
     goal: String,
@@ -394,45 +428,7 @@ pub fn start_task_with_tier(
     let (use_api, api_key, bl_procs, bl_kw, workspace) = {
         let st = app.state::<AppState>();
         let rt = st.runtime.lock().unwrap();
-        let mut cfg = rt.config.use_api.clone();
-        let has_custom_cloud = !cfg.cloud_model.trim().is_empty();
-        let has_custom_local = !cfg.local_model.trim().is_empty();
-        if cfg.enabled || has_custom_cloud || has_custom_local {
-            cfg.enabled = true;
-            if cfg.cloud_base_url.trim().is_empty() {
-                cfg.cloud_base_url = rt.config.base_url.clone();
-            }
-            if has_custom_cloud && !has_custom_local && cfg.routing_mode == UseApiRoutingMode::Hybrid {
-                cfg.routing_mode = UseApiRoutingMode::CloudOnly;
-            }
-        } else {
-            let main_model = if !rt.config.deep_model.trim().is_empty() {
-                rt.config.deep_model.clone()
-            } else {
-                rt.config.light_model.clone()
-            };
-            if main_model.trim().is_empty() || rt.config.base_url.trim().is_empty() {
-                return Err("请先在「设置 → 模型」中配置主模型或 UseAPI".to_string());
-            }
-            cfg.enabled = true;
-            cfg.backend = crate::storage::config::UseApiBackend::Cloud;
-            cfg.routing_mode = UseApiRoutingMode::CloudOnly;
-            cfg.cloud_provider = rt.config.provider;
-            cfg.cloud_base_url = rt.config.base_url.clone();
-            cfg.cloud_model = main_model;
-        }
-        let key = cfg
-            .cloud_api_key_encrypted
-            .as_deref()
-            .filter(|s| !s.is_empty())
-            .and_then(|s| crate::win::crypto::decrypt_secret(s).ok())
-            .or_else(|| {
-                rt.config
-                    .api_key_encrypted
-                    .as_deref()
-                    .filter(|s| !s.is_empty())
-                    .and_then(|s| crate::win::crypto::decrypt_secret(s).ok())
-            });
+        let (cfg, key) = model_channel(&rt.config)?;
         (
             cfg,
             key,
@@ -797,7 +793,7 @@ pub async fn run_ephemeral_subtask(
             rt.config.light_model.clone()
         };
         if session_model.trim().is_empty() || rt.config.base_url.trim().is_empty() {
-            return Err("当前会话模型尚未配置，请在「设置 → 模型」中配置主模型。".into());
+            return Err("还没有可用的模型，请在「设置 → 模型与计费」里填好接口和模型".into());
         }
         let key = rt
             .config
@@ -1517,6 +1513,42 @@ async fn call_planner_endpoint(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_model_channel_borrows_what_it_lacks_from_the_main_connection() {
+        let secret = |s: &str| Some(crate::win::crypto::encrypt_secret(s).unwrap());
+        let main = AppConfig {
+            base_url: "https://main.example/v1".into(),
+            deep_model: "main-model".into(),
+            api_key_encrypted: secret("main-key"),
+            ..Default::default()
+        };
+        let (channel, key) = model_channel(&main).unwrap();
+        assert_eq!((channel.cloud_model.as_str(), channel.cloud_base_url.as_str()), ("main-model", "https://main.example/v1"));
+        assert_eq!(key.as_deref(), Some("main-key"));
+
+        let own_model = AppConfig {
+            use_api: UseApiConfig { cloud_model: "desk-model".into(), ..Default::default() },
+            ..main.clone()
+        };
+        let (channel, key) = model_channel(&own_model).unwrap();
+        assert_eq!((channel.cloud_model.as_str(), channel.cloud_base_url.as_str()), ("desk-model", "https://main.example/v1"));
+        assert_eq!(channel.routing_mode, UseApiRoutingMode::CloudOnly);
+        assert_eq!(key.as_deref(), Some("main-key"));
+
+        let own_channel = AppConfig {
+            use_api: UseApiConfig {
+                cloud_model: "desk-model".into(),
+                cloud_base_url: "https://desk.example/v1".into(),
+                cloud_api_key_encrypted: secret("desk-key"),
+                ..Default::default()
+            },
+            ..main
+        };
+        let (channel, key) = model_channel(&own_channel).unwrap();
+        assert_eq!(channel.cloud_base_url, "https://desk.example/v1");
+        assert_eq!(key.as_deref(), Some("desk-key"));
+    }
 
     #[test]
     fn hybrid_router_escalates_to_cloud_after_repeated_local_misses() {

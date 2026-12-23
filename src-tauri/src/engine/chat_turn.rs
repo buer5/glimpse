@@ -122,10 +122,7 @@ pub async fn run(
                 (resp.text, resp.tool_calls, resp.usage)
             }
         };
-        usage.input_tokens += spent.input_tokens;
-        usage.output_tokens += spent.output_tokens;
-        usage.cached_tokens += spent.cached_tokens;
-        usage.finish_reason = spent.finish_reason;
+        usage.add(spent);
         if reply_text.contains(PRIVACY_SENTINEL) {
             return Ok(TurnReply { text: String::new(), usage, agent_task: None, saved_rounds, privacy_blocked: true });
         }
@@ -357,7 +354,7 @@ async fn run_call(turn: &Turn<'_>, call: Result<ChatCall, String>) -> Result<(To
         let mut unanswered = card.clone();
         crate::engine::agent::ask_outcome(&mut unanswered, None);
         kept.unanswered = Some(unanswered);
-        let question = Question::ask_reply(turn.app, &card.id, turn.session_id);
+        let question = Question::ask_reply(turn.app, &card, turn.session_id);
         announce(turn, &card);
         let answer = question.answer().await;
         crate::engine::agent::ask_outcome(&mut card, answer);
@@ -375,7 +372,7 @@ async fn run_call(turn: &Turn<'_>, call: Result<ChatCall, String>) -> Result<(To
             PermDecision::Deny => {
                 card.status = "denied".into();
                 card.note = Some("权限设置已禁止".into());
-                card.output = Some(crate::engine::approval::domain_deny_message(dc.domain, dc.action));
+                card.output = Some(dc.deny_message());
                 return Ok((save(turn, card)?, None));
             }
             PermDecision::Allow => {
@@ -414,7 +411,7 @@ async fn run_call(turn: &Turn<'_>, call: Result<ChatCall, String>) -> Result<(To
                     return Ok((save(turn, card)?, None));
                 }
                 let mut kept = Kept::new(turn, &card)?;
-                let question = Question::ask(turn.app, &card.id, turn.session_id);
+                let question = Question::ask(turn.app, &card, turn.session_id);
                 announce(turn, &ToolCard { confirm: None, ..card.clone() });
                 let answer = question.answer().await;
                 card.confirm = None;
@@ -503,7 +500,7 @@ async fn run_connected(turn: &Turn<'_>, mut card: ToolCard, call: ConnectedCall)
     }
     let mut kept = Kept::new(turn, &card)?;
     if call.asks {
-        let question = Question::ask(turn.app, &card.id, turn.session_id);
+        let question = Question::ask(turn.app, &card, turn.session_id);
         // The panel answers the question. Confirmed on the stored card instead, after switching
         // conversations, the answer reaches it through `resolve_tool_card`.
         announce(turn, &ToolCard { confirm: None, ..card.clone() });

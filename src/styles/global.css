@@ -8,7 +8,7 @@
 @source "../../workspace.html";
 
 /* ============================================================================
-   Windows 11 Fluent Design + Acrylic Frosted Glass Tokens
+   Colours and sizes. app.css sets its own over these for the big and the small window.
    ============================================================================ */
 
 :root {
@@ -34,6 +34,18 @@
   --focus-ring: rgba(37, 99, 235, 0.55);
   --radius-card: 10px;
   --radius-control: 6px;
+}
+
+@theme inline {
+  /* Steps the app windows set in app.css. */
+  --spacing-row: 12px;
+  --text-micro: var(--fs-micro);
+  --text-caption: var(--fs-caption);
+  --text-ui: var(--fs-ui);
+  --text-body: var(--fs-body);
+  --text-title: var(--fs-title);
+  --text-heading: var(--fs-heading);
+  --text-display: var(--fs-display);
 }
 
 html.dark {
@@ -618,57 +630,8 @@ button:active > .orb {
 }
 
 /* ============================================================================
-   Windows 11 Fluent Acrylic Flyout Panel & Controls
+   Controls every window shares
    ============================================================================ */
-
-@keyframes win-flyout-open {
-  0% {
-    opacity: 0;
-    transform: translateY(8px);
-  }
-  100% {
-    opacity: 1;
-    transform: translateY(0);
-  }
-}
-
-@keyframes win-flyout-close {
-  0% {
-    opacity: 1;
-    transform: translateY(0);
-  }
-  100% {
-    opacity: 0;
-    transform: translateY(6px);
-  }
-}
-
-.win-acrylic-shell {
-  background: var(--bg-canvas);
-}
-
-.win-flyout-open {
-  animation: win-flyout-open 180ms cubic-bezier(0.16, 1, 0.3, 1) both;
-}
-
-.win-flyout-close {
-  animation: win-flyout-close 120ms cubic-bezier(0.4, 0, 1, 1) both;
-}
-
-.win-btn {
-  background: var(--bg-surface);
-  border: 1px solid var(--border-hairline);
-  border-radius: 4px;
-  transition: background-color 140ms ease, border-color 140ms ease;
-}
-
-.win-btn:hover {
-  background: var(--bg-subtle);
-}
-
-.win-btn:active {
-  opacity: 0.85;
-}
 
 /* Windows 11 Fluent Toggle Switch */
 .win-switch {
@@ -706,7 +669,7 @@ button:active > .orb {
 }
 
 /* ============================================================================
-   Shared panel primitives (settings / history / memory)
+   Panels, fields and rows
    ============================================================================ */
 
 .ui-card {
@@ -715,12 +678,6 @@ button:active > .orb {
   background: var(--bg-surface);
   color: var(--text-primary);
   min-width: 0;
-}
-
-.win-acrylic-shell :focus-visible {
-  outline: 2px solid var(--focus-ring);
-  outline-offset: 1px;
-  border-radius: 4px;
 }
 
 /* Fluent text field: hairline border + accent underline on focus */
@@ -863,21 +820,7 @@ html.dark .ui-select-menu {
   padding: 0 6px;
 }
 
-/* Settings group: one surface, rows separated by hairlines (no nested cards) */
-.ui-group-title {
-  padding: 0 2px 6px;
-  font-size: 11px;
-  font-weight: 600;
-  color: var(--text-secondary);
-}
-
-.ui-group {
-  border-radius: 6px;
-  border: 1px solid var(--border-hairline);
-  background: var(--bg-surface);
-  overflow: hidden;
-}
-
+/* Rows separated by hairlines */
 .ui-row {
   display: flex;
   align-items: center;
@@ -896,18 +839,6 @@ html.dark .ui-select-menu {
 
 .ui-block {
   padding: 10px 12px;
-}
-
-.ui-row-title {
-  font-size: 12px;
-  color: var(--text-primary);
-}
-
-.ui-row-desc {
-  margin-top: 1px;
-  font-size: 10.5px;
-  line-height: 1.45;
-  color: var(--text-muted);
 }
 
 .ui-label {
@@ -987,18 +918,6 @@ html.dark .ui-select-menu {
   font-weight: 600;
 }
 
-/* List rows with hover-revealed actions */
-.ui-list-item .ui-list-actions {
-  opacity: 0;
-  transition: opacity 120ms ease;
-}
-
-.ui-list-item:hover .ui-list-actions,
-.ui-list-item:focus-within .ui-list-actions,
-.ui-list-item[data-active="true"] .ui-list-actions {
-  opacity: 1;
-}
-
 /* Meter */
 .ui-meter {
   height: 4px;
@@ -1024,7 +943,7 @@ html.dark .ui-select-menu {
 }
 
 /* ============================================================================
-   Assistant panel: drawer, avatar, starter cards, composer
+   Conversation: menu, avatar, composer
    ============================================================================ */
 
 :root {
@@ -1033,42 +952,6 @@ html.dark .ui-select-menu {
 
 html.dark {
   --bg-elevated: rgba(24, 24, 27, 0.98);
-}
-
-.drawer-panel {
-  background: var(--bg-elevated);
-  animation: drawer-in 200ms cubic-bezier(0.16, 1, 0.3, 1) both;
-}
-
-.drawer-scrim {
-  background: rgba(0, 0, 0, 0.18);
-  animation: scrim-in 200ms ease both;
-}
-
-.drawer-item {
-  width: 100%;
-  height: 34px;
-  padding: 0 10px;
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  border-radius: 6px;
-  font-size: 13px;
-  color: var(--text-secondary);
-  text-align: left;
-  cursor: pointer;
-  transition: background-color 120ms ease, color 120ms ease;
-}
-
-.drawer-item:hover {
-  background: var(--bg-subtle);
-  color: var(--text-primary);
-}
-
-.drawer-item[data-active="true"] {
-  background: var(--accent-soft);
-  color: var(--accent);
-  font-weight: 600;
 }
 
 @keyframes drawer-in {
@@ -1148,45 +1031,6 @@ html.dark {
   }
 }
 
-.starter-card {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 2px;
-  padding: 12px;
-  border-radius: 12px;
-  border: 1px solid var(--border-hairline);
-  background: var(--bg-surface);
-  text-align: left;
-  cursor: pointer;
-  transition: border-color 140ms ease, background-color 140ms ease;
-}
-
-.starter-card:hover {
-  border-color: color-mix(in srgb, var(--accent) 45%, transparent);
-}
-
-.starter-card:disabled {
-  opacity: 0.5;
-  pointer-events: none;
-}
-
-.starter-card > :first-child {
-  margin-bottom: 6px;
-}
-
-.starter-title {
-  font-size: 12.5px;
-  font-weight: 600;
-  color: var(--text-primary);
-}
-
-.starter-desc {
-  font-size: 11px;
-  line-height: 1.45;
-  color: var(--text-muted);
-}
-
 .composer {
   border-radius: 16px;
   border: 1px solid var(--border-hairline);
@@ -1226,35 +1070,6 @@ html.dark {
 .send-btn:disabled {
   opacity: 0.35;
   pointer-events: none;
-}
-
-/* Today sheet: opaque so the chat underneath never shows through */
-.today-sheet {
-  background: #f8f8f7;
-}
-
-html.dark .today-sheet {
-  background: #0d0d0f;
-}
-
-.today-drawer {
-  background: #fbfbfa;
-  animation: today-drawer-up 200ms cubic-bezier(0.16, 1, 0.3, 1) both;
-}
-
-html.dark .today-drawer {
-  background: #17171a;
-}
-
-@keyframes today-drawer-up {
-  from {
-    transform: translateY(24px);
-    opacity: 0;
-  }
-  to {
-    transform: translateY(0);
-    opacity: 1;
-  }
 }
 
 /* Three dots while the voice request is being recognised or answered */
@@ -1423,36 +1238,10 @@ select:focus-visible {
 .stats-reveal {
   animation: stats-reveal 360ms cubic-bezier(0.2, 0.7, 0.2, 1) both;
 }
-.today-drawer {
-  animation: drawer-slide-up 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
-}
-.drawer-scrim {
-  animation: fade-in 180ms ease both;
-}
-.ui-group {
-  transition: border-color 160ms ease, background-color 160ms ease;
-}
 .ui-list-item {
   transition: background-color 140ms ease;
 }
-@keyframes drawer-slide-up {
-  from {
-    opacity: 0;
-    transform: translateY(14px);
-  }
-  to {
-    opacity: 1;
-    transform: none;
-  }
-}
-@keyframes fade-in {
-  from {
-    opacity: 0;
-  }
-  to {
-    opacity: 1;
-  }
-}
+
 @keyframes stats-reveal {
   from {
     opacity: 0;
@@ -1465,13 +1254,10 @@ select:focus-visible {
 }
 @media (prefers-reduced-motion: reduce) {
   .stats-reveal,
-  .today-drawer,
-  .drawer-scrim,
   .menu-pop,
   .ui-pop {
     animation: none;
   }
-  .ui-group,
   .ui-list-item {
     transition: none;
   }

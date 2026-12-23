@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::Duration;
-use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, WebviewUrl, WebviewWindowBuilder, Window, WindowEvent};
+use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, Theme, WebviewUrl, WebviewWindowBuilder, Window, WindowEvent};
 
 pub const LABEL: &str = "workspace";
 const WIDTH: f64 = 1240.0;
@@ -147,9 +147,26 @@ fn hide(window: &Window) {
         if let Some(w) = app.get_window(LABEL) {
             if !w.is_visible().unwrap_or(true) {
                 let _ = w.destroy();
+                crate::engine::browser::forget_pages();
             }
         }
     });
+}
+
+/// The look chosen in Settings; `None` follows Windows.
+fn chosen_theme(app: &AppHandle) -> Option<Theme> {
+    match app.state::<crate::state::AppState>().runtime.lock().unwrap().config.theme.as_str() {
+        "light" => Some(Theme::Light),
+        "dark" => Some(Theme::Dark),
+        _ => None,
+    }
+}
+
+/// Gives the title bar and the pages of the built-in browser the look chosen in Settings.
+pub fn follow_theme(app: &AppHandle) {
+    if let Some(window) = app.get_window(LABEL) {
+        let _ = window.set_theme(chosen_theme(app));
+    }
 }
 
 /// The window, not its page: with the built-in browser it holds two webviews, and only `Window`
@@ -159,6 +176,7 @@ fn build(app: &AppHandle) -> Result<Window, String> {
         .title("Glimpse Studio")
         .inner_size(WIDTH, HEIGHT)
         .min_inner_size(MIN_WIDTH, MIN_HEIGHT)
+        .theme(chosen_theme(app))
         .resizable(true)
         .visible(false)
         .build()
@@ -236,6 +254,8 @@ pub fn open_workspace(app: &AppHandle) -> Result<(), String> {
         window.show().map_err(|e| format!("打开大窗口失败：{e}"))?;
     }
     let _ = window.set_focus();
+    // Closing the window hid the page of its built-in browser as well.
+    crate::engine::browser::sync_bounds(app);
     Ok(())
 }
 

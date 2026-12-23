@@ -50,6 +50,8 @@ pub struct SessionItem {
     /// The project the conversation is in.
     pub project: Option<String>,
     pub pinned: bool,
+    /// An agent's task in it is not done: at work, stopped halfway, or out of budget.
+    pub unfinished: bool,
     pub preview: String,
     pub matched_snippet: Option<String>,
     pub created_at: i64,
@@ -221,7 +223,8 @@ pub fn list_sessions(
         "SELECT s.id, s.title, s.scene_tag, s.source_app, s.pinned,
                 COALESCE((SELECT m.content FROM messages m WHERE m.session_id = s.id AND m.role NOT IN ('tool', 'context') ORDER BY m.created_at DESC, m.rowid DESC LIMIT 1), '') AS preview,
                 s.created_at, s.updated_at, s.origin,
-                (SELECT p.name FROM projects p WHERE p.id = s.project_id) AS project
+                (SELECT p.name FROM projects p WHERE p.id = s.project_id) AS project,
+                EXISTS (SELECT 1 FROM agent_checkpoints c WHERE c.session_id = s.id) AS unfinished
          FROM sessions s
          WHERE 1=1",
     );
@@ -264,6 +267,7 @@ pub fn list_sessions(
                 origin: r.get(8)?,
                 project: r.get(9)?,
                 pinned: pinned_int != 0,
+                unfinished: r.get(10)?,
                 preview: r.get(5)?,
                 matched_snippet: None,
                 created_at: r.get(6)?,
@@ -360,6 +364,16 @@ pub fn toggle_session_pin(conn: &Connection, id: &str) -> Result<bool, String> {
     .map_err(|e| format!("Failed to toggle session pin: {e}"))?;
 
     Ok(next != 0)
+}
+
+/// The conversation to go on in: `id`, unless it was deleted since. A routine or a team's task can
+/// still point at one that is gone.
+pub fn still_there(conn: &Connection, id: Option<String>) -> Result<Option<String>, String> {
+    let Some(id) = id.filter(|s| !s.trim().is_empty()) else { return Ok(None) };
+    let there: bool = conn
+        .query_row("SELECT EXISTS(SELECT 1 FROM sessions WHERE id = ?1)", params![id], |r| r.get(0))
+        .map_err(|e| format!("Failed to read session: {e}"))?;
+    Ok(there.then_some(id))
 }
 
 pub fn delete_session(conn: &Connection, id: &str) -> Result<(), String> {

@@ -1,5 +1,40 @@
 # Changelog
 
+## 4.0.0-beta.11
+
+-   **大窗口和小窗一起重做，用同一套设计**（[app.css](src/styles/app.css)、[panel.css](src/styles/panel.css)）：
+    -   从窗口、面板、输入框到按钮用同一套同心圆角和连续曲率；配色统一为中性画布、`1px` 细线和单一蓝色强调，深浅两套外观各自校准。
+    -   次要操作收进行尾的「⋯」和右键菜单，指到那一行或用键盘走到时出现；详情和不常用的设置收成一行，行上写着现在的值，点一下原地展开。等你同意、等你回答、出错和没做完的事一直显示在原处。
+-   **大窗口**（[workspace/](src/workspace)）：
+    -   顶栏直达首页、对话、规划、项目、Bots、生态，右上角是搜索、设置和新对话；`Ctrl+K` 搜索对话、Bot、项目和命令，`Ctrl+N` 开新对话，`Ctrl+,` 打开设置。
+    -   首页把今天的日程排成时间轴，下方是待办、最近对话、Bots 和今天用过的程序；规划页是随窗口撑满的整周视图，说一句就能加日程、待办、提醒和例行任务。
+-   **小窗**（[panel/](src/panel)、[overlay.rs](src-tauri/src/win/overlay.rs)）：
+    -   打开先看到今天最该留心的几件事；今天、随手记、日程、记忆本、最近对话和设置收在左上角的菜单里，`Ctrl+K` 直接搜或者直接问。
+    -   怎么回答、用哪档模型、想多深合在输入框的一个菜单里；看一眼屏幕、说一句、实时转录和命令收在「＋」里。
+    -   实时转录在小窗收起后继续记，再打开还在原处；听不了时写明原因。
+    -   窗口改为实底，圆角和外框由界面自己画。
+-   **对话与 Bots 连续不断**（[live.ts](src/workspace/chat/live.ts)、[timeline.ts](src/workspace/chat/timeline.ts)）：
+    -   切到别的页面再回来，打开的对话、正在进行的回答和等你同意的操作都在原处；回答按发生的顺序显示每一步，结束时画面保持稳定。
+    -   Agent 等你同意或回答时，两个窗口里随时打开那段对话都能答复；你在看别的对话时，小窗顶部会提示并带你过去，大窗口的首页和对话列表标出是哪一段（[agent.rs](src-tauri/src/engine/agent.rs)）。
+    -   几段对话同时在回答时，小窗只显示打开着的那一段。
+    -   停下 Agent 后，大小窗口和 Bots 同时显示为已停下。
+    -   小窗收起再打开，停在收起前的那段对话，新开的和翻出来的旧对话都一样（[state.rs](src-tauri/src/state.rs)）。
+    -   一处改动，两个窗口马上都能看到：日程、提醒、待办、例行任务、记忆，以及对话的置顶、改名和删除（[ipc.ts](src/shared/ipc.ts)、[events.rs](src-tauri/src/events.rs)）。
+    -   删除对话时，里面正在做的事先停下；还有没做完的任务会在确认时写明，到期自动清理会留下这样的对话（[db.rs](src-tauri/src/storage/db.rs)）。
+    -   在项目页说一句，就开一段归在这个项目里的对话；输入框的「＋」里可以带上屏幕画面和最近看到的内容。
+-   **设置分成 8 个分区，改了就生效；接口地址、密钥和模型填好后一起保存**（[settings/](src/workspace/settings)）：
+    -   模型与计费、感知与隐私、语音、Agents 与权限、日历与同步、划词菜单、快捷键、通用；每个分区先放最常改的几项。
+    -   操控桌面的模型自动借用主接口的地址和密钥，连接测试与实际运行用同一套设置（[computer_use/mod.rs](src-tauri/src/engine/computer_use/mod.rs)）；移除了对运行没有影响的并发数和每分钟请求数两项。
+-   **内置浏览器**（[browser/](src/workspace/browser)、[browser.rs](src-tauri/src/engine/browser.rs)）：
+    -   对话和 Bot 旁边都能打开：Agent 或 Bot 用到网页时，大窗口停在它的那段对话旁，要你同意的按钮就在网页边上；在别处点开链接会直接带到网页前。
+    -   修复大窗口第一次由网页带出来时可能卡死的问题；收起大窗口或浏览器面板后再打开，网页仍在原处。
+    -   网页区与面板同心圆角，跟随面板拖宽、缩放和让位；地址栏认得本机地址和端口。
+    -   Agent 要点按钮或填表时，确认条写明它所在的网页；「Agent 正在用」只出现在它自己的标签上。
+    -   标题栏和网页跟随软件选定的外观（[window_coordinator.rs](src-tauri/src/win/window_coordinator.rs)）。
+-   **用量页**（[token/](src/workspace/token)、[chat_turn.rs](src-tauri/src/engine/chat_turn.rs)）：热力图按天铺满并标出日期，同一厂商的模型用深浅区分，会话图表铺满整栏；对话的用量按实际模型记账并计入花费，缓存写入和推理 Token 一并统计。
+-   **内置技能包**（[skills.rs](src-tauri/src/storage/skills.rs)、[migrations.rs](src-tauri/src/storage/migrations.rs)）：推荐工具与 Agent 实际拥有的工具一致，已安装的内置技能包在升级时自动更新。
+-   **前端按页面拆分**（[shared/](src/shared)）：两个窗口每页一个文件或目录；菜单、面板、搜索框这些控件，以及日程、待办、提醒、例行任务、记忆和 Agent 消息的逻辑只有一份，两个窗口共用。
+
 ## 4.0.0-beta.10
 
 -   **Skydive UseAPI 与流式传输修复**（[UseApiSettings.tsx](src/panel/tabs/UseApiSettings.tsx)、[computer_use/mod.rs](src-tauri/src/engine/computer_use/mod.rs)）：

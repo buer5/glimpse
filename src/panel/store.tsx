@@ -15,6 +15,7 @@ import {
   streamMockReply,
 } from "../shared/mockModel";
 import type {
+  AgentEvent,
   AgentMode,
   AgentRequest,
   AssistantEntryRequest,
@@ -31,8 +32,8 @@ import type {
   ToolCard,
   UpdateCheckInfo,
 } from "../shared/types";
-import { displayText, extractFollowups } from "./tabs/agentUi";
-import type { SettingsSection } from "./tabs/SettingsTab";
+import { displayText, extractFollowups } from "../shared/agent/protocol";
+import type { SettingsSection } from "../workspace/settings/sections";
 
 export interface UiMessage {
   id: string;
@@ -58,16 +59,22 @@ export interface UiMessage {
   };
 }
 
+type RunBudget = Extract<AgentEvent, { kind: "budget" }>;
+
 interface PanelContextValue {
   snap: StateSnapshot | null;
   isDark: boolean;
+  toggleTheme: () => void;
   hasApiKey: boolean;
-  refreshConfigMeta: () => void;
   tab: PanelTab;
   setTab: (t: PanelTab) => void;
   activeSessionId: string | null;
   messages: UiMessage[];
   streaming: boolean;
+  /** When the reply or run under way began. */
+  startedAt: number | null;
+  /** What the agent's run has used so far. */
+  budget: RunBudget | undefined;
   streamError: string | null;
   clearStreamError: () => void;
   draft: string;
@@ -125,7 +132,6 @@ interface PanelContextValue {
   goal: string | null;
   setGoal: (g: string | null) => void;
   updateInfo: UpdateCheckInfo | null;
-  refreshUpdateCheck: () => Promise<void>;
   /** Hands something typed on another page to the chat, which files it with its tools. False
    * while another reply is under way. */
   submitAssistantEntry: (req: AssistantEntryRequest) => Promise<boolean>;
@@ -133,17 +139,13 @@ interface PanelContextValue {
   setScheduleView: (view: ScheduleView) => void;
   /** Opens the schedule page at one of its parts. */
   openSchedule: (view: ScheduleView) => void;
-  settingsSection: SettingsSection;
-  /** Opens the settings at a section. */
+  /** Opens the settings, which are in the big window, at a section. */
   openSettings: (section: SettingsSection) => void;
   paletteOpen: boolean;
   setPaletteOpen: (open: boolean | ((prev: boolean) => boolean)) => void;
-  simulateRetryChat: () => Promise<void>;
 }
 
 const AGENT_MODE_KEY = "glimpse.agentMode";
-
-/** How an entry from another page is put to the model. */
 
 /** Separates a chat message from the attached files' text, which the bubble does not show. */
 export const ATTACHMENT_MARKER = "\n\n[附件内容]\n";
@@ -188,6 +190,14 @@ export function PanelProvider({ children }: { children: ReactNode }) {
   const messagesRef = useRef<UiMessage[]>(messages);
   messagesRef.current = messages;
   const [streaming, setStreaming] = useState(false);
+  const [startedAt, setStartedAt] = useState<number | null>(null);
+  /** The run was already going when its conversation was opened, so when it began is not known. */
+  const joinedRef = useRef(false);
+  useEffect(() => {
+    setStartedAt(streaming && !joinedRef.current ? Date.now() : null);
+    joinedRef.current = false;
+  }, [streaming]);
+  const [budget, setBudget] = useState<RunBudget>();
   const [streamError, setStreamError] = useState<string | null>(null);
   const [draft, setDraft] = useState("");
   const [attachScreen, setAttachScreen] = useState(true);
@@ -214,6 +224,10 @@ export function PanelProvider({ children }: { children: ReactNode }) {
   const [planReady, setPlanReady] = useState(false);
   // The permission mode of the latest agent run, to tell a finished plan from finished work.
   const runModeRef = useRef<AgentMode>("Default");
+  const runningRef = useRef<string[]>([]);
+  runningRef.current = snap?.agent_running_sessions ?? [];
+  /** While a run in a new conversation starts: the ones that were going before it. */
+  const othersRef = useRef<string[] | null>(null);
 
   const setAgentMode = useCallback((m: AgentMode) => {
     localStorage.setItem(AGENT_MODE_KEY, m);
@@ -228,13 +242,11 @@ export function PanelProvider({ children }: { children: ReactNode }) {
   const mockAbortRef = useRef<AbortController | null>(null);
   const mockApprovalResolveRef = useRef<((approve: boolean) => void) | null>(null);
   const [scheduleView, setScheduleView] = useState<ScheduleView>("events");
-  const [settingsSection, setSettingsSection] = useState<SettingsSection>("model");
   const openSchedule = useCallback((view: ScheduleView) => {
     setScheduleView(view);
     setTab("schedule");
   }, []);
   const openSettings = useCallback((section: SettingsSection) => {
-    setSettingsSection(section);
     api.openWorkspaceSettings(section).catch(() => {});
   }, []);
   const [updateInfo, setUpdateInfo] = useState<UpdateCheckInfo | null>(null);
@@ -352,6 +364,8 @@ export function PanelProvider({ children }: { children: ReactNode }) {
     const todayTimer = window.setInterval(() => refreshTodayCache(false), 25 * 60 * 1000);
     const onPreviewUpdate = (e: Event) => setUpdateInfo((e as CustomEvent<UpdateCheckInfo>).detail);
     window.addEventListener("glimpse:preview-update", onPreviewUpdate);
+    // The key may have been filled in in the big window meanwhile.
+    window.addEventListener("focus", refreshConfigMeta);
     const unTodayUpdated = api.onTodayUpdated((b) => {
       setTodayBriefCache(b);
       if (b.insight) setTodayInsightCache(b.insight);
@@ -381,7 +395,11 @@ export function PanelProvider({ children }: { children: ReactNode }) {
     const unScanErr = api.onScanError((err) => {
       setStreamError(`扫屏请求失败：${err}`);
     });
+    // A message that starts a conversation is answered before the id is known here.
+    const isShown = (sid: string) =>
+      activeSessionIdRef.current === null ? streamingRef.current : sid === activeSessionIdRef.current;
     const unCapture = api.onCaptureAttached((ev) => {
+      if (!isShown(ev.session_id)) return;
       setMessages((prev) => {
         const idx = [...prev].reverse().findIndex((m) => m.role === "user");
         if (idx < 0) return prev;
@@ -404,10 +422,7 @@ export function PanelProvider({ children }: { children: ReactNode }) {
     });
     const unStream = api.onChatStream((ev) => {
       // Replies asked for in the big window are shown there.
-      if (ev.window) return;
-      if (activeSessionIdRef.current && ev.session_id && ev.session_id !== activeSessionIdRef.current) {
-        return;
-      }
+      if (ev.window || !isShown(ev.session_id)) return;
       if (ev.reset) {
         streamBufRef.current = "";
         setMessages((prev) =>
@@ -450,7 +465,7 @@ export function PanelProvider({ children }: { children: ReactNode }) {
     // A chat reply that calls tools: what it said so far stays above the card, and the next
     // round streams into a new bubble below it.
     const unChatTool = api.onChatTool((ev) => {
-      if (activeSessionIdRef.current && ev.session_id !== activeSessionIdRef.current) return;
+      if (!isShown(ev.session_id)) return;
       streamBufRef.current = "";
       setMessages((prev) =>
         upsertCard(
@@ -484,7 +499,7 @@ export function PanelProvider({ children }: { children: ReactNode }) {
     });
     const unAgent = api.onAgentEvent((ev) => {
       // A brand-new agent session can emit before send_agent_message has returned its id.
-      if (activeSessionIdRef.current === null && streamingRef.current) {
+      if (activeSessionIdRef.current === null && othersRef.current?.includes(ev.session_id) === false) {
         activeSessionIdRef.current = ev.session_id;
         setActiveSessionId(ev.session_id);
       }
@@ -512,6 +527,8 @@ export function PanelProvider({ children }: { children: ReactNode }) {
         );
       } else if (ev.kind === "tool") {
         setMessages((prev) => upsertCard(prev, ev.card));
+      } else if (ev.kind === "budget") {
+        setBudget(ev);
       } else if (ev.kind === "compacted") {
         setMessages((prev) => [...prev, { id: crypto.randomUUID(), role: "summary", content: ev.summary }]);
       } else if (ev.kind === "done") {
@@ -520,7 +537,7 @@ export function PanelProvider({ children }: { children: ReactNode }) {
         setStreaming(false);
         if (ev.error) setStreamError(ev.error);
         const sid = ev.session_id;
-        const planned = runModeRef.current === "Plan" && !ev.error;
+        const planned = runModeRef.current === "Plan" && !ev.error && !ev.stopped;
         api
           .lastRunChanges(sid)
           .then((changes) => {
@@ -553,6 +570,7 @@ export function PanelProvider({ children }: { children: ReactNode }) {
       window.clearInterval(updateTimer);
       window.clearInterval(todayTimer);
       window.removeEventListener("glimpse:preview-update", onPreviewUpdate);
+      window.removeEventListener("focus", refreshConfigMeta);
       unTodayUpdated.then((fn) => fn());
       unUpdateAvailable.then((fn) => fn());
       unWeb.then((fn) => fn());
@@ -581,7 +599,6 @@ export function PanelProvider({ children }: { children: ReactNode }) {
       const dark = theme === "dark" ? true : theme === "light" ? false : mq.matches;
       root.classList.toggle("dark", dark);
       setIsDark(dark);
-      api.syncPanelTheme(dark).catch(() => {});
     };
 
     applyTheme();
@@ -602,21 +619,16 @@ export function PanelProvider({ children }: { children: ReactNode }) {
     }
   }, [snap?.has_dropped_payload]);
 
-  useEffect(() => {
-    if (!activeSessionId) return;
-    // Never overwrite in-flight streaming tokens when a brand-new session id is assigned
-    if (streamingRef.current) return;
-    api
-      .getSessionMessages(activeSessionId)
-      .then((list) => {
-        if (!streamingRef.current) {
-          setMessages(list.filter((m) => m.role !== "context").map(toUiMessage));
-        }
-      })
-      .catch(() => {});
-  }, [activeSessionId]);
+  const toggleTheme = useCallback(() => {
+    void api.getConfig().then((cfg) => api.saveConfig({ ...cfg, api_key: null, theme: isDark ? "light" : "dark" }));
+  }, [isDark]);
 
   const openSession = useCallback((sid: string) => {
+    void api.setActiveSession(sid).catch(() => {});
+    if (sid === activeSessionIdRef.current) {
+      setTab("chat");
+      return;
+    }
     streamingRef.current = false;
     setStreaming(false);
     setStreamError(null);
@@ -626,23 +638,12 @@ export function PanelProvider({ children }: { children: ReactNode }) {
     setTab("chat");
   }, [adoptSessionMode]);
 
-  const deleteSession = useCallback(async (id: string) => {
-    await api.deleteSession(id);
-    if (id === activeSessionIdRef.current) {
-      streamingRef.current = false;
-      streamBufRef.current = "";
-      setStreaming(false);
-      setActiveSessionId(null);
-      setMessages([]);
-      setStreamError(null);
-    }
-  }, []);
-
   const clearStreamError = useCallback(() => {
     setStreamError(null);
   }, []);
 
   const startNewChat = useCallback(() => {
+    void api.setActiveSession(null).catch(() => {});
     if (streamingRef.current) {
       api.stopChatStream().catch(() => {});
     }
@@ -657,6 +658,51 @@ export function PanelProvider({ children }: { children: ReactNode }) {
     adoptSessionMode(null);
   }, [adoptSessionMode]);
 
+  useEffect(() => {
+    if (!activeSessionId) return;
+    // Never overwrite in-flight streaming tokens when a brand-new session id is assigned
+    if (streamingRef.current) return;
+    Promise.all([api.getSessionMessages(activeSessionId), api.getState()])
+      .then(([list, { agent_running_sessions: running }]) => {
+        if (streamingRef.current || activeSessionId !== activeSessionIdRef.current) return;
+        setMessages(list.filter((m) => m.role !== "context").map(toUiMessage));
+        // An agent at work in it can have nothing new to say for a while.
+        if (running.includes(activeSessionId)) {
+          joinedRef.current = true;
+          streamingRef.current = true;
+          setStreaming(true);
+        }
+      })
+      .catch((e) => {
+        if (activeSessionId !== activeSessionIdRef.current) return;
+        // What cannot be read cannot be gone on with either.
+        startNewChat();
+        setStreamError(String(e));
+      });
+  }, [activeSessionId, startNewChat]);
+
+  /** These conversations are gone: if one is open here, a new one takes its place. */
+  const leaveSessions = useCallback(
+    (ids: string[]) => {
+      if (activeSessionIdRef.current && ids.includes(activeSessionIdRef.current)) startNewChat();
+    },
+    [startNewChat]
+  );
+  const deleteSession = useCallback(
+    async (id: string) => {
+      await api.deleteSession(id);
+      leaveSessions([id]);
+    },
+    [leaveSessions]
+  );
+  // The big window deletes them too, and so does the time they are kept for.
+  useEffect(() => {
+    const un = api.onSessionsDeleted(leaveSessions);
+    return () => {
+      un.then((fn) => fn());
+    };
+  }, [leaveSessions]);
+
   const [goal, setGoal] = useState<string | null>(null);
   const goalRef = useRef<string | null>(null);
   goalRef.current = goal;
@@ -666,9 +712,11 @@ export function PanelProvider({ children }: { children: ReactNode }) {
       setStreamError(null);
       setAgentRequest(null);
       setPlanReady(false);
+      setBudget(undefined);
       runModeRef.current = mode;
       agentStepBufRef.current = {};
       streamingRef.current = true;
+      othersRef.current = runningRef.current;
       setStreaming(true);
 
       if (!isTauriRuntime()) {
@@ -754,6 +802,8 @@ export function PanelProvider({ children }: { children: ReactNode }) {
         streamingRef.current = false;
         setStreaming(false);
         setStreamError(String(e));
+      } finally {
+        othersRef.current = null;
       }
     },
     []
@@ -884,10 +934,6 @@ export function PanelProvider({ children }: { children: ReactNode }) {
       if (!promptOverride) setDraft("");
 
       setStagedDrop(null);
-      // One screenshot per ask, like any attachment: follow-ups stay on the topic being discussed
-      // instead of each pulling in whatever is on screen by then.
-      const nextIdx = draft ? "" : "";
-      void nextIdx;
       const image = images.length > 0 ? await composeImages(images).catch(() => images[0]) : null;
       streamBufRef.current = "";
       streamingRef.current = true;
@@ -1214,46 +1260,6 @@ export function PanelProvider({ children }: { children: ReactNode }) {
     );
   }, [addNotice, messages]);
 
-  const simulateRetryChat = useCallback(async () => {
-    if (streamingRef.current) return;
-    setTab("chat");
-    setMessages((prev) => [
-      ...prev,
-      { id: crypto.randomUUID(), role: "user", content: "总结一下刚才的 SQLite 索引修复方案" },
-      { id: crypto.randomUUID(), role: "notice", content: "模型接口返回 429 限流，0.8s 后第 1 次自动退避重试…" },
-    ]);
-    streamingRef.current = true;
-    setStreaming(true);
-    const ac = new AbortController();
-    mockAbortRef.current = ac;
-    const msgId = `mock-retry-${Date.now()}`;
-    const reply = "重连成功：已补充 `messages_ad` / `messages_au` 触发器，删除或截断消息时同步清理 `messages_fts`，并兼容中文 `LIKE` 子串查询。";
-    try {
-      await new Promise((r) => setTimeout(r, 420));
-      if (ac.signal.aborted) return;
-      await streamMockReply(
-        reply,
-        (delta) => {
-          streamBufRef.current += delta;
-          const latest = streamBufRef.current;
-          setMessages((prev) => {
-            const last = prev[prev.length - 1];
-            if (last && last.role === "assistant" && last.id === msgId) {
-              return [...prev.slice(0, -1), { ...last, content: latest }];
-            }
-            return [...prev, { id: msgId, role: "assistant", content: latest }];
-          });
-        },
-        ac.signal
-      );
-    } finally {
-      mockAbortRef.current = null;
-      streamBufRef.current = "";
-      streamingRef.current = false;
-      setStreaming(false);
-    }
-  }, []);
-
   const saveMessageToMemory = useCallback((msg: UiMessage) => {
     if (msg.savedMemory && msg.savedMemoryId) {
       api
@@ -1325,7 +1331,7 @@ export function PanelProvider({ children }: { children: ReactNode }) {
         runAgentTask(task);
         addNotice(notice);
       },
-      openConnections: () => openSettings("connections"),
+      openConnections: () => openSettings("calendar"),
       scheduleView,
       setScheduleView,
     }),
@@ -1337,13 +1343,15 @@ export function PanelProvider({ children }: { children: ReactNode }) {
       value={{
         snap,
         isDark,
+        toggleTheme,
         hasApiKey,
-        refreshConfigMeta,
         tab,
         setTab,
         activeSessionId,
         messages,
         streaming,
+        startedAt,
+        budget,
         streamError,
         clearStreamError,
         draft,
@@ -1392,25 +1400,18 @@ export function PanelProvider({ children }: { children: ReactNode }) {
         goal,
         setGoal,
         updateInfo,
-        refreshUpdateCheck,
         submitAssistantEntry,
         scheduleView,
         setScheduleView,
         openSchedule,
-        settingsSection,
         openSettings,
         paletteOpen,
         setPaletteOpen,
-        simulateRetryChat,
       }}
     >
       <HostProvider value={host}>{children}</HostProvider>
     </PanelContext.Provider>
   );
-}
-
-export function useOptionalPanelStore() {
-  return useContext(PanelContext);
 }
 
 export function usePanelStore() {

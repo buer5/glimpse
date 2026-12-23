@@ -142,20 +142,23 @@ pub fn init_schema(conn: &Connection) -> Result<(), String> {
 }
 
 /// Applies the history retention setting (`AppConfig::history_retention_days`); 0 keeps all.
-pub fn apply_history_retention(conn: &Connection, retention_days: u32) -> Result<usize, String> {
+/// Gives back the conversations it deleted.
+pub fn apply_history_retention(conn: &Connection, retention_days: u32) -> Result<Vec<String>, String> {
     if retention_days == 0 {
-        return Ok(0);
+        return Ok(Vec::new());
     }
     cleanup_expired_sessions(conn, i64::from(retention_days))
 }
 
-/// Deletes unpinned sessions untouched for more than `retention_days`.
-pub fn cleanup_expired_sessions(conn: &Connection, retention_days: i64) -> Result<usize, String> {
+/// Deletes unpinned sessions untouched for more than `retention_days`. One with a task still to be
+/// finished or given up stays.
+pub fn cleanup_expired_sessions(conn: &Connection, retention_days: i64) -> Result<Vec<String>, String> {
     let cutoff = (Utc::now() - Duration::days(retention_days)).timestamp();
-    conn.execute(
-        "DELETE FROM sessions WHERE pinned = 0 AND updated_at < ?1",
-        params![cutoff],
+    conn.prepare(
+        "DELETE FROM sessions WHERE pinned = 0 AND updated_at < ?1
+         AND id NOT IN (SELECT session_id FROM agent_checkpoints) RETURNING id",
     )
+    .and_then(|mut stmt| stmt.query_map(params![cutoff], |r| r.get(0))?.collect())
     .map_err(|e| format!("Failed to clean up expired sessions: {e}"))
 }
 
@@ -245,11 +248,28 @@ mod tests {
         )
         .unwrap();
 
-        let deleted = cleanup_expired_sessions(&conn, 3).unwrap();
-        assert_eq!(deleted, 1);
+        conn.execute(
+            "INSERT INTO sessions(id, title, scene_tag, source_app, pinned, created_at, updated_at)
+             VALUES ('old-unfinished', 'Halfway', '开发', 'Glimpse Agent', 0, ?1, ?1)",
+            params![old_ts],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO agent_checkpoints(session_id, run_id, task, mode, workspace, status, updated_at)
+             VALUES ('old-unfinished', 'r1', '重构', 'Default', 'D:/work', 'interrupted', ?1)",
+            params![old_ts],
+        )
+        .unwrap();
+
+        assert_eq!(cleanup_expired_sessions(&conn, 3).unwrap(), ["old-unpinned"]);
+        let halfway = list_sessions(&conn, None, Some("Halfway"), None).unwrap();
+        assert_eq!(halfway.iter().map(|s| (s.id.as_str(), s.unfinished)).collect::<Vec<_>>(), [("old-unfinished", true)]);
+        conn.execute("DELETE FROM agent_checkpoints", []).unwrap();
+        assert_eq!(cleanup_expired_sessions(&conn, 3).unwrap(), ["old-unfinished"]);
 
         let all = list_sessions(&conn, None, None, None).unwrap();
         assert_eq!(all.len(), 2);
+        assert!(all.iter().all(|s| !s.unfinished));
         assert!(all.iter().any(|s| s.id == "old-pinned"));
         assert!(all.iter().any(|s| s.title == "Recent Rust Error"));
 

@@ -35,8 +35,7 @@ use crate::storage::memory::{
 use crate::win::capture::{capture_on_demand_with_mode, CaptureOutcome};
 use crate::win::crypto::decrypt_secret;
 use crate::win::overlay::{
-    apply_capsule_region, apply_panel_liquid_glass, resize_and_anchor_capsule,
-    set_exclude_from_capture, LogicalRect,
+    apply_capsule_region, resize_and_anchor_capsule, set_exclude_from_capture, LogicalRect,
 };
 use chrono::Utc;
 use serde::Deserialize;
@@ -50,6 +49,9 @@ fn default_true() -> bool {
 #[derive(Debug, Clone, Deserialize)]
 pub struct SendChatInput {
     pub session_id: Option<String>,
+    /// The project a new conversation is started in.
+    #[serde(default)]
+    pub project_id: Option<String>,
     pub text: String,
     pub attach_screen: bool,
     pub image_base64: Option<String>,
@@ -204,13 +206,6 @@ pub fn dismiss_unread_session(app: AppHandle, state: State<'_, AppState>) -> Sta
     state.runtime.lock().unwrap().unread_session = None;
     emit_state(&app);
     state.snapshot()
-}
-
-#[tauri::command]
-pub fn sync_panel_theme(app: AppHandle, dark: bool) {
-    if let Some(panel) = app.get_webview_window("panel") {
-        apply_panel_liquid_glass(&panel, dark);
-    }
 }
 
 #[tauri::command]
@@ -520,16 +515,12 @@ pub fn send_chat_message(
     let voice_brief_msg_id = input.voice_brief_msg_id.clone();
     let voice_brief_text = input.voice_brief_text.clone();
     let is_voice_background = voice_brief_msg_id.is_some();
-    let mut is_new_session = input
-        .session_id
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .is_none();
+    input.session_id = crate::storage::history::still_there(&state.db.lock().unwrap(), input.session_id.take())?;
+    let mut is_new_session = input.session_id.is_none();
 
     let (session_id, history_msgs, memories, connected) = {
         let conn = state.db.lock().unwrap();
-        let sid = if let Some(existing) = input.session_id.filter(|s| !s.trim().is_empty()) {
+        let sid = if let Some(existing) = input.session_id {
             if !input.skip_append_user {
                 append_message(&conn, &existing, "user", &user_text)?;
                 crate::storage::history::sync_session_on_user_turn(&conn, &existing, &user_text, false)?;
@@ -537,7 +528,7 @@ pub fn send_chat_message(
             existing
         } else {
             let title: String = user_text.chars().take(26).collect();
-            create_session_with_message(
+            let sid = create_session_with_message(
                 &conn,
                 if title.is_empty() { "视觉对话" } else { &title },
                 &scene_tag,
@@ -546,7 +537,11 @@ pub fn send_chat_message(
                 "user",
                 &user_text,
                 Utc::now().timestamp(),
-            )?
+            )?;
+            if let Some(project) = input.project_id.as_deref() {
+                crate::storage::projects::assign(&conn, &sid, Some(project))?;
+            }
+            sid
         };
         let mut msgs = get_session_messages(&conn, &sid)?;
         if let Some(ref mid) = voice_brief_msg_id {
@@ -1082,8 +1077,10 @@ pub fn list_reminders(state: State<'_, AppState>) -> Result<Vec<crate::engine::r
 
 /// Cancels one reminder, or all pending ones without an id.
 #[tauri::command]
-pub fn cancel_reminders(state: State<'_, AppState>, id: Option<String>) -> Result<usize, String> {
-    crate::engine::reminders::cancel(&state.db.lock().unwrap(), id.as_deref())
+pub fn cancel_reminders(app: AppHandle, state: State<'_, AppState>, id: Option<String>) -> Result<usize, String> {
+    let cancelled = crate::engine::reminders::cancel(&state.db.lock().unwrap(), id.as_deref())?;
+    let _ = crate::events::life_updated(&app);
+    Ok(cancelled)
 }
 
 #[tauri::command]
@@ -1524,9 +1521,16 @@ pub fn restore_backup(app: AppHandle, name: String) -> Result<(), String> {
 
 /// Opens the small window on a conversation.
 #[tauri::command]
-pub fn open_session_in_panel(app: AppHandle, session_id: String) {
+pub fn open_session_in_panel(app: AppHandle, state: State<'_, AppState>, session_id: String) {
+    state.runtime.lock().unwrap().active_session_id = Some(session_id);
     crate::state::open_panel_window(&app, Some("chat"));
-    let _ = app.emit("glimpse://open-session", session_id);
+}
+
+/// The user moved to another conversation in the small window, or to a new one. It opens there again,
+/// and a question asked aloud goes on from there.
+#[tauri::command]
+pub fn set_active_session(state: State<'_, AppState>, session_id: Option<String>) {
+    state.runtime.lock().unwrap().active_session_id = session_id;
 }
 
 /// Shows the big window (Glimpse Studio), building it if needed, on `session_id` when given.
@@ -1806,13 +1810,13 @@ pub async fn browser_navigate(app: AppHandle, action: String) -> Result<(), Stri
 }
 
 #[tauri::command]
-pub fn browser_state(app: AppHandle) -> crate::engine::browser::BrowserState {
-    crate::engine::browser::current(&app)
+pub fn browser_state() -> crate::engine::browser::BrowserState {
+    crate::engine::browser::state()
 }
 
 #[tauri::command]
-pub fn browser_close_panel(app: AppHandle) {
-    crate::engine::browser::close_panel(&app);
+pub fn browser_panel(app: AppHandle, open: bool) {
+    crate::engine::browser::set_panel(&app, open);
 }
 
 #[tauri::command]
@@ -2130,8 +2134,12 @@ pub fn get_session_messages_cmd(
     state: State<'_, AppState>,
     session_id: String,
 ) -> Result<Vec<MessageItem>, String> {
-    let conn = state.db.lock().unwrap();
-    get_session_messages(&conn, &session_id)
+    let messages = {
+        let conn = state.db.lock().unwrap();
+        crate::storage::history::still_there(&conn, Some(session_id.clone()))?.ok_or("这段对话已经删掉了")?;
+        get_session_messages(&conn, &session_id)?
+    };
+    Ok(agent::with_waiting(messages, &session_id, &state.runtime.lock().unwrap().agent_approvals))
 }
 
 #[tauri::command]
@@ -2709,13 +2717,14 @@ pub fn save_config(
         set_exclude_from_capture(&capsule, exclude);
     }
     if let Some(panel) = app.get_webview_window("panel") {
-        apply_panel_liquid_glass(&panel, view.theme != "light");
         set_exclude_from_capture(&panel, exclude);
     }
+    crate::win::window_coordinator::follow_theme(&app);
 
     sync_autostart(autostart_silent)?;
     // A shorter retention takes effect now rather than at the next daily pass.
-    crate::storage::db::apply_history_retention(&state.db.lock().unwrap(), view.history_retention_days)?;
+    let expired = crate::storage::db::apply_history_retention(&state.db.lock().unwrap(), view.history_retention_days)?;
+    crate::state::sessions_deleted(&app, &expired);
 
     emit_state(&app);
     Ok(view)
@@ -2733,15 +2742,21 @@ pub fn list_sessions_cmd(
 }
 
 #[tauri::command]
-pub fn toggle_session_pin_cmd(state: State<'_, AppState>, id: String) -> Result<bool, String> {
-    let conn = state.db.lock().unwrap();
-    toggle_session_pin(&conn, &id)
+pub fn toggle_session_pin_cmd(app: AppHandle, state: State<'_, AppState>, id: String) -> Result<bool, String> {
+    let pinned = toggle_session_pin(&state.db.lock().unwrap(), &id)?;
+    let _ = crate::events::session_updated(&app, id);
+    Ok(pinned)
 }
 
+/// Deletes a conversation with what goes on in it: the reply being written, and the agent at work
+/// with its unfinished task.
 #[tauri::command]
-pub fn delete_session_cmd(state: State<'_, AppState>, id: String) -> Result<(), String> {
-    let conn = state.db.lock().unwrap();
-    delete_session(&conn, &id)
+pub fn delete_session_cmd(app: AppHandle, state: State<'_, AppState>, id: String) -> Result<(), String> {
+    stop_side_stream(app.clone(), state.clone(), id.clone());
+    agent::dismiss_checkpoint(&app, &id)?;
+    delete_session(&state.db.lock().unwrap(), &id)?;
+    crate::state::sessions_deleted(&app, &[id]);
+    Ok(())
 }
 
 #[tauri::command]
@@ -2749,7 +2764,7 @@ pub fn rename_session_cmd(app: AppHandle, state: State<'_, AppState>, id: String
     let conn = state.db.lock().unwrap();
     rename_session(&conn, &id, &title)?;
     drop(conn);
-    let _ = crate::events::life_updated(&app);
+    let _ = crate::events::session_updated(&app, id);
     Ok(())
 }
 
@@ -2855,17 +2870,20 @@ pub fn list_memories_cmd(
 
 #[tauri::command]
 pub fn upsert_memory_cmd(
+    app: AppHandle,
     state: State<'_, AppState>,
     input: UpsertMemoryInput,
 ) -> Result<MemoryItem, String> {
-    let conn = state.db.lock().unwrap();
-    upsert_memory(&conn, input)
+    let saved = upsert_memory(&state.db.lock().unwrap(), input)?;
+    let _ = crate::events::life_updated(&app);
+    Ok(saved)
 }
 
 #[tauri::command]
-pub fn delete_memory_cmd(state: State<'_, AppState>, id: String) -> Result<(), String> {
-    let conn = state.db.lock().unwrap();
-    delete_memory(&conn, &id)
+pub fn delete_memory_cmd(app: AppHandle, state: State<'_, AppState>, id: String) -> Result<(), String> {
+    delete_memory(&state.db.lock().unwrap(), &id)?;
+    let _ = crate::events::life_updated(&app);
+    Ok(())
 }
 
 #[tauri::command]
@@ -3723,23 +3741,15 @@ pub fn save_use_api_config(
 #[tauri::command]
 pub async fn test_use_api_connection(state: State<'_, AppState>) -> Result<String, String> {
     use crate::storage::config::UseApiBackend;
-    let cfg = state.runtime.lock().unwrap().config.use_api.clone();
+    let (cfg, key) = crate::engine::computer_use::model_channel(&state.runtime.lock().unwrap().config)?;
     let client = crate::engine::agent_tools::proxied_client(std::time::Duration::from_secs(12));
     let (base, model, api_key) = match cfg.backend {
         UseApiBackend::Local => (cfg.local_base_url, cfg.local_model, None),
-        UseApiBackend::Cloud => {
-            let key = cfg
-                .cloud_api_key_encrypted
-                .as_deref()
-                .filter(|s| !s.is_empty())
-                .ok_or_else(|| "请先填写并保存 UseAPI 云端密钥".to_string())
-                .and_then(crate::win::crypto::decrypt_secret)?;
-            (cfg.cloud_base_url, cfg.cloud_model, Some(key))
-        }
+        UseApiBackend::Cloud => (cfg.cloud_base_url, cfg.cloud_model, Some(key.ok_or("还没有填 API Key")?)),
     };
     let base = base.trim().trim_end_matches('/');
     if base.is_empty() {
-        return Err("请先填写 UseAPI 服务地址".to_string());
+        return Err("还没有填地址".to_string());
     }
     let models_url = if base.ends_with("/models") { base.to_string() } else { format!("{base}/models") };
     let started = std::time::Instant::now();
@@ -3754,18 +3764,18 @@ pub async fn test_use_api_connection(state: State<'_, AppState>) -> Result<Strin
     let resp = req
         .send()
         .await
-        .map_err(|e| format!("无法连接 UseAPI 服务（{models_url}）：{e}"))?;
+        .map_err(|e| format!("连不上 {models_url}：{e}"))?;
     let status = resp.status();
     let ms = started.elapsed().as_millis();
     if status.is_success() || status.as_u16() == 404 {
         let label = match cfg.backend {
-            UseApiBackend::Local => "本地服务",
-            UseApiBackend::Cloud => "云端服务",
+            UseApiBackend::Local => "本机服务",
+            UseApiBackend::Cloud => "云端接口",
         };
         let model_note = if model.trim().is_empty() { String::new() } else { format!(" · 模型 {}", model.trim()) };
-        Ok(format!("{label}连通正常（HTTP {} · {ms}ms{model_note}）", status.as_u16()))
+        Ok(format!("{label}连上了（HTTP {} · {ms}ms{model_note}）", status.as_u16()))
     } else {
-        Err(format!("UseAPI 返回异常状态 HTTP {}", status.as_u16()))
+        Err(format!("接口返回了 HTTP {}", status.as_u16()))
     }
 }
 

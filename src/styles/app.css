@@ -1,0 +1,1798 @@
+/* The two app windows, Glimpse Studio and the small one: rounded panels on a quiet canvas, the same type, colours and
+   controls. Loaded by both after global.css; what only the small window needs is in panel.css. */
+
+/* Latin and digits only: Chinese punctuation (“”、—、…) must come from the Chinese font. */
+@font-face {
+  font-family: "Plus Jakarta Sans";
+  src: url("@fontsource-variable/plus-jakarta-sans/files/plus-jakarta-sans-latin-wght-normal.woff2") format("woff2");
+  font-weight: 200 800;
+  font-style: normal;
+  font-display: swap;
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02C6, U+02DA, U+02DC, U+2122, U+2191, U+2193, U+2212;
+}
+
+/* Without the space (U+0020), so "3 段对话 · 今天 09:30" keeps the word spacing of the text around it. */
+@font-face {
+  font-family: "Plex Figures";
+  src: url("@fontsource/ibm-plex-mono/files/ibm-plex-mono-latin-400-normal.woff2") format("woff2");
+  font-weight: 400;
+  font-display: swap;
+  unicode-range: U+0021-007E, U+00D7;
+}
+@font-face {
+  font-family: "Plex Figures";
+  src: url("@fontsource/ibm-plex-mono/files/ibm-plex-mono-latin-500-normal.woff2") format("woff2");
+  font-weight: 500;
+  font-display: swap;
+  unicode-range: U+0021-007E, U+00D7;
+}
+@font-face {
+  font-family: "Plex Figures";
+  src: url("@fontsource/ibm-plex-mono/files/ibm-plex-mono-latin-600-normal.woff2") format("woff2");
+  font-weight: 600;
+  font-display: swap;
+  unicode-range: U+0021-007E, U+00D7;
+}
+
+@font-face {
+  font-family: "IBM Plex Mono";
+  src: url("@fontsource/ibm-plex-mono/files/ibm-plex-mono-latin-400-normal.woff2") format("woff2");
+  font-weight: 400;
+  font-display: swap;
+  unicode-range: U+0000-00FF;
+}
+@font-face {
+  font-family: "IBM Plex Mono";
+  src: url("@fontsource/ibm-plex-mono/files/ibm-plex-mono-latin-600-normal.woff2") format("woff2");
+  font-weight: 600;
+  font-display: swap;
+  unicode-range: U+0000-00FF;
+}
+
+.app-doc {
+  --bg-canvas: #f8f8f7;
+  --bg-surface: #fdfdfc;
+  --bg-elevated: #fdfdfc;
+  --bg-menu: #fdfdfc;
+  --bg-subtle: #efefec;
+  --bg-thumb: #fdfdfc;
+  --bg-press: #e5e5e1;
+  --border-hairline: #ebebe7;
+  --border-strong: #dcdcd6;
+  --border-focus: #a9a9a3;
+  --text-primary: #18181b;
+  --text-secondary: #4e4e55;
+  --text-muted: #6b6b73;
+  --accent: #2563eb;
+  --accent-hover: #1d4ed8;
+  --accent-text: #1d4ed8;
+  --accent-soft: #e8eefc;
+  --danger: #b42318;
+  --danger-soft: #fbeae8;
+  --success: #0f7b3f;
+  --success-soft: #e6f3eb;
+  --warning: #9a4b06;
+  --warning-soft: #f8efe2;
+  --focus-ring: #2563eb;
+  --shadow-pop: 0 8px 24px rgba(10, 12, 16, 0.12);
+
+  --fs-micro: 12px;
+  --fs-caption: 12px;
+  --fs-ui: 13px;
+  --fs-body: 14px;
+  --fs-title: 15px;
+  --fs-heading: 20px;
+  --fs-display: 28px;
+
+  --font-sans: "Plus Jakarta Sans", "Source Han Sans SC", "Noto Sans SC", "Microsoft YaHei UI", sans-serif;
+
+  /* Corners. Nested shapes share a centre: an inner corner is the outer one less the gap between them.
+       panel 20 − 8 = row 12     entry 16 − 8 = nested 8
+       menu  14 − 6 = nested 8   control 10 − 3 = inner 7
+     `--smooth` is how much longer a smoothed corner runs along the edge than the arc it stands for. */
+  --smooth: 1;
+  --r-panel: calc(20px * var(--smooth));
+  --r-entry: calc(16px * var(--smooth));
+  --r-menu: calc(14px * var(--smooth));
+  --r-row: calc(12px * var(--smooth));
+  --r-control: calc(10px * var(--smooth));
+  --r-nested: calc(8px * var(--smooth));
+  --r-inner: calc(7px * var(--smooth));
+  --r-mark: calc(5px * var(--smooth));
+  --radius-card: var(--r-panel);
+  --radius-control: var(--r-control);
+  /* The same steps for the `rounded-*` utilities. */
+  --radius-sm: var(--r-mark);
+  --radius-md: var(--r-inner);
+  --radius-lg: var(--r-control);
+  --radius-xl: var(--r-row);
+  --radius-2xl: var(--r-panel);
+}
+
+/* Curvature that eases into the straight edge. At exponent 1.7 and 1.53 times the length, a corner passes through
+   the same point as the circular arc it replaces, so the gaps between nested corners stay even. */
+@supports (corner-shape: superellipse(1.7)) {
+  .app-doc {
+    --smooth: 1.53;
+  }
+
+  .app-doc *,
+  .app-doc *::before,
+  .app-doc *::after {
+    corner-shape: superellipse(1.7);
+  }
+
+  /* Circles and capsules. */
+  .app-doc
+    :is(.rounded-full, .win-switch, .win-switch-thumb, .ui-meter, .ui-meter > span, .typing-dots > i, .orb, .orb *) {
+    corner-shape: round;
+  }
+}
+
+.app-doc.dark {
+  --bg-canvas: #0d0d0f;
+  --bg-surface: #161619;
+  --bg-elevated: #161619;
+  --bg-menu: #1c1c20;
+  --bg-subtle: #212126;
+  --bg-thumb: #34343b;
+  --bg-press: #2c2c32;
+  --border-hairline: #232328;
+  --border-strong: #34343b;
+  --border-focus: #5a5a64;
+  --text-primary: #f1f1f3;
+  --text-secondary: #bdbdc6;
+  --text-muted: #92929c;
+  --accent: #2563eb;
+  --accent-hover: #3b74f0;
+  --accent-text: #8ab0ff;
+  --accent-soft: #172342;
+  --danger: #ff9a8f;
+  --danger-soft: #351a19;
+  --success: #6ccb8f;
+  --success-soft: #14291c;
+  --warning: #f0b05f;
+  --warning-soft: #2e2314;
+  --focus-ring: #8ab0ff;
+  --shadow-pop: 0 10px 28px rgba(0, 0, 0, 0.5);
+}
+
+.app-doc,
+.app-doc body {
+  font-family: var(--font-sans);
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+.app-doc body {
+  background: var(--bg-canvas);
+  color: var(--text-primary);
+}
+
+.app-doc .font-mono-num {
+  font-family: "Plex Figures", var(--font-sans);
+  word-spacing: 0.14em;
+}
+
+.app-doc .font-code {
+  font-family: "IBM Plex Mono", "Cascadia Mono", Consolas, "Noto Sans SC", monospace;
+}
+
+.app-doc :focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+.app-doc input:focus-visible,
+.app-doc textarea:focus-visible {
+  outline: none;
+}
+
+/* What scrolls down never scrolls sideways: the reach of a small link beside its edge would make it. */
+.app-doc :is(.glass-scroll.overflow-y-auto, .panel-page, .composer-notes) {
+  overflow-x: hidden;
+}
+
+.app-doc .glass-scroll::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+
+.app-doc .glass-scroll::-webkit-scrollbar-thumb {
+  border: 3px solid transparent;
+  background: var(--border-strong);
+  background-clip: content-box;
+}
+
+/* ---------------------------------------------------------------- Parts */
+
+/* Every other button: one shape, `-sm` inside dense rows. */
+.ui-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid var(--border-hairline);
+  border-radius: 4px;
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  font-size: 12px;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+
+.ui-btn:hover {
+  background: var(--bg-subtle);
+}
+
+.ui-btn:disabled {
+  opacity: 0.45;
+  pointer-events: none;
+}
+
+.ui-btn-sm {
+  height: 24px;
+  padding: 0 8px;
+  font-size: 11px;
+}
+
+.ui-btn[data-tone="danger"] {
+  color: var(--danger);
+}
+
+/* A text action inside a line: 撤销, 全部待办, 展开. */
+.ui-link {
+  color: var(--text-muted);
+  cursor: pointer;
+  transition: color 120ms ease;
+}
+
+.ui-link:hover {
+  color: var(--text-primary);
+}
+
+.ui-link[data-tone="danger"] {
+  color: var(--danger);
+}
+
+.ui-link[data-tone="accent"] {
+  color: var(--accent-text);
+}
+
+.ui-check {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 14px;
+  height: 14px;
+  border: 1px solid var(--border-strong);
+  border-radius: 3px;
+  background: transparent;
+  color: transparent;
+  cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+.ui-check:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.ui-check[data-checked="true"] {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--accent-fg);
+}
+
+.ui-check > svg {
+  width: 72%;
+  height: 72%;
+}
+
+/* Small to look at, so a click just beside them counts too. */
+:is(.ui-link, .ui-check) {
+  position: relative;
+}
+
+:is(.ui-link, .ui-check)::before {
+  content: "";
+  position: absolute;
+  inset: -7px -5px;
+}
+
+.ui-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 40px 16px;
+  text-align: center;
+  font-size: var(--fs-ui);
+  line-height: 1.6;
+  color: var(--text-muted);
+}
+
+/* Menus that open from a button */
+.ui-menu {
+  padding: 4px;
+  border: 1px solid var(--border-hairline);
+  border-radius: 10px;
+  background: var(--bg-menu);
+  box-shadow: var(--shadow-pop);
+}
+
+.ui-menu-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 30px;
+  padding: 5px 8px;
+  border-radius: 6px;
+  font-size: var(--fs-ui);
+  text-align: left;
+  color: var(--text-primary);
+  cursor: pointer;
+}
+
+.ui-menu-item:hover,
+.ui-menu-item[data-active="true"] {
+  background: var(--bg-subtle);
+}
+
+.ui-menu-item:focus {
+  background: var(--bg-subtle);
+  outline: none;
+}
+
+.ui-menu-item[data-tone="danger"] {
+  color: var(--danger);
+}
+
+.ui-menu-item[data-apart="true"] {
+  position: relative;
+  margin-top: 11px;
+}
+
+.ui-menu-item[data-apart="true"]::before {
+  content: "";
+  position: absolute;
+  inset: -6px 10px auto;
+  height: 1px;
+  background: var(--border-hairline);
+}
+
+/* Settings at the foot of a menu: a name, and the choice beside it. */
+.menu-part {
+  margin-top: 5px;
+  padding-top: 5px;
+  border-top: 1px solid var(--border-hairline);
+}
+
+.menu-set {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 40px;
+  padding: 0 2px 0 10px;
+  font-size: 13px;
+}
+
+/* A menu that opens from a button, over everything else. */
+.ui-popup {
+  position: fixed;
+  z-index: 60;
+  min-width: 184px;
+  max-width: 320px;
+  max-height: calc(100vh - 16px);
+  overflow-y: auto;
+  outline: none;
+  animation: popup-down 140ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.ui-popup[data-up="true"] {
+  animation-name: popup-up;
+}
+
+@keyframes popup-down {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+}
+
+@keyframes popup-up {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+}
+
+.ui-menu-item:disabled {
+  opacity: 0.45;
+  pointer-events: none;
+}
+
+.ui-icon-btn[data-size="sm"] {
+  width: 24px;
+  height: 24px;
+}
+
+.ui-icon-btn[data-size="xs"] {
+  width: 20px;
+  height: 20px;
+}
+
+.ui-icon-btn[data-size="md"] > svg {
+  width: 16px;
+  height: 16px;
+}
+
+.ui-icon-btn[data-size="sm"] > svg {
+  width: 14px;
+  height: 14px;
+}
+
+.ui-icon-btn[data-size="xs"] > svg {
+  width: 12px;
+  height: 12px;
+}
+
+.ui-icon-btn:disabled {
+  opacity: 0.4;
+  pointer-events: none;
+}
+
+.ui-line {
+  padding: 8px 12px;
+}
+
+/* Todo, habit and special-day lines */
+.life-row {
+  padding: 4px 0;
+}
+
+/* ---------------------------------------------------------------- Agent activity */
+
+/* A sunken block inside a conversation: a diff, a log, the files a run changed. */
+.ui-inset {
+  border: 1px solid var(--border-hairline);
+  border-radius: 6px;
+}
+
+.ui-inset[data-size="lg"] {
+  border-radius: 10px;
+  background: var(--bg-surface);
+}
+
+/* The answers to a question in the composer: 拒绝, 同意, 开启. */
+.ui-pill {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  height: 24px;
+  padding: 0 10px;
+  border-radius: 9999px;
+  font-size: var(--fs-caption);
+  color: var(--text-secondary);
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+.ui-pill:hover {
+  background: var(--bg-subtle);
+  color: var(--text-primary);
+}
+
+.ui-pill[data-tone="primary"] {
+  padding: 0 12px;
+  background: var(--accent);
+  color: var(--accent-fg);
+  font-weight: 500;
+}
+
+.ui-pill[data-tone="primary"]:hover {
+  background: var(--accent-hover);
+}
+
+.ui-pill[data-tone="danger"] {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+.ui-pill:disabled {
+  opacity: 0.4;
+  pointer-events: none;
+}
+
+/* A choice in the composer's tool row that opens a menu. */
+.ui-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 28px;
+  padding: 0 6px 0 8px;
+  border-radius: 9999px;
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+.ui-trigger:hover,
+.ui-trigger[aria-expanded="true"] {
+  background: var(--bg-subtle);
+  color: var(--text-primary);
+}
+
+.ui-trigger[data-strong="true"] {
+  color: var(--accent-text);
+}
+
+.ui-trigger:disabled {
+  opacity: 0.5;
+  pointer-events: none;
+}
+
+.ui-choice:not(:hover, [aria-expanded="true"]) {
+  color: var(--text-muted);
+}
+
+/* A question or an approval, at the top of the composer. */
+.agent-ask {
+  padding: 12px 14px 10px;
+}
+
+/* Markdown blocks */
+.md-code {
+  margin: 8px 0;
+  overflow: hidden;
+  border: 1px solid var(--border-hairline);
+  border-radius: 6px;
+  background: var(--bg-canvas);
+}
+
+.md-code-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  height: 24px;
+  padding: 0 10px;
+  border-bottom: 1px solid var(--border-hairline);
+  background: var(--bg-subtle);
+  font-size: var(--fs-micro);
+  color: var(--text-muted);
+}
+
+.md-code-body {
+  display: block;
+  padding: 10px;
+  font-size: var(--fs-caption);
+  line-height: 1.625;
+}
+
+.md-inline {
+  margin: 0 2px;
+  padding: 2px 4px;
+  border: 1px solid var(--border-hairline);
+  border-radius: 4px;
+  background: var(--bg-subtle);
+  font-size: 0.88em;
+  overflow-wrap: anywhere;
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+}
+
+.md-table {
+  margin: 8px 0;
+  overflow-x: auto;
+  border: 1px solid var(--border-hairline);
+  border-radius: 6px;
+}
+
+.md-table :is(th, td) {
+  padding: 4px 8px;
+  border-bottom: 1px solid var(--border-hairline);
+}
+
+.md-table tr:last-child > td {
+  border-bottom: 0;
+}
+
+/* ---------------------------------------------------------------- Panels */
+
+/* Every column and card is one of these, straight on the canvas and never inside another. */
+.ui-panel {
+  min-width: 0;
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--r-panel);
+  background: var(--bg-surface);
+}
+
+/* A panel that holds rows: they lie 8px inside it, its border included. */
+.ui-panel-rows {
+  padding: 7px;
+}
+
+.ui-panel[data-focused="true"] {
+  border-color: var(--border-strong);
+}
+
+/* The bar at the top of a panel: its title, and buttons 8px inside its corner. */
+.panel-bar {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+  min-height: 48px;
+  padding: 7px 7px 7px 19px;
+}
+
+.app-doc .panel-bar > :is(.ui-icon-btn, .ui-btn, .ui-btn-primary, .ui-trigger),
+.app-doc .panel-bar > * > :is(.ui-icon-btn, .ui-btn, .ui-btn-primary, .ui-trigger) {
+  border-radius: var(--r-row);
+}
+
+/* The columns of a page that fills the window. */
+.page-columns {
+  display: flex;
+  gap: 8px;
+  height: 100%;
+  padding: 0 8px 8px;
+}
+
+/* A list beside the main panel lies straight on the canvas. */
+.page-side {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  width: 264px;
+  min-height: 0;
+}
+
+/* With the browser open there is no room for the list in a narrow window; Ctrl+K still finds every conversation. */
+@media (max-width: 1180px) {
+  .page-columns[data-browser="true"] > .page-side {
+    display: none;
+  }
+}
+
+/* Beside a list it looks like another of its lines until it is used. */
+.side-search {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  height: 36px;
+  padding: 0 12px;
+  border-radius: var(--r-row);
+  background: var(--bg-subtle);
+  color: var(--text-muted);
+  font-size: 13px;
+  cursor: text;
+  transition: background-color 140ms ease;
+}
+
+:is(.page-side, .ui-dialog) .side-search {
+  background: transparent;
+}
+
+.page-side .side-search:is(:hover, :focus-within) {
+  background: var(--bg-subtle);
+}
+
+.side-search > input {
+  flex: 1 1 auto;
+  min-width: 0;
+  background: transparent;
+  color: var(--text-primary);
+  outline: none;
+}
+
+.side-search > input::placeholder {
+  color: var(--text-muted);
+}
+
+.side-title {
+  padding: 0 12px 4px;
+  color: var(--text-muted);
+  font-size: 13px;
+  font-weight: 500;
+  text-align: left;
+}
+
+/* The end of a row: its time, and in the same place its 「⋯」 while the row is pointed at, reached with the keys or
+   has its menu open. Both are always laid out, so nothing moves. */
+.row-end {
+  position: relative;
+  z-index: 1;
+  display: grid;
+  flex: none;
+  align-items: center;
+  justify-items: end;
+}
+
+.row-end > * {
+  grid-area: 1 / 1;
+  transition: opacity 120ms ease;
+}
+
+.app-doc .row-more {
+  margin: -4px -7px -4px 0;
+  opacity: 0;
+}
+
+[data-row]:is(:hover, :has(:focus-visible), :has(.row-more[aria-expanded="true"])) .row-more {
+  opacity: 1;
+}
+
+[data-row]:is(:hover, :has(:focus-visible), :has(.row-more[aria-expanded="true"])) .row-rest {
+  opacity: 0;
+}
+
+/* Small things that wait for the pointer: a second button, a time. */
+.on-point {
+  opacity: 0;
+  transition: opacity 120ms ease;
+}
+
+:is([data-row], [data-point]):is(:hover, :has(:focus-visible), :has(.on-point [aria-expanded="true"])) .on-point {
+  opacity: 1;
+}
+
+@media (hover: none) {
+  .app-doc .row-more,
+  .on-point {
+    opacity: 1;
+  }
+
+  .row-rest:not(:only-child) {
+    margin-right: 28px;
+  }
+}
+
+/* Folds away in place. */
+.unfold {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  transition: grid-template-rows 200ms cubic-bezier(0.22, 1, 0.36, 1), opacity 160ms ease;
+}
+
+.unfold[data-open="true"] {
+  grid-template-rows: 1fr;
+  opacity: 1;
+}
+
+.unfold > div {
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.fold-line {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  min-height: 44px;
+  padding: 0 12px;
+  border-radius: var(--r-row);
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 140ms ease;
+}
+
+.fold-line:hover {
+  background: var(--bg-subtle);
+}
+
+/* How it stands is told by what is inside, once that shows. */
+.fold-value {
+  transition: opacity 120ms ease;
+}
+
+.fold-line[aria-expanded="true"] > .fold-value {
+  opacity: 0;
+}
+
+.fold-actions {
+  position: absolute;
+  inset: 0 38px 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 16px;
+}
+
+.fold-arrow,
+.panel-name-arrow {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  color: var(--text-muted);
+  transition: transform 200ms cubic-bezier(0.22, 1, 0.36, 1), opacity 120ms ease;
+}
+
+.fold-line[aria-expanded="true"] > .fold-arrow {
+  transform: rotate(90deg);
+}
+
+/* The name of what a panel shows, which opens what there is to know about it. */
+.panel-name {
+  margin: -4px 0 -4px -8px;
+  padding: 4px 8px;
+  transition: background-color 140ms ease;
+}
+
+.panel-name:hover {
+  background: var(--bg-subtle);
+}
+
+.panel-name-arrow {
+  opacity: 0.55;
+}
+
+.panel-name:hover .panel-name-arrow {
+  opacity: 1;
+}
+
+.panel-name-arrow[data-open="true"] {
+  transform: rotate(180deg);
+}
+
+/* A list steered by the keys: only the chosen row is marked, wherever the pointer rests. */
+.app-doc .pick-list .side-item {
+  color: var(--text-primary);
+  font-weight: 400;
+}
+
+.pick-list .side-item:not([data-active="true"]):hover {
+  background: transparent;
+}
+
+/* A panel over the window, and what dims the window under it. */
+.ui-scrim {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: rgba(10, 12, 16, 0.28);
+}
+
+.ui-scrim[data-top="true"] {
+  align-items: flex-start;
+  padding-top: 13vh;
+}
+
+.app-doc.dark .ui-scrim {
+  background: rgba(0, 0, 0, 0.55);
+}
+
+.ui-dialog {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  max-height: 100%;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--r-panel);
+  background: var(--bg-menu);
+  box-shadow: var(--shadow-pop);
+}
+
+/* ---------------------------------------------------------------- Buttons */
+
+.app-doc .ui-btn-primary,
+.app-doc .ui-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 34px;
+  padding: 0 13px;
+  border-radius: var(--r-control);
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.app-doc .ui-btn-sm {
+  height: 28px;
+  padding: 0 10px;
+  border-radius: var(--r-nested);
+}
+
+.app-doc .ui-btn {
+  border-color: transparent;
+  background: var(--bg-subtle);
+}
+
+.app-doc .ui-btn:hover {
+  background: var(--bg-press);
+}
+
+.app-doc .ui-icon-btn {
+  width: 34px;
+  height: 34px;
+  border-radius: var(--r-control);
+  color: var(--text-secondary);
+}
+
+.app-doc .ui-icon-btn[data-active="true"] {
+  background: var(--bg-subtle);
+  color: var(--text-primary);
+}
+
+.app-doc .ui-icon-btn[data-size="sm"],
+.app-doc .ui-icon-btn[data-size="xs"] {
+  width: 28px;
+  height: 28px;
+  border-radius: var(--r-nested);
+}
+
+.app-doc .ui-icon-btn[data-size="md"] > svg {
+  width: 17px;
+  height: 17px;
+}
+
+.app-doc .ui-icon-btn[data-size="sm"] > svg,
+.app-doc .ui-icon-btn[data-size="xs"] > svg {
+  width: 15px;
+  height: 15px;
+}
+
+/* ---------------------------------------------------------------- Fields */
+
+.app-doc .ui-input {
+  height: 34px;
+  padding: 0 11px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--r-control);
+  background: var(--bg-surface);
+  font-size: 13px;
+}
+
+.app-doc .ui-input:hover {
+  background: var(--bg-surface);
+  border-color: var(--border-focus);
+}
+
+.app-doc .ui-input:focus,
+.app-doc .ui-input:focus-within {
+  border-color: var(--accent);
+  box-shadow: none;
+}
+
+.app-doc .ui-input[type="number"] {
+  font-family: "Plex Figures", var(--font-sans);
+}
+
+.app-doc textarea.ui-input {
+  height: auto;
+  padding: 9px 11px;
+  border-radius: var(--r-row);
+  line-height: 1.65;
+}
+
+/* Text that can be changed where it stands. It reads as text until it is pointed at. */
+.ui-bare {
+  display: block;
+  width: calc(100% + 24px);
+  margin: 0 -12px;
+  padding: 6px 12px;
+  border-radius: var(--r-row);
+  background: transparent;
+  resize: none;
+  outline: none;
+  field-sizing: content;
+  transition: background-color 140ms ease;
+}
+
+.ui-bare:is(:hover, :focus) {
+  background: var(--bg-subtle);
+}
+
+.ui-bare::placeholder {
+  color: var(--text-muted);
+}
+
+/* One line to type into, with its button 8px inside. */
+.ui-entry {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 50px;
+  padding: 7px 7px 7px 16px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--r-entry);
+  background: var(--bg-surface);
+  transition: border-color 140ms ease;
+}
+
+.ui-entry:is(:hover, :focus-within) {
+  border-color: var(--border-focus);
+}
+
+.ui-entry > input {
+  flex: 1 1 auto;
+  min-width: 0;
+  background: transparent;
+  outline: none;
+}
+
+.ui-entry > input::placeholder {
+  color: var(--text-muted);
+}
+
+/* What belongs to such a line but only matters while it is used. */
+.in-use {
+  display: none;
+}
+
+:is(.ui-entry, .side-search):is(:focus-within, [data-typed="true"], :has([aria-expanded="true"])) > .in-use {
+  display: contents;
+}
+
+.app-doc .ui-entry :is(.ui-btn, .ui-btn-primary, .ui-icon-btn, .send-btn, .ui-seg) {
+  border-radius: var(--r-nested);
+}
+
+.app-doc .ui-entry .ui-seg > button {
+  border-radius: var(--r-mark);
+}
+
+.app-doc .ui-popup .ui-seg {
+  border-radius: var(--r-nested);
+}
+
+.app-doc .ui-popup .ui-seg > button {
+  border-radius: var(--r-mark);
+}
+
+.app-doc .ui-entry .ui-select-trigger {
+  border: 0;
+  border-radius: var(--r-nested);
+  background: var(--bg-subtle);
+}
+
+.app-doc .ui-select-menu,
+.app-doc .ui-menu {
+  padding: 5px;
+  border-radius: var(--r-menu);
+}
+
+.app-doc .ui-select-option,
+.app-doc .ui-menu-item {
+  min-height: 34px;
+  padding: 6px 10px;
+  border-radius: var(--r-nested);
+  font-size: 13px;
+}
+
+.app-doc .ui-select-option[data-selected="true"] {
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+/* A track with the chosen part raised, 3px inside it. */
+.app-doc .ui-seg {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border-radius: var(--r-control);
+  background: var(--bg-subtle);
+}
+
+.app-doc .ui-seg-fill {
+  display: flex;
+}
+
+.app-doc .ui-seg > button {
+  height: 28px;
+  padding: 0 12px;
+  border-radius: var(--r-inner);
+  color: var(--text-secondary);
+  font-size: 13px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+.app-doc .ui-seg > button:hover {
+  color: var(--text-primary);
+}
+
+.app-doc .ui-seg > button[data-active="true"] {
+  background: var(--bg-thumb);
+  box-shadow: 0 1px 2px rgba(10, 12, 16, 0.1);
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+.app-doc .ui-trigger {
+  gap: 6px;
+  height: 34px;
+  padding: 0 10px;
+  border-radius: var(--r-control);
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.app-doc .ui-pill {
+  height: 28px;
+  padding: 0 11px;
+  border-radius: var(--r-inner);
+  background: var(--bg-thumb);
+  color: var(--text-primary);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.app-doc .ui-pill[data-tone="primary"] {
+  background: var(--accent);
+  color: var(--accent-fg);
+}
+
+.app-doc .ui-pill[data-tone="primary"]:hover {
+  background: var(--accent-hover);
+}
+
+.app-doc .ui-pill[data-tone="danger"] {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+/* A choice that can be on or off: a skill, a bot that takes part. */
+.ui-pick {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 34px;
+  padding: 0 12px;
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--r-control);
+  color: var(--text-secondary);
+  font-size: 13px;
+  cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+
+.ui-pick:hover {
+  border-color: var(--border-strong);
+  color: var(--text-primary);
+}
+
+.ui-pick[data-active="true"] {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  font-weight: 600;
+}
+
+.app-doc .ui-chip {
+  height: 30px;
+  padding: 0 10px;
+  border-radius: var(--r-nested);
+  color: var(--text-muted);
+  font-size: 13px;
+}
+
+.app-doc .ui-chip:hover {
+  color: var(--text-primary);
+}
+
+/* A bot and its name under it. */
+.bot-tile {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  min-width: 76px;
+  padding: 10px 8px 8px;
+  border-radius: var(--r-row);
+  color: var(--text-muted);
+  font-size: 12px;
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+.bot-tile:hover {
+  background: var(--bg-subtle);
+  color: var(--text-primary);
+}
+
+.app-doc .ui-chip[data-active="true"] {
+  background: var(--bg-subtle);
+  color: var(--text-primary);
+}
+
+.app-doc .ui-check {
+  width: 18px;
+  height: 18px;
+  border-width: 1.5px;
+  border-radius: var(--r-mark);
+}
+
+.app-doc .win-switch {
+  height: 20px;
+  border-color: var(--text-muted);
+}
+
+.app-doc .win-switch[data-checked="true"] {
+  border-color: var(--accent);
+}
+
+/* ---------------------------------------------------------------- Rows */
+
+/* Anything listed: conversations, todos, routines, bots. */
+.side-item,
+.app-doc .ui-line,
+.app-doc .life-row {
+  border-radius: var(--r-row);
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+.app-doc .ui-line,
+.app-doc .life-row {
+  padding: 9px 12px;
+}
+
+.app-doc .ui-list-item:hover,
+.app-doc .ui-list-item[data-active="true"],
+.app-doc button.ui-line:hover {
+  background: var(--bg-subtle);
+}
+
+.side-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 40px;
+  padding: 6px 12px;
+  color: var(--text-secondary);
+  text-align: left;
+  cursor: pointer;
+}
+
+.side-item:hover {
+  background: var(--bg-subtle);
+  color: var(--text-primary);
+}
+
+.side-item[data-active="true"] {
+  background: var(--bg-subtle);
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+/* A setting to a line. Its control is a word or a number at the end of the line: it looks like a field once the line is
+   pointed at, 7px inside the panel. */
+.app-doc .ui-row {
+  position: relative;
+  gap: 20px;
+  min-height: 46px;
+  padding: 5px 12px;
+}
+
+.app-doc .ui-block {
+  position: relative;
+  padding: 8px 12px 14px;
+}
+
+.app-doc :is(.ui-row, .ui-block) + :is(.ui-row, .ui-block) {
+  border-top: 0;
+}
+
+.app-doc :is(:is(.ui-row, .ui-block) + .ui-row, .ui-row + form > .ui-row:first-child)::before {
+  content: "";
+  position: absolute;
+  inset: 0 12px auto;
+  height: 1px;
+  background: var(--border-hairline);
+}
+
+.ui-row-says {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-muted);
+  font-size: 13px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ui-row-says[data-tone="accent"] {
+  color: var(--accent-text);
+}
+
+.ui-row-says[data-tone="danger"] {
+  color: var(--danger);
+}
+
+.ui-row-end {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+}
+
+.app-doc .ui-row-end .ui-input {
+  border-color: transparent;
+  background: transparent;
+  text-align: right;
+}
+
+.app-doc .ui-row-end > .ui-input:last-child,
+.app-doc .ui-row-end > :last-child > .ui-input {
+  margin-right: -12px;
+}
+
+.app-doc .ui-row:hover .ui-row-end .ui-input:not(:focus, :focus-within) {
+  background: var(--bg-subtle);
+}
+
+.app-doc .ui-row-end .ui-input:is(:focus, :focus-within) {
+  border-color: var(--border-focus);
+}
+
+/* The arrows of a number wait for the pointer too, in the 12px beyond the text. */
+.app-doc .ui-row-end .ui-select-trigger {
+  padding-right: 0 !important;
+}
+
+.app-doc .ui-row-end .ui-select-trigger > :last-child {
+  margin-left: -6px;
+  opacity: 0;
+  transition: opacity 120ms ease;
+}
+
+.app-doc .ui-row-end .ui-select-trigger > :last-child > button {
+  padding: 0;
+}
+
+.app-doc .ui-row-end .ui-select-trigger:is(:hover, :focus-within) > :last-child {
+  opacity: 1;
+}
+
+.app-doc .ui-row-end > :is(.ui-trigger, .ui-icon-btn):last-child {
+  margin-right: -8px;
+}
+
+.app-doc .ui-label {
+  margin-bottom: 6px;
+  font-size: 13px;
+}
+
+.app-doc .ui-empty {
+  padding: 56px 24px;
+  font-size: 14px;
+}
+
+.app-doc .ui-meter > span {
+  background: var(--accent);
+}
+
+/* ---------------------------------------------------------------- Conversation */
+
+/* The text of the messages and of the composer start on the same line. */
+.chat-column {
+  width: 100%;
+  max-width: 792px;
+  margin: 0 auto;
+  padding-right: 36px;
+  padding-left: 36px;
+}
+
+.chat-foot {
+  flex: none;
+  width: 100%;
+  max-width: 792px;
+  margin: 0 auto;
+  padding: 4px 20px 20px;
+}
+
+.msg-you {
+  max-width: 84%;
+  padding: 9px 16px;
+  border-radius: var(--r-entry);
+  background: var(--bg-subtle);
+  font-size: 15px;
+  line-height: 1.65;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.chat-to-end {
+  position: absolute;
+  bottom: 8px;
+  left: calc(50% - 17px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--r-control);
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+  box-shadow: var(--shadow-pop);
+  cursor: pointer;
+}
+
+.chat-to-end:hover {
+  color: var(--text-primary);
+}
+
+/* A sunken block inside a panel. */
+.app-doc .ui-inset {
+  border: 0;
+  border-radius: var(--r-row);
+  background: var(--bg-subtle);
+}
+
+/* Composer 20 − 8 = 12 for everything along its edge; a note 12 − 5 = 7 for its buttons. */
+.app-doc .composer {
+  padding: 7px;
+  border-color: var(--border-strong);
+  border-radius: var(--r-panel);
+}
+
+.app-doc .composer:is(:hover, :focus-within) {
+  border-color: var(--border-focus);
+}
+
+.app-doc .composer[data-approval="true"] {
+  border-color: var(--accent);
+}
+
+.composer > textarea {
+  display: block;
+  width: 100%;
+  min-height: 46px;
+  max-height: 38vh;
+  padding: 9px 8px 6px;
+  overflow-y: auto;
+  background: transparent;
+  font-size: 15px;
+  line-height: 1.65;
+  resize: none;
+  outline: none;
+  field-sizing: content;
+}
+
+.composer textarea::placeholder {
+  color: var(--text-muted);
+}
+
+/* One line that grows upward: the buttons stay at its foot. */
+.composer-line {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: end;
+}
+
+.composer-line > textarea {
+  grid-column: 2;
+  width: 100%;
+  min-height: 34px;
+  max-height: 38vh;
+  padding: 5px 8px 4px;
+  overflow-y: auto;
+  background: transparent;
+  font-size: 15px;
+  line-height: 25px;
+  resize: none;
+  outline: none;
+  field-sizing: content;
+}
+
+.composer-line > .composer-end {
+  grid-column: 3;
+}
+
+/* Without a 「＋」 the text begins where the note above it does. */
+.composer-line > textarea:first-child {
+  grid-column: 1 / 3;
+  padding-left: 12px;
+}
+
+.composer[data-big="true"] > .composer-line > textarea {
+  grid-column: 1 / -1;
+  grid-row: 1;
+  min-height: 62px;
+  padding: 8px 10px 4px;
+}
+
+.composer[data-big="true"] > .composer-line > :not(textarea) {
+  grid-row: 2;
+}
+
+.composer-along {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  height: 28px;
+  padding: 0 0 0 10px;
+  border-radius: var(--r-nested);
+  background: var(--bg-subtle);
+  color: var(--text-secondary);
+  font-size: 13px;
+}
+
+.stop-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  border-radius: var(--r-row);
+  background: var(--bg-press);
+  color: var(--text-primary);
+  cursor: pointer;
+}
+
+.stop-btn:hover {
+  background: var(--bg-thumb);
+}
+
+/* Stays at the right edge when the text takes several lines. */
+.composer-end {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+}
+
+.app-doc :is(.composer-line, .composer-end) > :is(.ui-seg, .ui-icon-btn, .ui-btn, .send-btn, .ui-trigger) {
+  border-radius: var(--r-row);
+}
+
+/* How the message is answered steps back until it is pointed at. */
+.app-doc .composer-end > .ui-trigger {
+  color: var(--text-muted);
+  font-weight: 400;
+}
+
+.app-doc .composer-end > .ui-trigger:is(:hover, [aria-expanded="true"]) {
+  color: var(--text-primary);
+}
+
+.app-doc .send-btn {
+  width: 34px;
+  height: 34px;
+  margin-left: 4px;
+}
+
+.composer-notes {
+  display: grid;
+  gap: 4px;
+  margin-bottom: 6px;
+}
+
+.composer-note {
+  min-width: 0;
+  min-height: 38px;
+  padding: 5px 5px 5px 12px;
+  border-radius: var(--r-row);
+  background: var(--bg-subtle);
+  font-size: 13px;
+}
+
+.composer-note:not(.flex) {
+  padding-block: 9px;
+  padding-right: 12px;
+}
+
+.app-doc .agent-ask {
+  padding: 10px 14px 12px;
+}
+
+.app-doc .agent-ask .ui-pill[type="submit"] {
+  height: 34px;
+  border-radius: var(--r-control);
+}
+
+/* Markdown */
+.app-doc .md-code {
+  margin: 10px 0;
+  border: 0;
+  border-radius: var(--r-row);
+  background: var(--bg-subtle);
+}
+
+.app-doc .md-code-bar {
+  height: 34px;
+  padding: 0 14px 0 16px;
+  border-bottom: 0;
+  background: transparent;
+}
+
+.app-doc .md-code-body {
+  padding: 0 16px 14px;
+  font-size: 13px;
+  line-height: 1.7;
+}
+
+.app-doc .md-inline {
+  padding: 1px 5px;
+  border: 0;
+  border-radius: var(--r-mark);
+}
+
+.app-doc .md-table {
+  margin: 10px 0;
+  border-radius: var(--r-row);
+}
+
+.app-doc .md-table :is(th, td) {
+  padding: 8px 14px;
+}
+
+/* ---------------------------------------------------------------- Shell */
+
+.shell-bar {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 16px;
+  height: 56px;
+  padding: 0 12px;
+}
+
+/* The name opens a menu; the arrow says so once it is pointed at. */
+.shell-brand {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 9px;
+  height: 38px;
+  padding: 0 8px;
+  border-radius: var(--r-row);
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  cursor: pointer;
+  transition: background-color 140ms ease;
+}
+
+.shell-brand > svg {
+  margin-left: -4px;
+  color: var(--text-muted);
+  opacity: 0;
+  transition: opacity 120ms ease;
+}
+
+.shell-brand:is(:hover, :focus-visible, [aria-expanded="true"]) {
+  background: var(--bg-subtle);
+}
+
+.shell-brand:is(:hover, :focus-visible, [aria-expanded="true"]) > svg {
+  opacity: 1;
+}
+
+/* Where you are is dark, the rest steps back. The unseen copy keeps the width when the weight changes. */
+.shell-nav {
+  display: flex;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.shell-nav > button,
+.page-tabs [role="tab"],
+.ui-pivot > button {
+  display: inline-grid;
+  align-content: center;
+  height: 34px;
+  padding: 0 12px;
+  border-radius: var(--r-control);
+  color: var(--text-muted);
+  font-size: 14px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: color 120ms ease;
+}
+
+:is(.shell-nav > button, .page-tabs [role="tab"], .ui-pivot > button)::after {
+  content: attr(data-label);
+  height: 0;
+  overflow: hidden;
+  font-weight: 600;
+  visibility: hidden;
+}
+
+:is(.shell-nav > button, .page-tabs [role="tab"], .ui-pivot > button):hover {
+  color: var(--text-primary);
+}
+
+.shell-nav > button[aria-current="page"],
+:is(.page-tabs [role="tab"], .ui-pivot > button)[aria-selected="true"] {
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+.page-tabs {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  height: 46px;
+  padding: 0 12px 10px 8px;
+}
+
+.page-tabs [role="tab"] {
+  font-size: 15px;
+}
+
+/* A few lists in one place, one of them shown. */
+.ui-pivot {
+  display: flex;
+  flex: none;
+  min-width: 0;
+}
+
+.ui-pivot > button {
+  padding: 0 8px;
+}
+
+/* A heading that leads to the page it is about. */
+.head-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 15px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.head-link > svg {
+  width: 15px;
+  height: 15px;
+  color: var(--text-muted);
+  transition: transform 160ms cubic-bezier(0.22, 1, 0.36, 1), color 120ms ease;
+}
+
+.head-link:hover > svg {
+  color: var(--text-primary);
+  transform: translateX(2px);
+}
+
+/* A panel that comes in beside the main one. */
+.slide-in {
+  animation: slide-in 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@keyframes slide-in {
+  from {
+    opacity: 0;
+    transform: translateX(12px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .slide-in,
+  .ui-popup {
+    animation: none;
+  }
+
+  .unfold,
+  .fold-value,
+  .fold-arrow,
+  .panel-name-arrow,
+  .head-link > svg {
+    transition: none;
+  }
+}

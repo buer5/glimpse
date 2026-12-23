@@ -241,7 +241,7 @@ fn pick_account(
     list_accounts(&conn)?
         .into_iter()
         .find(|a| a.provider == provider)
-        .ok_or_else(|| format!("还没有在「设置 → 连接」绑定 {} 账号", provider.display_name()))
+        .ok_or_else(|| format!("还没有在「设置 → 日历与同步」绑定 {} 账号", provider.display_name()))
 }
 
 fn default_list_id(acc: &SyncAccountRecord, kind: &str, requested: Option<&str>) -> Result<String, String> {

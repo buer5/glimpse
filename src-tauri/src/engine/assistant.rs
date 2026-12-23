@@ -958,7 +958,7 @@ fn read_knowledge(conn: &Connection, call: &Call) -> Result<Outcome, String> {
         let hits = knowledge::search(conn, call.str("query").unwrap_or(""), 8)?;
         if hits.is_empty() {
             return Ok(Outcome::text(if knowledge::list_sources(conn)?.is_empty() {
-                "知识库还是空的。用户可以在 设置 → 连接 里添加文件夹，之后就能搜到里面的文档。"
+                "知识库还是空的。用户可以在大窗口的 生态 → 知识库 里添加文件夹，之后就能搜到里面的文档。"
             } else {
                 "知识库里没有找到。换成文档里可能出现的词再试一次；还是没有，就告诉用户没有找到。"
             }));
@@ -995,8 +995,9 @@ pub fn prepare(app: &AppHandle, call: &Call) -> Result<(String, Call), String> {
     if call.tool == "Browser" {
         let r = call.args["ref"].as_u64().unwrap_or(0) as u32;
         crate::engine::browser::label_of(r).ok_or("先用 Browser read 看清页面，再按编号操作")?;
-        let page = crate::engine::browser::state();
-        return Ok((format!("{} · {}", summary(call), if page.title.is_empty() { page.url } else { page.title }), call.clone()));
+        let browser = crate::engine::browser::state();
+        let (title, url) = browser.agent_page();
+        return Ok((format!("{} · {}", summary(call), if title.is_empty() { url } else { title }), call.clone()));
     }
     let st = app.state::<AppState>();
     let (def_cal_src, def_todo_src) = {

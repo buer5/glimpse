@@ -223,7 +223,7 @@ async fn ip_place() -> Result<PlaceInfo, String> {
             .ok()
             .and_then(|v| parse_ipwho(&v));
     }
-    let place = found.ok_or("没能根据 IP 判断所在城市，可以在 设置 → 感知与隐私 里手动选一个")?;
+    let place = found.ok_or("没能根据 IP 判断所在城市，可以在 设置 → 通用 里手动选一个")?;
     with_cache(|c| {
         c.ip_place = Some(place.clone());
         c.ip_checked_at = now;

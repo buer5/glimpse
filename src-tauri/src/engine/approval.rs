@@ -148,6 +148,26 @@ pub struct DomainCheck {
     pub domain: PermissionDomain,
     pub action: CrudAction,
     pub decision: PermDecision,
+    /// Refused by the Bot's own ceiling, not by the settings.
+    pub bot_limit: bool,
+}
+
+impl DomainCheck {
+    /// Why it was refused, for the tool card and the model.
+    pub fn deny_message(&self) -> String {
+        let action = match self.action {
+            CrudAction::Read => "读取",
+            CrudAction::Create => "添加",
+            CrudAction::Update => "编辑",
+            CrudAction::Delete => "删除",
+        };
+        let domain = self.domain.display_name();
+        if self.bot_limit {
+            format!("这个 Bot 的权限上限不允许「{domain}」的{action}操作，要放开得改它的设定。")
+        } else {
+            format!("用户已在设置中禁止「{domain}」的{action}操作，无法继续执行。")
+        }
+    }
 }
 
 fn calendar_domain_for_source(source: &str) -> PermissionDomain {
@@ -340,21 +360,8 @@ pub fn check_domain_permission(
         domain,
         action,
         decision,
+        bot_limit: decision == PermDecision::Deny && matrix.get(domain, action) != PermDecision::Deny,
     })
-}
-
-pub fn domain_deny_message(domain: PermissionDomain, action: CrudAction) -> String {
-    let action_name = match action {
-        CrudAction::Read => "读取",
-        CrudAction::Create => "添加",
-        CrudAction::Update => "编辑",
-        CrudAction::Delete => "删除",
-    };
-    format!(
-        "用户已在设置中禁止「{}」的{}操作，无法继续执行。",
-        domain.display_name(),
-        action_name
-    )
 }
 
 #[cfg(test)]
@@ -379,6 +386,15 @@ mod tests {
         assert!(validate_http_url("http://localhost:1420").is_ok());
         assert!(validate_http_url("file:///C:/Windows/System32/cmd.exe").is_err());
         assert!(validate_http_url("javascript:alert(1)").is_err());
+    }
+
+    #[test]
+    fn a_refusal_names_who_set_the_limit() {
+        let refused = |bot_limit| {
+            DomainCheck { domain: PermissionDomain::Browser, action: CrudAction::Create, decision: PermDecision::Deny, bot_limit }.deny_message()
+        };
+        assert!(refused(true).starts_with("这个 Bot 的权限上限"));
+        assert!(refused(false).starts_with("用户已在设置中禁止"));
     }
 
     #[test]

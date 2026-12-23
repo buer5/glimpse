@@ -1,5 +1,4 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { CustomSelect } from "../../shared/CustomSelect";
 import { usdToCny } from "../../shared/currency";
 import { SOURCE_LABEL } from "../../shared/format";
 import { api } from "../../shared/ipc";
@@ -10,6 +9,9 @@ import type {
   LedgerTally,
   LedgerWeekdayHeatmap,
 } from "../../shared/types";
+import { Choice } from "../../shared/menu";
+import { Fold } from "../../shared/panels";
+import { Breakdown, FilterChip, ModelBreakdown } from "./parts";
 import {
   arcPath,
   cardStyle,
@@ -20,22 +22,23 @@ import {
   KIND_LABEL,
   KIND_ORDER,
   kindColor,
+  modelName,
   moneyShort,
   numStyle,
   raisedCardStyle,
-  seriesColor,
+  seriesColors,
   smoothPath,
   tokensOfKinds,
   type HudTheme,
 } from "./theme";
 
-const RANGES = [
+export const RANGES = [
   { id: "today", label: "今天", days: 1, step: 3600 },
   { id: "7d", label: "7 天", days: 7, step: 86400 },
   { id: "30d", label: "30 天", days: 30, step: 86400 },
   { id: "90d", label: "90 天", days: 90, step: 86400 },
 ] as const;
-type RangeId = (typeof RANGES)[number]["id"];
+export type RangeId = (typeof RANGES)[number]["id"];
 
 const WEEKDAYS = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"];
 
@@ -89,6 +92,7 @@ function FigureTile({
   label,
   value,
   sub,
+  notice,
   color,
   series,
   id,
@@ -96,18 +100,23 @@ function FigureTile({
   theme: HudTheme;
   label: string;
   value: string;
+  /** What is behind the figure, beside its name once it is pointed at. */
   sub?: string;
+  /** Something about the figure that has to be known; it always shows. */
+  notice?: string;
   color: string;
   series: number[];
   id: string;
 }) {
   return (
-    <div style={{ ...cardStyle(theme, "12px 14px 8px"), display: "grid", gap: 6 }}>
-      <div style={{ fontSize: 12, color: theme.secondary }}>{label}</div>
-      <div style={{ ...numStyle, fontSize: 22, fontWeight: 600, letterSpacing: -0.3 }}>{value}</div>
-      <div style={{ ...numStyle, fontSize: 11.5, color: theme.tertiary, minHeight: 16 }}>
-        {sub ?? "\u00A0"}
+    <div data-point title={notice ?? sub} style={{ ...cardStyle(theme, "14px 19px 12px"), display: "grid", gap: 6 }}>
+      <div className="flex items-baseline gap-2.5" style={{ fontSize: 13, color: theme.secondary }}>
+        <span className="shrink-0">{label}</span>
+        <span className={`min-w-0 truncate ${notice ? "" : "on-point"}`} style={{ ...numStyle, fontSize: 11.5, color: theme.tertiary }}>
+          {notice ?? sub}
+        </span>
       </div>
+      <div style={{ ...numStyle, fontSize: 22, fontWeight: 600, letterSpacing: -0.3 }}>{value}</div>
       <TrendLine values={series} color={color} id={id} />
     </div>
   );
@@ -236,7 +245,7 @@ function UsageChart({
       onMouseLeave={() => setHover(null)}
     >
       <canvas ref={canvasRef} style={{ width: "100%", height: size.h, display: "block" }} aria-label="Token 堆叠柱状图" />
-      <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-[11.5px]" style={{ color: theme.secondary }}>
+      <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-micro" style={{ color: theme.secondary }}>
         {KIND_ORDER.map((k) => (
           <span key={k} className="inline-flex items-center gap-1.5">
             <span className="inline-block w-2.5 h-2.5 rounded-[2px]" style={{ background: kindColor(theme, k) }} />
@@ -277,7 +286,7 @@ function UsageChart({
               </div>
             </>
           ) : (
-            <div style={{ fontSize: 12, color: theme.tertiary }}>无调用</div>
+            <div style={{ fontSize: 13, color: theme.tertiary }}>无调用</div>
           )}
         </div>
       )}
@@ -301,13 +310,14 @@ function ModelDonut({
   const total = rows.reduce((s, [, t]) => s + tokensOfKinds(t.kinds), 0);
   const slices = useMemo(() => {
     let angle = 0;
+    const colors = seriesColors(rows.map(([name]) => name));
     return rows.slice(0, 6).map(([name, tally]) => {
       const value = tokensOfKinds(tally.kinds);
       const frac = total > 0 ? value / total : 0;
       const start = angle;
       const end = angle + frac * Math.PI * 2;
       angle = end;
-      return { name, tally, value, frac, start, end, color: seriesColor(name) };
+      return { name, tally, value, frac, start, end, color: colors.get(name) };
     });
   }, [rows, total]);
 
@@ -322,7 +332,7 @@ function ModelDonut({
             <path
               key={s.name}
               d={arcPath(66, 66, hoverIdx === i ? 61 : 58, 40, s.start, s.end)}
-              fill={s.color}
+              style={{ fill: s.color }}
               opacity={
                 (selectedModel && selectedModel !== s.name) || (hoverIdx !== null && hoverIdx !== i)
                   ? 0.42
@@ -347,13 +357,13 @@ function ModelDonut({
           {active ? `${Math.round(active.frac * 100)}%` : compact(total)}
         </text>
         <text x={66} y={79} textAnchor="middle" fill={theme.secondary} fontSize={10.5}>
-          {active ? active.name.slice(0, 12) : "总 Token"}
+          {active ? modelName(active.name).slice(0, 12) : "总 Token"}
         </text>
       </svg>
 
       <div style={{ display: "grid", gap: 6, minWidth: 0 }}>
         {slices.length === 0 ? (
-          <div style={{ fontSize: 12, color: theme.tertiary }}>暂无模型数据</div>
+          <div style={{ fontSize: 13, color: theme.tertiary }}>暂无模型数据</div>
         ) : (
           slices.map((s, i) => {
             const on = selectedModel === s.name;
@@ -364,16 +374,16 @@ function ModelDonut({
                 onClick={() => onSelectModel(on ? "" : s.name)}
                 onMouseEnter={() => setHoverIdx(i)}
                 onMouseLeave={() => setHoverIdx(null)}
-                className="flex items-center gap-2 text-left rounded px-1.5 py-1 cursor-pointer transition-colors"
+                className="flex items-center gap-2 text-left rounded-lg px-2.5 py-1.5 cursor-pointer transition-colors"
                 style={{
-                  background: on ? theme.selected : hoverIdx === i ? theme.segment : "transparent",
+                  background: on || hoverIdx === i ? theme.segment : "transparent",
                   color: theme.text,
                   border: 0,
                 }}
               >
                 <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ background: s.color }} />
-                <span className="truncate flex-1 text-[12px]">{s.name}</span>
-                <span className="text-[11.5px]" style={{ color: theme.secondary, ...numStyle }}>
+                <span className="truncate flex-1 text-ui">{modelName(s.name)}</span>
+                <span className="text-micro" style={{ color: theme.secondary, ...numStyle }}>
                   {Math.round(s.frac * 100)}%
                 </span>
               </button>
@@ -384,6 +394,11 @@ function ModelDonut({
     </div>
   );
 }
+
+const HEAT_MODES = [
+  { id: "days", label: "按天" },
+  { id: "hours", label: "按小时" },
+] as const;
 
 /** Activity heatmap: toggles between daily calendar (DayCalendar + DayFactList) and 7x24 HourGrid. */
 function ActivityCard({
@@ -414,51 +429,35 @@ function ActivityCard({
   }, [heatmap]);
 
   return (
-    <section className="stats-panel" style={cardStyle(theme, "12px 14px")}>
+    <section className="stats-panel" style={cardStyle(theme)}>
       <div className="flex items-center justify-between gap-2 mb-3">
         <div className="flex items-center gap-3">
-          <h2 className="text-[13px] font-medium">活跃热力图</h2>
+          <h2 className="text-title font-semibold">活跃热力图</h2>
           {hoverInfo && (
-            <span className="text-[11.5px]" style={{ color: theme.secondary, ...numStyle }}>
+            <span className="text-micro" style={{ color: theme.secondary, ...numStyle }}>
               {hoverInfo}
             </span>
           )}
         </div>
-        <div className="inline-flex p-0.5 rounded-md" style={{ background: theme.segment }}>
-          {(
-            [
-              ["days", "按天"],
-              ["hours", "按小时"],
-            ] as const
-          ).map(([id, label]) => (
-            <button
-              key={id}
-              type="button"
-              onClick={() => {
-                setMode(id);
-                setHoverInfo(null);
-              }}
-              className="px-2.5 py-0.5 rounded text-[11.5px] cursor-pointer"
-              style={{
-                background: mode === id ? theme.selected : "transparent",
-                color: mode === id ? theme.text : theme.secondary,
-                border: 0,
-              }}
-            >
-              {label}
-            </button>
-          ))}
-        </div>
+        <Choice
+          label="热力图怎么排"
+          value={mode}
+          options={HEAT_MODES}
+          onChange={(next) => {
+            setMode(next);
+            setHoverInfo(null);
+          }}
+        />
       </div>
 
       {mode === "days" ? (
         <div className="stats-days">
           <div>
             <div
-              className="grid gap-1.5"
-              style={{ gridTemplateColumns: "repeat(auto-fill, minmax(18px, 1fr))" }}
+              className="grid gap-1"
+              style={{ gridTemplateColumns: `repeat(${heatmap?.cells.length ?? 1}, minmax(0, 1fr))` }}
             >
-              {(heatmap?.cells ?? []).map((row, idx) => {
+              {(heatmap?.cells ?? []).map((row, idx, days) => {
                 const v = row.reduce((a, b) => a + b, 0);
                 const level = heatLevel(v, dayStats.maxDay);
                 const d = new Date(`${heatmap!.first_day}T00:00:00`);
@@ -470,13 +469,19 @@ function ActivityCard({
                     title={`${dateLabel} · ${integer(v)} tokens`}
                     onMouseEnter={() => setHoverInfo(`${dateLabel} · ${compact(v)} tokens`)}
                     onMouseLeave={() => setHoverInfo(null)}
-                    className="aspect-square rounded-[3px] cursor-default"
-                    style={{ background: theme.heat[level] }}
-                  />
+                    className="min-w-0 cursor-default"
+                  >
+                    <div className="h-12 rounded-md" style={{ background: theme.heat[level] }} />
+                    {(days.length <= 10 || idx % 5 === 0) && (
+                      <div className="mt-1.5 flex justify-center text-micro" style={{ color: theme.tertiary, ...numStyle }}>
+                        {dateLabel}
+                      </div>
+                    )}
+                  </div>
                 );
               })}
             </div>
-            <div className="mt-2.5 flex items-center gap-1.5 text-[11px]" style={{ color: theme.tertiary }}>
+            <div className="mt-3 flex items-center gap-1.5 text-micro" style={{ color: theme.tertiary }}>
               <span>少</span>
               {theme.heat.map((c, i) => (
                 <span key={i} className="w-2.5 h-2.5 rounded-[2px]" style={{ background: c }} />
@@ -493,7 +498,7 @@ function ActivityCard({
               ["单日峰值", compact(dayStats.peak)],
             ].map(([k, v]) => (
               <div key={k}>
-                <div style={{ fontSize: 11, color: theme.tertiary }}>{k}</div>
+                <div style={{ fontSize: 12, color: theme.tertiary }}>{k}</div>
                 <div style={{ ...numStyle, fontSize: 16, fontWeight: 600, marginTop: 2 }}>{v}</div>
               </div>
             ))}
@@ -509,7 +514,7 @@ function ActivityCard({
             {Array.from({ length: 24 }, (_, h) => (
               <div
                 key={h}
-                className="text-[10px] text-center"
+                className="text-micro text-center"
                 style={{ color: theme.tertiary, ...numStyle }}
               >
                 {h % 3 === 0 ? `${h}` : ""}
@@ -517,7 +522,7 @@ function ActivityCard({
             ))}
             {WEEKDAYS.map((day, w) => (
               <div key={day} className="contents">
-                <div className="text-[10.5px] flex items-center" style={{ color: theme.tertiary }}>
+                <div className="text-micro flex items-center" style={{ color: theme.tertiary }}>
                   {day}
                 </div>
                 {Array.from({ length: 24 }, (_, h) => {
@@ -532,11 +537,11 @@ function ActivityCard({
                           (m) => m.weekday === w && m.hour === h,
                         );
                         setHoverInfo(
-                          `${day} ${String(h).padStart(2, "0")}:00 · ${compact(v)}${topModel ? ` · ${topModel.model}` : ""}`,
+                          `${day} ${String(h).padStart(2, "0")}:00 · ${compact(v)}${topModel ? ` · ${modelName(topModel.model)}` : ""}`,
                         );
                       }}
                       onMouseLeave={() => setHoverInfo(null)}
-                      className="h-[15px] rounded-[2px]"
+                      className="h-[18px] rounded-sm"
                       style={{ background: theme.heat[level] }}
                     />
                   );
@@ -550,9 +555,17 @@ function ActivityCard({
   );
 }
 
-export function UsageDashboard({ theme }: { theme: HudTheme }) {
-  const [range, setRange] = useState<RangeId>("7d");
-  const [source, setSource] = useState("");
+export function UsageDashboard({
+  theme,
+  range,
+  source,
+  onSource,
+}: {
+  theme: HudTheme;
+  range: RangeId;
+  source: string;
+  onSource: (source: string) => void;
+}) {
   const [model, setModel] = useState("");
   const [stats, setStats] = useState<LedgerStatistics | null>(null);
   const [heatmap, setHeatmap] = useState<LedgerHeatmap | null>(null);
@@ -612,58 +625,13 @@ export function UsageDashboard({ theme }: { theme: HudTheme }) {
   const usd = total ? total.cost_micros / 1e6 : 0;
 
   return (
-    <div className="stats-scope stats-reveal space-y-3.5">
-      {/* FilterBar */}
-      <div className="flex flex-wrap items-center gap-2">
-        <div className="ui-seg">
-          {RANGES.map((r) => (
-            <button
-              key={r.id}
-              type="button"
-              data-active={range === r.id}
-              onClick={() => setRange(r.id)}
-            >
-              {r.label}
-            </button>
-          ))}
+    <div className="stats-scope stats-reveal space-y-3">
+      {(source || model) && (
+        <div className="flex flex-wrap items-center gap-1.5">
+          {source && <FilterChip label={SOURCE_LABEL[source]} onClear={() => onSource("")} />}
+          {model && <FilterChip label={modelName(model)} onClear={() => setModel("")} />}
         </div>
-
-        <CustomSelect
-          ariaLabel="用途筛选"
-          value={source}
-          onChange={setSource}
-          options={[
-            { value: "", label: "全部用途" },
-            ...Object.entries(SOURCE_LABEL).map(([val, lbl]) => ({ value: val, label: lbl })),
-          ]}
-          className="!h-7 !w-auto min-w-[110px] text-[12px]"
-        />
-
-        {model && (
-          <button
-            type="button"
-            onClick={() => setModel("")}
-            className="h-7 px-2.5 win-btn text-[12px] text-[var(--text-primary)] cursor-pointer"
-          >
-            模型：{model} ×
-          </button>
-        )}
-
-        <div className="flex-1" />
-
-        <button
-          type="button"
-          onClick={() =>
-            api
-              .exportLedgerCsv()
-              .then((p) => p && setNote(`已导出到 ${p}`))
-              .catch((e) => setNote(String(e)))
-          }
-          className="h-7 px-3 win-btn text-[12px] text-[var(--text-primary)] cursor-pointer"
-        >
-          导出 CSV
-        </button>
-      </div>
+      )}
 
       {/* 5 KPI FigureTiles with Sparklines */}
       <div className="stats-figures">
@@ -681,11 +649,8 @@ export function UsageDashboard({ theme }: { theme: HudTheme }) {
           id="kpi-cost"
           label="预估花费"
           value={total ? moneyShort(total.cost_micros, total.unpriced_calls, total.calls) : "—"}
-          sub={
-            total && total.calls - total.unpriced_calls > 0
-              ? `≈ ¥${(usd * usdToCny()).toFixed(2)}`
-              : "可在设置配置单价"
-          }
+          sub={`≈ ¥${(usd * usdToCny()).toFixed(2)}`}
+          notice={total && total.calls > 0 && total.calls === total.unpriced_calls ? "单价在设置里填" : undefined}
           color={theme.accent}
           series={buckets.map((b) => (b.tally ? b.tally.cost_micros : 0))}
         />
@@ -694,7 +659,8 @@ export function UsageDashboard({ theme }: { theme: HudTheme }) {
           id="kpi-calls"
           label="模型调用"
           value={total ? integer(total.calls) : "—"}
-          sub={total && total.unpriced_calls ? `${total.unpriced_calls} 次未定价` : "全部已计价"}
+          sub="全部已计价"
+          notice={total && total.unpriced_calls > 0 ? `${total.unpriced_calls} 次未定价` : undefined}
           color={theme.output}
           series={buckets.map((b) => (b.tally ? b.tally.calls : 0))}
         />
@@ -726,24 +692,18 @@ export function UsageDashboard({ theme }: { theme: HudTheme }) {
       <div className="stats-grid">
         <ActivityCard theme={theme} heatmap={heatmap} weekday={weekday} />
 
-        <section className="stats-area-trend stats-panel" style={cardStyle(theme, "12px 14px")}>
+        <section className="stats-area-trend stats-panel" style={cardStyle(theme)}>
           <div className="flex items-center justify-between mb-3">
-            <h2 className="text-[13px] font-medium">
-              {spec.step < 86400 ? "按小时 Token 分布" : "按天 Token 分布"}
+            <h2 className="text-title font-semibold">
+              {spec.step < 86400 ? "每小时的 Token" : "每天的 Token"}
             </h2>
-            <span className="text-[11.5px]" style={{ color: theme.tertiary }}>
-              五类分桶堆叠
-            </span>
           </div>
           <UsageChart theme={theme} buckets={buckets} step={spec.step} />
         </section>
 
-        <section className="stats-area-agents stats-panel" style={cardStyle(theme, "12px 14px")}>
+        <section className="stats-area-agents stats-panel" style={cardStyle(theme)}>
           <div className="flex items-center justify-between mb-3">
-            <h2 className="text-[13px] font-medium">模型占比</h2>
-            <span className="text-[11.5px]" style={{ color: theme.tertiary }}>
-              点击筛选
-            </span>
+            <h2 className="text-title font-semibold">模型占比</h2>
           </div>
           <ModelDonut
             theme={theme}
@@ -753,100 +713,24 @@ export function UsageDashboard({ theme }: { theme: HudTheme }) {
           />
         </section>
 
-        {/* Breakdown tables */}
-        <div className="grid gap-3.5 md:grid-cols-2">
-          <section style={cardStyle(theme, "12px 14px")}>
-            <h2 className="text-[13px] font-medium mb-2.5">按模型明细</h2>
-            {(stats?.by_model.length ?? 0) === 0 ? (
-              <p className="text-[12px]" style={{ color: theme.tertiary }}>
-                这段时间没有调用
-              </p>
-            ) : (
-              <table className="w-full text-[12px]">
-                <thead>
-                  <tr style={{ color: theme.tertiary }} className="text-left">
-                    <th className="font-normal pb-1.5">模型</th>
-                    <th className="font-normal pb-1.5 text-right">调用</th>
-                    <th className="font-normal pb-1.5 text-right">Token</th>
-                    <th className="font-normal pb-1.5 text-right">花费</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {(stats?.by_model ?? []).map(([m, t]) => (
-                    <tr
-                      key={m}
-                      onClick={() => setModel(model === m ? "" : m)}
-                      className="cursor-pointer"
-                      style={{ borderTop: `1px solid ${theme.divider}` }}
-                    >
-                      <td className="py-1.5 pr-2 truncate max-w-[200px]">
-                        <span
-                          className="inline-block w-2 h-2 rounded-full mr-1.5"
-                          style={{ background: seriesColor(m) }}
-                        />
-                        {m}
-                      </td>
-                      <td className="py-1.5 text-right" style={numStyle}>
-                        {t.calls}
-                      </td>
-                      <td className="py-1.5 text-right" style={numStyle}>
-                        {compact(tokensOfKinds(t.kinds))}
-                      </td>
-                      <td className="py-1.5 text-right" style={numStyle}>
-                        {moneyShort(t.cost_micros, t.unpriced_calls, t.calls)}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            )}
-          </section>
-
-          <section style={cardStyle(theme, "12px 14px")}>
-            <h2 className="text-[13px] font-medium mb-2.5">按用途明细</h2>
-            {(stats?.by_source.length ?? 0) === 0 ? (
-              <p className="text-[12px]" style={{ color: theme.tertiary }}>
-                这段时间没有调用
-              </p>
-            ) : (
-              <table className="w-full text-[12px]">
-                <thead>
-                  <tr style={{ color: theme.tertiary }} className="text-left">
-                    <th className="font-normal pb-1.5">用途</th>
-                    <th className="font-normal pb-1.5 text-right">调用</th>
-                    <th className="font-normal pb-1.5 text-right">Token</th>
-                    <th className="font-normal pb-1.5 text-right">花费</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {(stats?.by_source ?? []).map(([s, t]) => (
-                    <tr
-                      key={s}
-                      onClick={() => setSource(source === s ? "" : s)}
-                      className="cursor-pointer"
-                      style={{ borderTop: `1px solid ${theme.divider}` }}
-                    >
-                      <td className="py-1.5 pr-2">{SOURCE_LABEL[s] ?? s}</td>
-                      <td className="py-1.5 text-right" style={numStyle}>
-                        {t.calls}
-                      </td>
-                      <td className="py-1.5 text-right" style={numStyle}>
-                        {compact(tokensOfKinds(t.kinds))}
-                      </td>
-                      <td className="py-1.5 text-right" style={numStyle}>
-                        {moneyShort(t.cost_micros, t.unpriced_calls, t.calls)}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            )}
-          </section>
+        <div className="ui-panel ui-panel-rows">
+          <Fold title="明细" value="按模型和用途，看调用、Token 和花费">
+            <div className="px-row pt-1 pb-3 grid gap-x-10 gap-y-5 md:grid-cols-2">
+              <ModelBreakdown theme={theme} rows={stats?.by_model ?? []} onPick={(m) => setModel(model === m ? "" : m)} />
+              <Breakdown
+                theme={theme}
+                title="用途"
+                rows={stats?.by_source ?? []}
+                name={(id) => SOURCE_LABEL[id] ?? id}
+                onPick={(id) => onSource(source === id ? "" : id)}
+              />
+            </div>
+          </Fold>
         </div>
       </div>
 
       {note && (
-        <p className="text-[12px]" style={{ color: theme.secondary }}>
+        <p className="text-ui" style={{ color: theme.secondary }}>
           {note}
         </p>
       )}

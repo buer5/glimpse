@@ -353,7 +353,7 @@ pub async fn run_selection_light_ai(
             .api_key_encrypted
             .as_deref()
             .filter(|s| !s.is_empty())
-            .ok_or_else(|| "尚未配置模型 API Key，请先到设置 → 模型中填写".to_string())?;
+            .ok_or_else(|| "尚未配置模型 API Key，请先在「设置 → 模型与计费」里填写".to_string())?;
         let api_key = decrypt_secret(key_enc)
             .map_err(|e| format!("解密 API Key 失败：{e}"))?;
         let client = proxied_client(Duration::from_secs(60));

@@ -1,12 +1,16 @@
-import { useEffect, useMemo, useState } from "react";
-import { CustomSelect } from "../../shared/CustomSelect";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { SOURCE_LABEL } from "../../shared/format";
+import { ChevronDownIcon } from "../../shared/icons";
 import { api } from "../../shared/ipc";
 import type {
   LedgerSessionDetail,
   LedgerSessionSummary,
   LedgerSessionTurn,
 } from "../../shared/types";
+import { EmptyState, SearchField } from "../../shared/ui";
+import { Choice } from "../../shared/menu";
+import { Fold, PanelHead } from "../../shared/panels";
+import { FilterChip, ModelBreakdown } from "./parts";
 import {
   cardStyle,
   compact,
@@ -14,10 +18,10 @@ import {
   KIND_LABEL,
   KIND_ORDER,
   kindColor,
+  modelName,
   moneyShort,
   numStyle,
   raisedCardStyle,
-  seriesColor,
   smoothPath,
   tokensOfKinds,
   type HudTheme,
@@ -42,6 +46,23 @@ function shortTime(ts: number): string {
   return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
 }
 
+/** The width there is to draw in, so that a chart fills its card at its true size. */
+function useWidth() {
+  const ref = useRef<SVGSVGElement>(null);
+  const [width, setWidth] = useState(720);
+  useEffect(() => {
+    const ro = new ResizeObserver(([e]) => setWidth(Math.max(280, Math.round(e.contentRect.width))));
+    ro.observe(ref.current!);
+    return () => ro.disconnect();
+  }, []);
+  return { ref, width };
+}
+
+const BAR_MODES = [
+  { id: "tokens", label: "Token" },
+  { id: "cost", label: "花费" },
+] as const;
+
 function TurnBarsChart({
   theme,
   turns,
@@ -55,7 +76,7 @@ function TurnBarsChart({
 }) {
   const [mode, setMode] = useState<"tokens" | "cost">("tokens");
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
-  const W = 720;
+  const { ref, width: W } = useWidth();
   const H = 180;
   const padL = 44;
   const padR = 12;
@@ -75,46 +96,29 @@ function TurnBarsChart({
   const active = activeIdx !== null ? turns[activeIdx] : null;
 
   return (
-    <section style={cardStyle(theme, "12px 14px")} className="relative">
+    <section style={cardStyle(theme)} className="relative">
       <div className="flex items-center justify-between mb-2">
         <div className="flex items-center gap-3">
-          <h3 className="text-[13px] font-medium">每轮新增用量</h3>
-          <span className="inline-flex items-center gap-1 text-[11px]" style={{ color: theme.warning }}>
-            <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-              <path d="M13 8a5 5 0 1 1-1.46-3.54" />
-              <path d="M13 2.5v3h-3" />
-            </svg>
-            缓存失效
-          </span>
-          <span className="text-[11px]" style={{ color: theme.compaction }}>
-            ┆ 上下文压缩
-          </span>
+          <h3 className="text-title font-semibold">每轮新增用量</h3>
+          {turns.some((t) => t.cache_expired) && (
+            <span className="inline-flex items-center gap-1 text-micro" style={{ color: theme.warning }}>
+              <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <path d="M13 8a5 5 0 1 1-1.46-3.54" />
+                <path d="M13 2.5v3h-3" />
+              </svg>
+              缓存失效
+            </span>
+          )}
+          {turns.some((t) => t.compacted) && (
+            <span className="text-micro" style={{ color: theme.compaction }}>
+              ┆ 上下文压缩
+            </span>
+          )}
         </div>
-        <div className="inline-flex p-0.5 rounded-md" style={{ background: theme.segment }}>
-          {(
-            [
-              ["tokens", "Token"],
-              ["cost", "费用"],
-            ] as const
-          ).map(([id, lbl]) => (
-            <button
-              key={id}
-              type="button"
-              onClick={() => setMode(id)}
-              className="px-2.5 py-0.5 rounded text-[11.5px] cursor-pointer"
-              style={{
-                background: mode === id ? theme.selected : "transparent",
-                color: mode === id ? theme.text : theme.secondary,
-                border: 0,
-              }}
-            >
-              {lbl}
-            </button>
-          ))}
-        </div>
+        <Choice label="柱子按什么算" value={mode} options={BAR_MODES} onChange={setMode} />
       </div>
 
-      <svg viewBox={`0 0 ${W} ${H}`} className="w-full h-[180px] block" role="img" aria-label="每轮新增用量柱状图">
+      <svg ref={ref} viewBox={`0 0 ${W} ${H}`} className="w-full h-[180px] block" role="img" aria-label="每轮新增用量柱状图">
         {[0, 0.5, 1].map((f) => {
           const y = padT + (1 - f) * plotH;
           return (
@@ -208,28 +212,28 @@ function TurnBarsChart({
           style={{
             ...raisedCardStyle(theme),
             position: "absolute",
-            top: 42,
-            right: 14,
+            top: 54,
+            right: 19,
             minWidth: 195,
           }}
         >
-          <div className="flex justify-between gap-3 text-[11.5px]" style={{ color: theme.secondary }}>
+          <div className="flex justify-between gap-3 text-micro" style={{ color: theme.secondary }}>
             <span>
               第 {activeIdx + 1} 轮 · {shortTime(active.ts)}
             </span>
-            <span>{active.model}</span>
+            <span>{modelName(active.model)}</span>
           </div>
           <div style={{ fontSize: 13, fontWeight: 600, ...numStyle }}>
             新增 {compact(active.new_tokens)} · 上下文 {compact(active.context)}
           </div>
           {active.cache_expired && (
-            <div className="text-[11px]" style={{ color: theme.warning }}>
-              缓存失效（未命中读缓存）
+            <div className="text-micro" style={{ color: theme.warning }}>
+              缓存失效，重新读了一遍
             </div>
           )}
           {active.compacted && (
-            <div className="text-[11px]" style={{ color: theme.compaction }}>
-              检测到上下文压缩
+            <div className="text-micro" style={{ color: theme.compaction }}>
+              这一轮压缩了上下文
             </div>
           )}
         </div>
@@ -249,7 +253,7 @@ function ContextChart({
   limit: number;
   selectedIdx: number | null;
 }) {
-  const W = 720;
+  const { ref, width: W } = useWidth();
   const H = 150;
   const padL = 44;
   const padR = 12;
@@ -279,14 +283,14 @@ function ContextChart({
   const limitY = limit <= yMax ? padT + plotH - (limit / yMax) * plotH : null;
 
   return (
-    <section style={cardStyle(theme, "12px 14px")}>
+    <section style={cardStyle(theme)}>
       <div className="flex items-center justify-between mb-2">
-        <h3 className="text-[13px] font-medium">上下文窗口曲线</h3>
-        <span className="text-[11.5px]" style={{ color: theme.secondary, ...numStyle }}>
+        <h3 className="text-title font-semibold">上下文</h3>
+        <span className="text-micro" style={{ color: theme.secondary, ...numStyle }}>
           峰值 {compact(peak)} / 上限 {compact(limit)} ({Math.round((peak / Math.max(1, limit)) * 100)}%)
         </span>
       </div>
-      <svg viewBox={`0 0 ${W} ${H}`} className="w-full h-[150px] block" role="img" aria-label="上下文窗口趋势">
+      <svg ref={ref} viewBox={`0 0 ${W} ${H}`} className="w-full h-[150px] block" role="img" aria-label="上下文窗口趋势">
         {[0, 0.5, 1].map((f) => {
           const y = padT + (1 - f) * plotH;
           return (
@@ -338,10 +342,9 @@ function ContextChart({
   );
 }
 
-export function SessionsDashboard({ theme }: { theme: HudTheme }) {
-  const [sessions, setSessions] = useState<LedgerSessionSummary[]>([]);
+export function SessionsDashboard({ theme, source, onSource }: { theme: HudTheme; source: string; onSource: (source: string) => void }) {
+  const [sessions, setSessions] = useState<LedgerSessionSummary[] | null>(null);
   const [search, setSearch] = useState("");
-  const [source, setSource] = useState("");
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [detail, setDetail] = useState<LedgerSessionDetail | null>(null);
   const [selectedTurnIdx, setSelectedTurnIdx] = useState<number | null>(null);
@@ -383,7 +386,7 @@ export function SessionsDashboard({ theme }: { theme: HudTheme }) {
 
   const groups = useMemo(() => {
     const map = new Map<string, LedgerSessionSummary[]>();
-    for (const s of sessions) {
+    for (const s of sessions ?? []) {
       const k = dayHeading(s.updated_at);
       const list = map.get(k) ?? [];
       list.push(s);
@@ -394,126 +397,88 @@ export function SessionsDashboard({ theme }: { theme: HudTheme }) {
 
   const totalTokens = detail ? tokensOfKinds(detail.total.kinds) : 0;
 
-  return (
-    <div className="stats-reveal grid gap-3.5 lg:grid-cols-[310px_minmax(0,1fr)] items-start">
-      {/* Left date-grouped session list */}
-      <aside style={{ ...cardStyle(theme, "10px"), display: "grid", gap: 8 }}>
-        <div className="flex items-center gap-1.5">
-          <input
-            aria-label="搜索会话"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder="搜索标题或模型"
-            className="ui-input flex-1 min-w-0"
-          />
-          <CustomSelect
-            ariaLabel="来源筛选"
-            value={source}
-            onChange={setSource}
-            options={[
-              { value: "", label: "全部" },
-              ...Object.entries(SOURCE_LABEL).map(([v, l]) => ({ value: v, label: l })),
-            ]}
-            className="!w-auto min-w-[84px] shrink-0"
-          />
-        </div>
+  if (!sessions) return null;
+  if (sessions.length === 0 && !search && !source)
+    return (
+      <div className="page-columns">
+        <section className="ui-panel flex-1">
+          <EmptyState>还没有对话用过模型</EmptyState>
+        </section>
+      </div>
+    );
 
-        <div className="max-h-[calc(100vh-220px)] overflow-y-auto space-y-2 pr-0.5">
-          {groups.length === 0 ? (
-            <div className="py-8 text-center text-[12px]" style={{ color: theme.tertiary }}>
-              暂无带会话 ID 的用量记录
-            </div>
-          ) : (
-            groups.map(([day, list]) => {
-              const closed = !!collapsedDays[day];
-              return (
-                <div key={day}>
-                  <button
-                    type="button"
-                    onClick={() => setCollapsedDays((p) => ({ ...p, [day]: !closed }))}
-                    className="w-full flex items-center justify-between px-1.5 py-1 text-[11px] font-medium cursor-pointer"
-                    style={{ color: theme.tertiary, background: "transparent", border: 0 }}
-                  >
-                    <span>
-                      {closed ? "▸" : "▾"} {day}
-                    </span>
-                    <span style={numStyle}>{list.length}</span>
-                  </button>
-                  {!closed && (
-                    <div className="space-y-1">
-                      {list.map((s) => {
-                        const on = selectedId === s.session_id;
-                        const maxBar = Math.max(1, ...s.turn_bars);
-                        return (
-                          <button
-                            key={s.session_id}
-                            type="button"
-                            onClick={() => setSelectedId(s.session_id)}
-                            className="w-full text-left rounded-lg px-2.5 py-2 cursor-pointer transition-colors"
-                            style={{
-                              background: on ? theme.selected : "transparent",
-                              border: `1px solid ${on ? theme.border : "transparent"}`,
-                              color: theme.text,
-                            }}
-                          >
-                            <div className="flex items-center justify-between gap-2">
-                              <span className="text-[12.5px] font-medium truncate">{s.title}</span>
-                              <span className="text-[11px] shrink-0" style={{ color: theme.secondary, ...numStyle }}>
-                                {compact(tokensOfKinds(s.kinds))}
-                              </span>
-                            </div>
-                            <div className="mt-1 flex items-end gap-[2px] h-[14px]" aria-hidden="true">
-                              {s.turn_bars.map((v, idx) => (
-                                <span
-                                  key={idx}
-                                  className="flex-1 rounded-[1px]"
-                                  style={{
-                                    height: `${Math.max(16, Math.round((v / maxBar) * 100))}%`,
-                                    background: on ? theme.input : theme.track,
-                                  }}
-                                />
-                              ))}
-                            </div>
-                            <div
-                              className="mt-1 flex items-center justify-between text-[11px]"
-                              style={{ color: theme.tertiary }}
-                            >
-                              <span>
-                                {SOURCE_LABEL[s.source] ?? s.source} · {s.turns} 轮
-                              </span>
-                              <span style={numStyle}>
-                                {moneyShort(s.cost_micros, s.unpriced_calls, s.calls)}
-                              </span>
-                            </div>
-                          </button>
-                        );
-                      })}
-                    </div>
-                  )}
-                </div>
-              );
-            })
-          )}
+  return (
+    <div className="page-columns stats-reveal">
+      <aside aria-label="对话" className="page-side !w-[300px]">
+        <SearchField label="搜索对话" placeholder="标题或模型" value={search} onChange={setSearch} className="mb-2" />
+        {source && (
+          <div className="px-row pb-3">
+            <FilterChip label={SOURCE_LABEL[source]} onClear={() => onSource("")} />
+          </div>
+        )}
+        <div className="flex-1 min-h-0 overflow-y-auto glass-scroll">
+          {groups.length === 0 && <EmptyState>没有匹配的对话</EmptyState>}
+          {groups.map(([day, list]) => {
+            const closed = !!collapsedDays[day];
+            return (
+              <section key={day} className="pb-3">
+                <button
+                  type="button"
+                  aria-expanded={!closed}
+                  onClick={() => setCollapsedDays((p) => ({ ...p, [day]: !closed }))}
+                  className="side-title w-full flex items-center gap-1.5 cursor-pointer"
+                >
+                  {day}
+                  <ChevronDownIcon className={`w-3.5 h-3.5 transition-transform ${closed ? "-rotate-90" : ""}`} />
+                </button>
+                {!closed &&
+                  list.map((s) => {
+                    const on = selectedId === s.session_id;
+                    const maxBar = Math.max(1, ...s.turn_bars);
+                    return (
+                      <button
+                        key={s.session_id}
+                        type="button"
+                        aria-current={on ? "true" : undefined}
+                        data-active={on}
+                        title={`${SOURCE_LABEL[s.source] ?? s.source} · ${s.turns} 轮 · ${moneyShort(s.cost_micros, s.unpriced_calls, s.calls)}`}
+                        onClick={() => setSelectedId(s.session_id)}
+                        className="side-item !block !py-2.5"
+                      >
+                        <span className="flex items-baseline justify-between gap-2">
+                          <span className="truncate text-[var(--text-primary)]">{s.title}</span>
+                          <span className="shrink-0 font-normal text-micro">{compact(tokensOfKinds(s.kinds))}</span>
+                        </span>
+                        <span className="mt-1.5 flex items-end gap-[2px] h-[14px]" aria-hidden="true">
+                          {s.turn_bars.map((v, idx) => (
+                            <span
+                              key={idx}
+                              className="flex-1 max-w-3 rounded-[1px]"
+                              style={{
+                                height: `${Math.max(16, Math.round((v / maxBar) * 100))}%`,
+                                background: on ? theme.input : theme.track,
+                              }}
+                            />
+                          ))}
+                        </span>
+                      </button>
+                    );
+                  })}
+              </section>
+            );
+          })}
         </div>
       </aside>
 
-      {/* Right drill-down detail */}
-      <div className="space-y-3.5 min-w-0">
-        {!detail ? (
-          <div style={{ ...cardStyle(theme, "40px 20px"), textAlign: "center", color: theme.tertiary }}>
-            从左侧选择一个会话查看每轮 Token、上下文曲线与缓存命中情况
-          </div>
-        ) : (
+      <div className="flex-1 min-w-0 -mb-2 pb-2 overflow-y-auto glass-scroll space-y-2">
+        {detail && (
           <>
-            <header style={cardStyle(theme, "12px 16px")}>
-              <div className="flex flex-wrap items-baseline justify-between gap-2">
-                <h2 className="text-[15px] font-semibold truncate">{detail.title}</h2>
-                <span className="text-[12px]" style={{ color: theme.secondary, ...numStyle }}>
-                  {compact(totalTokens)} tokens · {detail.turns.length} 次调用 ·{" "}
-                  {moneyShort(detail.total.cost_micros, detail.total.unpriced_calls, detail.total.calls)}
-                </span>
-              </div>
-            </header>
+            <section className="ui-panel">
+              <PanelHead
+                title={detail.title}
+                meta={`${compact(totalTokens)} token · ${detail.turns.length} 次调用 · ${moneyShort(detail.total.cost_micros, detail.total.unpriced_calls, detail.total.calls)}`}
+              />
+            </section>
 
             <TurnBarsChart
               theme={theme}
@@ -529,142 +494,114 @@ export function SessionsDashboard({ theme }: { theme: HudTheme }) {
               selectedIdx={selectedTurnIdx}
             />
 
-            {/* BreakdownCards: 5-kind bar + share table & models */}
-            <div className="grid gap-3.5 md:grid-cols-2">
-              <section style={cardStyle(theme, "12px 14px")}>
-                <h3 className="text-[13px] font-medium mb-2.5">五类 Token 占比</h3>
-                <div className="flex h-3 rounded overflow-hidden mb-3" style={{ background: theme.track }}>
-                  {KIND_ORDER.map((k) => {
-                    const v = detail.total.kinds[k];
-                    if (v <= 0 || totalTokens <= 0) return null;
-                    return (
-                      <div
-                        key={k}
-                        title={`${KIND_LABEL[k]} ${integer(v)}`}
-                        style={{ width: `${(v / totalTokens) * 100}%`, background: kindColor(theme, k) }}
-                      />
-                    );
-                  })}
-                </div>
-                <table className="w-full text-[12px]">
-                  <tbody>
+            <div className="ui-panel ui-panel-rows">
+              <Fold
+                title="Token 构成"
+                value={
+                  <span className="flex h-2 max-w-[420px] rounded-full overflow-hidden" style={{ background: theme.track }}>
                     {KIND_ORDER.map((k) => {
                       const v = detail.total.kinds[k];
-                      const pct = totalTokens > 0 ? (v / totalTokens) * 100 : 0;
+                      if (v <= 0 || totalTokens <= 0) return null;
                       return (
-                        <tr key={k} style={{ borderTop: `1px solid ${theme.divider}` }}>
-                          <td className="py-1.5 flex items-center gap-1.5">
-                            <span className="w-2.5 h-2.5 rounded-[2px]" style={{ background: kindColor(theme, k) }} />
-                            {KIND_LABEL[k]}
-                          </td>
-                          <td className="py-1.5 text-right" style={numStyle}>
-                            {integer(v)}
-                          </td>
-                          <td className="py-1.5 text-right w-14" style={{ color: theme.secondary, ...numStyle }}>
-                            {pct.toFixed(1)}%
-                          </td>
-                        </tr>
+                        <span
+                          key={k}
+                          title={`${KIND_LABEL[k]} ${integer(v)}`}
+                          style={{ width: `${(v / totalTokens) * 100}%`, background: kindColor(theme, k) }}
+                        />
                       );
                     })}
-                  </tbody>
-                </table>
-              </section>
-
-              <section style={cardStyle(theme, "12px 14px")}>
-                <h3 className="text-[13px] font-medium mb-2.5">会话内模型分布</h3>
-                <table className="w-full text-[12px]">
-                  <thead>
-                    <tr className="text-left" style={{ color: theme.tertiary }}>
-                      <th className="font-normal pb-1.5">模型</th>
-                      <th className="font-normal pb-1.5 text-right">调用</th>
-                      <th className="font-normal pb-1.5 text-right">Token</th>
-                      <th className="font-normal pb-1.5 text-right">花费</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {detail.by_model.map(([m, t]) => (
-                      <tr key={m} style={{ borderTop: `1px solid ${theme.divider}` }}>
-                        <td className="py-1.5 truncate max-w-[160px]">
-                          <span
-                            className="inline-block w-2 h-2 rounded-full mr-1.5"
-                            style={{ background: seriesColor(m) }}
-                          />
-                          {m}
-                        </td>
-                        <td className="py-1.5 text-right" style={numStyle}>
-                          {t.calls}
-                        </td>
-                        <td className="py-1.5 text-right" style={numStyle}>
-                          {compact(tokensOfKinds(t.kinds))}
-                        </td>
-                        <td className="py-1.5 text-right" style={numStyle}>
-                          {moneyShort(t.cost_micros, t.unpriced_calls, t.calls)}
-                        </td>
+                  </span>
+                }
+              >
+                <div className="px-row pb-3">
+                  <table className="w-full text-ui">
+                    <tbody>
+                      {KIND_ORDER.map((k) => {
+                        const v = detail.total.kinds[k];
+                        const pct = totalTokens > 0 ? (v / totalTokens) * 100 : 0;
+                        return (
+                          <tr key={k} style={{ borderTop: `1px solid ${theme.divider}` }}>
+                            <td className="py-1.5 flex items-center gap-1.5">
+                              <span className="w-2.5 h-2.5 rounded-[2px]" style={{ background: kindColor(theme, k) }} />
+                              {KIND_LABEL[k]}
+                            </td>
+                            <td className="py-1.5 text-right" style={numStyle}>
+                              {integer(v)}
+                            </td>
+                            <td className="py-1.5 text-right w-14" style={{ color: theme.secondary, ...numStyle }}>
+                              {pct.toFixed(1)}%
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              </Fold>
+              <Fold title="用了哪些模型" value={detail.by_model.map(([m]) => modelName(m)).join("、")}>
+                <div className="px-row pb-3">
+                  <ModelBreakdown theme={theme} rows={detail.by_model} />
+                </div>
+              </Fold>
+              <Fold title="调用明细" value={`${detail.turns.length} 次`}>
+                <div className="px-row pb-3 overflow-x-auto glass-scroll">
+                  <table className="w-full text-ui min-w-[540px]">
+                    <thead>
+                      <tr className="text-left" style={{ color: theme.tertiary }}>
+                        <th className="font-normal pb-1.5">#</th>
+                        <th className="font-normal pb-1.5">时间</th>
+                        <th className="font-normal pb-1.5">模型</th>
+                        <th className="font-normal pb-1.5 text-right">新输入</th>
+                        <th className="font-normal pb-1.5 text-right">缓存读</th>
+                        <th className="font-normal pb-1.5 text-right">输出</th>
+                        <th className="font-normal pb-1.5 text-right">上下文</th>
+                        <th className="font-normal pb-1.5 text-right">标记</th>
                       </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </section>
+                    </thead>
+                    <tbody>
+                      {detail.turns.map((t, i) => (
+                        <tr
+                          key={t.id}
+                          onClick={() => setSelectedTurnIdx(selectedTurnIdx === i ? null : i)}
+                          className="cursor-pointer"
+                          style={{
+                            borderTop: `1px solid ${theme.divider}`,
+                            background: selectedTurnIdx === i ? theme.pick : "transparent",
+                          }}
+                        >
+                          <td className="py-1.5" style={{ color: theme.tertiary, ...numStyle }}>
+                            {i + 1}
+                          </td>
+                          <td className="py-1.5" style={numStyle}>
+                            {shortTime(t.ts)}
+                          </td>
+                          <td className="py-1.5 truncate max-w-[160px]">{modelName(t.model)}</td>
+                          <td className="py-1.5 text-right" style={numStyle}>
+                            {integer(t.kinds.input)}
+                          </td>
+                          <td className="py-1.5 text-right" style={numStyle}>
+                            {integer(t.kinds.cache_read)}
+                          </td>
+                          <td className="py-1.5 text-right" style={numStyle}>
+                            {integer(t.kinds.output + t.kinds.reasoning)}
+                          </td>
+                          <td className="py-1.5 text-right" style={numStyle}>
+                            {compact(t.context)}
+                          </td>
+                          <td className="py-1.5 text-right text-micro">
+                            {t.cache_expired && <span style={{ color: theme.warning }}>缓存失效 </span>}
+                            {t.compacted && <span style={{ color: theme.compaction }}>压缩</span>}
+                            {!t.cache_expired && !t.compacted && (
+                              <span style={{ color: theme.tertiary }}>—</span>
+                            )}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </Fold>
             </div>
-
-            {/* Per-turn calls table */}
-            <section style={cardStyle(theme, "12px 14px")} className="overflow-x-auto">
-              <h3 className="text-[13px] font-medium mb-2">调用明细</h3>
-              <table className="w-full text-[12px] min-w-[540px]">
-                <thead>
-                  <tr className="text-left" style={{ color: theme.tertiary }}>
-                    <th className="font-normal pb-1.5">#</th>
-                    <th className="font-normal pb-1.5">时间</th>
-                    <th className="font-normal pb-1.5">模型</th>
-                    <th className="font-normal pb-1.5 text-right">新输入</th>
-                    <th className="font-normal pb-1.5 text-right">缓存读</th>
-                    <th className="font-normal pb-1.5 text-right">输出</th>
-                    <th className="font-normal pb-1.5 text-right">上下文</th>
-                    <th className="font-normal pb-1.5 text-right">标记</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {detail.turns.map((t, i) => (
-                    <tr
-                      key={t.id}
-                      onClick={() => setSelectedTurnIdx(selectedTurnIdx === i ? null : i)}
-                      className="cursor-pointer"
-                      style={{
-                        borderTop: `1px solid ${theme.divider}`,
-                        background: selectedTurnIdx === i ? theme.pick : "transparent",
-                      }}
-                    >
-                      <td className="py-1.5" style={{ color: theme.tertiary, ...numStyle }}>
-                        {i + 1}
-                      </td>
-                      <td className="py-1.5" style={numStyle}>
-                        {shortTime(t.ts)}
-                      </td>
-                      <td className="py-1.5 truncate max-w-[160px]">{t.model}</td>
-                      <td className="py-1.5 text-right" style={numStyle}>
-                        {integer(t.kinds.input)}
-                      </td>
-                      <td className="py-1.5 text-right" style={numStyle}>
-                        {integer(t.kinds.cache_read)}
-                      </td>
-                      <td className="py-1.5 text-right" style={numStyle}>
-                        {integer(t.kinds.output + t.kinds.reasoning)}
-                      </td>
-                      <td className="py-1.5 text-right" style={numStyle}>
-                        {compact(t.context)}
-                      </td>
-                      <td className="py-1.5 text-right text-[11px]">
-                        {t.cache_expired && <span style={{ color: theme.warning }}>冷缓存 </span>}
-                        {t.compacted && <span style={{ color: theme.compaction }}>压缩</span>}
-                        {!t.cache_expired && !t.compacted && (
-                          <span style={{ color: theme.tertiary }}>—</span>
-                        )}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </section>
           </>
         )}
       </div>

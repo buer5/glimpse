@@ -25,11 +25,12 @@ export const dayAfter = (key: string, offset: number): string => addDaysKey(offs
 /** The Monday of the week `key` is in. */
 export const weekStart = (key: string): string => dayAfter(key, -((dayOf(key).getDay() + 6) % 7));
 
-/** `今天 · 周四`, `12-15 · 周二`. */
+/** `今天，周四`, `12 月 15 日，周二`. */
 export function dayTitle(key: string): string {
   const days = daysUntil(key);
-  const name = days === 0 ? "今天" : days === 1 ? "明天" : days === -1 ? "昨天" : shortMonthDay(key);
-  return `${name} · 周${WEEKDAY[dayOf(key).getDay()]}`;
+  const at = dayOf(key);
+  const name = days === 0 ? "今天" : days === 1 ? "明天" : days === -1 ? "昨天" : `${at.getMonth() + 1} 月 ${at.getDate()} 日`;
+  return `${name}，周${WEEKDAY[at.getDay()]}`;
 }
 
 export const isAllDay = (e: CalendarEvent): boolean => e.start.length === 10;

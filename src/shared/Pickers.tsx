@@ -156,7 +156,7 @@ export function DateInput({
                     selected
                       ? "bg-[var(--accent)] text-white"
                       : `hover:bg-[var(--bg-subtle)] ${inMonth ? "" : "text-[var(--text-muted)] opacity-60"} ${
-                          key === today ? "text-[var(--accent)] font-semibold" : ""
+                          key === today ? "text-[var(--accent-text,var(--accent))] font-semibold" : ""
                         }`
                   }`}
                 >
@@ -166,7 +166,7 @@ export function DateInput({
             })}
           </div>
           <div className="flex items-center justify-between pt-1.5 mt-1 border-t border-[var(--border-hairline)] text-[12px]">
-            <button type="button" onClick={() => pick(today)} className="h-7 px-2 rounded-md text-[var(--accent)] hover:bg-[var(--bg-subtle)] cursor-pointer">
+            <button type="button" onClick={() => pick(today)} className="h-7 px-2 rounded-md text-[var(--accent-text,var(--accent))] hover:bg-[var(--bg-subtle)] cursor-pointer">
               今天
             </button>
             {clearable && value && (
@@ -284,6 +284,7 @@ export function NumberInput({
   min,
   max,
   step = 1,
+  unit,
   placeholder,
   ariaLabel,
   className = "",
@@ -293,13 +294,15 @@ export function NumberInput({
   min?: number;
   max?: number;
   step?: number;
+  /** Stands behind the number. */
+  unit?: string;
   placeholder?: string;
   ariaLabel?: string;
   className?: string;
 }) {
   const [text, setText] = useState(String(value));
   useEffect(() => {
-    setText((t) => (Number(t) === Number(value) ? t : String(value)));
+    setText((t) => (value !== "" && Number(t) === Number(value) ? t : String(value)));
   }, [value]);
   const clamp = (n: number) => Math.min(max ?? Infinity, Math.max(min ?? -Infinity, n));
   const set = (t: string) => {
@@ -319,7 +322,7 @@ export function NumberInput({
           if (/^-?\d*\.?\d*$/.test(t)) set(t);
         }}
         onBlur={() => {
-          if (text === "" || Number.isNaN(Number(text))) return setText(String(value));
+          if (value === "" || text === "" || Number.isNaN(Number(text))) return setText(String(value));
           const n = clamp(Number(text));
           set(String(n));
         }}
@@ -331,6 +334,7 @@ export function NumberInput({
         }}
         className="w-full min-w-0 bg-transparent outline-none text-right font-mono-num"
       />
+      {unit && <span className="shrink-0 text-[var(--text-muted)]">{unit}</span>}
       <span className="flex flex-col shrink-0 -my-0.5">
         <button type="button" tabIndex={-1} aria-label="加" onClick={() => nudge(1)} className="h-3 px-0.5 text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer">
           <ChevronUpIcon className="w-3 h-3" />

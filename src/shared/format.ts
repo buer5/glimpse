@@ -20,6 +20,13 @@ export function formatWhen(unixSecs: number): string {
   return `${d.toLocaleDateString("zh-CN", { month: "2-digit", day: "2-digit" })} ${hm}`;
 }
 
+/** A length of time in hours and minutes: `42 分`, `2 小时 44 分`. */
+export function formatDuration(secs: number): string {
+  const m = Math.round(secs / 60);
+  if (m < 60) return `${m} 分`;
+  return `${Math.floor(m / 60)} 小时${m % 60 ? ` ${m % 60} 分` : ""}`;
+}
+
 /** What a ledger entry was spent on (`storage::ledger::source`). */
 export const SOURCE_LABEL: Record<string, string> = {
   chat: "对话",

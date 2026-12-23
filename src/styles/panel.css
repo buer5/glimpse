@@ -1,0 +1,469 @@
+/* The small window: one rounded sheet over the desktop. It draws its own outline, and what lies in it shares the centre
+   of its corners:
+     window 28 − 8 = composer, menu, panel 20     20 − 8 = row, button 12
+   The buttons of its title bar are circles around that very centre. */
+
+.panel-doc {
+  --r-window: calc(28px * var(--smooth));
+}
+
+.panel-window {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--r-window);
+  background: var(--bg-canvas);
+  color: var(--text-primary);
+  animation: panel-in 180ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.panel-window[data-closing="true"] {
+  animation: panel-out 120ms cubic-bezier(0.4, 0, 1, 1) both;
+}
+
+@keyframes panel-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+}
+
+@keyframes panel-out {
+  to {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+}
+
+/* ---------------------------------------------------------------- Title bar */
+
+.panel-head {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 2px;
+  height: 54px;
+  padding: 0 10px;
+  user-select: none;
+}
+
+.panel-doc .panel-head .ui-icon-btn {
+  border-radius: 9999px;
+  corner-shape: round;
+}
+
+.panel-doc .panel-head .ui-trigger {
+  border-radius: 9999px;
+  corner-shape: round;
+  color: var(--text-muted);
+}
+
+.panel-doc .panel-head .ui-trigger:is(:hover, [aria-expanded="true"]) {
+  color: var(--text-primary);
+}
+
+.panel-title {
+  min-width: 0;
+  overflow: hidden;
+  padding-left: 4px;
+  font-size: var(--fs-title);
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ---------------------------------------------------------------- Menu */
+
+.panel-scrim {
+  position: absolute;
+  inset: 0;
+  z-index: 30;
+  background: rgba(10, 12, 16, 0.24);
+  animation: scrim-in 160ms ease both;
+}
+
+.panel-doc.dark .panel-scrim {
+  background: rgba(0, 0, 0, 0.5);
+}
+
+.panel-menu {
+  position: absolute;
+  inset: 7px auto 7px 7px;
+  z-index: 31;
+  display: flex;
+  flex-direction: column;
+  width: 272px;
+  padding: 7px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--r-panel);
+  background: var(--bg-menu);
+  box-shadow: var(--shadow-pop);
+  outline: none;
+  animation: drawer-in 200ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.panel-menu .side-item > svg {
+  width: 16px;
+  height: 16px;
+  flex: none;
+  color: var(--text-muted);
+}
+
+.panel-menu .side-item:is(:hover, [data-active="true"]) > svg:first-child {
+  color: var(--text-primary);
+}
+
+/* The search over everything, where the menu lies too. */
+.panel-find {
+  position: absolute;
+  inset: 7px 7px auto;
+  z-index: 31;
+  display: flex;
+  flex-direction: column;
+  max-height: calc(100% - 14px);
+  overflow: hidden;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--r-panel);
+  background: var(--bg-menu);
+  box-shadow: var(--shadow-pop);
+  animation: panel-in 160ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.panel-find .side-search {
+  background: transparent;
+}
+
+.panel-find .side-search > .ui-trigger {
+  margin-right: -8px;
+}
+
+/* ---------------------------------------------------------------- Conversation */
+
+/* Everything written starts 28px inside the window: 8 beside the composer or a panel, 8 inside it, 12 before its text. */
+.panel-doc .chat-column {
+  max-width: none;
+  padding-right: 27px;
+  padding-left: 27px;
+}
+
+.panel-doc .chat-foot {
+  max-width: none;
+  padding: 4px 7px 7px;
+}
+
+.panel-doc .msg-you {
+  max-width: 100%;
+  padding: 8px 14px;
+  font-size: 14px;
+  line-height: 1.65;
+}
+
+.panel-doc .composer[data-big="true"] > .composer-line > textarea {
+  min-height: 44px;
+  max-height: 168px;
+  padding: 7px 12px 4px;
+  font-size: 14px;
+  line-height: 23px;
+}
+
+.panel-doc .composer-notes {
+  max-height: 340px;
+  overflow-y: auto;
+}
+
+/* The choices of the composer give way to one another in a narrow line. */
+.panel-doc .composer-line {
+  grid-template-columns: auto minmax(0, 1fr);
+}
+
+.panel-doc .composer-line > .composer-end {
+  grid-column: 2;
+  min-width: 0;
+}
+
+.panel-doc .composer-end > .ui-trigger {
+  flex-shrink: 1;
+  min-width: 0;
+  padding: 0 8px;
+}
+
+.panel-doc .agent-ask {
+  padding: 7px 7px 11px 12px;
+}
+
+/* What can be put into the composer, right over it and as wide. */
+.panel-doc .composer > .ui-menu {
+  padding: 7px;
+  border-radius: var(--r-panel);
+}
+
+.panel-doc .composer > .ui-menu > * {
+  padding-right: 12px;
+  padding-left: 12px;
+}
+
+.panel-doc .composer > .ui-menu > .ui-menu-item {
+  border-radius: var(--r-row);
+}
+
+/* Something the day holds: when, and what. */
+.day-line {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  min-height: 40px;
+  padding: 6px 12px;
+  border-radius: var(--r-row);
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 140ms ease;
+}
+
+.day-line:hover {
+  background: var(--bg-subtle);
+}
+
+.day-lead {
+  flex: none;
+  width: 74px;
+  color: var(--text-muted);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+
+.day-lead[data-calls="true"] {
+  color: var(--accent-text);
+}
+
+/* A line over the conversation: a call, something left unread. */
+.panel-note {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 10px;
+  min-height: 40px;
+  margin: 0 7px 6px;
+  padding: 5px 5px 5px 20px;
+  border-radius: var(--r-row);
+  background: var(--bg-subtle);
+  font-size: 13px;
+}
+
+.panel-doc .panel-note > .ui-icon-btn {
+  border-radius: var(--r-inner);
+}
+
+/* Files let go anywhere on the window go along with the next message. */
+.panel-drop {
+  position: absolute;
+  inset: 7px;
+  z-index: 40;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 1.5px dashed var(--accent);
+  border-radius: var(--r-panel);
+  background: var(--bg-surface);
+  color: var(--accent-text);
+  font-weight: 600;
+  pointer-events: none;
+}
+
+/* ---------------------------------------------------------------- Pages */
+
+/* What stays in place between the title bar and the page: a search, a week. */
+.panel-tools {
+  flex: none;
+  padding: 0 15px 10px;
+}
+
+.panel-tools > .side-search > .ui-trigger {
+  margin-right: -8px;
+}
+
+/* One column that scrolls under the title bar. */
+.panel-page {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 0 15px 16px;
+}
+
+/* What stands at the end of a row goes under its text where it says more than one thing, and the 「⋯」 beside that. */
+.panel-doc .row-body:has(> .row-end[data-long="true"]) {
+  flex-wrap: wrap;
+  row-gap: 0;
+}
+
+.panel-doc .row-end[data-long="true"] {
+  flex: 1 0 100%;
+  grid-template-columns: minmax(0, 1fr) auto;
+  justify-items: start;
+}
+
+.panel-doc .row-end[data-long="true"] > .row-rest {
+  opacity: 1;
+}
+
+.panel-doc .row-end[data-long="true"] > .row-rest > * {
+  max-width: none;
+}
+
+.panel-doc .row-end[data-long="true"] > .row-more {
+  grid-area: 1 / 2;
+}
+
+/* One day of the week: its name, and its number, which has a dot under it while the day holds something. */
+.week-day {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  padding: 6px 0 12px;
+  border-radius: var(--r-row);
+  color: var(--text-muted);
+  font-size: 12px;
+  cursor: pointer;
+  transition: background-color 140ms ease;
+}
+
+.week-day:is(:hover, [aria-pressed="true"]) {
+  background: var(--bg-subtle);
+}
+
+.week-day > span {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: var(--r-inner);
+  color: var(--text-primary);
+  font-size: 15px;
+  font-variant-numeric: tabular-nums;
+}
+
+.week-day[aria-pressed="true"] > span {
+  font-weight: 600;
+}
+
+.week-day[data-today="true"] > span {
+  background: var(--accent);
+  color: var(--accent-fg);
+  font-weight: 600;
+}
+
+.week-day[data-holds="true"]::after {
+  content: "";
+  position: absolute;
+  bottom: 5px;
+  width: 4px;
+  height: 4px;
+  border-radius: 9999px;
+  background: var(--text-muted);
+}
+
+/* A page over the whole window. */
+.panel-sheet {
+  position: absolute;
+  inset: 0;
+  z-index: 20;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-canvas);
+  animation: panel-in 180ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+/* The line at the foot of a page, where the composer lies in the conversation. */
+.panel-foot {
+  flex: none;
+  padding: 6px 7px 7px;
+}
+
+.panel-doc .panel-foot .ui-entry {
+  padding-left: 19px;
+  border-radius: var(--r-panel);
+}
+
+.panel-doc .panel-foot .ui-entry :is(.ui-btn-primary, .ui-icon-btn, .ui-trigger) {
+  border-radius: var(--r-row);
+}
+
+.panel-doc .panel-foot .ui-entry:has(> .ui-icon-btn:first-child) {
+  padding-left: 7px;
+}
+
+/* Too narrow for its choices beside the text: while it is used they take a line of their own. */
+.panel-doc :is(.ui-entry, .side-search):has(> .in-use):is(:focus-within, [data-typed="true"], :has([aria-expanded="true"])) {
+  flex-wrap: wrap;
+  height: auto;
+}
+
+.panel-doc :is(.ui-entry, .side-search):has(> .in-use):is(:focus-within, [data-typed="true"], :has([aria-expanded="true"])) > input {
+  flex-basis: 100%;
+  height: 34px;
+}
+
+.panel-doc .in-use > input {
+  text-align: left;
+}
+
+.panel-doc .in-use > .ui-trigger:first-child {
+  margin-left: -10px;
+}
+
+.panel-doc :is(.ui-entry, .side-search) > .in-use ~ button:last-child {
+  margin-left: auto;
+}
+
+/* What can be done with a whole page, or with the rows picked on it. */
+.panel-acts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 7px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--r-panel);
+  background: var(--bg-surface);
+}
+
+.panel-doc .panel-acts > :is(.ui-btn, .ui-btn-primary) {
+  flex: 1 1 0;
+  border-radius: var(--r-row);
+}
+
+.panel-doc .panel-acts > .ui-icon-btn {
+  border-radius: var(--r-row);
+}
+
+/* The weather now, over the days to come. */
+.sky {
+  flex: none;
+  margin: -6px -12px;
+  padding: 6px 12px;
+  border-radius: var(--r-row);
+  text-align: right;
+  cursor: pointer;
+  transition: background-color 140ms ease;
+}
+
+.sky:is(:hover, [aria-expanded="true"]) {
+  background: var(--bg-subtle);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .panel-window,
+  .panel-window[data-closing="true"],
+  .panel-scrim,
+  .panel-menu,
+  .panel-find,
+  .panel-sheet {
+    animation: none;
+  }
+}

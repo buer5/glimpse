@@ -1,199 +1,131 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { entryText, HostProvider, type Host } from "../shared/host";
 import { api } from "../shared/ipc";
-import { MorphOrb } from "../shared/AgentCloud";
-import { AgentIcon, BrainIcon, ChartIcon, ChatIcon, CloseIcon, FolderIcon, HomeIcon, ListIcon, MicIcon, PlugIcon, PlusIcon, SearchIcon, ServerIcon, SettingsIcon, TodayIcon } from "../shared/icons";
-import type { BrowserState, ScheduleView, VoiceDuplexEvent } from "../shared/types";
-import { KnowledgeGroup } from "../panel/tabs/ConnectionsSettings";
-import { LifeTab } from "../panel/tabs/LifeTab";
-import { MemoryTab } from "../panel/tabs/MemoryTab";
-import { ScheduleTab } from "../panel/tabs/ScheduleTab";
-import { SettingsTab, type SettingsSection } from "../panel/tabs/SettingsTab";
-import { ChatModule, type ChatRequest } from "./ChatModule";
-import { BotsView, type BotRequest } from "./BotsView";
-import { BrowserPanel } from "./BrowserPanel";
-import { CommandPalette, type Command } from "./CommandPalette";
-import { EcosystemView, type EcosystemTab } from "./EcosystemView";
+import type { ScheduleView } from "../shared/types";
+import { Tabs } from "../shared/ui";
+import { BotsPage, inRoom, type BotsView } from "./bots/BotsPage";
+import { BrowserPanel } from "./browser/BrowserPanel";
+import { ChatPage, type ChatView } from "./chat/ChatPage";
+import { followTurns, runAtBrowser } from "./chat/live";
+import { CommandPalette } from "./CommandPalette";
 import { HomeView } from "./HomeView";
-import { KnowledgeDebugView } from "./KnowledgeDebugView";
-import { McpDebugView } from "./McpDebugView";
-import { NodeView } from "./NodeView";
+import { KnowledgePage } from "./ecosystem/KnowledgePage";
+import { McpPage } from "./ecosystem/mcp/McpPage";
+import { MemoryPage } from "./ecosystem/MemoryPage";
+import { NodePage } from "./ecosystem/NodePage";
+import { SkillsPage } from "./ecosystem/SkillsPage";
+import { UsagePage } from "./ecosystem/UsagePage";
 import { ONBOARDING_KEY, OnboardingOverlay } from "./OnboardingOverlay";
-import { ProjectsView } from "./ProjectsView";
-import { TokenView } from "./TokenView";
+import { ArtifactsPage } from "./planning/ArtifactsPage";
+import { CalendarPage } from "./planning/CalendarPage";
+import { RemindersPage } from "./planning/RemindersPage";
+import { RoutinesPage } from "./planning/RoutinesPage";
+import { TodoPage } from "./planning/TodoPage";
+import { ProjectsPage } from "./projects/ProjectsPage";
+import { settingsSection, type SettingsSection } from "./settings/sections";
+import { SettingsPage } from "./settings/SettingsPage";
+import { baseCommands } from "./shell/commands";
+import { DuplexBar, useDuplex } from "./shell/DuplexBar";
+import { PageActionsSlot } from "./shell/Page";
+import type { MenuItems } from "../shared/menu";
+import { sectionOf, type PageId } from "./shell/routes";
+import { TopBar } from "./shell/TopBar";
+import { useBrowserPanel } from "./shell/useBrowserPanel";
+import { THEMES, useTheme } from "./shell/useTheme";
 
-/** Follows the theme chosen in Settings, as the small window does. */
-function useTheme() {
-  const [theme, setTheme] = useState("system");
-  useEffect(() => {
-    api.getState().then((s) => setTheme(s.theme)).catch(() => {});
-    const un = api.onState((s) => setTheme(s.theme));
-    return () => {
-      un.then((fn) => fn());
-    };
-  }, []);
-  useEffect(() => {
-    const mq = window.matchMedia("(prefers-color-scheme: dark)");
-    const apply = () => {
-      document.documentElement.classList.toggle("dark", theme === "dark" || (theme === "system" && mq.matches));
-    };
-    apply();
-    if (theme !== "system") return;
-    mq.addEventListener("change", apply);
-    return () => mq.removeEventListener("change", apply);
-  }, [theme]);
-}
+/** What a page was asked to show; `n` tells two identical requests apart. */
+export type Request<T> = T & { n: number };
 
-const NAV_ITEMS = [
-  { id: "home", label: "首页", Icon: HomeIcon, matches: (m: ModuleId) => m === "home" },
-  { id: "chat", label: "对话", Icon: ChatIcon, matches: (m: ModuleId) => m === "chat" },
-  { id: "schedule", label: "规划", Icon: TodayIcon, matches: (m: ModuleId) => m === "schedule" || m === "life" },
-  { id: "projects", label: "项目", Icon: FolderIcon, matches: (m: ModuleId) => m === "projects" },
-  { id: "bots", label: "Bots", Icon: AgentIcon, matches: (m: ModuleId) => m === "bots" },
-  { id: "ecosystem", label: "生态", Icon: PlugIcon, matches: (m: ModuleId) => m === "ecosystem" || m === "memory" || m === "node" || m === "token" },
-] as const;
+const SCHEDULE_PAGE: Record<ScheduleView, PageId> = {
+  events: "calendar",
+  reminders: "reminders",
+  routines: "routines",
+  made: "artifacts",
+};
 
-const MODULES = [
-  { id: "home", label: "首页", Icon: HomeIcon },
-  { id: "chat", label: "对话", Icon: ChatIcon },
-  { id: "schedule", label: "日程", Icon: TodayIcon },
-  { id: "life", label: "待办", Icon: ListIcon },
-  { id: "memory", label: "记忆", Icon: BrainIcon },
-  { id: "projects", label: "项目", Icon: FolderIcon },
-  { id: "bots", label: "Bots", Icon: AgentIcon },
-  { id: "ecosystem", label: "生态", Icon: PlugIcon },
-  { id: "node", label: "节点", Icon: ServerIcon },
-  { id: "token", label: "Token", Icon: ChartIcon },
-] as const;
-
-type ModuleId = (typeof MODULES)[number]["id"] | "settings";
-
-function SubTabs<T extends string>({
-  items,
-  active,
-  onChange,
-}: {
-  items: { id: T; label: string }[];
-  active: T;
-  onChange: (id: T) => void;
-}) {
-  return (
-    <div className="shrink-0 h-11 px-8 border-b border-[var(--border-hairline)] flex items-end gap-6">
-      {items.map((item) => {
-        const on = active === item.id;
-        return (
-          <button
-            key={item.id}
-            type="button"
-            onClick={() => onChange(item.id)}
-            className={`relative pb-2.5 text-[13px] cursor-pointer transition-colors duration-150 ${
-              on
-                ? "text-[var(--text-primary)] font-medium"
-                : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-            }`}
-          >
-            {item.label}
-            <span
-              className={`absolute left-0 right-0 bottom-0 h-[2px] rounded-full bg-[var(--accent)] transition-transform duration-200 origin-center ${
-                on ? "scale-x-100 opacity-100" : "scale-x-0 opacity-0"
-              }`}
-            />
-          </button>
-        );
-      })}
-    </div>
-  );
-}
+const firstRun = () => {
+  try {
+    return !window.localStorage.getItem(ONBOARDING_KEY);
+  } catch {
+    return false;
+  }
+};
 
 /** Glimpse Studio, the big window. */
 export function WorkspaceApp() {
-  useTheme();
-  const [active, setActive] = useState<ModuleId>("home");
-  const [settingsRequest, setSettingsRequest] = useState<{ section: SettingsSection; n: number } | null>(null);
-  const openSettings = useCallback((section?: SettingsSection) => {
-    setActive("settings");
-    if (section) setSettingsRequest({ section, n: Date.now() });
-  }, []);
-  const [chatRequest, setChatRequest] = useState<ChatRequest | null>(null);
-  const openSession = useCallback((sid: string) => {
-    setActive("chat");
-    setChatRequest({ sid, n: Date.now() });
-  }, []);
-  const [botRequest, setBotRequest] = useState<BotRequest | null>(null);
-  const openBot = useCallback((id: string) => {
-    setActive("bots");
-    setBotRequest({ id, n: Date.now() });
-  }, []);
-  const openTeam = useCallback((id: string, projectId?: string | null) => {
-    setActive("bots");
-    setBotRequest({ id, team: true, projectId: projectId ?? null, n: Date.now() });
-  }, []);
-  const [projectRequest, setProjectRequest] = useState<{ id: string; n: number } | null>(null);
-  const openProject = useCallback((id: string) => {
-    setActive("projects");
-    setProjectRequest({ id, n: Date.now() });
-  }, []);
-  const [scheduleView, setScheduleView] = useState<ScheduleView>("events");
-  const [memorySub, setMemorySub] = useState<"base" | "kb-debug" | "mcp-debug">("base");
-  const [ecosystemRequest, setEcosystemRequest] = useState<{ tab: EcosystemTab; openPack?: boolean; n: number } | null>(null);
-  const openEcosystem = useCallback((tab: EcosystemTab, openPack = false) => {
-    setActive("ecosystem");
-    setEcosystemRequest({ tab, openPack, n: Date.now() });
-  }, []);
+  const [theme, setTheme] = useTheme();
+  const [page, setPage] = useState<PageId>("home");
+  const [chat, setChat] = useState<ChatView>({ panes: [null], focus: 0, draft: null });
+  const [bots, setBots] = useState<BotsView>({ picked: null, seed: {} });
+  const [project, setProject] = useState<Request<{ id: string }> | null>(null);
+  const [settings, setSettings] = useState<Request<{ section: SettingsSection }> | null>(null);
+  const [packs, setPacks] = useState(0);
   const [paletteOpen, setPaletteOpen] = useState(false);
-  const [onboardingOpen, setOnboardingOpen] = useState(() => {
-    try {
-      return !window.localStorage.getItem(ONBOARDING_KEY);
-    } catch {
-      return false;
-    }
-  });
-  const [duplex, setDuplex] = useState<VoiceDuplexEvent>({ active: false, phase: "idle", turns: 0 });
-  const [duplexSecs, setDuplexSecs] = useState(0);
-  useEffect(() => {
-    const un = api.onVoiceDuplex((ev) => setDuplex(ev));
-    return () => {
-      un.then((fn) => fn());
+  const [guideOpen, setGuideOpen] = useState(firstRun);
+  const [actions, setActions] = useState<HTMLElement | null>(null);
+  const { duplex, toggle: toggleDuplex } = useDuplex();
+  const open = useMemo(() => {
+    const n = () => Date.now();
+    /** Opens a conversation, or a new one, in the pane that is in use. */
+    const conversation = (sid: string | null, draft?: string) => {
+      setPage("chat");
+      setChat((cur) => ({
+        ...cur,
+        panes: cur.panes.map((p, i) => (i === cur.focus ? sid : p)),
+        draft: draft ? { text: draft, n: n() } : null,
+      }));
+    };
+    return {
+      session: (sid: string) => conversation(sid),
+      newChat: (draft?: string) => conversation(null, draft),
+      bot: (id: string) => {
+        setPage("bots");
+        setBots({ picked: { kind: "bot", id }, seed: {} });
+      },
+      /** An empty id starts a new team, for `projectId` if there is one. */
+      team: (id: string, projectId?: string | null) => {
+        setPage("bots");
+        setBots({ picked: { kind: "team", id }, seed: { projectId } });
+      },
+      /** An empty id starts a new project. */
+      project: (id: string) => {
+        setPage("projects");
+        setProject({ id, n: n() });
+      },
+      settings: (section?: SettingsSection) => {
+        setPage("settings");
+        if (section) setSettings({ section, n: n() });
+      },
+      packs: () => {
+        setPage("skills");
+        setPacks(n());
+      },
     };
   }, []);
-  useEffect(() => {
-    if (!duplex.active) {
-      setDuplexSecs(0);
-      return;
-    }
-    const id = window.setInterval(() => setDuplexSecs((s) => s + 1), 1000);
-    return () => window.clearInterval(id);
-  }, [duplex.active]);
-  const toggleDuplex = useCallback(() => {
-    void api.setVoiceDuplex(!duplex.active).catch(() => {});
-  }, [duplex.active]);
-  // The built-in browser: opening something in it brings up the chat page with the panel.
-  const [browser, setBrowser] = useState<BrowserState | null>(null);
-  const [browsing, setBrowsing] = useState(false);
-  const browsingRef = useRef(false);
-  browsingRef.current = browsing;
-  useEffect(() => {
-    const follow = (s: BrowserState) => {
-      setBrowser(s);
-      if (s.open && !browsingRef.current) {
-        setBrowsing(true);
-        setActive("chat");
-      }
-    };
-    api.browserState().then(follow).catch(() => {});
-    const un = api.onBrowser(follow);
-    return () => {
-      un.then((fn) => fn());
-    };
-  }, []);
-  const closeBrowser = useCallback(() => {
-    setBrowsing(false);
-    void api.browserClosePanel();
-  }, []);
+
+  // The browser lies beside a conversation: one of the chats, or a bot's.
+  const beside = useRef(false);
+  beside.current = page === "chat" || (page === "bots" && inRoom(bots));
+  const browser = useBrowserPanel(
+    useCallback(
+      async (byAgent) => {
+        if (beside.current) return;
+        // What an agent does with a page, and what it asks you, is in its conversation.
+        const [run, threads] = byAgent ? await Promise.all([runAtBrowser(), api.listBotThreads()]) : [undefined, []];
+        const bot = threads.find((t) => t.session_id === run);
+        if (bot) open.bot(bot.bot_id);
+        else if (run) open.session(run);
+        else setPage("chat");
+      },
+      [open]
+    )
+  );
+
   const send = useCallback(
-    async (text: string) => {
+    async (text: string, projectId?: string) => {
       const sid = await api.sendChatMessage({
         session_id: null,
+        project_id: projectId,
         text,
         attach_screen: false,
         allow_web: true,
@@ -201,402 +133,188 @@ export function WorkspaceApp() {
         image_mime: null,
         window: "workspace",
       });
-      openSession(sid);
+      open.session(sid);
     },
-    [openSession]
+    [open]
   );
+
   const host = useMemo<Host>(
     () => ({
-      openSession,
+      openSession: open.session,
       submitAssistantEntry: async (req) => {
         await send(entryText(req));
         return true;
       },
       chatAbout: (text, now) => {
-        if (now) {
-          void send(text);
-          return;
-        }
-        setActive("chat");
-        setChatRequest({ sid: null, draft: text, n: Date.now() });
+        if (now) void send(text);
+        else open.newChat(text);
       },
       runAgentTask: (task) => {
-        api.sendAgentMessage(null, task, "Default", null).then(openSession).catch(() => {});
+        api.sendAgentMessage(null, task, "Default", null).then(open.session).catch(() => {});
       },
-      openConnections: () => openSettings("connections"),
-      scheduleView,
-      setScheduleView,
+      openConnections: () => open.settings("calendar"),
+      scheduleView: "events",
+      setScheduleView: (view) => setPage(SCHEDULE_PAGE[view]),
     }),
-    [openSession, openSettings, send, scheduleView]
-  );
-  const commands = useMemo<Command[]>(
-    () => [
-      {
-        id: "new-chat",
-        group: "操作",
-        label: "新对话",
-        icon: <PlusIcon className="w-4 h-4" />,
-        run: () => {
-          setActive("chat");
-          setChatRequest({ sid: null, n: Date.now() });
-        },
-      },
-      { id: "new-team", group: "操作", label: "新团队任务", keywords: "agent team 团队", icon: <AgentIcon className="w-4 h-4" />, run: () => openTeam("") },
-      { id: "new-project", group: "操作", label: "新建项目", keywords: "project", icon: <FolderIcon className="w-4 h-4" />, run: () => openProject("") },
-      { id: "toggle-duplex", group: "操作", label: duplex.active ? "结束实时语音对话" : "开启实时语音对话", keywords: "voice duplex 语音 对讲 实时 打断", icon: <MicIcon className="w-4 h-4" />, run: toggleDuplex },
-      {
-        id: "mode-fast",
-        group: "操作",
-        label: "切换为快速模式",
-        keywords: "fast 快速 对话",
-        icon: <ChatIcon className="w-4 h-4" />,
-        run: () => {
-          setActive("chat");
-          void api.setInteractionMode("fast").catch(() => {});
-        },
-      },
-      {
-        id: "mode-deep",
-        group: "操作",
-        label: "切换为深度模式（Agents）",
-        keywords: "deep agent 深度",
-        icon: <AgentIcon className="w-4 h-4" />,
-        run: () => {
-          setActive("chat");
-          void api.setInteractionMode("deep").catch(() => {});
-        },
-      },
-      ...MODULES.map(({ id, label, Icon }) => ({
-        id: `go:${id}`,
-        group: "前往",
-        label,
-        keywords: id,
-        icon: <Icon className="w-4 h-4" />,
-        run: () => setActive(id),
-      })),
-      {
-        id: "go:kb-debug",
-        group: "前往",
-        label: "知识库检索调试台",
-        keywords: "knowledge debug search 知识库 索引 命中 调试",
-        icon: <SearchIcon className="w-4 h-4" />,
-        run: () => {
-          setActive("memory");
-          setMemorySub("kb-debug");
-        },
-      },
-      {
-        id: "go:skills",
-        group: "前往",
-        label: "技能包管理（Agent / Bot）",
-        keywords: "skill skills 技能 技能包 流程 模板",
-        icon: <PlugIcon className="w-4 h-4" />,
-        run: () => openEcosystem("skills"),
-      },
-      {
-        id: "go:mcp-debug",
-        group: "前往",
-        label: "MCP 管理（浏览 / 安装 / 启停 / 调用记录）",
-        keywords: "mcp debug log tool catalog install 日志 试跑 调试 安装",
-        icon: <PlugIcon className="w-4 h-4" />,
-        run: () => openEcosystem("mcp"),
-      },
-      {
-        id: "go:template-pack",
-        group: "操作",
-        label: "导入 / 导出（技能包、Bot、项目模板）",
-        keywords: "import export template pack 导入 导出 模板包 技能包",
-        icon: <PlugIcon className="w-4 h-4" />,
-        run: () => openEcosystem("skills", true),
-      },
-      {
-        id: "go:settings",
-        group: "前往",
-        label: "设置",
-        keywords: "settings config 配置 模型 连接 快捷键 备份",
-        icon: <SettingsIcon className="w-4 h-4" />,
-        run: () => openSettings(),
-      },
-      {
-        id: "go:shortcuts",
-        group: "前往",
-        label: "快捷键设置",
-        keywords: "shortcut hotkey 快捷键 热键",
-        icon: <SettingsIcon className="w-4 h-4" />,
-        run: () => openSettings("shortcuts"),
-      },
-      {
-        id: "go:updates",
-        group: "前往",
-        label: "更新与预览版通道",
-        keywords: "update beta prerelease 更新 预览版 ota",
-        icon: <SettingsIcon className="w-4 h-4" />,
-        run: () => openSettings("lab"),
-      },
-      {
-        id: "open:onboarding",
-        group: "操作",
-        label: "使用引导",
-        keywords: "onboarding guide tutorial 引导 新手",
-        icon: <HomeIcon className="w-4 h-4" />,
-        run: () => setOnboardingOpen(true),
-      },
-    ],
-    [openTeam, openProject, openSettings, openEcosystem, duplex.active, toggleDuplex]
+    [open, send]
   );
 
-  // A conversation handed over by the small window's 展开到大窗口.
+  const commands = useMemo(
+    () =>
+      baseCommands({
+        go: setPage,
+        newChat: () => open.newChat(),
+        newTeam: () => open.team(""),
+        newProject: () => open.project(""),
+        useMode: (mode) => {
+          setPage("chat");
+          void api.setInteractionMode(mode).catch(() => {});
+        },
+        toggleDuplex,
+        duplexActive: duplex.active,
+        openPacks: open.packs,
+        openSettings: open.settings,
+        openGuide: () => setGuideOpen(true),
+      }),
+    [open, duplex.active, toggleDuplex]
+  );
+
+  useEffect(followTurns, []);
+
+  // A conversation the small window handed over with 在大窗口里打开.
   useEffect(() => {
-    api.takeWorkspaceSession().then((sid) => sid && openSession(sid)).catch(() => {});
+    api.takeWorkspaceSession().then((sid) => sid && open.session(sid)).catch(() => {});
     const un = api.onWorkspaceSession((sid) => {
       void api.takeWorkspaceSession();
-      openSession(sid);
+      open.session(sid);
     });
     return () => {
       un.then((fn) => fn());
     };
-  }, [openSession]);
+  }, [open]);
 
-  // Settings requested from the small window's 设置 button.
+  // The small window can delete a conversation that is open here.
   useEffect(() => {
-    api.takeWorkspaceSettings().then((sec) => sec && openSettings(sec as SettingsSection)).catch(() => {});
-    const un = api.onWorkspaceSettings((sec) => {
+    const un = api.onSessionsDeleted((ids) =>
+      setChat((cur) => ({ ...cur, panes: cur.panes.map((p) => (p && ids.includes(p) ? null : p)) }))
+    );
+    return () => {
+      un.then((fn) => fn());
+    };
+  }, []);
+
+  // Settings another window asked for.
+  useEffect(() => {
+    api.takeWorkspaceSettings().then((name) => name && open.settings(settingsSection(name))).catch(() => {});
+    const un = api.onWorkspaceSettings((name) => {
       void api.takeWorkspaceSettings();
-      openSettings(sec as SettingsSection);
+      open.settings(settingsSection(name));
     });
     return () => {
       un.then((fn) => fn());
     };
-  }, [openSettings]);
+  }, [open]);
 
   useEffect(() => {
+    const keys: Record<string, () => void> = {
+      k: () => setPaletteOpen((v) => !v),
+      n: () => open.newChat(),
+      ",": () => open.settings(),
+    };
     const onKey = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
-        e.preventDefault();
-        setPaletteOpen((v) => !v);
-      }
+      const run = (e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && keys[e.key.toLowerCase()];
+      if (!run) return;
+      e.preventDefault();
+      run();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, []);
+  }, [open]);
+
+  const menu: MenuItems = [
+    { label: "设置", hint: "Ctrl ,", onPick: () => open.settings() },
+    {
+      label: "外观",
+      hint: THEMES.find((t) => t.id === theme)?.label,
+      choices: THEMES.map((t) => ({ label: t.label, checked: t.id === theme, onPick: () => setTheme(t.id) })),
+    },
+    { label: duplex.active ? "结束实时语音对话" : "实时语音对话", apart: true, onPick: toggleDuplex },
+    { label: "打开或收起小窗", onPick: () => void api.togglePanel().catch(() => {}) },
+    { label: "导入或导出", apart: true, onPick: open.packs },
+    { label: "使用引导", onPick: () => setGuideOpen(true) },
+  ];
+
+  const browserPanel = browser.open && (
+    <BrowserPanel
+      state={browser.state}
+      onClose={browser.close}
+      onSendToChat={(text) => {
+        const draft = { text, n: Date.now() };
+        if (page === "bots") setBots((cur) => ({ ...cur, draft }));
+        else setChat((cur) => ({ ...cur, draft }));
+      }}
+    />
+  );
+  const pages: Record<PageId, () => ReactNode> = {
+    home: () => <HomeView onGo={setPage} onOpenBot={open.bot} onOpenTeam={open.team} />,
+    chat: () => (
+      <ChatPage
+        view={chat}
+        onView={setChat}
+        onOpenBot={open.bot}
+        browser={browserPanel}
+        onToggleBrowser={browser.toggle}
+      />
+    ),
+    calendar: () => <CalendarPage />,
+    todo: () => <TodoPage />,
+    reminders: () => <RemindersPage />,
+    routines: () => <RoutinesPage />,
+    artifacts: () => <ArtifactsPage />,
+    projects: () => <ProjectsPage request={project} onAsk={(id, text) => send(text, id)} onStartTeam={(id) => open.team("", id)} />,
+    bots: () => <BotsPage view={bots} onView={setBots} browser={browserPanel} onToggleBrowser={browser.toggle} />,
+    skills: () => <SkillsPage packRequest={packs} />,
+    mcp: () => <McpPage />,
+    memory: () => <MemoryPage />,
+    knowledge: () => <KnowledgePage />,
+    node: () => <NodePage onOpenChat={() => setPage("chat")} />,
+    usage: () => <UsagePage />,
+    settings: () => <SettingsPage request={settings} onGo={setPage} />,
+  };
+  const section = sectionOf(page);
+
   return (
     <HostProvider value={host}>
-      <div className="h-full flex text-[var(--text-primary)]">
-        <aside className="w-[68px] shrink-0 border-r border-[var(--border-hairline)] flex flex-col items-center gap-1 pt-3 pb-4">
-          <div title="Glimpse Studio" className="mb-4 mt-1 w-8 h-8 select-none">
-            <MorphOrb agent={null} />
-          </div>
-          <nav aria-label="主导航" className="flex flex-col items-center gap-1">
-            {NAV_ITEMS.map(({ id, label, Icon, matches }) => {
-              const on = matches(active);
-              return (
-                <button
-                  key={id}
-                  type="button"
-                  aria-label={label}
-                  aria-current={on ? "page" : undefined}
-                  onClick={() => setActive(id)}
-                  className={`w-[56px] py-1.5 rounded-lg flex flex-col items-center gap-1 cursor-pointer ${
-                    on
-                      ? "bg-[var(--bg-subtle)] text-[var(--text-primary)]"
-                      : "text-[var(--text-muted)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]"
-                  }`}
-                >
-                  <Icon className="w-[18px] h-[18px]" />
-                  <span className={`text-[10.5px] ${on ? "font-medium" : ""}`}>{label}</span>
-                </button>
-              );
-            })}
-          </nav>
-          <div className="mt-auto flex flex-col items-center gap-1">
-            <button
-              type="button"
-              aria-label="设置"
-              aria-current={active === "settings" ? "page" : undefined}
-              title="设置"
-              onClick={() => openSettings()}
-              className={`w-[56px] py-1.5 rounded-lg flex flex-col items-center gap-1 cursor-pointer ${
-                active === "settings"
-                  ? "bg-[var(--bg-subtle)] text-[var(--text-primary)]"
-                  : "text-[var(--text-muted)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]"
-              }`}
-            >
-              <SettingsIcon className="w-[18px] h-[18px]" />
-              <span className={`text-[10.5px] ${active === "settings" ? "font-medium" : ""}`}>设置</span>
-            </button>
-          </div>
-        </aside>
-        <div className="flex-1 min-w-0 flex flex-col">
-          {duplex.active && (
-            <div className="shrink-0 h-10 px-4 border-b border-[var(--border-hairline)] bg-[var(--bg-surface)] flex items-center justify-between gap-3">
-              <div className="flex items-center gap-2.5 min-w-0 text-[12px]">
-                <MicIcon className="w-3.5 h-3.5 text-[var(--accent)] shrink-0" />
-                <span className="font-medium text-[var(--text-primary)] truncate">
-                  {duplex.phase === "speaking"
-                    ? "正在流式朗读 · 可直接说话打断"
-                    : duplex.phase === "interrupted"
-                      ? "已打断 · 切回聆听"
-                      : "实时语音对话 · 免唤醒聆听中"}
-                </span>
-                <span className="font-mono-num text-[11px] text-[var(--text-muted)] shrink-0">
-                  {String(Math.floor(duplexSecs / 60)).padStart(2, "0")}:{String(duplexSecs % 60).padStart(2, "0")} · 第 {duplex.turns} 轮
-                </span>
-              </div>
-              <div className="flex items-center gap-1.5 shrink-0">
-                <button
-                  type="button"
-                  onClick={() => {
-                    api.voiceStopSpeaking().catch(() => {});
-                    api.voiceStart("assistant").catch(() => {});
-                  }}
-                  className="h-6 px-2.5 rounded-[6px] border border-[var(--border-hairline)] bg-[var(--bg-subtle)] text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
-                >
-                  打断
-                </button>
-                <button
-                  type="button"
-                  title="结束实时语音对话"
-                  onClick={() => api.setVoiceDuplex(false).catch(() => {})}
-                  className="h-6 w-6 rounded-[6px] flex items-center justify-center text-[var(--text-muted)] hover:bg-[var(--bg-subtle)] hover:text-[var(--danger)] cursor-pointer"
-                >
-                  <CloseIcon className="w-3.5 h-3.5" />
-                </button>
-              </div>
-            </div>
+      <PageActionsSlot.Provider value={actions}>
+        <div className="h-full flex flex-col">
+          <TopBar
+            page={page}
+            menu={menu}
+            onGo={setPage}
+            onSearch={() => setPaletteOpen(true)}
+            onSettings={() => open.settings()}
+            onNewChat={() => open.newChat()}
+          />
+          {duplex.active && <DuplexBar duplex={duplex} />}
+          {section && section.pages.length > 1 && (
+            <Tabs items={section.pages} active={page} onChange={setPage} label={section.label}>
+              <div ref={setActions} className="flex items-center gap-1.5" />
+            </Tabs>
           )}
-          <main
-            className={`flex-1 min-w-0 min-h-0 glass-scroll ${
-              active === "chat" || active === "bots" || active === "ecosystem" || active === "home" || active === "projects" || active === "node" || active === "settings"
-                ? "overflow-hidden"
-                : "overflow-y-auto"
-            }`}
-          >
-          {active === "home" && <HomeView onGo={setActive} onOpenBot={openBot} onOpenTeam={openTeam} />}
-          {active === "chat" && (
-            <ChatModule
-              request={chatRequest}
-              onOpenBot={openBot}
-              browser={
-                browsing ? (
-                  <BrowserPanel
-                    state={
-                      browser ?? {
-                        url: "",
-                        title: "",
-                        loading: false,
-                        open: true,
-                        agent: false,
-                        paused: false,
-                        active_tab: null,
-                        agent_tab: null,
-                        tabs: [],
-                        last_download: null,
-                      }
-                    }
-                    covered={paletteOpen}
-                    onClose={closeBrowser}
-                    onSendToChat={(draft) => setChatRequest({ draft, n: Date.now() })}
-                  />
-                ) : null
-              }
-              onToggleBrowser={() => (browsing ? closeBrowser() : setBrowsing(true))}
-            />
-          )}
-          {(active === "schedule" || active === "life") && (
-            <div className="h-full flex flex-col min-h-0">
-              <SubTabs
-                items={[
-                  { id: "schedule", label: "日程" },
-                  { id: "life", label: "待办" },
-                ]}
-                active={active}
-                onChange={setActive}
-              />
-              <div className="flex-1 min-h-0 overflow-y-auto glass-scroll">
-                {active === "schedule" ? <ScheduleTab layout="studio" /> : <LifeTab layout="studio" />}
-              </div>
-            </div>
-          )}
-          {active === "projects" && (
-            <div className="h-full flex flex-col min-h-0 overflow-hidden">
-              <ProjectsView request={projectRequest} onStartTeam={(pid) => openTeam("", pid)} />
-            </div>
-          )}
-          {active === "bots" && <BotsView request={botRequest} />}
-          {(active === "ecosystem" || active === "memory" || active === "node" || active === "token") && (
-            <div className="h-full flex flex-col min-h-0">
-              <SubTabs
-                items={[
-                  { id: "ecosystem", label: "技能与 MCP" },
-                  { id: "memory", label: "记忆本与知识库" },
-                  { id: "node", label: "常开节点" },
-                  { id: "token", label: "Token 统计" },
-                ]}
-                active={active}
-                onChange={setActive}
-              />
-              <div className={`flex-1 min-h-0 ${active === "token" || active === "memory" ? "overflow-y-auto glass-scroll" : "overflow-hidden"}`}>
-                {active === "ecosystem" && <EcosystemView tabRequest={ecosystemRequest} />}
-                {active === "memory" && (
-                  <div className="max-w-[1120px] mx-auto px-10 py-8 space-y-6">
-                    <header className="flex items-center justify-between gap-4 border-b border-[var(--border-hairline)] pb-4">
-                      <h1 className="text-[18px] font-semibold tracking-tight">记忆、知识库与工具调试</h1>
-                      <div className="inline-flex items-center rounded-lg bg-[var(--bg-subtle)] p-0.5 text-[12px]">
-                        {[
-                          { id: "base" as const, label: "记忆本与来源" },
-                          { id: "kb-debug" as const, label: "知识库检索台" },
-                          { id: "mcp-debug" as const, label: "MCP 调试台" },
-                        ].map((tab) => (
-                          <button
-                            key={tab.id}
-                            type="button"
-                            onClick={() => setMemorySub(tab.id)}
-                            className={`h-7 px-3 rounded-md cursor-pointer transition-colors ${
-                              memorySub === tab.id
-                                ? "bg-[var(--bg-surface)] text-[var(--text-primary)] font-medium shadow-2xs"
-                                : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-                            }`}
-                          >
-                            {tab.label}
-                          </button>
-                        ))}
-                      </div>
-                    </header>
-                    {memorySub === "base" && (
-                      <div className="grid grid-cols-[minmax(0,1fr)_340px] gap-8 items-start">
-                        <MemoryTab />
-                        <KnowledgeGroup />
-                      </div>
-                    )}
-                    {memorySub === "kb-debug" && <KnowledgeDebugView />}
-                    {memorySub === "mcp-debug" && <McpDebugView />}
-                  </div>
-                )}
-                {active === "node" && <NodeView onOpenChat={() => setActive("chat")} />}
-                {active === "token" && <TokenView />}
-              </div>
-            </div>
-          )}
-          {active === "settings" && <SettingsTab layout="studio" sectionRequest={settingsRequest} />}
-          </main>
+          <div className="flex-1 min-h-0">{pages[page]()}</div>
         </div>
         {paletteOpen && (
           <CommandPalette
             base={commands}
             onClose={() => setPaletteOpen(false)}
             onAsk={(text) => void send(text)}
-            onOpenSession={openSession}
-            onOpenBot={openBot}
-            onOpenProject={openProject}
+            onOpenSession={open.session}
+            onOpenBot={open.bot}
+            onOpenProject={open.project}
           />
         )}
-        {onboardingOpen && (
-          <OnboardingOverlay
-            onClose={() => setOnboardingOpen(false)}
-            onOpenSettings={() => openSettings("model")}
-          />
-        )}
-      </div>
+        {guideOpen && <OnboardingOverlay onClose={() => setGuideOpen(false)} onOpenSettings={open.settings} />}
+      </PageActionsSlot.Provider>
     </HostProvider>
   );
 }

@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { memo, useState, type ReactNode } from "react";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { CheckIcon, CopyIcon } from "./icons";
@@ -20,8 +20,8 @@ function CodeBlock({ lang, code }: { lang: string; code: string }) {
   };
 
   return (
-    <div className="my-2 rounded-[6px] border border-[var(--border-hairline)] bg-[var(--bg-canvas)] overflow-hidden">
-      <div className="h-6 px-2.5 border-b border-[var(--border-hairline)] bg-[var(--bg-subtle)] flex items-center justify-between text-[10px] text-[var(--text-muted)]">
+    <div className="md-code my-2 rounded-[6px] border border-[var(--border-hairline)] bg-[var(--bg-canvas)] overflow-hidden">
+      <div className="md-code-bar h-6 px-2.5 border-b border-[var(--border-hairline)] bg-[var(--bg-subtle)] flex items-center justify-between text-[10px] text-[var(--text-muted)]">
         <span className="font-mono-num uppercase">
           {lang || "code"} · {lineCount} 行
         </span>
@@ -47,7 +47,7 @@ function CodeBlock({ lang, code }: { lang: string; code: string }) {
             onClick={handleCopy}
             className="flex items-center gap-1 hover:text-[var(--text-primary)] transition-colors cursor-pointer"
           >
-            {copied ? <CheckIcon className="w-3 h-3 text-[var(--accent)]" /> : <CopyIcon className="w-3 h-3" />}
+            {copied ? <CheckIcon className="w-3 h-3 text-[var(--accent-text,var(--accent))]" /> : <CopyIcon className="w-3 h-3" />}
             <span>{copied ? "已复制" : "复制"}</span>
           </button>
         </div>
@@ -56,13 +56,13 @@ function CodeBlock({ lang, code }: { lang: string; code: string }) {
         <button
           type="button"
           onClick={() => setCollapsed(false)}
-          className="w-full px-2.5 py-1.5 text-left text-[11px] font-mono-num text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+          className="md-code-body w-full px-2.5 py-1.5 text-left text-[11px] font-mono-num text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
         >
           已折叠 {lineCount} 行代码 · 点击展开
         </button>
       ) : (
         <pre
-          className={`p-2.5 text-[11px] leading-relaxed font-mono-num text-[var(--text-primary)] ${
+          className={`md-code-body p-2.5 text-[11px] leading-relaxed font-mono-num text-[var(--text-primary)] ${
             wrap ? "whitespace-pre-wrap break-all" : "overflow-x-auto glass-scroll"
           }`}
         >
@@ -90,7 +90,7 @@ const COMPONENTS: Components = {
   li: ({ children }) => <li className="pl-0.5">{children}</li>,
   strong: ({ children }) => <strong className="font-semibold text-[var(--text-primary)]">{children}</strong>,
   a: ({ href, children }) => (
-    <a href={href} target="_blank" rel="noreferrer" className="text-[var(--accent)] hover:underline underline-offset-2 break-all">
+    <a href={href} target="_blank" rel="noreferrer" className="text-[var(--accent-text,var(--accent))] hover:underline underline-offset-2 [overflow-wrap:anywhere]">
       {children}
     </a>
   ),
@@ -100,7 +100,7 @@ const COMPONENTS: Components = {
   ),
   hr: () => <div className="my-2 h-px bg-[var(--border-hairline)]" />,
   table: ({ children }) => (
-    <div className="my-2 overflow-x-auto glass-scroll rounded-[6px] border border-[var(--border-hairline)]">
+    <div className="md-table my-2 overflow-x-auto glass-scroll rounded-[6px] border border-[var(--border-hairline)]">
       <table className="w-full border-collapse text-[0.95em]">{children}</table>
     </div>
   ),
@@ -124,14 +124,15 @@ const COMPONENTS: Components = {
       return <CodeBlock lang={lang ?? ""} code={code.replace(/\n$/, "")} />;
     }
     return (
-      <code className="px-1 py-0.5 mx-0.5 rounded bg-[var(--bg-subtle)] border border-[var(--border-hairline)] font-mono-num text-[0.88em] break-all">
+      <code className="md-inline px-1 py-0.5 mx-0.5 rounded bg-[var(--bg-subtle)] border border-[var(--border-hairline)] font-mono-num text-[0.88em] [overflow-wrap:anywhere]">
         {children}
       </code>
     );
   },
 };
 
-export function MarkdownView({ content }: { content: string }) {
+/** Parsed again only when its text changes: a reply redraws everything above it with every token. */
+export const MarkdownView = memo(function MarkdownView({ content }: { content: string }) {
   return (
     <div className="min-w-0 max-w-full break-words [overflow-wrap:anywhere] [text-wrap:pretty] leading-relaxed">
       <ReactMarkdown remarkPlugins={[remarkGfm]} components={COMPONENTS}>
@@ -139,4 +140,4 @@ export function MarkdownView({ content }: { content: string }) {
       </ReactMarkdown>
     </div>
   );
-}
+});

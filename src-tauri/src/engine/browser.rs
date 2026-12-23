@@ -17,6 +17,8 @@ use tauri::webview::{DownloadEvent, NewWindowResponse, PageLoadEvent, WebviewBui
 use tauri::{AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, Rect, Url, Webview, WebviewUrl};
 
 const EVENT: &str = "glimpse://browser";
+/// The user opened an address: the big window turns to the browser, whichever page it is on.
+const SHOW: &str = "glimpse://browser-show";
 const LOAD_WAIT: Duration = Duration::from_secs(15);
 const EVAL_WAIT: Duration = Duration::from_secs(10);
 const PAGE_TEXT_CHARS: usize = 12_000;
@@ -54,6 +56,14 @@ pub struct BrowserState {
     pub last_download: Option<String>,
     /// All open tabs in display order.
     pub tabs: Vec<BrowserTab>,
+}
+
+impl BrowserState {
+    /// Title and address of the page the agent works on: its own tab, else the one in view.
+    pub fn agent_page(&self) -> (&str, &str) {
+        let tab = self.agent_tab.as_deref().and_then(|id| self.tabs.iter().find(|t| t.id == id));
+        tab.map(|t| (t.title.as_str(), t.url.as_str())).unwrap_or((&self.title, &self.url))
+    }
 }
 
 /// Extracted text from the active browser tab, used to send to chat or clip.
@@ -144,29 +154,12 @@ fn update(app: &AppHandle, f: impl FnOnce(&mut InnerState)) {
     let _ = app.emit(EVENT, snap);
 }
 
-/// The state for a big window that is just starting: prune tabs whose webviews belong to an
-/// earlier destroyed window.
-pub fn current(app: &AppHandle) -> BrowserState {
-    let mut guard = STATE.lock().unwrap();
-    if let Some(inner) = guard.as_mut() {
-        inner.tabs.retain(|t| t.url.is_empty() || app.get_webview(&webview_label(&t.id)).is_some());
-        if let Some(active) = &inner.active_tab {
-            if !inner.tabs.iter().any(|t| &t.id == active) {
-                inner.active_tab = inner.tabs.first().map(|t| t.id.clone());
-            }
-        }
-        if let Some(agent_tab) = &inner.agent_tab {
-            if !inner.tabs.iter().any(|t| &t.id == agent_tab) {
-                inner.agent_tab = None;
-            }
-        }
-        if inner.tabs.is_empty() {
-            inner.open = false;
-            inner.agent = false;
-        }
-        return inner.snapshot();
-    }
-    BrowserState { paused: PAUSED.load(Ordering::SeqCst), ..Default::default() }
+/// The big window was destroyed, and every page with it: nothing is open, nobody holds a page, and
+/// the next window has yet to say where its page area is.
+pub fn forget_pages() {
+    *STATE.lock().unwrap() = None;
+    *BOUNDS.lock().unwrap() = None;
+    PAUSED.store(false, Ordering::SeqCst);
 }
 
 /// What a numbered element of the last read page is, as shown on an approval card.
@@ -233,14 +226,14 @@ fn sync_visibility(app: &AppHandle) {
             return None;
         }
         let scale = w.scale_factor().unwrap_or(1.0);
-        w.inner_size().ok().map(|s| s.to_logical::<f64>(scale))
+        w.inner_size().ok().map(|s| (s.to_logical::<f64>(scale), scale))
     });
 
     for id in all_ids {
         let Some(wv) = app.get_webview(&webview_label(&id)) else { continue };
         let is_active = active_id.as_deref() == Some(id.as_str());
         if panel_open && is_active && active_has_url {
-            if let (Some((x, y, w, h, visible)), Some(ws)) = (bounds, win_logical) {
+            if let (Some((x, y, w, h, visible)), Some((ws, scale))) = (bounds, win_logical) {
                 if visible && w > 0.0 && h > 0.0 {
                     let cx = x.clamp(0.0, (ws.width - 1.0).max(0.0));
                     let cy = y.clamp(0.0, (ws.height - 1.0).max(0.0));
@@ -251,6 +244,8 @@ fn sync_visibility(app: &AppHandle) {
                             position: LogicalPosition::new(cx, cy).into(),
                             size: LogicalSize::new(cw, ch).into(),
                         });
+                        #[cfg(windows)]
+                        round_corners(&wv, cw, ch, scale);
                         let _ = wv.show();
                         continue;
                     }
@@ -259,6 +254,26 @@ fn sync_visibility(app: &AppHandle) {
         }
         let _ = wv.hide();
     }
+}
+
+/// Corner radius of the page: the panel's 20px less the 8px between the two.
+#[cfg(windows)]
+const PAGE_CORNER: f64 = 12.0;
+
+/// The page is a child window lying over the panel, so its corners have to be cut from the window itself.
+#[cfg(windows)]
+fn round_corners(wv: &Webview, width: f64, height: f64, scale: f64) {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::Graphics::Gdi::{CreateRoundRectRgn, SetWindowRgn};
+    let px = |v: f64| (v * scale).round() as i32;
+    let (w, h, d) = (px(width), px(height), px(PAGE_CORNER * 2.0));
+    let _ = wv.with_webview(move |page| unsafe {
+        let mut host = Default::default();
+        if page.controller().ParentWindow(&mut host).is_ok() {
+            // The window owns the region from here on.
+            SetWindowRgn(HWND(host.0), CreateRoundRectRgn(0, 0, w + 1, h + 1, d, d), true);
+        }
+    });
 }
 
 /// Resolves where a browser download should land: active conversation's Project folder, falling
@@ -318,11 +333,14 @@ fn ensure_tab_webview<'a>(
             return Ok(wv);
         }
         let window = app.get_window(crate::win::window_coordinator::LABEL).ok_or("大窗口没有打开")?;
-        let (x, y, w, h) = match *BOUNDS.lock().unwrap() {
-            Some((x, y, w, h, _)) if w > 0.0 && h > 0.0 => (x, y, w, h),
+        // Let go of the lock before asking for the window's size: that waits for the main thread,
+        // which takes the same lock when the window it is just showing changes size.
+        let bounds = *BOUNDS.lock().unwrap();
+        let (w, h) = match bounds {
+            Some((_, _, w, h, _)) if w > 0.0 && h > 0.0 => (w, h),
             _ => {
                 let size = window.inner_size().map_err(|e| e.to_string())?.to_logical::<f64>(window.scale_factor().unwrap_or(1.0));
-                (size.width * 0.55, 88.0, size.width * 0.45, (size.height - 88.0).max(100.0))
+                (size.width * 0.45, (size.height - 88.0).max(100.0))
             }
         };
         let tid_load = tab_id.to_string();
@@ -414,7 +432,8 @@ fn ensure_tab_webview<'a>(
                 _ => true,
             })
             .on_navigation(|url| matches!(url.scheme(), "http" | "https" | "about" | "data" | "blob"));
-        let wv = tauri::async_runtime::spawn_blocking(move || window.add_child(builder, LogicalPosition::new(x, y), LogicalSize::new(w, h)))
+        // Built out of sight at the window's left: until its engine is up the page is a black square.
+        let wv = tauri::async_runtime::spawn_blocking(move || window.add_child(builder, LogicalPosition::new(-w, 0.0), LogicalSize::new(w, h)))
             .await
             .map_err(|e| e.to_string())?
             .map_err(|e| format!("打开内置浏览器失败：{e}"))?;
@@ -509,7 +528,6 @@ fn agent_webview(app: &AppHandle) -> Option<Webview> {
 pub async fn open(app: &AppHandle, url: &str) -> Result<(), String> {
     let url = parse_url(url)?;
     let tab_id = ensure_user_tab_id(app);
-    let wv = ensure_tab_webview(app, &tab_id).await?;
     update(app, |s| {
         s.open = true;
         s.active_tab = Some(tab_id.clone());
@@ -518,6 +536,8 @@ pub async fn open(app: &AppHandle, url: &str) -> Result<(), String> {
             t.loading = true;
         }
     });
+    let _ = app.emit_to(crate::win::window_coordinator::LABEL, SHOW, ());
+    let wv = ensure_tab_webview(app, &tab_id).await?;
     sync_visibility(app);
     wv.navigate(url).map_err(|e| e.to_string())
 }
@@ -626,10 +646,10 @@ pub fn set_bounds(app: &AppHandle, x: f64, y: f64, width: f64, height: f64, visi
     Ok(())
 }
 
-/// The user closed the panel: hides all child webviews immediately so no afterimage lingers.
-pub fn close_panel(app: &AppHandle) {
-    update(app, |s| s.open = false);
-    hide_all(app);
+/// The user opened or closed the panel. Pages show only while it is open, so none lingers after it.
+pub fn set_panel(app: &AppHandle, open: bool) {
+    update(app, |s| s.open = open);
+    sync_visibility(app);
 }
 
 pub fn navigate(app: &AppHandle, action: &str) -> Result<(), String> {
@@ -641,6 +661,13 @@ pub fn navigate(app: &AppHandle, action: &str) -> Result<(), String> {
         other => return Err(format!("不认识的操作：{other}")),
     }
     .map_err(|e| e.to_string())
+}
+
+/// The last run is over, so no agent is at the page any more.
+pub fn agent_left(app: &AppHandle) {
+    if state().agent {
+        update(app, |s| s.agent = false);
+    }
 }
 
 /// The user takes the page over (`true`) or hands it back.
@@ -1109,8 +1136,7 @@ async fn capture_screenshot(app: &AppHandle, question: Option<&str>) -> Result<S
 
 fn after(action: &str) -> String {
     let s = state();
-    let tab = s.agent_tab.as_deref().and_then(|id| s.tabs.iter().find(|t| t.id == id));
-    let (title, url) = tab.map(|t| (t.title.as_str(), t.url.as_str())).unwrap_or((s.title.as_str(), s.url.as_str()));
+    let (title, url) = s.agent_page();
     format!("{action}。现在的页面：{title} {url}（需要的话 read 看看结果）")
 }
 
@@ -1157,7 +1183,8 @@ pub async fn tool(app: &AppHandle, call: &crate::engine::assistant::Call) -> Res
         }
     };
 
-    // Between steps the agent is still at it, so the take-over bar stays until it has been idle.
+    // Between steps the agent is still at it, so the take-over bar stays until it has been idle
+    // or its run is over.
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         tokio::time::sleep(AGENT_LINGER).await;
@@ -1363,6 +1390,28 @@ mod tests {
         let list = format_tabs_list(&s);
         assert!(list.contains("  [t1 · 用户] A — https://a.com"));
         assert!(list.contains("* [t2 · Agent] B — https://b.com"));
+    }
+
+    #[test]
+    fn the_agents_page_is_its_own_tab_not_the_one_in_view() {
+        let tab = |id: &str, title: &str| BrowserTab {
+            id: id.into(),
+            url: format!("https://{id}.com"),
+            title: title.into(),
+            loading: false,
+            owner: String::new(),
+        };
+        let mut s = BrowserState {
+            title: "用户在看的".into(),
+            url: "https://t1.com".into(),
+            active_tab: Some("t1".into()),
+            agent_tab: Some("t2".into()),
+            tabs: vec![tab("t1", "用户在看的"), tab("t2", "Agent 打开的")],
+            ..Default::default()
+        };
+        assert_eq!(s.agent_page(), ("Agent 打开的", "https://t2.com"));
+        s.agent_tab = None;
+        assert_eq!(s.agent_page(), ("用户在看的", "https://t1.com"));
     }
 
     #[test]

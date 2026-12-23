@@ -105,6 +105,20 @@ pub struct StreamUsage {
     pub finish_reason: Option<String>,
 }
 
+impl StreamUsage {
+    /// Adds a further call of the same turn.
+    pub fn add(&mut self, call: StreamUsage) {
+        self.input_tokens += call.input_tokens;
+        self.output_tokens += call.output_tokens;
+        self.cached_tokens += call.cached_tokens;
+        self.cache_write_tokens += call.cache_write_tokens;
+        self.reasoning_tokens += call.reasoning_tokens;
+        self.model = call.model;
+        self.provider = call.provider;
+        self.finish_reason = call.finish_reason;
+    }
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct StreamEventPayload {
     pub request_id: String,
@@ -1017,6 +1031,27 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_turn_of_several_calls_is_booked_whole_under_its_model() {
+        let call = |input_tokens, finish: &str| StreamUsage {
+            input_tokens,
+            output_tokens: 10,
+            cached_tokens: 5,
+            cache_write_tokens: 3,
+            reasoning_tokens: 2,
+            model: "local-light".into(),
+            provider: "OpenAiCompatible".into(),
+            finish_reason: Some(finish.into()),
+        };
+        let mut turn = StreamUsage::default();
+        turn.add(call(100, "tool_calls"));
+        turn.add(call(200, "stop"));
+        assert_eq!(
+            turn,
+            StreamUsage { output_tokens: 20, cached_tokens: 10, cache_write_tokens: 6, reasoning_tokens: 4, ..call(300, "stop") }
+        );
+    }
 
     #[test]
     fn parses_openai_sse_delta_and_usage() {

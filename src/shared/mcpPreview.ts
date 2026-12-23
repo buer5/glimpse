@@ -4,8 +4,8 @@ import type { McpServerView, McpToolRule, McpToolView } from "./types";
 
 const START_MS = 1600;
 
-const lookup = (name: string, description: string): McpToolView => ({ name, description, read_only: true, rule: "allow" });
-const change = (name: string, description: string): McpToolView => ({ name, description, read_only: false, rule: "ask" });
+const lookup = (name: string, description: string): McpToolView => ({ name, description, read_only: true, rule: "allow", crud_category: "read" });
+const change = (name: string, description: string): McpToolView => ({ name, description, read_only: false, rule: "ask", crud_category: "create" });
 
 /** What a server lists once it runs. */
 const OFFERS: Record<string, McpToolView[]> = {

@@ -277,39 +277,8 @@ export function getPreviewConfig(): ConfigView {
   return previewConfig;
 }
 
-export function savePreviewConfig(input: SaveConfigInput): ConfigView {
-  previewConfig = {
-    ...previewConfig,
-    mode: input.mode,
-    model_tier: input.model_tier,
-    provider: input.provider,
-    base_url: input.base_url,
-    light_model: input.light_model,
-    deep_model: input.deep_model,
-    voice_model: input.voice_model ?? "",
-    daily_token_limit: input.daily_token_limit,
-    daily_call_limit: input.daily_call_limit,
-    auto_downgrade_on_limit: input.auto_downgrade_on_limit,
-    hotkey_summon: input.hotkey_summon,
-    hotkey_stealth: input.hotkey_stealth,
-    hotkey_control: input.hotkey_control ?? "Alt+Shift+C",
-    autostart_silent: input.autostart_silent,
-    exclude_from_capture: input.exclude_from_capture,
-    theme: input.theme,
-    blacklist_processes: input.blacklist_processes,
-    blacklist_keywords: input.blacklist_keywords,
-    pause_trigger_secs: input.pause_trigger_secs,
-    proactive_cooldown_secs: input.proactive_cooldown_secs,
-    sound_enabled: input.sound_enabled,
-    auto_memory_extract: input.auto_memory_extract,
-    chat_per_hour: input.chat_per_hour,
-    agent_workspace: input.agent_workspace,
-    auto_agent_on_repeat: input.auto_agent_on_repeat,
-    history_retention_days: input.history_retention_days,
-    scan_other_desktops: input.scan_other_desktops,
-    scan_saver: input.scan_saver,
-    battery_saver: input.battery_saver,
-  };
+export function savePreviewConfig({ api_key: _key, clear_api_key: _clear, ...input }: SaveConfigInput): ConfigView {
+  previewConfig = { ...previewConfig, ...input };
   patchPreviewState({
     mode: input.mode as AppMode,
     model_tier: input.model_tier as ModelTier,

@@ -7,10 +7,10 @@ use tauri::{AppHandle, Emitter, LogicalPosition, Manager, PhysicalPosition, Phys
 
 #[cfg(windows)]
 use windows::Win32::{
-    Foundation::{BOOL, COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
+    Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
     Graphics::Dwm::{
         DwmGetWindowAttribute, DwmSetWindowAttribute, DWMWA_CLOAKED,
-        DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
+        DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND,
     },
     Graphics::Gdi::{
         BeginPaint, CombineRgn, CreateFontW, CreatePen, CreateRectRgn, CreateSolidBrush,
@@ -19,7 +19,7 @@ use windows::Win32::{
         DT_CALCRECT, DT_LEFT, DT_SINGLELINE, DT_VCENTER, HRGN, MONITORINFO,
         MONITOR_DEFAULTTOPRIMARY, NULL_BRUSH, PAINTSTRUCT, PS_SOLID, RGN_OR, TRANSPARENT,
     },
-    System::LibraryLoader::{GetModuleHandleW, GetProcAddress},
+    System::LibraryLoader::GetModuleHandleW,
     UI::HiDpi::GetDpiForWindow,
     UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_MENU},
     UI::WindowsAndMessaging::{
@@ -664,76 +664,22 @@ pub fn position_capsule_bottom_left(window: &WebviewWindow, docked: bool) {
     }
 }
 
-#[cfg(windows)]
-#[repr(C)]
-struct AccentPolicy {
-    accent_state: u32,
-    accent_flags: u32,
-    gradient_color: u32,
-    animation_id: u32,
-}
-
-#[cfg(windows)]
-#[repr(C)]
-struct WindowCompositionAttribData {
-    attrib: u32,
-    pv_data: *mut std::ffi::c_void,
-    cb_data: usize,
-}
-
-/// Applies Windows 11 rounded corners and real-time Acrylic frosted glass via `SetWindowCompositionAttribute`.
-pub fn apply_panel_liquid_glass(window: &WebviewWindow, dark: bool) {
+/// The panel is a transparent window that draws its own rounded outline; DWM adds no corners or border to it.
+pub fn configure_panel_window(window: &WebviewWindow) {
     #[cfg(windows)]
     if let Some(hwnd) = hwnd_from_window(window) {
+        let corner = DWMWCP_DONOTROUND;
         unsafe {
-            let corner = DWMWCP_ROUND;
             let _ = DwmSetWindowAttribute(
                 hwnd,
                 DWMWA_WINDOW_CORNER_PREFERENCE,
                 &corner as *const _ as *const _,
                 std::mem::size_of_val(&corner) as u32,
             );
-            let dark_val: i32 = if dark { 1 } else { 0 };
-            let _ = DwmSetWindowAttribute(
-                hwnd,
-                DWMWA_USE_IMMERSIVE_DARK_MODE,
-                &dark_val as *const _ as *const _,
-                std::mem::size_of_val(&dark_val) as u32,
-            );
-
-            if let Ok(user32) = GetModuleHandleW(windows::core::w!("user32.dll")) {
-                if let Some(proc_addr) =
-                    GetProcAddress(user32, windows::core::s!("SetWindowCompositionAttribute"))
-                {
-                    type SetWcaFn =
-                        unsafe extern "system" fn(HWND, *mut WindowCompositionAttribData) -> BOOL;
-                    let set_wca: SetWcaFn = std::mem::transmute(proc_addr);
-                    // ACCENT_ENABLE_ACRYLICBLURBEHIND = 4, WCA_ACCENT_POLICY = 19, ABGR tint
-                    let gradient_color = if dark {
-                        (195u32 << 24) | (32u32 << 16) | (32u32 << 8) | 32u32
-                    } else {
-                        (210u32 << 24) | (243u32 << 16) | (243u32 << 8) | 243u32
-                    };
-                    let mut policy = AccentPolicy {
-                        accent_state: 4,
-                        accent_flags: 2,
-                        gradient_color,
-                        animation_id: 0,
-                    };
-                    let mut data = WindowCompositionAttribData {
-                        attrib: 19,
-                        pv_data: &mut policy as *mut _ as *mut std::ffi::c_void,
-                        cb_data: std::mem::size_of::<AccentPolicy>(),
-                    };
-                    let _ = set_wca(hwnd, &mut data);
-                }
-            }
         }
     }
     #[cfg(not(windows))]
-    {
-        let _ = (window, dark);
-    }
+    let _ = window;
 }
 
 /// Keeps a user-dragged panel where it was left; only re-anchors when it is no longer fully

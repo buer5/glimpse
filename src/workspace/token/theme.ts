@@ -13,6 +13,9 @@ export const KIND_LABEL: Record<TokenKindKey, string> = {
   output: "输出",
 };
 
+/** A model as shown. Calls the ledger has no model for are booked as "unknown". */
+export const modelName = (model: string) => (model === "unknown" ? "没记下型号" : model);
+
 export interface HudTheme {
   light: boolean;
   ground: string;
@@ -110,7 +113,7 @@ export function kindColor(t: HudTheme, k: TokenKindKey): string {
 
 const PALETTE = ["#3b82f6", "#14b8a6", "#6366f1", "#f59e0b", "#ec4899", "#64748b"];
 
-export function seriesColor(id: string): string {
+function seriesColor(id: string): string {
   const lower = id.toLowerCase();
   if (lower.includes("claude") || lower.includes("fable")) return "#818cf8";
   if (lower.includes("gpt") || lower.includes("openai")) return "#14b8a6";
@@ -120,6 +123,19 @@ export function seriesColor(id: string): string {
   let hash = 0;
   for (const ch of id) hash = ((hash << 5) - hash + ch.charCodeAt(0)) | 0;
   return PALETTE[(hash >>> 0) % PALETTE.length];
+}
+
+/** A color per model. Models of one maker share its hue, each a step fainter than the one before it. */
+export function seriesColors(ids: string[]): Map<string, string> {
+  const used = new Map<string, number>();
+  return new Map(
+    ids.map((id) => {
+      const hue = seriesColor(id);
+      const nth = used.get(hue) ?? 0;
+      used.set(hue, nth + 1);
+      return [id, nth === 0 ? hue : `color-mix(in srgb, ${hue} ${Math.max(25, 100 - nth * 40)}%, var(--bg-surface))`];
+    }),
+  );
 }
 
 export const tokensOfKinds = (k: TokenKinds): number =>
@@ -146,7 +162,7 @@ export function moneyShort(micros: number, unpriced = 0, calls = 1): string {
   return `≈$${usd.toFixed(digits)}${unpriced > 0 ? "+" : ""}`;
 }
 
-export function cardStyle(t: HudTheme, pad = "12px 14px"): CSSProperties {
+export function cardStyle(t: HudTheme, pad = "14px 19px 18px"): CSSProperties {
   return {
     borderRadius: "var(--radius-card)",
     border: "1px solid var(--border-hairline)",
@@ -162,19 +178,20 @@ export function raisedCardStyle(t: HudTheme): CSSProperties {
   return {
     display: "grid",
     gap: 5,
-    padding: 10,
-    borderRadius: "var(--radius-control)",
+    padding: "10px 14px",
+    borderRadius: "var(--r-menu)",
     border: "1px solid var(--border-hairline)",
-    background: "var(--bg-elevated)",
+    background: "var(--bg-menu)",
     color: t.text,
-    boxShadow: "0 4px 16px rgba(0,0,0,.22)",
+    boxShadow: "var(--shadow-pop)",
     zIndex: 50,
     pointerEvents: "none",
   };
 }
 
 export const numStyle: CSSProperties = {
-  fontFamily: "\"IBM Plex Mono\", \"Cascadia Mono\", Consolas, monospace",
+  fontFamily: "\"Plex Figures\", var(--font-sans)",
+  wordSpacing: "0.14em",
   fontVariantNumeric: "tabular-nums",
   whiteSpace: "nowrap",
 };

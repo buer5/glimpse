@@ -2099,6 +2099,7 @@ fn deliver(app: &AppHandle, target: Target, text: String) {
                 if let Some(mid) = msg_id {
                     let full_input = SendChatInput {
                         session_id: Some(sid_brief.clone()),
+                        project_id: None,
                         text: user_text.clone(),
                         attach_screen,
                         image_base64: None,

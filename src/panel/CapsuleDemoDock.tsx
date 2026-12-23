@@ -108,7 +108,7 @@ export function CapsuleDemoDock({
             type="button"
             onClick={() => api.previewCapsuleState("Idle", null)}
             className={`hover:text-[var(--text-primary)] cursor-pointer ${
-              !isVoiceWave && visual === "Idle" ? "text-[var(--accent)] font-medium" : ""
+              !isVoiceWave && visual === "Idle" ? "text-[var(--accent-text)] font-medium" : ""
             }`}
           >
             待机
@@ -117,7 +117,7 @@ export function CapsuleDemoDock({
             type="button"
             onClick={() => api.previewCapsuleState("Scanning", "分析当前屏幕")}
             className={`hover:text-[var(--text-primary)] cursor-pointer ${
-              !isVoiceWave && visual === "Scanning" ? "text-[var(--accent)] font-medium" : ""
+              !isVoiceWave && visual === "Scanning" ? "text-[var(--accent-text)] font-medium" : ""
             }`}
           >
             扫屏
@@ -126,7 +126,7 @@ export function CapsuleDemoDock({
             type="button"
             onClick={() => api.previewCapsuleState("PrivacyClosed", null)}
             className={`hover:text-[var(--text-primary)] cursor-pointer ${
-              !isVoiceWave && visual === "PrivacyClosed" ? "text-[var(--accent)] font-medium" : ""
+              !isVoiceWave && visual === "PrivacyClosed" ? "text-[var(--accent-text)] font-medium" : ""
             }`}
           >
             闭眼
@@ -135,7 +135,7 @@ export function CapsuleDemoDock({
             type="button"
             onClick={onTriggerWake}
             className={`hover:text-[var(--text-primary)] cursor-pointer ${
-              isVoiceWave && live.source !== "composer" ? "text-[var(--accent)] font-medium" : ""
+              isVoiceWave && live.source !== "composer" ? "text-[var(--accent-text)] font-medium" : ""
             }`}
           >
             唤醒
@@ -144,18 +144,18 @@ export function CapsuleDemoDock({
       </div>
 
       <div
-        className={`relative w-[420px] xl:w-[268px] h-[136px] xl:h-[620px] rounded-[12px] border border-[var(--border-hairline)] overflow-hidden ${
+        className={`relative w-[420px] xl:w-[268px] h-[136px] xl:h-[620px] rounded-[20px] border border-[var(--border-hairline)] overflow-hidden ${
           isDark ? "bg-[#121215]" : "bg-[#dcdcd9]"
         }`}
       >
         <div className="hidden xl:flex flex-col gap-3 p-3.5 text-[11px]">
           <div className="flex items-center justify-between text-[var(--text-muted)]">
             <span className="font-mono-num">Windows 角落实机态</span>
-            <span className="font-mono-num text-[var(--accent)]">
+            <span className="font-mono-num text-[var(--accent-text)]">
               {isVoiceWave ? "拾音中" : isTranscribing ? "解码中" : mood}
             </span>
           </div>
-          <div className="p-2.5 rounded-[8px] border border-[var(--border-hairline)] bg-[var(--bg-elevated)] space-y-1.5">
+          <div className="px-3 py-2.5 rounded-[12px] bg-[var(--bg-elevated)] space-y-1.5">
             <div className="flex items-center justify-between gap-2">
               <span className="text-[11px] font-medium text-[var(--text-primary)]">本地语音管线</span>
               <span className="font-mono-num text-[10px] text-[var(--text-muted)]">
@@ -176,14 +176,14 @@ export function CapsuleDemoDock({
             <button
               type="button"
               onClick={onTriggerWake}
-              className="flex-1 h-7 rounded-[6px] border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[11px] text-[var(--text-primary)] hover:border-[var(--accent)] hover:text-[var(--accent)] cursor-pointer"
+              className="flex-1 ui-btn ui-btn-sm !px-1"
             >
               模拟唤醒直发
             </button>
             <button
               type="button"
               onClick={onTriggerDictation}
-              className="flex-1 h-7 rounded-[6px] border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[11px] text-[var(--text-primary)] hover:border-[var(--accent)] hover:text-[var(--accent)] cursor-pointer"
+              className="flex-1 ui-btn ui-btn-sm !px-1"
             >
               试框内听写
             </button>

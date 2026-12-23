@@ -9,9 +9,8 @@ import {
   BookOpen,
   Bot,
   CalendarDays,
-  ChartColumn,
   Captions,
-  ExternalLink,
+  Ellipsis,
   NotebookPen,
   Cloud,
   CloudDrizzle,
@@ -46,7 +45,6 @@ import {
   Folder,
   FolderOpen,
   Globe,
-  HardDrive,
   History,
   List,
   ListChecks,
@@ -64,26 +62,20 @@ import {
   Play,
   Plug,
   Plus,
-  Quote,
   Repeat,
   Rocket,
   ScanEye,
   Search,
-  Server,
   Settings,
   ShieldCheck,
   SlidersHorizontal,
   Square,
   SquareTerminal,
   Sun,
-  ThumbsDown,
   Trash2,
-  TriangleAlert,
-  Upload,
   Volume2,
   X,
   Maximize2,
-  Columns2,
   Zap,
   type LucideIcon,
   type LucideProps,
@@ -105,26 +97,21 @@ export const ModeIcon = icon(SlidersHorizontal);
 export const PinIcon = icon(Pin);
 export const CloseIcon = icon(X);
 export const ExpandIcon = icon(Maximize2);
-export const ColumnsIcon = icon(Columns2);
 export const ChatIcon = icon(MessageCircle);
 export const HistoryIcon = icon(History);
 export const BookIcon = icon(BookOpen);
 export const SettingsIcon = icon(Settings);
-export const ServerIcon = icon(Server);
 export const SearchIcon = icon(Search);
 export const PlusIcon = icon(Plus);
 export const TrashIcon = icon(Trash2);
 export const EditIcon = icon(Pencil);
 export const SunIcon = icon(Sun);
 export const MoonIcon = icon(Moon);
-export const UploadIcon = icon(Upload);
 export const CheckIcon = icon(Check);
-export const ThumbDownIcon = icon(ThumbsDown);
 export const ClipboardIcon = icon(ClipboardPaste);
 export const ClockIcon = icon(Clock);
 export const CopyIcon = icon(Copy);
 export const DownloadIcon = icon(Download);
-export const QuoteIcon = icon(Quote);
 export const RepeatIcon = icon(Repeat);
 export const MenuIcon = icon(Menu);
 export const ArrowUpIcon = icon(ArrowUp);
@@ -132,7 +119,6 @@ export const ChevronLeftIcon = icon(ChevronLeft);
 export const ChevronRightIcon = icon(ChevronRight);
 export const ChevronDownIcon = icon(ChevronDown);
 export const ChevronUpIcon = icon(ChevronUp);
-export const AlertIcon = icon(TriangleAlert);
 export const ListIcon = icon(List);
 export const TerminalIcon = icon(SquareTerminal);
 export const FileIcon = icon(FileText);
@@ -145,7 +131,6 @@ export const FileImageIcon = icon(FileImage);
 export const FileSheetIcon = icon(FileSpreadsheet);
 export const FileVideoIcon = icon(FileVideo);
 export const AgentIcon = icon(Bot);
-export const ChartIcon = icon(ChartColumn);
 export const GlobeIcon = icon(Globe);
 export const BrainIcon = icon(Brain);
 export const TodayIcon = icon(CalendarDays);
@@ -155,7 +140,6 @@ export const MapPinIcon = icon(MapPin);
 export const NoteIcon = icon(NotebookPen);
 export const MicIcon = icon(Mic);
 export const MicOffIcon = icon(MicOff);
-export const HardDriveIcon = icon(HardDrive);
 export const FolderOpenIcon = icon(FolderOpen);
 export const VolumeIcon = icon(Volume2);
 export const VoiceWaveIcon = icon(AudioLines);
@@ -165,7 +149,7 @@ export const AnchorRightIcon = icon(PanelRight);
 export const PlugIcon = icon(Plug);
 export const PlayIcon = icon(Play);
 export const BookmarkIcon = icon(Bookmark);
-export const ExternalLinkIcon = icon(ExternalLink);
+export const MoreIcon = icon(Ellipsis);
 
 /** The glyph for a WMO weather code, as Open-Meteo reports it. */
 export function WeatherIcon({ code, day = true, ...props }: LucideProps & { code: number; day?: boolean }) {

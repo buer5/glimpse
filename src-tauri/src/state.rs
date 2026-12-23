@@ -9,7 +9,7 @@ use chrono::Utc;
 use reqwest::Client;
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
-use crate::engine::agent::AgentStatus;
+use crate::engine::agent::{AgentStatus, ToolCard};
 use std::collections::{HashMap, HashSet};
 use std::sync::{atomic::AtomicBool, Arc, Mutex};
 use tauri::{async_runtime::JoinHandle, AppHandle, Emitter, Manager};
@@ -146,6 +146,13 @@ impl RuntimeState {
         }
         self.agent_heads.insert(key, (fingerprint, head));
     }
+
+    /// Nothing here leads back to conversations that were deleted.
+    fn forget_sessions(&mut self, ids: &[String]) {
+        self.active_session_id.take_if(|id| ids.contains(id));
+        self.hook_session.take_if(|id| ids.contains(id));
+        self.unread_session.take_if(|(id, _)| ids.contains(id));
+    }
 }
 
 pub struct AppState {
@@ -276,6 +283,13 @@ pub fn set_unread_session(rt: &mut RuntimeState, session_id: String, title: &str
     rt.unread_session = Some((session_id, title.chars().take(28).collect()));
 }
 
+/// Conversations were deleted: neither Glimpse nor a window that has one open goes back to it.
+pub fn sessions_deleted(app: &AppHandle, ids: &[String]) {
+    app.state::<AppState>().runtime.lock().unwrap().forget_sessions(ids);
+    emit_state(app);
+    let _ = crate::events::sessions_deleted(app, ids);
+}
+
 /// A tool call waiting on the user's answer.
 /// One agent loop and the run it belongs to; the handle arrives once the loop is spawned.
 pub struct AgentRun {
@@ -294,6 +308,8 @@ impl AgentRun {
 pub struct Approval {
     /// The conversation its card is in.
     pub session_id: String,
+    /// What the user is asked about.
+    pub card: ToolCard,
     pub answer: Answer,
 }
 
@@ -424,9 +440,7 @@ pub fn open_panel_window(app: &AppHandle, active_tab: Option<&str>) {
         let _ = panel.set_focus();
         let _ = app.emit("glimpse://panel-anim", "open");
     }
-    if let Some(tab) = active_tab {
-        let _ = app.emit("glimpse://panel-tab", tab);
-    }
+    let _ = app.emit("glimpse://panel-tab", active_tab.unwrap_or("chat"));
     if let Some(sid) = pending_session {
         let _ = app.emit("glimpse://open-session", sid);
     }

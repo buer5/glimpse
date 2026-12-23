@@ -33,6 +33,7 @@ import {
   upsertPreviewMemory,
 } from "./lifePreview";
 import { previewMcp } from "./mcpPreview";
+import { previewHeatmap, previewLedger, previewSessionDetail, previewSessionUsage, previewWeekdayHeatmap } from "./usagePreview";
 import { previewArtifacts, previewRoutines } from "./routinesPreview";
 import { previewCalendar } from "./schedulePreview";
 import type {
@@ -190,6 +191,7 @@ const previewVoiceListeners = new Set<(ev: VoiceEvent) => void>();
 const previewDownloadListeners = new Set<(ev: VoiceDownloadEvent) => void>();
 const previewDownloads: Record<string, number> = {};
 let previewTtsVoice = "zh-CN-YunxiNeural";
+let previewVoice: Partial<VoiceConfigPayload> = {};
 let previewActiveTtsId = "tts-kokoro-zh-en";
 let previewSpeaking = false;
 
@@ -212,21 +214,6 @@ function savePreviewProfile(name: string): ModelProfileView[] {
   previewProfiles = [...kept, { id: crypto.randomUUID(), name, provider: "OpenAiCompatible", base_url: "https://api.openai.com/v1", light_model: "gpt-4o-mini", deep_model: "gpt-4o", has_key: true, active: true }];
   return previewProfiles;
 }
-function previewLedger(query?: LedgerQuery): LedgerStatistics {
-  const kinds = { input: 9200, cache_write: 0, cache_read: 31_400, reasoning: 1200, output: 3800 };
-  const tally = { calls: 23, kinds, cost_micros: 12_840, unpriced_calls: 4 };
-  const points = [];
-  if (query) {
-    for (let start = query.from, i = 0; start < Math.min(query.to, Date.now() / 1000); start += query.step, i++) {
-      const f = (Math.sin(i * 1.7) + 1.2) / 2.2;
-      if (f < 0.25) continue;
-      const k = { input: Math.round(9200 * f), cache_write: 0, cache_read: Math.round(31_400 * f), reasoning: Math.round(1200 * f), output: Math.round(3800 * f) };
-      points.push({ start, calls: Math.round(23 * f), kinds: k, cost_micros: Math.round(12_840 * f), unpriced_calls: 0 });
-    }
-  }
-  return { total: tally, points, by_model: [["gpt-4o-mini", tally]], by_source: [["chat", tally]], covered_from: null };
-}
-
 function safeListen<T>(event: string, cb: (payload: T) => void): Promise<UnlistenFn> {
   if (!isTauriRuntime()) return Promise.resolve(noopUnlisten);
   return listen<T>(event, (e) => cb(e.payload));
@@ -240,18 +227,16 @@ interface EventEnvelope<T> {
   payload: T;
 }
 
-/** Newest sequence number applied, per event, in this window. */
-const appliedSeq = new Map<string, number>();
-
-/** Listens to a window-sync event: a repeat, one older than what this window already applied, or the echo
- *  of this window's own change, is skipped. */
+/** Listens to a window-sync event: a repeat, one older than the last `cb` got, or the echo of this window's own
+ *  change, is skipped. */
 function listenEnvelope<T>(event: string, cb: (payload: T) => void): Promise<UnlistenFn> {
   if (!isTauriRuntime()) return Promise.resolve(noopUnlisten);
   const self = getCurrentWindow().label;
+  // Of this listener alone: several parts of a window follow the same event, and each has to hear of it.
+  let last = 0;
   return listen<EventEnvelope<T>>(event, ({ payload: env }) => {
-    if (env.source_window === self) return;
-    if (env.seq <= (appliedSeq.get(event) ?? 0)) return;
-    appliedSeq.set(event, env.seq);
+    if (env.source_window === self || env.seq <= last) return;
+    last = env.seq;
     cb(env.payload);
   });
 }
@@ -353,8 +338,6 @@ export const api = {
     isTauriRuntime()
       ? invoke<StateSnapshot>("dismiss_unread_session")
       : Promise.resolve(patchPreviewState({ unread_session_id: null, unread_session_title: null })),
-  syncPanelTheme: (dark: boolean) =>
-    isTauriRuntime() ? invoke<void>("sync_panel_theme", { dark }) : Promise.resolve(),
   setPanelPinned: (pinned: boolean) =>
     isTauriRuntime()
       ? invoke<StateSnapshot>("set_panel_pinned", { pinned })
@@ -749,6 +732,9 @@ export const api = {
   /** Opens the small window on a conversation. */
   openSessionInPanel: (sessionId: string) =>
     isTauriRuntime() ? invoke<void>("open_session_in_panel", { sessionId }) : Promise.resolve(),
+  /** The conversation now open in the small window, `null` for a new one: it opens there again. */
+  setActiveSession: (sessionId: string | null) =>
+    isTauriRuntime() ? invoke<void>("set_active_session", { sessionId }) : Promise.resolve(),
   /** Shows the big window (Glimpse Studio), building it if needed, on `sessionId` when given. */
   openWorkspace: (sessionId?: string | null) =>
     isTauriRuntime() ? invoke<void>("open_workspace", { sessionId: sessionId ?? null }) : Promise.resolve(),
@@ -849,7 +835,8 @@ export const api = {
           tabs: [],
           last_download: null,
         }),
-  browserClosePanel: () => (isTauriRuntime() ? invoke<void>("browser_close_panel") : Promise.resolve()),
+  /** The panel with the pages was opened or closed; pages show only while it is open. */
+  browserPanel: (open: boolean) => (isTauriRuntime() ? invoke<void>("browser_panel", { open }) : Promise.resolve()),
   /** The user takes the page over (`true`) or hands it back to the agent. */
   browserTakeover: (paused: boolean) => (isTauriRuntime() ? invoke<void>("browser_takeover", { paused }) : Promise.resolve()),
   browserNewTab: (url?: string | null) =>
@@ -871,6 +858,8 @@ export const api = {
   browserOpenExternal: (url: string) =>
     isTauriRuntime() ? invoke<void>("browser_open_external", { url }) : Promise.resolve(void window.open(url, "_blank", "noopener")),
   onBrowser: (cb: (state: BrowserState) => void): Promise<UnlistenFn> => safeListen<BrowserState>("glimpse://browser", cb),
+  /** You opened a web address, here or in another window. */
+  onBrowserShow: (cb: () => void): Promise<UnlistenFn> => safeListen("glimpse://browser-show", cb),
   /** Starts an Agent Team on `goal`; returns the team's id. */
   startTeam: (goal: string, memberIds: string[], projectId?: string | null) =>
     isTauriRuntime()
@@ -995,7 +984,10 @@ export const api = {
     isTauriRuntime() ? invoke<void>("set_today_on_open", { enabled }) : Promise.resolve(),
   searchPlaces: (query: string) =>
     isTauriRuntime() ? invoke<Place[]>("search_places", { query }) : Promise.resolve([]),
-  detectPlace: () => invoke<PlaceInfo>("detect_place"),
+  detectPlace: () =>
+    isTauriRuntime()
+      ? invoke<PlaceInfo>("detect_place")
+      : Promise.resolve<PlaceInfo>({ name: "杭州", region: "浙江 · 中国", lat: 30.25, lon: 120.17, auto: true }),
   checkUpdate: () =>
     isTauriRuntime()
       ? invoke<UpdateCheckInfo>("check_update")
@@ -1055,19 +1047,19 @@ export const api = {
   ledgerHeatmap: (days = 30) =>
     isTauriRuntime()
       ? invoke<LedgerHeatmap>("ledger_query_heatmap", { days })
-      : Promise.resolve<LedgerHeatmap>({ first_day: new Date(Date.now() - (days - 1) * 86400_000).toISOString().slice(0, 10), cells: Array.from({ length: days }, () => Array(24).fill(0)) }),
+      : Promise.resolve(previewHeatmap(days)),
   ledgerWeekdayHeatmap: (from: number, to: number, source?: string | null) =>
     isTauriRuntime()
       ? invoke<LedgerWeekdayHeatmap>("ledger_weekday_heatmap", { from, to, source: source ?? null })
-      : Promise.resolve<LedgerWeekdayHeatmap>({ tokens: Array.from({ length: 7 }, () => Array(24).fill(0)), calls: Array.from({ length: 7 }, () => Array(24).fill(0)), max: 0, cell_models: [] }),
+      : Promise.resolve(previewWeekdayHeatmap(from, to, source)),
   ledgerSessionList: (limit = 100, search?: string, source?: string | null) =>
     isTauriRuntime()
       ? invoke<LedgerSessionSummary[]>("ledger_session_list", { limit, search: search || null, source: source ?? null })
-      : Promise.resolve<LedgerSessionSummary[]>([]),
+      : Promise.resolve(previewSessionUsage(search, source)),
   ledgerSessionDetail: (sessionId: string) =>
     isTauriRuntime()
       ? invoke<LedgerSessionDetail>("ledger_session_detail", { sessionId })
-      : Promise.reject("preview"),
+      : Promise.resolve(previewSessionDetail(sessionId)),
   getRecentScreenScans: (limit = 20, sinceTs?: number | null, appFilter?: string | null) =>
     isTauriRuntime()
       ? invoke<ScreenScanSummary[]>("get_recent_screen_scans", { limit, sinceTs: sinceTs ?? null, appFilter: appFilter ?? null })
@@ -1214,6 +1206,8 @@ export const api = {
     safeListen<string>("glimpse://open-session", cb),
   onSessionUpdated: (cb: (sessionId: string) => void): Promise<UnlistenFn> =>
     isTauriRuntime() ? listenEnvelope<string>("glimpse://session-updated", cb) : Promise.resolve(() => {}),
+  onSessionsDeleted: (cb: (sessionIds: string[]) => void): Promise<UnlistenFn> =>
+    isTauriRuntime() ? listenEnvelope<string[]>("glimpse://session-deleted", cb) : Promise.resolve(() => {}),
   onScanError: (cb: (err: string) => void): Promise<UnlistenFn> =>
     safeListen<string>("glimpse://scan-error", cb),
   onCaptureAttached: (cb: (ev: CaptureAttachedEvent) => void): Promise<UnlistenFn> =>
@@ -1293,6 +1287,7 @@ export const api = {
       .filter((s) => s.length >= 2);
     return Promise.resolve({
       config: {
+        ...previewVoice,
         wake_enabled: v.wakeEnabled,
         wake_phrases: v.wakePhrases,
         sensitivity: v.sensitivity,
@@ -1304,7 +1299,7 @@ export const api = {
         model_dir: v.modelDir,
         active_kws_id: v.activeKwsId,
         active_asr_id: v.activeAsrId,
-        speak_replies: true,
+        speak_replies: previewVoice.speak_replies ?? true,
         tts_voice: previewTtsVoice,
         active_tts_id: previewActiveTtsId,
       },
@@ -1327,6 +1322,7 @@ export const api = {
   },
   saveVoiceConfig: (voice: VoiceConfigPayload): Promise<VoiceStatusView> => {
     if (isTauriRuntime()) return invoke<VoiceStatusView>("save_voice_config", { voice });
+    previewVoice = voice;
     if (voice.tts_voice) previewTtsVoice = voice.tts_voice;
     if (voice.active_tts_id) previewActiveTtsId = voice.active_tts_id;
     patchVoiceState({

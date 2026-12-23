@@ -25,6 +25,7 @@ use crate::storage::history::{
 use chrono::Utc;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use tauri::{AppHandle, Emitter, Manager};
 use tokio::sync::oneshot;
@@ -80,7 +81,8 @@ pub struct ToolCard {
 pub enum AgentEvent {
     Delta { session_id: String, step_id: String, text: String },
     Tool { session_id: String, card: ToolCard },
-    Done { session_id: String, error: Option<String> },
+    /// `stopped`: the user ended the run before it was through.
+    Done { session_id: String, error: Option<String>, stopped: bool },
     /// Earlier turns were replaced by this summary (stored as a `role = "summary"` message).
     Compacted { session_id: String, summary: String },
     /// The step's final display text (repeats removed), replacing what was streamed.
@@ -334,7 +336,7 @@ pub fn list_checkpoints(conn: &Connection) -> Result<Vec<AgentCheckpoint>, Strin
                     c.worktree_path, c.worktree_branch, c.worktree_repo, c.worktree_base_commit,
                     c.step, c.tokens_used, c.cost_micros, c.max_tokens, c.max_cost_micros, c.status, c.updated_at
              FROM agent_checkpoints c
-             LEFT JOIN sessions s ON s.id = c.session_id
+             JOIN sessions s ON s.id = c.session_id
              WHERE c.status IN ('interrupted', 'budget_paused')
              ORDER BY c.updated_at DESC",
         )
@@ -386,7 +388,7 @@ fn emit(app: &AppHandle, ev: AgentEvent) {
 /// Sets the agent status from the runs going on: off without any, waiting while one of them
 /// waits on the user, running otherwise. `phrase` is what the orb says while waiting.
 fn refresh_status(app: &AppHandle, phrase: Option<String>) {
-    {
+    let status = {
         let st = app.state::<AppState>();
         let mut rt = st.runtime.lock().unwrap();
         let status = status_of(!rt.agent_runs.is_empty(), !rt.agent_approvals.is_empty());
@@ -400,6 +402,10 @@ fn refresh_status(app: &AppHandle, phrase: Option<String>) {
         {
             rt.hook_phrase = None;
         }
+        status
+    };
+    if status == AgentStatus::Off {
+        crate::engine::browser::agent_left(app);
     }
     emit_state(app);
 }
@@ -410,6 +416,26 @@ fn status_of(running: bool, waiting: bool) -> AgentStatus {
         (true, true) => AgentStatus::WaitingApproval,
         (true, false) => AgentStatus::Running,
     }
+}
+
+/// The stored messages of a conversation with what its agent waits for the user with. Such a
+/// call is stored only once it is settled, and a window that opens the conversation before then
+/// has to show what it is asked.
+pub fn with_waiting(mut messages: Vec<MessageItem>, session_id: &str, approvals: &HashMap<String, Approval>) -> Vec<MessageItem> {
+    for Approval { card, .. } in approvals.values().filter(|a| a.session_id == session_id) {
+        // A chat reply stores its card before it asks.
+        let stored = messages.iter().any(|m| m.role == "tool" && m.content.contains(&card.id));
+        if let (false, Ok(content)) = (stored, serde_json::to_string(card)) {
+            messages.push(MessageItem {
+                id: card.id.clone(),
+                session_id: session_id.to_string(),
+                role: "tool".into(),
+                content,
+                created_at: Utc::now().timestamp(),
+            });
+        }
+    }
+    messages
 }
 
 /// History in provider shape: tool cards become user turns carrying their results, and
@@ -836,6 +862,7 @@ fn launch_agent(
 ) -> Result<String, String> {
     let st = app.state::<AppState>();
     let (cfg, model, api_key) = crate::commands::resolve_model_and_key(&st)?;
+    let session_id = crate::storage::history::still_there(&st.db.lock().unwrap(), session_id)?;
     // A conversation in a project with its own folder works there.
     let project_folder = match session_id.as_deref() {
         Some(sid) => crate::storage::projects::workspace_of(&st.db.lock().unwrap(), sid)?,
@@ -849,14 +876,14 @@ fn launch_agent(
     };
     let workspace = PathBuf::from(project_folder.as_deref().unwrap_or(&cfg.agent_workspace).trim());
     std::fs::create_dir_all(&workspace)
-        .map_err(|e| format!("工作区 {} 无法创建（{e}），可以在 设置 → Agents 里换一个文件夹。", workspace.display()))?;
+        .map_err(|e| format!("工作区 {} 无法创建（{e}），可以在 设置 → Agents 与权限 里换一个文件夹。", workspace.display()))?;
 
     let (session_id, history, memories, project_instructions, connected, bot, run_mode) = {
         let conn = st.db.lock().unwrap();
         // A message that calls a colleague runs as that colleague: its tier, and at most its mode.
         let bot = crate::storage::bots::addressed(&conn, &text)?.map(|(bot, _)| bot);
         let run_mode = bot.as_ref().map_or(mode, |b| crate::storage::bots::stricter(mode, b.mode));
-        let sid = match session_id.filter(|s| !s.trim().is_empty()) {
+        let sid = match session_id {
             Some(existing) => {
                 append_message(&conn, &existing, "user", &text)?;
                 crate::storage::history::sync_session_on_user_turn(&conn, &existing, &text, true)?;
@@ -1095,7 +1122,7 @@ fn launch_agent(
         refresh_status(&app_clone, None);
         crate::engine::async_tasks::spawn_auto_memory_extract(app_clone.clone(), sid.clone());
         let finished = error.is_none();
-        emit(&app_clone, AgentEvent::Done { session_id: sid.clone(), error });
+        emit(&app_clone, AgentEvent::Done { session_id: sid.clone(), error, stopped: false });
         if let (true, false, Some(from)) = (finished, relay.team, from) {
             relay_on(&app_clone, &sid, &from, mode, goal_clone, relay);
         }
@@ -2116,7 +2143,7 @@ async fn run_subagent(ctx: &RunCtx<'_>, prompt: &str) -> Result<String, String> 
                             format!(
                                 "[工具结果] {} {summary} · 拒绝\n{}",
                                 call.tool,
-                                crate::engine::approval::domain_deny_message(dc.domain, dc.action)
+                                dc.deny_message()
                             )
                         }
                         Some(dc) if dc.decision == crate::storage::config::PermDecision::Ask => {
@@ -2370,7 +2397,7 @@ async fn run_tool(ctx: &RunCtx<'_>, call: ToolCall) -> ToolCard {
         if c.tool == "Ask" {
             (card.detail, card.note) = crate::engine::assistant::ask_card(c);
             card.status = "pending".into();
-            let question = Question::ask_reply(app, &card.id, session_id);
+            let question = Question::ask_reply(app, &card, session_id);
             show(&card);
             refresh_status(app, Some("待审批 · 有个问题要问你".into()));
             let answer = question.answer().await;
@@ -2442,9 +2469,8 @@ async fn run_tool(ctx: &RunCtx<'_>, call: ToolCall) -> ToolCard {
         Decision::Deny => {
             card.status = "denied".into();
             if let Some(dc) = domain_check {
-                let msg = crate::engine::approval::domain_deny_message(dc.domain, dc.action);
                 card.note = Some("权限设置已禁止".into());
-                card.output = Some(msg);
+                card.output = Some(dc.deny_message());
             } else if matches!(call, ToolCall::ComputerUse { .. }) {
                 card.note = Some("只读模式仅允许 Dry-Run 观察，禁止点击输入".into());
                 card.output = Some("当前处于只读模式，禁止点击与键鼠注入；如需预览目标请传 dry_run=true。".into());
@@ -2470,7 +2496,7 @@ async fn run_tool(ctx: &RunCtx<'_>, call: ToolCall) -> ToolCard {
                 ToolCall::Connected(_) => None,
                 _ => risk.clone().or_else(|| (mode == AgentMode::Auto).then(|| "工作区外".to_string())),
             };
-            let question = Question::ask(app, &card.id, session_id);
+            let question = Question::ask(app, &card, session_id);
             show(&card);
             refresh_status(app, Some(format!("待审批 · {}", card.tool)));
             let approved = question.answer().await.unwrap_or(false);
@@ -2542,21 +2568,21 @@ pub(crate) struct Question<'a, T = bool> {
 }
 
 impl<'a> Question<'a, bool> {
-    /// Asks about the card `card_id` in the conversation `session_id`. With the panel closed the
-    /// orb says so, and a click on it opens that conversation.
-    pub(crate) fn ask(app: &'a AppHandle, card_id: &str, session_id: &str) -> Self {
+    /// Asks about `card` in the conversation `session_id`. With the panel closed the orb says so,
+    /// and a click on it opens that conversation.
+    pub(crate) fn ask(app: &'a AppHandle, card: &ToolCard, session_id: &str) -> Self {
         let (tx, answer) = oneshot::channel();
-        wait_on_user(app, card_id, session_id, Answer::Approve(tx));
-        Question { app, card_id: card_id.to_string(), answer }
+        wait_on_user(app, card, session_id, Answer::Approve(tx));
+        Question { app, card_id: card.id.clone(), answer }
     }
 }
 
 impl<'a> Question<'a, String> {
-    /// Puts the `Ask` on card `card_id` to the user and waits for what they pick or write.
-    pub(crate) fn ask_reply(app: &'a AppHandle, card_id: &str, session_id: &str) -> Self {
+    /// Puts the `Ask` on `card` to the user and waits for what they pick or write.
+    pub(crate) fn ask_reply(app: &'a AppHandle, card: &ToolCard, session_id: &str) -> Self {
         let (tx, answer) = oneshot::channel();
-        wait_on_user(app, card_id, session_id, Answer::Reply(tx));
-        Question { app, card_id: card_id.to_string(), answer }
+        wait_on_user(app, card, session_id, Answer::Reply(tx));
+        Question { app, card_id: card.id.clone(), answer }
     }
 }
 
@@ -2567,11 +2593,11 @@ impl<T> Question<'_, T> {
     }
 }
 
-fn wait_on_user(app: &AppHandle, card_id: &str, session_id: &str, answer: Answer) {
+fn wait_on_user(app: &AppHandle, card: &ToolCard, session_id: &str, answer: Answer) {
     let hinted = {
         let st = app.state::<AppState>();
         let mut rt = st.runtime.lock().unwrap();
-        rt.agent_approvals.insert(card_id.to_string(), Approval { session_id: session_id.to_string(), answer });
+        rt.agent_approvals.insert(card.id.clone(), Approval { session_id: session_id.to_string(), card: card.clone(), answer });
         if !rt.panel_open {
             rt.hook_phrase = Some(WAITING_HINT.to_string());
         }
@@ -2652,6 +2678,7 @@ pub fn stop_run(app: &AppHandle, session_id: &str) -> bool {
     run.stop();
     set_checkpoint_status(&st.db.lock().unwrap(), session_id, "interrupted");
     refresh_status(app, None);
+    emit(app, AgentEvent::Done { session_id: session_id.to_string(), error: None, stopped: true });
     let _ = crate::events::session_updated(app, session_id.to_string());
     true
 }
@@ -2667,6 +2694,29 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn a_waiting_call_shows_once_in_the_conversation_that_asks() {
+        let asks = |session: &str, id: &str| {
+            let card = ToolCard {
+                id: id.into(),
+                tool: "Command".into(),
+                summary: "cargo test".into(),
+                detail: None,
+                status: "pending".into(),
+                output: None,
+                note: None,
+                undo: None,
+                confirm: None,
+            };
+            (id.to_string(), Approval { session_id: session.into(), card, answer: Answer::Approve(oneshot::channel().0) })
+        };
+        let approvals = HashMap::from([asks("a", "c1"), asks("b", "c2")]);
+        let said = MessageItem { id: "m1".into(), session_id: "a".into(), role: "user".into(), content: "跑一遍测试".into(), created_at: 0 };
+        let shown = with_waiting(vec![said], "a", &approvals);
+        assert_eq!(shown.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), ["m1", "c1"]);
+        assert_eq!(with_waiting(shown, "a", &approvals).len(), 2);
+    }
 
     #[test]
     fn undo_history_keeps_recent_runs_of_recent_conversations() {

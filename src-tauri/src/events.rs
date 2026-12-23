@@ -8,6 +8,7 @@ use tauri::{AppHandle, Emitter};
 
 pub const LIFE_UPDATED: &str = "glimpse://life-updated";
 pub const SESSION_UPDATED: &str = "glimpse://session-updated";
+pub const SESSION_DELETED: &str = "glimpse://session-deleted";
 
 static SEQ: AtomicU64 = AtomicU64::new(0);
 
@@ -44,6 +45,13 @@ pub fn calendar_updated(app: &AppHandle) -> tauri::Result<()> {
 /// A conversation's messages or details changed.
 pub fn session_updated(app: &AppHandle, session_id: impl Serialize + Clone) -> tauri::Result<()> {
     app.emit(SESSION_UPDATED, envelope(None, session_id))
+}
+
+/// Conversations were deleted: a window that has one of them open lets go of it, and lists refresh.
+pub fn sessions_deleted(app: &AppHandle, ids: &[String]) -> tauri::Result<()> {
+    let Some(last) = ids.last() else { return Ok(()) };
+    app.emit(SESSION_DELETED, envelope(None, ids))?;
+    session_updated(app, last)
 }
 
 #[cfg(test)]

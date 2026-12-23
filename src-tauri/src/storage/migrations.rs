@@ -91,6 +91,16 @@ const STEPS: &[(&str, Step)] = &[
              UPDATE sessions SET interaction_mode = 'deep' WHERE agent = 1;",
         )
     }),
+    ("skills: tools the agent has", |c| {
+        // The packs seeded before 4.0.0-beta.11 recommended tools under names the agent does not know.
+        for (old, name) in [("Grep", "Search"), ("Run", "Command"), ("BrowserOpen", "Browser")] {
+            c.execute(
+                "UPDATE skills SET tools_json = replace(tools_json, ?1, ?2) WHERE builtin = 1",
+                [format!("\"{old}\""), format!("\"{name}\"")],
+            )?;
+        }
+        Ok(())
+    }),
 ];
 
 pub const LATEST: u32 = STEPS.len() as u32;
@@ -189,6 +199,26 @@ mod tests {
         let looks: Vec<String> =
             conn.prepare("SELECT look FROM bots ORDER BY id").unwrap().query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect();
         assert_eq!(looks, ["cercle:encre", "goutte:orange", "capsule:rose", ""]);
+    }
+
+    #[test]
+    fn seeded_skill_packs_name_tools_the_agent_has() {
+        let conn = Connection::open_in_memory().unwrap();
+        crate::storage::db::init_schema(&conn).unwrap();
+        conn.execute_batch(
+            r#"UPDATE skills SET tools_json = '["Read","Grep","Edit","Run"]' WHERE slug = 'bug-triage';
+               INSERT INTO skills(id, slug, name, prompt, tools_json, builtin, created_at, updated_at)
+                   VALUES ('own', 'own', '自己写的', '…', '["Run"]', 0, 0, 0);"#,
+        )
+        .unwrap();
+        let before = STEPS.iter().position(|(n, _)| *n == "skills: tools the agent has").unwrap() as u32;
+        conn.pragma_update(None, "user_version", before).unwrap();
+        run(&conn).unwrap();
+        let tools = |slug: &str| -> String {
+            conn.query_row("SELECT tools_json FROM skills WHERE slug = ?1", [slug], |r| r.get(0)).unwrap()
+        };
+        assert_eq!(tools("bug-triage"), r#"["Read","Search","Edit","Command"]"#);
+        assert_eq!(tools("own"), r#"["Run"]"#);
     }
 
     #[test]

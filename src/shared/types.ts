@@ -248,6 +248,8 @@ export interface MessageItem {
 
 export interface SendChatInput {
   session_id: string | null;
+  /** The project a new conversation is started in. */
+  project_id?: string;
   text: string;
   attach_screen: boolean;
   image_base64: string | null;
@@ -464,7 +466,8 @@ export interface ChatToolEvent {
 export type AgentEvent =
   | { kind: "delta"; session_id: string; step_id: string; text: string }
   | { kind: "tool"; session_id: string; card: ToolCard }
-  | { kind: "done"; session_id: string; error: string | null }
+  /** `stopped`: you ended the run before it was through. */
+  | { kind: "done"; session_id: string; error: string | null; stopped: boolean }
   | { kind: "compacted"; session_id: string; summary: string }
   | { kind: "step_text"; session_id: string; step_id: string; text: string }
   | {
@@ -620,6 +623,8 @@ export interface SessionItem {
   /** The project the conversation is in. */
   project?: string | null;
   pinned: boolean;
+  /** An agent's task in it is not done: at work, stopped halfway, or out of budget. */
+  unfinished?: boolean;
   preview: string;
   matched_snippet?: string | null;
   created_at: number;
@@ -786,7 +791,8 @@ export interface CaptureAttachedEvent {
   preview_data_url: string;
 }
 
-export type PanelTab = "chat" | "life" | "history" | "schedule" | "memory" | "settings";
+/** The pages of the small window. */
+export type PanelTab = "chat" | "life" | "history" | "schedule" | "memory";
 
 /** The parts of the schedule page. */
 export type ScheduleView = "events" | "reminders" | "routines" | "made";
@@ -848,7 +854,7 @@ export interface McpToolView {
   description: string;
   read_only: boolean;
   rule: McpToolRule;
-  crud_category?: CrudAction;
+  crud_category: CrudAction;
 }
 
 /** An MCP server the user connected. */

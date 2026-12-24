@@ -1455,14 +1455,6 @@ pub async fn probe_local_model_endpoints() -> Vec<crate::engine::model_manager::
 }
 
 #[tauri::command]
-pub fn capture_control_frame_cmd(
-    target_width: Option<u32>,
-    quality: Option<u8>,
-) -> Result<crate::win::capture::ControlFrameResult, String> {
-    crate::win::capture::capture_control_frame(target_width.unwrap_or(1280), None, quality.unwrap_or(72))
-}
-
-#[tauri::command]
 pub fn read_ui_elements_cmd(hwnd: isize, max_elements: Option<usize>) -> Vec<crate::win::ui_text::UiElementNode> {
     crate::win::ui_text::read_ui_elements(hwnd, max_elements.unwrap_or(80), std::time::Duration::from_secs(3))
 }
@@ -2194,7 +2186,7 @@ pub fn set_capsule_window_size(
     rects: Option<Vec<LogicalRect>>,
 ) {
     let w = width.clamp(14.0, 360.0);
-    let h = height.clamp(48.0, 220.0);
+    let h = height.clamp(48.0, 480.0);
     if let Some(capsule) = app.get_webview_window("capsule") {
         resize_and_anchor_capsule(&capsule, w, h);
         let active_rects = if let Some(explicit) = rects {
@@ -3675,12 +3667,15 @@ pub fn snap_capsule_corner(
 
 /// Switches the active 4-mode interaction routing (`fast` / `deep` / `voice` / `control`)
 /// and keeps legacy `agent_enabled` plus both windows synchronized.
+/// Async so the Skydive window is built off the main thread, see `open_workspace`.
 #[tauri::command]
-pub fn set_interaction_mode(
-    app: AppHandle,
-    state: State<'_, AppState>,
-    mode: crate::storage::config::InteractionMode,
-) -> Result<StateSnapshot, String> {
+pub async fn set_interaction_mode(app: AppHandle, mode: crate::storage::config::InteractionMode) -> Result<StateSnapshot, String> {
+    switch_interaction_mode(app, mode)
+}
+
+/// Not for the main thread: it may build a window.
+pub fn switch_interaction_mode(app: AppHandle, mode: crate::storage::config::InteractionMode) -> Result<StateSnapshot, String> {
+    let state = app.state::<AppState>();
     let prev_mode = {
         let mut rt = state.runtime.lock().unwrap();
         let prev = rt.config.interaction_mode;
@@ -3701,7 +3696,7 @@ pub fn set_interaction_mode(
         crate::win::skydive_bar::show_bar(&app)?;
     } else {
         if prev_mode == crate::storage::config::InteractionMode::Control {
-            crate::engine::computer_use::abort_run(&app, false);
+            crate::engine::computer_use::abort_run(&app);
             if crate::engine::voice_live::is_duplex_active()
                 && mode != crate::storage::config::InteractionMode::Voice
             {
@@ -3785,15 +3780,6 @@ pub fn voice_rewrite_apply(text: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub fn start_computer_use_task(
-    app: AppHandle,
-    goal: String,
-    dry_run: Option<bool>,
-) -> Result<crate::engine::computer_use::ControlRunSnapshot, String> {
-    crate::engine::computer_use::start_task(app, goal, dry_run.unwrap_or(true))
-}
-
-#[tauri::command]
 pub fn pause_computer_use_task(app: AppHandle, reason: Option<String>) {
     crate::engine::computer_use::pause_run(&app, reason.as_deref());
 }
@@ -3805,7 +3791,7 @@ pub fn resume_computer_use_task(app: AppHandle) {
 
 #[tauri::command]
 pub fn abort_computer_use_task(app: AppHandle) {
-    crate::engine::computer_use::abort_run(&app, false);
+    crate::engine::computer_use::abort_run(&app);
 }
 
 #[tauri::command]
@@ -3863,7 +3849,7 @@ pub fn resize_skydive_bar(app: AppHandle, width: f64, height: f64) -> Result<(),
 
 #[tauri::command]
 pub fn close_skydive_mode(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
-    crate::engine::computer_use::abort_run(&app, false);
+    crate::engine::computer_use::abort_run(&app);
     if crate::engine::voice_live::is_duplex_active() {
         crate::engine::voice_live::set_duplex_mode(&app, false);
     }

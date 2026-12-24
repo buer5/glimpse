@@ -229,7 +229,7 @@ impl ChatCall {
     /// Lookups that run without asking, side by side with the other lookups of the round.
     fn runs_alongside(&self) -> bool {
         match self {
-            ChatCall::Assistant(call) => !matches!(call.tool, "Agent" | "Ask") && assistant::effect(call) == Effect::Read,
+            ChatCall::Assistant(call) => !matches!(call.tool, "Agent" | "Ask" | "ComputerUse") && assistant::effect(call) == Effect::Read,
             ChatCall::Connected(call) => call.read_only && !call.asks,
         }
     }
@@ -405,46 +405,17 @@ async fn run_call(turn: &Turn<'_>, call: Result<ChatCall, String>) -> Result<(To
                     }
                 };
                 card.summary = what;
-                card.status = "pending".into();
-                card.confirm = Some(pinned.to_json());
-                if !turn.announce {
-                    return Ok((save(turn, card)?, None));
-                }
-                let mut kept = Kept::new(turn, &card)?;
-                let question = Question::ask(turn.app, &card, turn.session_id);
-                announce(turn, &ToolCard { confirm: None, ..card.clone() });
-                let answer = question.answer().await;
-                card.confirm = None;
-                if answer == Some(true) {
-                    card.status = "running".into();
-                    card.note = Some("你批准了".into());
-                } else {
-                    card.status = "denied".into();
-                    card.note = Some(if answer.is_some() { "你拒绝了" } else { "没有等到你的答复" }.into());
-                }
-                if !kept.claim(&card)? {
-                    card.status = "done".into();
-                    card.output = Some("用户在卡片上确认后，这个操作已经单独执行，结果显示在卡片上。".into());
-                    return Ok((card, None));
-                }
-                if card.status == "denied" {
-                    return Ok((kept.finish(card)?, None));
-                }
-                announce(turn, &card);
-                match assistant::run(turn.app, Some(turn.session_id), &pinned).await {
-                    Ok(out) => {
-                        card.status = "done".into();
-                        card.output = Some(out.output);
-                        card.undo = out.undo;
-                    }
-                    Err(e) => {
-                        card.status = "error".into();
-                        card.output = Some(e);
-                    }
-                }
-                return Ok((kept.finish(card)?, None));
+                return Ok((ask_then_run(turn, card, pinned).await?, None));
             }
         }
+    }
+    if call.tool == "ComputerUse" {
+        if !turn.announce {
+            card.status = "denied".into();
+            card.output = Some("这次回复没有界面可以征得同意，不能操作电脑。请用户在对话窗口里再说一次。".into());
+            return Ok((save(turn, card)?, None));
+        }
+        return Ok((ask_then_run(turn, card, call).await?, None));
     }
     match assistant::effect(&call) {
         // Pinned to its target now, so the card says exactly what will change.
@@ -476,6 +447,49 @@ async fn run_call(turn: &Turn<'_>, call: Result<ChatCall, String>) -> Result<(To
         }
     }
     Ok((save(turn, card)?, None))
+}
+
+/// Runs a call once the user has said yes on its card, so that the result still reaches this reply; with no window to
+/// ask in, the card is left for them to confirm.
+async fn ask_then_run(turn: &Turn<'_>, mut card: ToolCard, call: Call) -> Result<ToolCard, String> {
+    card.status = "pending".into();
+    card.confirm = Some(call.to_json());
+    if !turn.announce {
+        return save(turn, card);
+    }
+    let mut kept = Kept::new(turn, &card)?;
+    let question = Question::ask(turn.app, &card, turn.session_id);
+    announce(turn, &ToolCard { confirm: None, ..card.clone() });
+    let answer = question.answer().await;
+    card.confirm = None;
+    if answer == Some(true) {
+        card.status = "running".into();
+        card.note = Some("你批准了".into());
+    } else {
+        card.status = "denied".into();
+        card.note = Some(if answer.is_some() { "你拒绝了" } else { "没有等到你的答复" }.into());
+    }
+    if !kept.claim(&card)? {
+        card.status = "done".into();
+        card.output = Some("用户在卡片上确认后，这个操作已经单独执行，结果显示在卡片上。".into());
+        return Ok(card);
+    }
+    if card.status == "denied" {
+        return kept.finish(card);
+    }
+    announce(turn, &card);
+    match assistant::run(turn.app, Some(turn.session_id), &call).await {
+        Ok(out) => {
+            card.status = "done".into();
+            card.output = Some(out.output);
+            card.undo = out.undo;
+        }
+        Err(e) => {
+            card.status = "error".into();
+            card.output = Some(e);
+        }
+    }
+    kept.finish(card)
 }
 
 /// Runs a connected tool under the user's rules as they are now. One that asks first waits here

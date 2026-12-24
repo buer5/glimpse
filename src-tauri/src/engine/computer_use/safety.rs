@@ -1,16 +1,8 @@
 //! High-risk confirmation & privacy-window blacklist gate for desktop control.
 
-use super::protocol::{ActionPrimitive, PlannerDecision};
+use super::protocol::ActionPrimitive;
 use crate::engine::command_guard;
-use crate::win::ui_text::UiElementNode;
 use std::path::Path;
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum RiskVerdict {
-    Allow,
-    RequireApproval(String),
-    BlockPrivacy(String),
-}
 
 const SENSITIVE_PROCESSES: &[&str] = &[
     "keepass",
@@ -20,6 +12,9 @@ const SENSITIVE_PROCESSES: &[&str] = &[
     "enpass",
     "dashlane",
 ];
+
+/// The lock screen and the prompt for administrator rights.
+const LOCK_PROCESSES: &[&str] = &["lockapp.exe", "logonui.exe", "consent.exe"];
 
 const SENSITIVE_TITLE_KEYWORDS: &[&str] = &[
     "密码",
@@ -62,91 +57,58 @@ const HIGH_RISK_UI_KEYWORDS: &[&str] = &[
     "pay now",
 ];
 
-pub fn inspect_action_risk(
-    decision: &PlannerDecision,
-    process_name: &str,
-    window_title: &str,
-    blacklist_processes: &[String],
-    blacklist_keywords: &[String],
-    elements: &[UiElementNode],
-    workspace: &Path,
-) -> RiskVerdict {
-    let proc_lower = process_name.trim().to_ascii_lowercase();
-    let title_lower = window_title.trim().to_lowercase();
+/// Why a window is left alone altogether, its picture included: the user's own list, password managers, payment pages.
+pub fn private_window(process: &str, title: &str, blocked_processes: &[String], blocked_keywords: &[String]) -> Option<String> {
+    let proc_lower = process.trim().to_ascii_lowercase();
+    let title_lower = title.trim().to_lowercase();
+    let on_list = |list: &[String], text: &str| {
+        list.iter().map(|w| w.trim().to_lowercase()).any(|w| !w.is_empty() && text.contains(&w))
+    };
+    if on_list(blocked_processes, &proc_lower) || on_list(blocked_keywords, &title_lower) {
+        return Some(format!("「{title}」在你的隐私名单里，没有操作"));
+    }
+    if SENSITIVE_PROCESSES.iter().any(|p| proc_lower.contains(p)) || LOCK_PROCESSES.contains(&proc_lower.as_str()) {
+        return Some(format!("前面是密码或系统验证窗口（{process}），要你自己来"));
+    }
+    SENSITIVE_TITLE_KEYWORDS
+        .iter()
+        .any(|kw| title_lower.contains(kw))
+        .then(|| format!("「{title}」涉及密码或付款，要你自己来"))
+}
 
-    for bp in blacklist_processes {
-        let bpl = bp.trim().to_ascii_lowercase();
-        if !bpl.is_empty() && proc_lower.contains(&bpl) {
-            return RiskVerdict::BlockPrivacy(format!("隐私黑名单进程「{process_name}」禁止操控"));
-        }
-    }
-    for bk in blacklist_keywords {
-        let bkl = bk.trim().to_lowercase();
-        if !bkl.is_empty() && title_lower.contains(&bkl) {
-            return RiskVerdict::BlockPrivacy(format!("命中隐私标题关键词「{bk}」，已拒绝操控"));
-        }
-    }
-    if SENSITIVE_PROCESSES.iter().any(|p| proc_lower.contains(p)) {
-        return RiskVerdict::BlockPrivacy(format!("检测到密码管理器「{process_name}」，禁止自动操控"));
-    }
-    if SENSITIVE_TITLE_KEYWORDS.iter().any(|kw| title_lower.contains(kw)) {
-        return RiskVerdict::BlockPrivacy(format!("检测到敏感窗口「{window_title}」，已拒绝自动操控"));
-    }
-
+/// Whether an action in this window needs the user's yes first, and why.
+pub fn needs_consent(action: &ActionPrimitive, label: Option<&str>, process: &str, title: &str, workspace: &Path) -> Option<String> {
+    let proc_lower = process.trim().to_ascii_lowercase();
+    let title_lower = title.trim().to_lowercase();
     let in_terminal = TERMINAL_PROCESSES.iter().any(|p| proc_lower == *p)
-        || title_lower.contains("powershell")
-        || title_lower.contains("command prompt")
-        || title_lower.contains("管理员:");
-
-    match &decision.primitive {
+        || ["powershell", "command prompt", "管理员:"].iter().any(|w| title_lower.contains(w));
+    match action {
+        ActionPrimitive::Type { text } if in_terminal => Some(match command_guard::review(text, workspace, workspace) {
+            Some(reason) => format!("高危终端命令：{reason}"),
+            None => "要在终端里输入命令".to_string(),
+        }),
         ActionPrimitive::Type { text } => {
-            if in_terminal {
-                if let Some(reason) = command_guard::review(text, workspace, workspace) {
-                    return RiskVerdict::RequireApproval(format!("高危终端命令：{reason}"));
-                }
-                return RiskVerdict::RequireApproval("向终端输入指令前需要你确认".to_string());
-            }
             let tl = text.to_lowercase();
-            if ["rm ", "del ", "remove-item", "format "].iter().any(|w| tl.contains(w)) {
-                return RiskVerdict::RequireApproval("文本包含删除或破坏性命令，需要确认".to_string());
-            }
+            ["rm ", "del ", "remove-item", "format "].iter().any(|w| tl.contains(w)).then(|| "文字里有删除命令".to_string())
         }
         ActionPrimitive::KeyCombo { keys } => {
-            let joined = keys.iter().map(|k| k.to_ascii_lowercase()).collect::<Vec<_>>().join("+");
-            if joined.contains("delete") || joined.contains("del") {
-                return RiskVerdict::RequireApproval("涉及删除快捷键操作，需要确认".to_string());
+            let has = |k: &str| keys.iter().any(|x| x.eq_ignore_ascii_case(k));
+            if has("delete") || has("del") {
+                return Some("会删除选中的内容".to_string());
             }
-            if (joined == "ctrl+enter" || joined == "enter") && looks_like_messaging_window(&title_lower) {
-                return RiskVerdict::RequireApproval("在聊天/邮件窗口发送外部消息前需要确认".to_string());
+            if in_terminal && (has("v") || has("insert")) {
+                return Some("要在终端里粘贴".to_string());
             }
+            ((has("enter") || has("return")) && looks_like_messaging_window(&title_lower)).then(|| "会把消息发出去".to_string())
         }
-        ActionPrimitive::Click { x, y, .. } | ActionPrimitive::DoubleClick { x, y } => {
-            if in_terminal {
-                return RiskVerdict::RequireApproval("点击终端窗口需要你确认".to_string());
-            }
-            if let Some(label) = &decision.target_label {
-                let ll = label.to_lowercase();
-                if HIGH_RISK_UI_KEYWORDS.iter().any(|k| ll.contains(k)) {
-                    return RiskVerdict::RequireApproval(format!("高风险按钮「{label}」需要你确认"));
-                }
-            }
-            for node in elements {
-                let [nx, ny, nw, nh] = node.bounding_box;
-                if *x >= nx && *x <= nx + nw && *y >= ny && *y <= ny + nh {
-                    let nl = node.name.to_lowercase();
-                    if HIGH_RISK_UI_KEYWORDS.iter().any(|k| nl.contains(k)) {
-                        return RiskVerdict::RequireApproval(format!(
-                            "目标控件「{}」涉及高危操作，需要你确认",
-                            node.name
-                        ));
-                    }
-                }
-            }
+        ActionPrimitive::Click { .. } | ActionPrimitive::DoubleClick { .. } => {
+            let label = label?.to_lowercase();
+            // The name of a button is short; the words inside a longer one, such as a mail in a list, are not what it does.
+            let named = label.chars().count() <= 16 && HIGH_RISK_UI_KEYWORDS.iter().any(|k| label.contains(k));
+            named.then(|| "点下去可能收不回来".to_string())
         }
-        _ => {}
+        _ => None,
     }
-
-    RiskVerdict::Allow
 }
 
 fn looks_like_messaging_window(title_lower: &str) -> bool {
@@ -159,68 +121,32 @@ fn looks_like_messaging_window(title_lower: &str) -> bool {
 mod tests {
     use super::*;
 
-    fn click(label: &str) -> PlannerDecision {
-        PlannerDecision {
-            thought: String::new(),
-            primitive: ActionPrimitive::Click {
-                x: 50,
-                y: 50,
-                button: "left".to_string(),
-            },
-            target_label: Some(label.to_string()),
-            target_rect: Some([30, 30, 60, 40]),
-            sequence: Vec::new(),
-            normalized_coords: false,
-        }
+    #[test]
+    fn password_payment_and_listed_windows_are_left_alone() {
+        let private = |process: &str, title: &str| private_window(process, title, &["wechat".into()], &["体检".into()]).is_some();
+        assert!(private("KeePass.exe", "KeePass"));
+        assert!(private("chrome.exe", "支付宝收银台"));
+        assert!(private("LockApp.exe", "Windows 默认锁屏界面"));
+        assert!(private("WeChat.exe", "微信"));
+        assert!(private("notepad.exe", "体检报告.txt"));
+        assert!(!private("notepad.exe", "周报.txt"));
     }
 
     #[test]
-    fn blocks_password_manager_and_payment_windows() {
-        let ws = Path::new("D:\\Work");
-        assert!(matches!(
-            inspect_action_risk(&click("复制"), "KeePass.exe", "KeePass 密码库", &[], &[], &[], ws),
-            RiskVerdict::BlockPrivacy(_)
-        ));
-        assert!(matches!(
-            inspect_action_risk(&click("确认"), "chrome.exe", "支付宝收银台", &[], &[], &[], ws),
-            RiskVerdict::BlockPrivacy(_)
-        ));
-    }
-
-    #[test]
-    fn requires_approval_for_delete_terminal_and_external_send() {
-        let ws = Path::new("D:\\Work");
-        assert!(matches!(
-            inspect_action_risk(&click("永久删除"), "explorer.exe", "Documents", &[], &[], &[], ws),
-            RiskVerdict::RequireApproval(_)
-        ));
-        let type_cmd = PlannerDecision {
-            thought: String::new(),
-            primitive: ActionPrimitive::Type {
-                text: "Remove-Item -Recurse build".to_string(),
-            },
-            target_label: None,
-            target_rect: None,
-            sequence: Vec::new(),
-            normalized_coords: false,
+    fn deleting_sending_and_terminals_need_a_yes() {
+        let asks = |action: &ActionPrimitive, label: Option<&str>, process: &str, title: &str| {
+            needs_consent(action, label, process, title, Path::new("D:\\Work")).is_some()
         };
-        assert!(matches!(
-            inspect_action_risk(&type_cmd, "pwsh.exe", "PowerShell", &[], &[], &[], ws),
-            RiskVerdict::RequireApproval(_)
-        ));
-        let send_msg = PlannerDecision {
-            thought: String::new(),
-            primitive: ActionPrimitive::KeyCombo {
-                keys: vec!["Ctrl".into(), "Enter".into()],
-            },
-            target_label: None,
-            target_rect: None,
-            sequence: Vec::new(),
-            normalized_coords: false,
-        };
-        assert!(matches!(
-            inspect_action_risk(&send_msg, "WeChat.exe", "微信", &[], &[], &[], ws),
-            RiskVerdict::RequireApproval(_)
-        ));
+        let click = ActionPrimitive::Click { x: 50, y: 50, button: "left".into() };
+        assert!(asks(&click, Some("永久删除"), "explorer.exe", "Documents"));
+        assert!(!asks(&click, Some("保存"), "notepad.exe", "周报.txt"));
+        assert!(!asks(&click, Some("小王 昨天 你把那个文件发送给我看看，不急的，下周也行"), "chrome.exe", "收件箱"));
+        let words = |s: &str| ActionPrimitive::Type { text: s.into() };
+        assert!(asks(&words("dir"), None, "pwsh.exe", "PowerShell"));
+        assert!(!asks(&words("周报"), None, "notepad.exe", "周报.txt"));
+        let key = |keys: &[&str]| ActionPrimitive::KeyCombo { keys: keys.iter().map(|k| k.to_string()).collect() };
+        assert!(asks(&key(&["Ctrl", "Enter"]), None, "WeChat.exe", "微信"));
+        assert!(asks(&key(&["shift", "delete"]), None, "explorer.exe", "Documents"));
+        assert!(!asks(&key(&["enter"]), None, "chrome.exe", "搜索"));
     }
 }

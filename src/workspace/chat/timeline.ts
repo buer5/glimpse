@@ -15,8 +15,8 @@ export type TimelineItem =
 /** What is being answered right now. */
 export interface LiveTurn {
   parts: TurnPart[];
-  /** What stands in until there is a tool call or a word to show. */
-  placeholder: string;
+  /** What it is at while nothing else shows that. */
+  thinking: { says: string; agent: boolean } | null;
 }
 
 export function addText(parts: TurnPart[], id: string, content: string) {

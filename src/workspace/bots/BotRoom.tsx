@@ -5,6 +5,8 @@ import type { Bot, BotThread } from "../../shared/types";
 import { Composer, type ComposerHandle, type Outgoing } from "../chat/Composer";
 import { UNKNOWN_RUN, useConversation } from "../chat/live";
 import { Messages } from "../chat/Messages";
+import { useAnswers } from "../chat/useAnswers";
+import { quoteOf } from "../../shared/agent/AnswerBar";
 import { RunNote, WaitingNote } from "../../shared/agent/notes";
 import { MoreButton } from "../../shared/menu";
 import { PanelHead } from "../../shared/panels";
@@ -51,7 +53,7 @@ export function BotRoom({
   onStarted: (sessionId: string) => void;
 }) {
   const sessionId = thread?.session_id ?? null;
-  const { items: all, now, turn, running, waiting, load, error: turnError } = useConversation(sessionId);
+  const { items: all, now, turn, running, busy, waiting, load, error: turnError } = useConversation(sessionId);
   const [error, setError] = useState("");
   const composer = useRef<ComposerHandle>(null);
 
@@ -74,11 +76,30 @@ export function BotRoom({
     setError(String(e));
     return false;
   };
-  const send = ({ text }: Outgoing): Promise<boolean> => {
+  const give = (text: string): Promise<boolean> => {
     setError("");
     const sent = running && sessionId ? api.steerAgent(sessionId, text) : api.sendToBot(bot.id, text).then(onStarted).then(load);
     return sent.then(() => true, fail);
   };
+  const send = ({ text }: Outgoing) => give(text);
+  /** Gives it the last thing once more, from the same words. */
+  const again = async () => {
+    const asked = [...items].reverse().find((i) => i.kind === "user");
+    if (busy || !sessionId || !asked) return;
+    try {
+      await api.truncateSessionFrom(sessionId, asked.index);
+    } catch (e) {
+      fail(e);
+      return;
+    }
+    await give(asked.text);
+  };
+  const { kept, act } = useAnswers({
+    ask: (text) => void give(text),
+    quote: (text) => composer.current?.fill(quoteOf(text)),
+    again: () => void again(),
+    fail,
+  });
   const problem = error || turnError;
 
   return (
@@ -123,7 +144,7 @@ export function BotRoom({
           </div>
         </div>
       ) : (
-        <Messages key={sessionId} items={items} live={now}>
+        <Messages key={sessionId} items={items} live={now} kept={kept} act={act}>
           {problem && (
             <p role="alert" className="text-ui text-[var(--danger)]">
               {problem}

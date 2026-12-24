@@ -8,8 +8,10 @@ import { MODE_HINT, MODE_LABEL, MODES, holdingBack } from "../status";
 import { usePanelStore } from "../store";
 import { useFrame, useLayer } from "./frame";
 
-/** The title bar, which moves the window wherever it holds no button. `children` are the page's part of it. */
-function TitleBar({ children }: { children: ReactNode }) {
+/** The title bar, which moves the window wherever it holds no button. `children` and `actions` are the page's part of
+ *  it. The pin waits for the pointer between the two, where the bar is empty anyway: no gap between buttons without it,
+ *  and none that moves when it comes. */
+function TitleBar({ children, actions }: { children: ReactNode; actions?: ReactNode }) {
   const { snap } = usePanelStore();
   const { close, expand } = useFrame();
   const pinned = snap?.panel_pinned ?? false;
@@ -24,6 +26,7 @@ function TitleBar({ children }: { children: ReactNode }) {
       >
         <PinIcon />
       </IconButton>
+      {actions}
       <IconButton label="在大窗口里打开" onClick={expand}>
         <ExpandIcon />
       </IconButton>
@@ -85,7 +88,7 @@ export function ChatHead({ onMenu, children }: { onMenu: () => void; children?: 
   const { messages, startNewChat, updateInfo, focusTimer } = usePanelStore();
   const newer = updateInfo?.newer;
   return (
-    <TitleBar>
+    <TitleBar actions={focusTimer && <FocusClock timer={focusTimer} />}>
       <IconButton
         label={newer ? `菜单，有新版本 ${updateInfo.latest}` : "菜单"}
         onClick={onMenu}
@@ -100,8 +103,6 @@ export function ChatHead({ onMenu, children }: { onMenu: () => void; children?: 
       )}
       <EyesNote />
       {children}
-      <span className="flex-1" />
-      {focusTimer && <FocusClock timer={focusTimer} />}
     </TitleBar>
   );
 }
@@ -116,13 +117,12 @@ function Layer({ onClose }: { onClose: () => void }) {
 export function PageHead({ title, actions, onBack }: { title: ReactNode; actions?: ReactNode; onBack?: () => void }) {
   const { setTab } = usePanelStore();
   return (
-    <TitleBar>
+    <TitleBar actions={actions}>
       {onBack && <Layer onClose={onBack} />}
       <IconButton label={onBack ? "返回，Esc" : "回到对话，Esc"} onClick={onBack ?? (() => setTab("chat"))}>
         <ChevronLeftIcon />
       </IconButton>
       {typeof title === "string" ? <h1 className="panel-title flex-1">{title}</h1> : <div className="min-w-0 flex-1">{title}</div>}
-      {actions}
     </TitleBar>
   );
 }

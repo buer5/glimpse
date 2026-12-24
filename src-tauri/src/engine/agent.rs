@@ -2471,9 +2471,6 @@ async fn run_tool(ctx: &RunCtx<'_>, call: ToolCall) -> ToolCard {
             if let Some(dc) = domain_check {
                 card.note = Some("权限设置已禁止".into());
                 card.output = Some(dc.deny_message());
-            } else if matches!(call, ToolCall::ComputerUse { .. }) {
-                card.note = Some("只读模式仅允许 Dry-Run 观察，禁止点击输入".into());
-                card.output = Some("当前处于只读模式，禁止点击与键鼠注入；如需预览目标请传 dry_run=true。".into());
             } else {
                 card.note = Some("只读模式自动拒绝".into());
             }
@@ -2518,16 +2515,8 @@ async fn run_tool(ctx: &RunCtx<'_>, call: ToolCall) -> ToolCard {
     }
     let result = match &call {
         ToolCall::Task { prompt, .. } => run_subagent(ctx, prompt).await,
-        ToolCall::ComputerUse { goal, dry_run, max_steps } => {
-            crate::engine::computer_use::run_ephemeral_subtask(
-                app,
-                session_id,
-                goal,
-                dry_run.unwrap_or(false),
-                *max_steps,
-                mode,
-            )
-            .await
+        ToolCall::ComputerUse { goal, max_steps } => {
+            crate::engine::computer_use::run_for_session(app, session_id, goal, *max_steps).await
         }
         ToolCall::Assistant(c) => match crate::engine::assistant::run(app, Some(session_id), c).await {
             Ok(out) => {

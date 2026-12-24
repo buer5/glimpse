@@ -1,12 +1,11 @@
 //! Low-level Windows desktop input injection and window focus helpers for `computer_use`.
 //! All OS calls stay isolated in `win/` behind safety guardrails (`Esc+Esc` kill switch,
-//! physical takeover detection, Dry-Run mode, and approval/privacy checks).
-
-use super::input_monitor::set_synthetic_input_active;
+//! giving way to the user's own mouse, and approval/privacy checks).
 
 #[cfg(windows)]
 use windows::Win32::{
-    Foundation::{BOOL, HWND, LPARAM},
+    Foundation::{HWND, POINT},
+    System::Threading::{AttachThreadInput, GetCurrentThreadId},
     UI::Input::KeyboardAndMouse::{
         SendInput, VkKeyScanW, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT,
         KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, MOUSEEVENTF_ABSOLUTE,
@@ -18,26 +17,11 @@ use windows::Win32::{
         VK_RMENU, VK_RSHIFT, VK_RWIN, VK_SHIFT, VK_SPACE, VK_TAB, VK_UP,
     },
     UI::WindowsAndMessaging::{
-        EnumWindows, GetSystemMetrics, GetWindowTextW, IsWindowVisible, SetForegroundWindow,
-        ShowWindow, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
-        SW_RESTORE,
+        BringWindowToTop, GetCursorPos, GetForegroundWindow, GetSystemMetrics, GetWindowThreadProcessId, IsIconic,
+        SetForegroundWindow, ShowWindow, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
+        SM_YVIRTUALSCREEN, SW_RESTORE,
     },
 };
-
-struct SyntheticScope;
-
-impl SyntheticScope {
-    fn enter() -> Self {
-        set_synthetic_input_active(true);
-        Self
-    }
-}
-
-impl Drop for SyntheticScope {
-    fn drop(&mut self) {
-        set_synthetic_input_active(false);
-    }
-}
 
 #[cfg(windows)]
 fn to_abs_virtual_coords(x: i32, y: i32) -> (i32, i32) {
@@ -93,7 +77,6 @@ fn make_key_input(vk: VIRTUAL_KEY, scan: u16, flags: windows::Win32::UI::Input::
 pub fn release_all_modifiers() {
     #[cfg(windows)]
     {
-        let _guard = SyntheticScope::enter();
         let keys = [
             VK_SHIFT,
             VK_LSHIFT,
@@ -120,24 +103,40 @@ pub fn release_all_modifiers() {
     }
 }
 
+/// Moves the pointer there in one short stroke, so that it can be followed by eye.
+#[cfg(windows)]
+fn glide_to(x: i32, y: i32) {
+    let mut from = POINT::default();
+    let _ = unsafe { GetCursorPos(&mut from) };
+    let (dx, dy) = ((x - from.x) as f64, (y - from.y) as f64);
+    let steps = (dx.hypot(dy) / 90.0).clamp(1.0, 12.0) as i32;
+    for i in 1..=steps {
+        let left = 1.0 - i as f64 / steps as f64;
+        let done = 1.0 - left * left * left;
+        let (ax, ay) = to_abs_virtual_coords(from.x + (dx * done).round() as i32, from.y + (dy * done).round() as i32);
+        let step = [make_mouse_input(ax, ay, 0, MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK)];
+        unsafe { SendInput(&step, std::mem::size_of::<INPUT>() as i32) };
+        std::thread::sleep(std::time::Duration::from_millis(8));
+    }
+}
+
 pub fn inject_click(x: i32, y: i32, button: &str) -> Result<(), String> {
     #[cfg(windows)]
     {
-        let _guard = SyntheticScope::enter();
         let (ax, ay) = to_abs_virtual_coords(x, y);
         let (down, up) = match button {
             "right" => (MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP),
             "middle" => (MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP),
             _ => (MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP),
         };
-        let inputs = [
-            make_mouse_input(ax, ay, 0, MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK),
-            make_mouse_input(ax, ay, 0, down | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK),
-            make_mouse_input(ax, ay, 0, up | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK),
-        ];
-        let sent = unsafe { SendInput(&inputs, std::mem::size_of::<INPUT>() as i32) };
-        if sent == 0 {
-            return Err("SendInput 点击注入失败".to_string());
+        glide_to(x, y);
+        // Some programs only take a press that lasts a moment.
+        for press in [down, up] {
+            let input = [make_mouse_input(ax, ay, 0, press | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK)];
+            if unsafe { SendInput(&input, std::mem::size_of::<INPUT>() as i32) } == 0 {
+                return Err("系统没有接受这次点击".to_string());
+            }
+            std::thread::sleep(std::time::Duration::from_millis(16));
         }
         return Ok(());
     }
@@ -157,7 +156,6 @@ pub fn inject_double_click(x: i32, y: i32) -> Result<(), String> {
 pub fn inject_drag(from_x: i32, from_y: i32, to_x: i32, to_y: i32) -> Result<(), String> {
     #[cfg(windows)]
     {
-        let _guard = SyntheticScope::enter();
         let (fx, fy) = to_abs_virtual_coords(from_x, from_y);
         let (tx, ty) = to_abs_virtual_coords(to_x, to_y);
         let start = [
@@ -191,10 +189,10 @@ pub fn inject_drag(from_x: i32, from_y: i32, to_x: i32, to_y: i32) -> Result<(),
     }
 }
 
+/// Turns the wheel by notches: up and right are positive.
 pub fn inject_scroll(x: i32, y: i32, delta_x: i32, delta_y: i32) -> Result<(), String> {
     #[cfg(windows)]
     {
-        let _guard = SyntheticScope::enter();
         let (ax, ay) = to_abs_virtual_coords(x, y);
         let mut inputs = vec![make_mouse_input(
             ax,
@@ -224,9 +222,8 @@ pub fn inject_scroll(x: i32, y: i32, delta_x: i32, delta_y: i32) -> Result<(), S
 pub fn inject_type(text: &str) -> Result<(), String> {
     #[cfg(windows)]
     {
-        let _guard = SyntheticScope::enter();
         let mut inputs = Vec::new();
-        for ch in text.encode_utf16() {
+        for ch in text.encode_utf16().filter(|c| *c != b'\r' as u16) {
             if ch == b'\n' as u16 {
                 inputs.push(make_key_input(VK_RETURN, 0, Default::default()));
                 inputs.push(make_key_input(VK_RETURN, 0, KEYEVENTF_KEYUP));
@@ -307,7 +304,6 @@ pub fn inject_key_combo(keys: &[String]) -> Result<(), String> {
             };
             parsed.push(vk);
         }
-        let _guard = SyntheticScope::enter();
         let mut inputs = Vec::with_capacity(parsed.len() * 2);
         for &(vk, ext) in &parsed {
             let flags = if ext { KEYEVENTF_EXTENDEDKEY } else { Default::default() };
@@ -334,80 +330,54 @@ pub fn inject_key_combo(keys: &[String]) -> Result<(), String> {
     }
 }
 
-/// Returns `(origin_x, origin_y, width, height)` of the Windows virtual desktop
-/// (supports multi-monitor setups with negative coordinates).
-pub fn virtual_screen_bounds() -> (i32, i32, i32, i32) {
+/// Brings a window to the front, for the keys that follow.
+pub fn bring_to_front(hwnd: isize) -> bool {
     #[cfg(windows)]
     unsafe {
-        (
-            GetSystemMetrics(SM_XVIRTUALSCREEN),
-            GetSystemMetrics(SM_YVIRTUALSCREEN),
-            GetSystemMetrics(SM_CXVIRTUALSCREEN).max(1),
-            GetSystemMetrics(SM_CYVIRTUALSCREEN).max(1),
-        )
+        let hwnd = HWND(hwnd as *mut _);
+        if IsIconic(hwnd).as_bool() {
+            let _ = ShowWindow(hwnd, SW_RESTORE);
+        }
+        // Windows lets a program hand over the front only while it shares the input of the one that has it.
+        let me = GetCurrentThreadId();
+        let front = GetWindowThreadProcessId(GetForegroundWindow(), None);
+        let joined = front != 0 && front != me && AttachThreadInput(me, front, true).as_bool();
+        let _ = BringWindowToTop(hwnd);
+        let _ = SetForegroundWindow(hwnd);
+        if joined {
+            let _ = AttachThreadInput(me, front, false);
+        }
+        GetForegroundWindow() == hwnd
     }
     #[cfg(not(windows))]
     {
-        (0, 0, 1920, 1080)
+        let _ = hwnd;
+        false
     }
 }
 
-/// Nudges the cursor slightly after clicking dense icon areas so hover tooltips do not
-/// occlude the next observed frame.
-pub fn nudge_cursor_micro(dx: i32, dy: i32) {
+/// Whether one of our own windows has the keyboard.
+pub fn we_are_in_front() -> bool {
     #[cfg(windows)]
-    {
-        let _guard = SyntheticScope::enter();
-        let inp = make_mouse_input(dx, dy, 0, MOUSEEVENTF_MOVE);
-        unsafe {
-            let _ = SendInput(&[inp], std::mem::size_of::<INPUT>() as i32);
-        }
+    unsafe {
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(GetForegroundWindow(), Some(&mut pid));
+        pid == std::process::id()
     }
     #[cfg(not(windows))]
-    let _ = (dx, dy);
+    false
 }
 
-pub fn focus_window_by_title(title_query: &str) -> Result<String, String> {
-    #[cfg(windows)]
-    {
-        struct Search {
-            needle: String,
-            found: Option<(HWND, String)>,
-        }
-        unsafe extern "system" fn enum_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
-            if !IsWindowVisible(hwnd).as_bool() {
-                return BOOL(1);
-            }
-            let mut buf = [0u16; 256];
-            let len = GetWindowTextW(hwnd, &mut buf);
-            if len > 0 {
-                let title = String::from_utf16_lossy(&buf[..len as usize]);
-                let ctx = &mut *(lparam.0 as *mut Search);
-                if title.to_lowercase().contains(&ctx.needle) {
-                    ctx.found = Some((hwnd, title));
-                    return BOOL(0);
-                }
-            }
-            BOOL(1)
-        }
-        let needle = title_query.trim().to_lowercase();
-        if needle.is_empty() {
-            return Err("窗口标题关键字不能为空".to_string());
-        }
-        let mut search = Search { needle, found: None };
-        unsafe {
-            let _ = EnumWindows(Some(enum_proc), LPARAM(&mut search as *mut Search as isize));
-            if let Some((hwnd, title)) = search.found {
-                let _ = ShowWindow(hwnd, SW_RESTORE);
-                let _ = SetForegroundWindow(hwnd);
-                return Ok(title);
-            }
-        }
-        return Err(format!("未找到标题包含「{title_query}」的可见窗口"));
+/// Switches to the first window whose title or program has `query` in it.
+pub fn focus_window_by_title(query: &str) -> Result<String, String> {
+    let wanted = query.trim().to_lowercase();
+    if wanted.is_empty() {
+        return Err("没有说要切到哪个窗口".to_string());
     }
-    #[cfg(not(windows))]
-    {
-        let _ = title_query;
-        Ok("ok".to_string())
-    }
+    let (hwnd, _, title) = super::capture::open_windows()
+        .into_iter()
+        .find(|(_, app, title)| title.to_lowercase().contains(&wanted) || app.to_lowercase().trim_end_matches(".exe") == wanted)
+        .ok_or_else(|| format!("没有找到叫「{}」的窗口", query.trim()))?;
+    bring_to_front(hwnd);
+    Ok(title)
 }

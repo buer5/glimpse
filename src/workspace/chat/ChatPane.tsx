@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { confirm } from "@tauri-apps/plugin-dialog";
 import { ChangesCard, ControlLog } from "../../shared/agent/activity";
+import { firstLine, quoteOf } from "../../shared/agent/AnswerBar";
+import { displayText } from "../../shared/agent/protocol";
 import { AgentModeMenu, AnswerMenu } from "../../shared/agent/menus";
 import { composeImages } from "../../shared/composeImages";
 import { CloseIcon } from "../../shared/icons";
@@ -25,6 +27,7 @@ import { Composer, type ComposerHandle, type Outgoing, type SlashCommand } from 
 import { settleTurn, UNKNOWN_RUN, useConversation } from "./live";
 import { Messages } from "./Messages";
 import { NewChat } from "./NewChat";
+import { useAnswers } from "./useAnswers";
 import { CheckpointNote, Note, PlanNote, RunNote, WaitingNote } from "../../shared/agent/notes";
 
 const COMMANDS: SlashCommand[] = [
@@ -151,7 +154,7 @@ export function ChatPane({
 }) {
   const { mode, pick: pickMode, enterAgents } = useMode(sessionId);
   const [agentMode, setAgentMode] = useAgentMode();
-  const { items, now, turn, running, streaming, busy, waiting, load, error: turnError } = useConversation(sessionId);
+  const { items, now, next, turn, running, streaming, busy, waiting, load, error: turnError } = useConversation(sessionId);
   const controlLog = useControlLog(sessionId);
   const [controlOpen, setControlOpen] = useState(false);
   const [changes, setChanges] = useState<FileChange[]>([]);
@@ -319,6 +322,28 @@ export function ChatPane({
     }
   };
 
+  /** Answers the last message once more, from the same words. */
+  const again = async () => {
+    const asked = [...items].reverse().find((i) => i.kind === "user");
+    if (busy || !sessionId || !asked) return;
+    setEditing(null);
+    try {
+      await api.truncateSessionFrom(sessionId, asked.index);
+      await load();
+    } catch (e) {
+      fail(e);
+      return;
+    }
+    await send({ text: displayText(asked.text), images: [], screen: false, looks: false });
+  };
+  const { kept, act } = useAnswers({
+    ask: (text) => void send({ text, images: [], screen: false, looks: false }),
+    quote: (text) => composer.current?.fill(quoteOf(text)),
+    again: () => void again(),
+    fail,
+  });
+  const starred = items.flatMap((i) => (i.kind === "turn" ? i.parts : [])).filter((p) => p.kind === "text" && kept[p.id]?.starred);
+
   const stop = () => {
     if (!sessionId) return;
     void api.stopSideStream(sessionId).then(() => load()).then(() => settleTurn(sessionId)).catch(fail);
@@ -450,6 +475,14 @@ export function ChatPane({
         ...(project ? [{ label: "移出项目", apart: true, onPick: () => void setProject(null) }] : []),
       ],
     },
+    starred.length > 0 && {
+      label: "标星的回答",
+      hint: String(starred.length),
+      choices: starred.map((p) => ({
+        label: p.kind === "text" ? firstLine(p.text) : "",
+        onPick: () => document.querySelector(`[data-msg="${p.id}"]`)?.scrollIntoView({ behavior: "smooth", block: "center" }),
+      })),
+    },
     sessionId !== null && { label: "在小窗里继续", onPick: () => void api.openSessionInPanel(sessionId) },
     controlLog.length > 0 && { label: "操控记录", hint: `${controlLog.length} 步`, checked: controlOpen, onPick: () => setControlOpen((v) => !v) },
     ...(more ?? []),
@@ -489,7 +522,7 @@ export function ChatPane({
         </NewChat>
       ) : (
         <>
-          <Messages key={sessionId} items={items} live={now} onEdit={busy ? undefined : edit} onUndo={undoCard}>
+          <Messages key={sessionId} items={items} live={now} next={next} kept={kept} act={act} onEdit={busy ? undefined : edit} onUndo={undoCard}>
             {changes.length > 0 && !busy && <ChangesCard changes={changes} onUndo={() => rewind(sessionId)} />}
             {aside && (
               <div className="ui-inset p-4">

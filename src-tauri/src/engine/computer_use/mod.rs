@@ -1,50 +1,54 @@
-//! Unified `openSkydive`-inspired high-speed desktop control kernel.
-//! Shared by both:
-//! - Mode 1: Resident Skydive companion control mode (`skydive` floating top bar + voice barge-in)
-//! - Mode 2: Non-resident ephemeral `ComputerUse` built-in tool for Deep Agents / Bots / Team / Routines
+//! Works the desktop for the user: look at the screen, ask the model what to do, do it, look again. One loop serves the
+//! Skydive bar and the `ComputerUse` tool of chats, agents, bots and routines, and one task at a time has the mouse.
 //!
-//! Uses Glimpse's native `win/` screen diff capture, UI Automation tree, Raw Input `Esc+Esc`
-//! kill switch, physical mouse/keyboard takeover pause, Dry-Run overlay preview, DPAPI `UseAPI`
-//! (cloud / local / hybrid), token ledger (`computer_use`), and desensitized audit logging.
+//! `Esc` twice stops it at once. When the user takes the mouse or the keyboard it waits and goes on by itself once
+//! they let go.
 
 pub mod audit;
+mod planner;
 pub mod protocol;
 pub mod safety;
 pub mod transport;
 
-use crate::llm::provider::{stream_completion, ChatMessageInput, ImageInput};
 use crate::llm::quota;
 use crate::state::AppState;
 use crate::storage::config::{
-    AppConfig, ControlSafetyTier, ProviderKind, UseApiBackend, UseApiConfig, UseApiRoutingMode,
+    AppConfig, ControlSafetyTier, UseApiBackend, UseApiConfig, UseApiRoutingMode,
 };
-use crate::storage::ledger;
-use crate::win::capture::{capture_control_frame, get_foreground_context, ControlFrameResult};
-use crate::win::computer_input;
-use crate::win::input_monitor;
-use crate::win::overlay;
-use crate::win::ui_text::read_ui_elements;
-use protocol::{
-    denormalize_coord, is_simple_click_action, parse_planner_decision, snap_to_uia_center,
-    try_local_ui_shortcut, ActionPrimitive, PlannerDecision,
-};
-use safety::{inspect_action_risk, RiskVerdict};
+use crate::win::capture::{self, Frame};
+use crate::win::ui_text::{read_ui_elements, UiElementNode};
+use crate::win::{apps, computer_input, input_monitor, overlay, skydive_bar};
+use planner::{Planner, Question};
+use protocol::{instant, ActionPrimitive, Sight, Step};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager};
 use tokio::sync::oneshot;
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+/// What the model is told about the `ComputerUse` tool, wherever it is offered.
+pub const TOOL_DESCRIPTION: &str = "看着屏幕、用鼠标和键盘直接操作用户电脑上的软件和窗口：打开应用、点按钮、填内容、翻页，做完回报结果。马上能用，直接交代要做的事，不用先测试或演练";
+pub const GOAL_DESCRIPTION: &str = "要做的整件事：在哪个应用里、做什么、做到什么算完成。一次说全，不要拆成一步一次调用";
+
+/// The user has let go once their hands were off this long.
+const HANDS_OFF_MS: u64 = 1200;
+/// How wide the picture for the model is, and the small one that tells whether something moved.
+const PICTURE_WIDTH: i32 = 1280;
+const GLANCE_WIDTH: i32 = 400;
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum ControlRunStatus {
     Idle,
     Running,
     PausedTakeover,
     WaitingApproval,
+    /// It asked the user something; what they send next answers it.
+    Asking,
     AbortedKillSwitch,
     BlockedPrivacy,
+    Stopped,
     Completed,
     Failed,
 }
@@ -68,40 +72,19 @@ pub struct ControlApprovalPending {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ControlRunSnapshot {
     pub run_id: String,
+    /// `control_mode` for a task from the Skydive bar, `agent_tool` for one from a conversation.
+    pub source: String,
     pub goal: String,
     pub status: ControlRunStatus,
-    pub dry_run: bool,
     pub safety_tier: ControlSafetyTier,
-    pub router_mode: UseApiRoutingMode,
     pub active_router_tier: String,
-    pub fallback_notice: Option<String>,
     pub voice_listening: bool,
     pub step: u32,
     pub cost_usd: f64,
+    /// What it is doing, or how it ended.
     pub message: String,
     pub pending_approval: Option<ControlApprovalPending>,
     pub history: Vec<ControlStepView>,
-}
-
-impl Default for ControlRunSnapshot {
-    fn default() -> Self {
-        Self {
-            run_id: String::new(),
-            goal: String::new(),
-            status: ControlRunStatus::Idle,
-            dry_run: true,
-            safety_tier: ControlSafetyTier::GuardedAuto,
-            router_mode: UseApiRoutingMode::Hybrid,
-            active_router_tier: "local_rule".into(),
-            fallback_notice: None,
-            voice_listening: false,
-            step: 0,
-            cost_usd: 0.0,
-            message: String::new(),
-            pending_approval: None,
-            history: Vec::new(),
-        }
-    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -114,272 +97,149 @@ pub struct AgentComputerUseProgress {
     pub outcome: String,
     pub done: bool,
     pub status: ControlRunStatus,
-    pub pending_approval: Option<ControlApprovalPending>,
 }
 
-struct ControlCoordinator {
+struct Coordinator {
     snapshot: ControlRunSnapshot,
+    /// A task has the mouse.
+    busy: bool,
     paused: bool,
     aborted: bool,
-    approval_tx: Option<oneshot::Sender<bool>>,
+    approval: Option<oneshot::Sender<bool>>,
+    /// What the user added since the task last looked.
+    added: Vec<String>,
 }
 
-static COORDINATOR: OnceLock<Arc<Mutex<ControlCoordinator>>> = OnceLock::new();
-static ACTIVE_EPOCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+static COORDINATOR: Mutex<Coordinator> = Mutex::new(Coordinator {
+    snapshot: ControlRunSnapshot {
+        run_id: String::new(),
+        source: String::new(),
+        goal: String::new(),
+        status: ControlRunStatus::Idle,
+        safety_tier: ControlSafetyTier::GuardedAuto,
+        active_router_tier: String::new(),
+        voice_listening: false,
+        step: 0,
+        cost_usd: 0.0,
+        message: String::new(),
+        pending_approval: None,
+        history: Vec::new(),
+    },
+    busy: false,
+    paused: false,
+    aborted: false,
+    approval: None,
+    added: Vec::new(),
+});
 
-pub fn current_epoch() -> u64 {
-    ACTIVE_EPOCH.load(std::sync::atomic::Ordering::Acquire)
-}
-
-pub fn bump_epoch() -> u64 {
-    ACTIVE_EPOCH.fetch_add(1, std::sync::atomic::Ordering::AcqRel) + 1
-}
-
-/// Restores `[0..=1000]` normalized coordinates to virtual-screen physical pixels and snaps
-/// pointer targets onto nearby interactive UIA bounding-box centers.
-fn calibrate_and_snap_primitive(
-    prim: &ActionPrimitive,
-    normalized: bool,
-    elements: &[crate::win::ui_text::UiElementNode],
-) -> (ActionPrimitive, Option<String>) {
-    let (vx, vy, vw, vh) = computer_input::virtual_screen_bounds();
-    match prim {
-        ActionPrimitive::Click { x, y, button } => {
-            let rx = denormalize_coord(*x, vx, vw, normalized);
-            let ry = denormalize_coord(*y, vy, vh, normalized);
-            let (sx, sy, hit) = snap_to_uia_center(rx, ry, elements, 24);
-            (
-                ActionPrimitive::Click {
-                    x: sx,
-                    y: sy,
-                    button: button.clone(),
-                },
-                hit,
-            )
-        }
-        ActionPrimitive::DoubleClick { x, y } => {
-            let rx = denormalize_coord(*x, vx, vw, normalized);
-            let ry = denormalize_coord(*y, vy, vh, normalized);
-            let (sx, sy, hit) = snap_to_uia_center(rx, ry, elements, 24);
-            (ActionPrimitive::DoubleClick { x: sx, y: sy }, hit)
-        }
-        ActionPrimitive::Drag { from_x, from_y, to_x, to_y } => (
-            ActionPrimitive::Drag {
-                from_x: denormalize_coord(*from_x, vx, vw, normalized),
-                from_y: denormalize_coord(*from_y, vy, vh, normalized),
-                to_x: denormalize_coord(*to_x, vx, vw, normalized),
-                to_y: denormalize_coord(*to_y, vy, vh, normalized),
-            },
-            None,
-        ),
-        ActionPrimitive::Scroll { x, y, delta_x, delta_y } => (
-            ActionPrimitive::Scroll {
-                x: denormalize_coord(*x, vx, vw, normalized),
-                y: denormalize_coord(*y, vy, vh, normalized),
-                delta_x: *delta_x,
-                delta_y: *delta_y,
-            },
-            None,
-        ),
-        other => (other.clone(), None),
-    }
-}
-
-fn is_sensitive_auth_or_lock_process(proc_name: &str) -> bool {
-    let low = proc_name.trim().to_ascii_lowercase();
-    matches!(
-        low.as_str(),
-        "lockapp.exe"
-            | "logonui.exe"
-            | "consent.exe"
-            | "1password.exe"
-            | "keepass.exe"
-            | "keepassxc.exe"
-            | "bitwarden.exe"
-            | "lastpass.exe"
-    )
-}
-
-fn coordinator() -> Arc<Mutex<ControlCoordinator>> {
-    COORDINATOR
-        .get_or_init(|| {
-            Arc::new(Mutex::new(ControlCoordinator {
-                snapshot: ControlRunSnapshot::default(),
-                paused: false,
-                aborted: false,
-                approval_tx: None,
-            }))
-        })
-        .clone()
+/// Changes the shared state and shows both windows the result.
+fn update<T>(app: &AppHandle, change: impl FnOnce(&mut Coordinator) -> T) -> T {
+    let (out, snap) = {
+        let mut c = COORDINATOR.lock().unwrap();
+        let out = change(&mut c);
+        (out, c.snapshot.clone())
+    };
+    let _ = app.emit("glimpse://computer-use", snap);
+    out
 }
 
 pub fn current_snapshot() -> ControlRunSnapshot {
-    coordinator().lock().unwrap().snapshot.clone()
+    COORDINATOR.lock().unwrap().snapshot.clone()
 }
 
-fn emit_snapshot(app: &AppHandle, snap: &ControlRunSnapshot) {
-    let _ = app.emit("glimpse://computer-use", snap.clone());
+pub fn is_busy() -> bool {
+    COORDINATOR.lock().unwrap().busy
+}
+
+/// Wakes whatever part of the task is waiting.
+fn wake() {
+    input_monitor::control_interrupt_notify().notify_waiters();
 }
 
 pub fn set_voice_listening_flag(app: &AppHandle, active: bool) {
-    let coord = coordinator();
-    let snap = {
-        let mut c = coord.lock().unwrap();
-        c.snapshot.voice_listening = active;
-        c.snapshot.clone()
-    };
-    emit_snapshot(app, &snap);
+    update(app, |c| c.snapshot.voice_listening = active);
 }
 
 pub fn set_safety_tier_live(app: &AppHandle, tier: ControlSafetyTier) {
-    let coord = coordinator();
-    let snap = {
-        let mut c = coord.lock().unwrap();
-        c.snapshot.safety_tier = tier;
-        c.snapshot.dry_run = tier == ControlSafetyTier::DryRun;
-        c.snapshot.clone()
-    };
-    emit_snapshot(app, &snap);
+    update(app, |c| c.snapshot.safety_tier = tier);
 }
 
-fn speak_feedback_if_enabled(app: &AppHandle, enabled: bool, line: &str) {
-    if !enabled || line.trim().is_empty() {
+fn speak(app: &AppHandle, line: &str) {
+    if !app.state::<AppState>().runtime.lock().unwrap().config.use_api.voice_feedback {
         return;
     }
-    let clean: String = line.chars().take(60).collect();
-    let app_c = app.clone();
-    tauri::async_runtime::spawn(async move {
-        let _ = crate::engine::voice_live::speak_control_feedback(&app_c, &clean).await;
-    });
+    let (app, line) = (app.clone(), line.chars().take(60).collect::<String>());
+    tauri::async_runtime::spawn(async move { crate::engine::voice_live::speak_control_feedback(&app, &line).await });
 }
 
 pub fn pause_run(app: &AppHandle, reason: Option<&str>) {
-    bump_epoch();
-    let coord = coordinator();
-    let snap = {
-        let mut c = coord.lock().unwrap();
-        c.paused = true;
-        if c.snapshot.status == ControlRunStatus::Running {
+    update(app, |c| {
+        if c.busy {
+            c.paused = true;
             c.snapshot.status = ControlRunStatus::PausedTakeover;
-            c.snapshot.message = reason.unwrap_or("已暂停等待人工接管").to_string();
+            c.snapshot.message = reason.unwrap_or("已暂停").to_string();
         }
-        c.snapshot.clone()
-    };
-    overlay::hide_dry_run_preview();
-    emit_snapshot(app, &snap);
+    });
 }
 
 pub fn resume_run(app: &AppHandle) {
-    input_monitor::clear_human_takeover();
-    let coord = coordinator();
-    let snap = {
-        let mut c = coord.lock().unwrap();
+    input_monitor::forget_hand();
+    update(app, |c| {
         c.paused = false;
-        if c.snapshot.status == ControlRunStatus::PausedTakeover {
+        if c.busy && c.snapshot.status == ControlRunStatus::PausedTakeover {
             c.snapshot.status = ControlRunStatus::Running;
-            c.snapshot.message = "已恢复操控执行".to_string();
         }
-        c.snapshot.clone()
-    };
-    input_monitor::control_interrupt_notify().notify_waiters();
-    emit_snapshot(app, &snap);
+    });
+    wake();
 }
 
-pub fn abort_run(app: &AppHandle, kill_switch: bool) {
-    bump_epoch();
-    crate::win::capture::stop_control_ring();
+/// Stops the task, if there is one, or drops the question it ended with. It lets go by itself as soon as it notices.
+pub fn abort_run(app: &AppHandle) {
+    if !is_busy() {
+        if current_snapshot().status == ControlRunStatus::Asking {
+            update(app, |c| {
+                c.snapshot.status = ControlRunStatus::Stopped;
+                c.snapshot.message.clear();
+            });
+        }
+        return;
+    }
     computer_input::release_all_modifiers();
-    overlay::hide_dry_run_preview();
-    input_monitor::disarm_control_kill_switch();
-    let coord = coordinator();
-    let (tx, snap) = {
-        let mut c = coord.lock().unwrap();
+    let approval = update(app, |c| {
         c.aborted = true;
         c.paused = false;
         c.snapshot.pending_approval = None;
-        c.snapshot.status = if kill_switch {
-            ControlRunStatus::AbortedKillSwitch
-        } else {
-            ControlRunStatus::Failed
-        };
-        c.snapshot.message = if kill_switch {
-            "Esc+Esc 硬急停触发：已终止并释放所有修饰键".to_string()
-        } else {
-            "任务已终止".to_string()
-        };
-        (c.approval_tx.take(), c.snapshot.clone())
-    };
-    if let Some(sender) = tx {
-        let _ = sender.send(false);
+        c.approval.take()
+    });
+    if let Some(tx) = approval {
+        let _ = tx.send(false);
     }
-    input_monitor::control_interrupt_notify().notify_waiters();
-    emit_snapshot(app, &snap);
+    wake();
 }
 
 pub fn respond_approval(app: &AppHandle, approved: bool) -> Result<(), String> {
-    let coord = coordinator();
-    let tx = {
-        let mut c = coord.lock().unwrap();
+    let tx = update(app, |c| {
         c.snapshot.pending_approval = None;
-        c.snapshot.status = ControlRunStatus::Running;
-        c.snapshot.message = if approved {
-            "已确认高危动作，继续执行".to_string()
-        } else {
-            "已拒绝该高危动作".to_string()
-        };
-        let snap = c.snapshot.clone();
-        emit_snapshot(app, &snap);
-        c.approval_tx.take()
-    };
-    if let Some(sender) = tx {
-        let _ = sender.send(approved);
-        Ok(())
-    } else {
-        Err("当前没有待确认的高危桌面动作".to_string())
-    }
+        c.approval.take()
+    });
+    tx.ok_or("现在没有要确认的操作")?.send(approved).map_err(|_| "这一步已经不用确认了".to_string())
 }
 
-/// Handles spoken barge-in or top-bar command steering while Skydive mode is active.
-/// Normal instructions run in parallel without aborting existing tasks; explicit stop/cancel
-/// phrases or Stop/X clicks still terminate active execution.
-pub fn steer_from_voice(app: &AppHandle, spoken_text: &str) -> Result<String, String> {
-    let clean = spoken_text.trim();
-    if clean.is_empty() {
-        return Ok(String::new());
-    }
+/// What the user says while Skydive is open: words that hold or stop the task, else a task or more about the running one.
+pub fn steer_from_voice(app: &AppHandle, spoken: &str) -> Result<(), String> {
+    let clean = spoken.trim().trim_end_matches(['。', '.', '！', '!']);
     let low = clean.to_lowercase();
-    if ["停止", "急停", "停下", "别动", "取消操控", "stop", "abort", "cancel"]
-        .iter()
-        .any(|k| low == *k || low.contains(k))
-    {
-        abort_run(app, false);
-        let vf = app.state::<AppState>().runtime.lock().unwrap().config.use_api.voice_feedback;
-        speak_feedback_if_enabled(app, vf, "已停止操控");
-        return Ok("已语音终止当前操控".into());
-    }
-    if ["暂停", "等一下", "pause"].iter().any(|k| low == *k) {
-        pause_run(app, Some("语音打断已暂停"));
-        let vf = app.state::<AppState>().runtime.lock().unwrap().config.use_api.voice_feedback;
-        speak_feedback_if_enabled(app, vf, "已暂停");
-        return Ok("已语音暂停操控".into());
-    }
-    if ["继续", "恢复", "resume", "continue"].iter().any(|k| low == *k) {
+    let is = |words: &[&str]| words.contains(&low.as_str());
+    if is(&["停", "停止", "急停", "停下", "停下来", "别动", "取消", "算了", "stop", "abort", "cancel"]) {
+        abort_run(app);
+    } else if is(&["暂停", "等一下", "等等", "pause"]) {
+        pause_run(app, None);
+    } else if is(&["继续", "恢复", "resume", "continue"]) {
         resume_run(app);
-        return Ok("已恢复操控".into());
+    } else if !clean.is_empty() {
+        start_task_with_tier(app.clone(), clean.to_string(), None)?;
     }
-
-    let cur_tier = current_snapshot().safety_tier;
-    let _ = start_task_with_tier(app.clone(), clean.to_string(), Some(cur_tier))?;
-    Ok(format!("已通过语音下达操控指令：{clean}"))
-}
-
-pub fn start_task(app: AppHandle, goal: String, dry_run: bool) -> Result<ControlRunSnapshot, String> {
-    let tier = if dry_run {
-        Some(ControlSafetyTier::DryRun)
-    } else {
-        Some(ControlSafetyTier::GuardedAuto)
-    };
-    start_task_with_tier(app, goal, tier)
+    Ok(())
 }
 
 /// The model that works the desktop, and its key: the channel set up for it, with the main connection's address and key
@@ -416,1098 +276,674 @@ pub fn model_channel(config: &AppConfig) -> Result<(UseApiConfig, Option<String>
     Ok((channel, key))
 }
 
-pub fn start_task_with_tier(
-    app: AppHandle,
+/// Who asked for a task and what it may use.
+struct Job {
+    run_id: String,
     goal: String,
-    tier_override: Option<ControlSafetyTier>,
-) -> Result<ControlRunSnapshot, String> {
-    let clean_goal = goal.trim().to_string();
-    if clean_goal.is_empty() {
-        return Err("请填写要执行的桌面任务".to_string());
-    }
-    let (use_api, api_key, bl_procs, bl_kw, workspace) = {
-        let st = app.state::<AppState>();
-        let rt = st.runtime.lock().unwrap();
-        let (cfg, key) = model_channel(&rt.config)?;
-        (
-            cfg,
-            key,
-            rt.config.blacklist_processes.clone(),
-            rt.config.blacklist_keywords.clone(),
-            PathBuf::from(&rt.config.agent_workspace),
-        )
-    };
-    let safety_tier = tier_override.unwrap_or(use_api.safety_tier);
-    let dry_run = safety_tier == ControlSafetyTier::DryRun;
-    input_monitor::arm_control_kill_switch(!dry_run)?;
+    /// The conversation it was asked for in; `None` for the Skydive bar.
+    session_id: Option<String>,
+    channel: UseApiConfig,
+    api_key: Option<String>,
+    max_steps: u32,
+    blocked_processes: Vec<String>,
+    blocked_keywords: Vec<String>,
+    workspace: PathBuf,
+}
 
-    let voice_listening = current_snapshot().voice_listening;
-    let run_id = uuid::Uuid::new_v4().to_string();
-    let initial = ControlRunSnapshot {
-        run_id: run_id.clone(),
-        goal: clean_goal.clone(),
-        status: ControlRunStatus::Running,
-        dry_run,
-        safety_tier,
-        router_mode: use_api.routing_mode,
-        active_router_tier: "local_rule".into(),
-        fallback_notice: None,
-        voice_listening,
-        step: 0,
-        cost_usd: 0.0,
-        message: match safety_tier {
-            ControlSafetyTier::DryRun => "Dry-Run 演练模式（仅高亮描框，不注入键鼠）".into(),
-            ControlSafetyTier::ConfirmEvery => "安全确认模式（每次操作前等待确认）".into(),
-            ControlSafetyTier::GuardedAuto => "已启动实时操控（双击 Esc 硬急停，动鼠或敲键自动暂停）".into(),
-        },
-        pending_approval: None,
-        history: Vec::new(),
-    };
-    {
-        let coord = coordinator();
-        let mut c = coord.lock().unwrap();
-        c.aborted = false;
-        c.paused = false;
-        c.approval_tx = None;
-        c.snapshot = initial.clone();
-    }
-    emit_snapshot(&app, &initial);
-    speak_feedback_if_enabled(&app, use_api.voice_feedback, "开始执行桌面任务");
-
-    let app_loop = app.clone();
-    tauri::async_runtime::spawn(async move {
-        let max_steps = use_api.max_steps_per_task.max(1);
-        let mut prev_blocks: Option<Vec<u64>> = None;
-        let mut total_cost_usd = 0.0_f64;
-        let mut local_misses: u32 = 0;
-
-        for step in 1..=max_steps {
-            if check_interrupt(&app_loop).await {
-                return;
-            }
-            if let Some(reason) = quota::check_computer_use_budget(
-                step - 1,
-                use_api.max_steps_per_task,
-                (total_cost_usd * 1_000_000.0).round() as u64,
-                use_api.max_cost_usd_per_task,
-            ) {
-                finish_with(&app_loop, ControlRunStatus::Completed, reason);
-                return;
-            }
-
-            let step_t0 = Instant::now();
-            let frame = capture_control_frame(1280, prev_blocks.as_deref(), 72);
-            let frame_res = match frame {
-                Ok(f) => f,
-                Err(e) => {
-                    finish_with(&app_loop, ControlRunStatus::Failed, format!("画面采集失败: {e}"));
-                    return;
-                }
-            };
-            let ControlFrameResult {
-                width,
-                height,
-                skipped,
-                capture_ms,
-                block_hashes,
-                jpeg_base64,
-                ..
-            } = frame_res;
-            let changed = !skipped;
-            if step > 1 && !changed {
-                local_misses += 1;
-            } else if step > 1 {
-                local_misses = 0;
-            }
-            let image_mime = jpeg_base64.as_ref().map(|_| "image/jpeg".to_string());
-            prev_blocks = Some(block_hashes);
-            let (proc_name, win_title, fg_hwnd) = foreground_process_and_title();
-            let elements = read_ui_elements(fg_hwnd, 28, Duration::from_millis(500));
-
-            let (decision, router_tier, cost, fallback_note) = match plan_step_routed(
-                &app_loop,
-                &use_api,
-                api_key.as_deref(),
-                &clean_goal,
-                step,
-                &proc_name,
-                &win_title,
-                width,
-                height,
-                changed,
-                capture_ms as u64,
-                &elements,
-                &jpeg_base64,
-                &image_mime,
-                &mut local_misses,
-                None,
-            )
-            .await
-            {
-                Ok(r) => r,
-                Err(e) => {
-                    finish_with(&app_loop, ControlRunStatus::Failed, e);
-                    return;
-                }
-            };
-            total_cost_usd += cost;
-            if let Some(ref note) = fallback_note {
-                let coord = coordinator();
-                let mut c = coord.lock().unwrap();
-                c.snapshot.fallback_notice = Some(note.clone());
-            }
-
-            if check_interrupt(&app_loop).await {
-                return;
-            }
-
-            let turn_epoch = current_epoch();
-            let batch: Vec<ActionPrimitive> = if decision.sequence.is_empty() {
-                vec![decision.primitive.clone()]
-            } else {
-                decision.sequence.clone()
-            };
-
-            let live_tier = current_snapshot().safety_tier;
-            let is_dry_run = live_tier == ControlSafetyTier::DryRun;
-
-            for raw_prim in batch {
-                if current_epoch() != turn_epoch || check_interrupt(&app_loop).await {
-                    return;
-                }
-                if is_sensitive_auth_or_lock_process(&proc_name) {
-                    let msg = format!("检测到敏感系统/密码窗口（{proc_name}），已自动黑屏暂停推流");
-                    finish_with(&app_loop, ControlRunStatus::BlockedPrivacy, msg);
-                    return;
-                }
-                let (prim, snapped_label) =
-                    calibrate_and_snap_primitive(&raw_prim, decision.normalized_coords, &elements);
-                if is_simple_click_action(&prim) && snapped_label.is_some() {
-                    crate::storage::logs::append("control", "uia center snap applied");
-                }
-                if let ActionPrimitive::Done { summary } = &prim {
-                    record_audit_row(
-                        &app_loop,
-                        &run_id,
-                        "control_mode",
-                        None,
-                        step,
-                        &clean_goal,
-                        &prim,
-                        &proc_name,
-                        &win_title,
-                        decision.target_label.as_deref(),
-                        decision.target_rect,
-                        &router_tier,
-                        step_t0.elapsed().as_millis() as u64,
-                        "完成",
-                    );
-                    push_step(&app_loop, step, total_cost_usd, &prim, &decision.thought, is_dry_run, &router_tier, "完成");
-                    speak_feedback_if_enabled(&app_loop, use_api.voice_feedback, summary);
-                    finish_with(&app_loop, ControlRunStatus::Completed, summary.clone());
-                    return;
-                }
-                if let ActionPrimitive::AskHuman { question } = &prim {
-                    push_step(&app_loop, step, total_cost_usd, &prim, &decision.thought, is_dry_run, &router_tier, "等待用户答复");
-                    speak_feedback_if_enabled(&app_loop, use_api.voice_feedback, question);
-                    finish_with(&app_loop, ControlRunStatus::PausedTakeover, question.clone());
-                    return;
-                }
-
-                let prim_decision = PlannerDecision {
-                    thought: decision.thought.clone(),
-                    primitive: prim.clone(),
-                    sequence: Vec::new(),
-                    target_label: decision.target_label.clone(),
-                    target_rect: decision.target_rect,
-                    normalized_coords: false,
-                };
-                let mut verdict = inspect_action_risk(
-                    &prim_decision,
-                    &proc_name,
-                    &win_title,
-                    &bl_procs,
-                    &bl_kw,
-                    &elements,
-                    &workspace,
-                );
-                if live_tier == ControlSafetyTier::ConfirmEvery && matches!(verdict, RiskVerdict::Allow) {
-                    verdict = RiskVerdict::RequireApproval(format!(
-                        "安全确认模式：即将执行 {}",
-                        prim.short_label()
-                    ));
-                }
-
-                match verdict {
-                    RiskVerdict::BlockPrivacy(reason) => {
-                        record_audit_row(
-                            &app_loop, &run_id, "control_mode", None, step, &clean_goal,
-                            &prim, &proc_name, &win_title, decision.target_label.as_deref(),
-                            decision.target_rect, &router_tier,
-                            step_t0.elapsed().as_millis() as u64, &reason,
-                        );
-                        push_step(&app_loop, step, total_cost_usd, &prim, &decision.thought, is_dry_run, &router_tier, &reason);
-                        finish_with(&app_loop, ControlRunStatus::BlockedPrivacy, reason);
-                        return;
-                    }
-                    RiskVerdict::RequireApproval(reason) => {
-                        let (tx, rx) = oneshot::channel::<bool>();
-                        {
-                            let coord = coordinator();
-                            let mut c = coord.lock().unwrap();
-                            c.approval_tx = Some(tx);
-                            c.snapshot.status = ControlRunStatus::WaitingApproval;
-                            c.snapshot.pending_approval = Some(ControlApprovalPending {
-                                action: prim.short_label(),
-                                reason: reason.clone(),
-                            });
-                            c.snapshot.message = reason.clone();
-                            emit_snapshot(&app_loop, &c.snapshot);
-                        }
-                        speak_feedback_if_enabled(&app_loop, use_api.voice_feedback, "需要你确认这一步操作");
-                        let approved = tokio::select! {
-                            res = rx => res.unwrap_or(false),
-                            _ = wait_kill_or_abort() => false,
-                        };
-                        if input_monitor::is_kill_switch_tripped() {
-                            abort_run(&app_loop, true);
-                            return;
-                        }
-                        if !approved {
-                            record_audit_row(
-                                &app_loop, &run_id, "control_mode", None, step, &clean_goal,
-                                &prim, &proc_name, &win_title, decision.target_label.as_deref(),
-                                decision.target_rect, &router_tier,
-                                step_t0.elapsed().as_millis() as u64, "用户拒绝",
-                            );
-                            push_step(&app_loop, step, total_cost_usd, &prim, &decision.thought, is_dry_run, &router_tier, "用户拒绝");
-                            finish_with(&app_loop, ControlRunStatus::Failed, "高危动作未获确认，已停止".to_string());
-                            return;
-                        }
-                    }
-                    RiskVerdict::Allow => {}
-                }
-
-                if check_interrupt(&app_loop).await {
-                    return;
-                }
-
-                let rect = prim.overlay_rect(decision.target_rect);
-                let badge = format!(
-                    "{}{}",
-                    if is_dry_run { "[Dry-Run] " } else { "" },
-                    prim.short_label()
-                );
-                overlay::show_dry_run_preview(rect, &badge);
-
-                if is_dry_run {
-                    tokio::time::sleep(Duration::from_millis(750)).await;
-                    overlay::hide_dry_run_preview();
-                    record_audit_row(
-                        &app_loop, &run_id, "control_mode", None, step, &clean_goal,
-                        &prim, &proc_name, &win_title, decision.target_label.as_deref(),
-                        decision.target_rect, &router_tier,
-                        step_t0.elapsed().as_millis() as u64, "演练描框完成",
-                    );
-                    push_step(&app_loop, step, total_cost_usd, &prim, &decision.thought, true, &router_tier, "演练描框完成");
-                    finish_with(
-                        &app_loop,
-                        ControlRunStatus::Completed,
-                        format!("Dry-Run 演练完成：{}", prim.short_label()),
-                    );
-                    return;
-                }
-
-                let exec_res = execute_primitive(&prim).await;
-                overlay::hide_dry_run_preview();
-                match exec_res {
-                    Ok(out) => {
-                        record_audit_row(
-                            &app_loop, &run_id, "control_mode", None, step, &clean_goal,
-                            &prim, &proc_name, &win_title, decision.target_label.as_deref(),
-                            decision.target_rect, &router_tier,
-                            step_t0.elapsed().as_millis() as u64, &out,
-                        );
-                        push_step(&app_loop, step, total_cost_usd, &prim, &decision.thought, false, &router_tier, &out);
-                    }
-                    Err(err) => {
-                        record_audit_row(
-                            &app_loop, &run_id, "control_mode", None, step, &clean_goal,
-                            &prim, &proc_name, &win_title, decision.target_label.as_deref(),
-                            decision.target_rect, &router_tier,
-                            step_t0.elapsed().as_millis() as u64, &err,
-                        );
-                        push_step(&app_loop, step, total_cost_usd, &prim, &decision.thought, false, &router_tier, &err);
-                        finish_with(&app_loop, ControlRunStatus::Failed, err);
-                        return;
-                    }
-                }
-                // Short inter-primitive gap inside batched sequences vs visual frames
-                tokio::time::sleep(Duration::from_millis(85)).await;
-            }
-            tokio::time::sleep(Duration::from_millis(160)).await;
+impl Job {
+    fn new(config: &AppConfig, goal: &str, session_id: Option<&str>, channel: (UseApiConfig, Option<String>), max_steps: u32) -> Self {
+        Self {
+            run_id: uuid::Uuid::new_v4().to_string(),
+            goal: goal.to_string(),
+            session_id: session_id.map(str::to_string),
+            channel: channel.0,
+            api_key: channel.1,
+            max_steps,
+            blocked_processes: config.blacklist_processes.clone(),
+            blocked_keywords: config.blacklist_keywords.clone(),
+            workspace: PathBuf::from(&config.agent_workspace),
         }
+    }
 
-        finish_with(&app_loop, ControlRunStatus::Completed, "达到单次步数上限并安全结束".to_string());
-    });
-
-    Ok(initial)
+    fn source(&self) -> &'static str {
+        if self.session_id.is_some() { "agent_tool" } else { "control_mode" }
+    }
 }
 
-/// RAII cleanup guard ensuring non-resident `ComputerUse` Agent tool ALWAYS releases hooks & overlays.
-struct EphemeralCleanupGuard;
-impl Drop for EphemeralCleanupGuard {
+/// How a task ended.
+enum End {
+    Done(String),
+    /// Only the user can go on: a password, a payment, a question.
+    NeedsUser(String),
+    /// The user said no to an action. What they say next is about something else.
+    Declined(String),
+    Private(String),
+    Stopped { kill_switch: bool },
+    Failed(String),
+}
+
+/// Has the mouse until it is dropped, also when the conversation that wanted it is cancelled half way.
+struct Turn {
+    app: AppHandle,
+    finished: bool,
+}
+
+impl Turn {
+    fn take(app: &AppHandle, job: &Job, tier: ControlSafetyTier) -> Result<Self, String> {
+        {
+            let mut c = COORDINATOR.lock().unwrap();
+            if c.busy {
+                return Err("桌面正被另一个操控任务用着，等它做完再来".to_string());
+            }
+            c.busy = true;
+        }
+        let turn = Self { app: app.clone(), finished: false };
+        input_monitor::arm_control_kill_switch(tier != ControlSafetyTier::DryRun)?;
+        update(app, |c| {
+            (c.paused, c.aborted, c.approval) = (false, false, None);
+            c.added.clear();
+            c.snapshot = ControlRunSnapshot {
+                run_id: job.run_id.clone(),
+                source: job.source().into(),
+                goal: job.goal.clone(),
+                status: ControlRunStatus::Running,
+                safety_tier: tier,
+                active_router_tier: String::new(),
+                voice_listening: c.snapshot.voice_listening,
+                step: 0,
+                cost_usd: 0.0,
+                message: "看一眼屏幕".into(),
+                pending_approval: None,
+                history: Vec::new(),
+            };
+        });
+        Ok(turn)
+    }
+
+    fn finish(mut self, end: &End) {
+        self.finished = true;
+        let (status, message) = match end {
+            End::Done(m) => (ControlRunStatus::Completed, m.clone()),
+            End::NeedsUser(m) => (ControlRunStatus::Asking, m.clone()),
+            End::Declined(m) => (ControlRunStatus::Stopped, m.clone()),
+            End::Private(m) => (ControlRunStatus::BlockedPrivacy, m.clone()),
+            End::Stopped { kill_switch: true } => (ControlRunStatus::AbortedKillSwitch, "已停下".into()),
+            End::Stopped { kill_switch: false } => (ControlRunStatus::Stopped, "已停下".into()),
+            End::Failed(m) => (ControlRunStatus::Failed, m.clone()),
+        };
+        update(&self.app, |c| {
+            c.snapshot.status = status;
+            c.snapshot.message = message;
+        });
+    }
+}
+
+impl Drop for Turn {
     fn drop(&mut self) {
-        computer_input::release_all_modifiers();
-        overlay::hide_dry_run_preview();
         input_monitor::disarm_control_kill_switch();
+        overlay::hide_dry_run_preview();
+        update(&self.app, |c| {
+            c.busy = false;
+            c.approval = None;
+            c.snapshot.pending_approval = None;
+            if !self.finished {
+                c.snapshot.status = ControlRunStatus::Stopped;
+                c.snapshot.message = "已停下".into();
+            }
+        });
+        skydive_bar::end_hud(&self.app);
     }
 }
 
-/// Ephemeral non-resident `ComputerUse` execution invoked on demand by Deep Agent / Bots /
-/// Team members / Routines. Immediately cleans up hooks, overlays, and capture state when done.
-pub async fn run_ephemeral_subtask(
-    app: &AppHandle,
-    session_id: &str,
-    goal: &str,
-    dry_run: bool,
-    max_steps_arg: Option<u32>,
-    agent_mode: crate::engine::agent_tools::AgentMode,
-) -> Result<String, String> {
-    use crate::engine::agent_tools::AgentMode;
-
-    if agent_mode == AgentMode::ReadOnly && !dry_run {
-        return Err("只读模式下禁止桌面点击或输入，仅允许 dry_run=true 进行观察预览。".into());
+/// Starts a task from the Skydive bar, or adds to the one that is running.
+pub fn start_task_with_tier(app: AppHandle, goal: String, tier: Option<ControlSafetyTier>) -> Result<ControlRunSnapshot, String> {
+    let goal = goal.trim().to_string();
+    if goal.is_empty() {
+        return Err("说说要做什么".to_string());
     }
-    let clean_goal = goal.trim().to_string();
-    if clean_goal.is_empty() {
-        return Err("ComputerUse 需要具体的桌面操作目标 goal".into());
+    if is_busy() {
+        update(&app, |c| c.added.push(goal));
+        resume_run(&app);
+        return Ok(current_snapshot());
     }
-
-    let (use_api, api_key, bl_procs, bl_kw, workspace) = {
+    // An answer to what it asked needs the question to make sense.
+    let asked = current_snapshot();
+    let goal = if asked.status == ControlRunStatus::Asking && asked.source == "control_mode" {
+        format!("{}\n（你问过：{}；用户回答：{goal}）", asked.goal, asked.message)
+    } else {
+        goal
+    };
+    let (job, tier) = {
         let st = app.state::<AppState>();
         let rt = st.runtime.lock().unwrap();
-        let session_model = if !rt.config.deep_model.trim().is_empty() {
-            rt.config.deep_model.clone()
-        } else {
-            rt.config.light_model.clone()
-        };
-        if session_model.trim().is_empty() || rt.config.base_url.trim().is_empty() {
+        let channel = model_channel(&rt.config)?;
+        let (tier, max_steps) = (tier.unwrap_or(channel.0.safety_tier), channel.0.max_steps_per_task.max(1));
+        (Job::new(&rt.config, &goal, None, channel, max_steps), tier)
+    };
+    let turn = Turn::take(&app, &job, tier)?;
+    tauri::async_runtime::spawn(async move {
+        let end = work(&app, &job).await;
+        if let End::Done(line) | End::NeedsUser(line) | End::Failed(line) = &end {
+            speak(&app, line);
+        }
+        turn.finish(&end);
+    });
+    Ok(current_snapshot())
+}
+
+/// The `ComputerUse` tool: works on `goal` with the conversation's own model and says how it went.
+pub async fn run_for_session(app: &AppHandle, session_id: &str, goal: &str, max_steps: Option<u32>) -> Result<String, String> {
+    let goal = goal.trim();
+    if goal.is_empty() {
+        return Err("ComputerUse 需要写明要在桌面上做什么（goal）".into());
+    }
+    let job = {
+        let st = app.state::<AppState>();
+        let rt = st.runtime.lock().unwrap();
+        let config = &rt.config;
+        let model = if config.deep_model.trim().is_empty() { &config.light_model } else { &config.deep_model };
+        if model.trim().is_empty() || config.base_url.trim().is_empty() {
             return Err("还没有可用的模型，请在「设置 → 模型与计费」里填好接口和模型".into());
         }
-        let key = rt
-            .config
-            .api_key_encrypted
-            .as_deref()
-            .filter(|s| !s.is_empty())
-            .and_then(|s| crate::win::crypto::decrypt_secret(s).ok());
-        // Built-in ComputerUse tool uses the active conversation/session model directly,
-        // keeping the dedicated UseAPI channel exclusively for Skydive mode.
-        let mut session_use_api = rt.config.use_api.clone();
-        session_use_api.enabled = true;
-        session_use_api.backend = crate::storage::config::UseApiBackend::Cloud;
-        session_use_api.routing_mode = UseApiRoutingMode::CloudOnly;
-        session_use_api.cloud_provider = rt.config.provider;
-        session_use_api.cloud_base_url = rt.config.base_url.clone();
-        session_use_api.cloud_model = session_model;
-        (
-            session_use_api,
-            key,
-            rt.config.blacklist_processes.clone(),
-            rt.config.blacklist_keywords.clone(),
-            PathBuf::from(&rt.config.agent_workspace),
-        )
-    };
-
-    input_monitor::arm_control_kill_switch(!dry_run)?;
-    let _guard = EphemeralCleanupGuard;
-
-    let run_id = uuid::Uuid::new_v4().to_string();
-    let max_steps = max_steps_arg
-        .unwrap_or_else(|| use_api.max_steps_per_task.min(12))
-        .clamp(1, 25);
-    let mut prev_blocks: Option<Vec<u64>> = None;
-    let mut total_cost_usd = 0.0_f64;
-    let mut local_misses = 0u32;
-    let mut log_lines: Vec<String> = Vec::new();
-    let confirm_interactive = matches!(agent_mode, AgentMode::Plan | AgentMode::Default);
-
-    for step in 1..=max_steps {
-        if input_monitor::is_kill_switch_tripped() {
-            return Err("Esc+Esc 硬急停已触发，ComputerUse 立即终止。".into());
-        }
-        if input_monitor::is_human_takeover_tripped() {
-            return Err("检测到用户物理移动鼠标或按键，ComputerUse 已交还控制权并中止。".into());
-        }
-        if let Some(reason) = quota::check_computer_use_budget(
-            step - 1,
-            use_api.max_steps_per_task,
-            (total_cost_usd * 1_000_000.0).round() as u64,
-            use_api.max_cost_usd_per_task,
-        ) {
-            log_lines.push(format!("- [预算到达] {reason}"));
-            break;
-        }
-
-        let step_t0 = Instant::now();
-        let frame = capture_control_frame(1280, prev_blocks.as_deref(), 72)?;
-        let changed = !frame.skipped;
-        if step > 1 && !changed {
-            local_misses += 1;
-        } else if step > 1 {
-            local_misses = 0;
-        }
-        let image_mime = frame.jpeg_base64.as_ref().map(|_| "image/jpeg".to_string());
-        prev_blocks = Some(frame.block_hashes.clone());
-        let (proc_name, win_title, fg_hwnd) = foreground_process_and_title();
-        let elements = read_ui_elements(fg_hwnd, 28, Duration::from_millis(500));
-
-        let (decision, router_tier, cost, _fallback) = plan_step_routed(
-            app,
-            &use_api,
-            api_key.as_deref(),
-            &clean_goal,
-            step,
-            &proc_name,
-            &win_title,
-            frame.width,
-            frame.height,
-            changed,
-            frame.capture_ms as u64,
-            &elements,
-            &frame.jpeg_base64,
-            &image_mime,
-            &mut local_misses,
-            Some(session_id),
-        )
-        .await?;
-        total_cost_usd += cost;
-
-        let batch = if decision.sequence.is_empty() {
-            vec![decision.primitive.clone()]
-        } else {
-            decision.sequence.clone()
+        let key = config.api_key_encrypted.as_deref().filter(|s| !s.is_empty()).and_then(|s| crate::win::crypto::decrypt_secret(s).ok());
+        let channel = UseApiConfig {
+            enabled: true,
+            backend: UseApiBackend::Cloud,
+            routing_mode: UseApiRoutingMode::CloudOnly,
+            cloud_provider: config.provider,
+            cloud_base_url: config.base_url.clone(),
+            cloud_model: model.clone(),
+            ..config.use_api.clone()
         };
-
-        for prim in batch {
-            if let ActionPrimitive::Done { summary } = &prim {
-                record_audit_row(
-                    app, &run_id, "agent_tool", Some(session_id), step, &clean_goal,
-                    &prim, &proc_name, &win_title, decision.target_label.as_deref(),
-                    decision.target_rect, &router_tier,
-                    step_t0.elapsed().as_millis() as u64, summary,
-                );
-                let _ = app.emit(
-                    "glimpse://agent-computer-use",
-                    AgentComputerUseProgress {
-                        session_id: session_id.to_string(),
-                        run_id: run_id.clone(),
-                        step,
-                        action: prim.short_label(),
-                        router_tier: router_tier.clone(),
-                        outcome: summary.clone(),
-                        done: true,
-                        status: ControlRunStatus::Completed,
-                        pending_approval: None,
-                    },
-                );
-                log_lines.push(format!("- 第 {step} 步 [{router_tier}] 完成：{summary}"));
-                return Ok(format!(
-                    "桌面操作已完成（{step} 步 · ${total_cost_usd:.4} · 窗口 `{win_title}`）：\n{}",
-                    log_lines.join("\n")
-                ));
-            }
-            if let ActionPrimitive::AskHuman { question } = &prim {
-                log_lines.push(format!("- 第 {step} 步请求人工协助：{question}"));
-                return Ok(format!("需要用户协助完成后续操作：{question}\n{}", log_lines.join("\n")));
-            }
-
-            let prim_decision = PlannerDecision {
-                thought: decision.thought.clone(),
-                primitive: prim.clone(),
-                sequence: Vec::new(),
-                target_label: decision.target_label.clone(),
-                target_rect: decision.target_rect,
-                normalized_coords: false,
-            };
-            let mut verdict = inspect_action_risk(
-                &prim_decision,
-                &proc_name,
-                &win_title,
-                &bl_procs,
-                &bl_kw,
-                &elements,
-                &workspace,
-            );
-            if confirm_interactive && matches!(verdict, RiskVerdict::Allow) {
-                verdict = RiskVerdict::RequireApproval(format!(
-                    "默认/计划权限确认：即将执行 {}",
-                    prim.short_label()
-                ));
-            }
-            match verdict {
-                RiskVerdict::BlockPrivacy(reason) => {
-                    record_audit_row(
-                        app, &run_id, "agent_tool", Some(session_id), step, &clean_goal,
-                        &prim, &proc_name, &win_title, decision.target_label.as_deref(),
-                        decision.target_rect, &router_tier,
-                        step_t0.elapsed().as_millis() as u64, &reason,
-                    );
-                    return Err(reason);
-                }
-                RiskVerdict::RequireApproval(reason) if !dry_run => {
-                    return Err(format!(
-                        "安全拦截（{reason}）：请切换到 Dry-Run 演练或由用户在操控模式确认后执行「{}」。",
-                        prim.short_label()
-                    ));
-                }
-                _ => {}
-            }
-
-            let rect = prim.overlay_rect(decision.target_rect);
-            let label = format!("{}{}", if dry_run { "[Dry-Run] " } else { "" }, prim.short_label());
-            overlay::show_dry_run_preview(rect, &label);
-            let outcome = if dry_run {
-                tokio::time::sleep(Duration::from_millis(500)).await;
-                "Dry-Run 预览完成".to_string()
-            } else {
-                execute_primitive(&prim).await?
-            };
-            overlay::hide_dry_run_preview();
-
-            record_audit_row(
-                app, &run_id, "agent_tool", Some(session_id), step, &clean_goal,
-                &prim, &proc_name, &win_title, decision.target_label.as_deref(),
-                decision.target_rect, &router_tier,
-                step_t0.elapsed().as_millis() as u64, &outcome,
-            );
-            let _ = app.emit(
-                "glimpse://agent-computer-use",
-                AgentComputerUseProgress {
-                    session_id: session_id.to_string(),
-                    run_id: run_id.clone(),
-                    step,
-                    action: prim.short_label(),
-                    router_tier: router_tier.clone(),
-                    outcome: outcome.clone(),
-                    done: false,
-                    status: ControlRunStatus::Running,
-                    pending_approval: None,
-                },
-            );
-            log_lines.push(format!("- 第 {step} 步 [{router_tier}] `{}` -> {outcome}", prim.short_label()));
-            if dry_run {
-                return Ok(format!(
-                    "Dry-Run 桌面演练完成（未注入键鼠 · 当前窗口 `{win_title}`）：\n{}",
-                    log_lines.join("\n")
-                ));
-            }
-            tokio::time::sleep(Duration::from_millis(120)).await;
-        }
-    }
-
+        let max_steps = max_steps.unwrap_or(channel.max_steps_per_task).clamp(1, channel.max_steps_per_task.max(1));
+        Job::new(config, goal, Some(session_id), (channel, key), max_steps)
+    };
+    let turn = Turn::take(app, &job, ControlSafetyTier::GuardedAuto)?;
+    skydive_bar::show_hud(app);
+    let end = work(app, &job).await;
+    turn.finish(&end);
+    let (did, cost) = {
+        let snap = current_snapshot();
+        let did: Vec<String> = snap.history.iter().map(|s| format!("- {} · {}", s.action, s.outcome)).collect();
+        (did.join("\n"), snap.cost_usd)
+    };
     let _ = app.emit(
         "glimpse://agent-computer-use",
         AgentComputerUseProgress {
             session_id: session_id.to_string(),
-            run_id,
-            step: max_steps,
-            action: "finished".into(),
-            router_tier: "cloud_model".into(),
-            outcome: "已退出并释放操控资源".into(),
+            run_id: job.run_id.clone(),
+            step: current_snapshot().step,
+            action: "结束".into(),
+            router_tier: String::new(),
+            outcome: current_snapshot().message,
             done: true,
-            status: ControlRunStatus::Completed,
-            pending_approval: None,
+            status: current_snapshot().status,
         },
     );
-    Ok(format!(
-        "ComputerUse 阶段执行结束（已释放桌面钩子 · 窗口/花费 ${total_cost_usd:.4}）：\n{}",
-        log_lines.join("\n")
-    ))
+    match end {
+        End::Done(summary) => Ok(format!("{summary}\n\n做过的操作（${cost:.4}）：\n{did}")),
+        End::NeedsUser(question) => Ok(format!("要用户来接一下：{question}\n\n做过的操作：\n{did}")),
+        End::Declined(why) => Err(format!("{why}。不要换个办法再做。停下前做过：\n{did}")),
+        End::Private(reason) => Err(reason),
+        End::Stopped { .. } => Err(format!("用户停下了操控，不要重试。停下前做过：\n{did}")),
+        End::Failed(why) => Err(format!("{why}\n停下前做过：\n{did}")),
+    }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn record_audit_row(
-    app: &AppHandle,
-    run_id: &str,
-    source: &str,
-    session_id: Option<&str>,
-    step: u32,
-    goal: &str,
-    prim: &ActionPrimitive,
-    proc_name: &str,
-    win_title: &str,
-    target_label: Option<&str>,
-    target_rect: Option<[i32; 4]>,
-    router_tier: &str,
-    duration_ms: u64,
-    outcome: &str,
-) {
-    let coords = target_rect.map(|r| format!("{},{},{}x{}", r[0], r[1], r[2], r[3]));
-    let redacted = match prim {
-        ActionPrimitive::Type { text } => {
-            Some(audit::redact_sensitive_input(text, proc_name, win_title, false))
+/// One look at the screen.
+struct Look {
+    sight: Sight,
+    frame: Frame,
+    window: isize,
+    app: String,
+    title: String,
+    /// The controls took as long as they were given.
+    slow: bool,
+}
+
+fn look(patience: Duration) -> Result<Look, String> {
+    const MOST_CONTROLS: usize = 80;
+    let (window, app, title, area) = capture::window_in_front();
+    // The controls are read while the picture is taken; the taskbar is where the other windows are.
+    let taskbar = std::thread::spawn(|| read_ui_elements(capture::taskbar_window(), 24, Duration::from_millis(300)));
+    let started = Instant::now();
+    let controls = std::thread::spawn(move || {
+        let found = read_ui_elements(window, MOST_CONTROLS, patience);
+        (found, started.elapsed())
+    });
+    let frame = capture::grab_screen(area, PICTURE_WIDTH)?;
+    let (mut elements, took) = controls.join().unwrap_or_default();
+    elements.extend(taskbar.join().unwrap_or_default());
+    elements.retain(|e| on_area(e, area));
+    let slow = took >= patience;
+    Ok(Look { sight: Sight { width: frame.width, height: frame.height, area, elements }, frame, window, app, title, slow })
+}
+
+fn on_area(el: &UiElementNode, (left, top, right, bottom): (i32, i32, i32, i32)) -> bool {
+    let [x, y, w, h] = el.bounding_box;
+    x < right && y < bottom && x + w > left && y + h > top
+}
+
+/// Waits until the screen has answered an action and come to rest, and says whether it moved at all.
+async fn settle(area: (i32, i32, i32, i32), before: &Frame, at_most: Duration) -> bool {
+    const BEAT: Duration = Duration::from_millis(70);
+    /// Without an answer by now there will be none.
+    const NOTHING: Duration = Duration::from_millis(420);
+    let started = Instant::now();
+    let mut last: Option<Frame> = None;
+    let mut moved = false;
+    loop {
+        tokio::time::sleep(BEAT).await;
+        let Ok(now) = capture::grab_screen(area, GLANCE_WIDTH) else { return true };
+        moved |= now.differs_from(before);
+        let still = last.as_ref().is_some_and(|l| !now.differs_from(l));
+        if (moved && still) || started.elapsed() >= at_most || (!moved && started.elapsed() >= NOTHING) {
+            return moved;
         }
+        last = Some(now);
+    }
+}
+
+fn stop_wanted() -> Option<End> {
+    if input_monitor::is_kill_switch_tripped() {
+        return Some(End::Stopped { kill_switch: true });
+    }
+    COORDINATOR.lock().unwrap().aborted.then_some(End::Stopped { kill_switch: false })
+}
+
+/// Comes back when the task is to stop.
+async fn stopped() -> End {
+    loop {
+        if let Some(end) = stop_wanted() {
+            return end;
+        }
+        let _ = tokio::time::timeout(Duration::from_millis(250), input_monitor::control_interrupt_notify().notified()).await;
+    }
+}
+
+/// Lets the user finish what they do with their own hands, and holds while they want it held. `true` when it waited.
+async fn give_way(app: &AppHandle) -> Result<bool, End> {
+    let mut waited = false;
+    loop {
+        if let Some(end) = stop_wanted() {
+            return Err(end);
+        }
+        let held = COORDINATOR.lock().unwrap().paused;
+        if !held && input_monitor::hand_idle_ms() >= HANDS_OFF_MS {
+            break;
+        }
+        if !waited && !held {
+            update(app, |c| {
+                c.snapshot.status = ControlRunStatus::PausedTakeover;
+                c.snapshot.message = "你在用鼠标，停手就继续".into();
+            });
+        }
+        waited = true;
+        let _ = tokio::time::timeout(Duration::from_millis(150), input_monitor::control_interrupt_notify().notified()).await;
+    }
+    if waited {
+        update(app, |c| c.snapshot.status = ControlRunStatus::Running);
+    }
+    Ok(waited)
+}
+
+/// Asks for a yes in the bar. Nobody there to give one counts as a no.
+async fn consent(app: &AppHandle, action: &str, reason: &str, spot: Option<(i32, i32)>) -> Result<bool, End> {
+    const PATIENCE: Duration = Duration::from_secs(120);
+    let (tx, rx) = oneshot::channel();
+    update(app, |c| {
+        c.approval = Some(tx);
+        c.snapshot.status = ControlRunStatus::WaitingApproval;
+        c.snapshot.pending_approval = Some(ControlApprovalPending { action: action.into(), reason: reason.into() });
+    });
+    if let Some((x, y)) = spot {
+        overlay::show_dry_run_preview([x - 22, y - 22, 44, 44], action);
+    }
+    speak(app, &format!("{action}，可以吗？"));
+    let yes = tokio::select! {
+        answer = tokio::time::timeout(PATIENCE, rx) => matches!(answer, Ok(Ok(true))),
+        end = stopped() => return Err(end),
+    };
+    overlay::hide_dry_run_preview();
+    // The click on 允许 was theirs, not a hand on the wheel.
+    input_monitor::forget_hand();
+    update(app, |c| {
+        c.approval = None;
+        c.snapshot.pending_approval = None;
+        c.snapshot.status = ControlRunStatus::Running;
+    });
+    Ok(yes)
+}
+
+/// Our own big windows would be in the picture and under the mouse.
+fn clear_the_view(app: &AppHandle) {
+    if app.get_webview_window("panel").is_some_and(|w| w.is_visible().unwrap_or(false)) {
+        crate::state::close_panel_window(app);
+    }
+    if let Some(w) = app.get_window(crate::win::window_coordinator::LABEL) {
+        if w.is_visible().unwrap_or(false) && !w.is_minimized().unwrap_or(false) {
+            let _ = w.minimize();
+        }
+    }
+}
+
+async fn work(app: &AppHandle, job: &Job) -> End {
+    clear_the_view(app);
+    if let Some(end) = at_once(app, job).await {
+        return end;
+    }
+    match rounds(app, job).await {
+        Ok(end) | Err(end) => end,
+    }
+}
+
+fn as_administrator(title: &str) -> String {
+    format!("「{title}」是以管理员身份运行的，Windows 不让 Glimpse 操作它。用普通方式重新打开它，或者以管理员身份运行 Glimpse")
+}
+
+/// A goal that is one action: done without a model. `None` when that did not work out.
+async fn at_once(app: &AppHandle, job: &Job) -> Option<End> {
+    let action = instant(&job.goal)?;
+    if COORDINATOR.lock().unwrap().snapshot.safety_tier != ControlSafetyTier::GuardedAuto {
+        return None;
+    }
+    let started = Instant::now();
+    let (window, process, title, _) = capture::window_in_front();
+    if action.types() {
+        let private = safety::private_window(&process, &title, &job.blocked_processes, &job.blocked_keywords);
+        if private.is_none() && capture::out_of_reach(window, None) {
+            return Some(End::Failed(as_administrator(&title)));
+        }
+        if private.is_some() || safety::needs_consent(&action, None, &process, &title, &job.workspace).is_some() {
+            return None;
+        }
+    }
+    let said = action.describe(None);
+    update(app, |c| c.snapshot.message = said.clone());
+    let done = perform(&action, window).await.ok()?;
+    note(app, job, 1, &Step { action, label: None }, "", "local_rule", (&process, &title), started, &done);
+    Some(End::Done(format!("已{said}")))
+}
+
+async fn rounds(app: &AppHandle, job: &Job) -> Result<End, End> {
+    let mut planner = Planner::new(&job.channel, job.api_key.as_deref());
+    let mut patience = Duration::from_millis(700);
+    let mut done_so_far: Vec<String> = Vec::new();
+    let mut added: Vec<String> = Vec::new();
+    let mut stuck = 0;
+    let mut errors = 0;
+
+    for round in 1..=job.max_steps {
+        give_way(app).await?;
+        if let Some(reason) = quota::check_computer_use_budget(0, 0, (planner.cost_usd * 1_000_000.0) as u64, job.channel.max_cost_usd_per_task) {
+            return Ok(End::Failed(reason));
+        }
+        let started = Instant::now();
+        let mut seen = look_off_thread(patience).await?;
+        if seen.slow {
+            patience = Duration::from_millis(250);
+        }
+        // A window that is the user's own business is not even shown to the model.
+        if let Some(reason) = safety::private_window(&seen.app, &seen.title, &job.blocked_processes, &job.blocked_keywords) {
+            return Ok(End::Private(reason));
+        }
+        let jpeg = seen.frame.jpeg_base64().map_err(End::Failed)?;
+        let mut new = std::mem::take(&mut COORDINATOR.lock().unwrap().added);
+        added.append(&mut new);
+        let windows: Vec<String> = capture::open_windows()
+            .into_iter()
+            .filter(|(_, p, t)| safety::private_window(p, t, &job.blocked_processes, &job.blocked_keywords).is_none())
+            .map(|(_, _, t)| t.chars().take(50).collect())
+            .take(12)
+            .collect();
+        let looked_ms = started.elapsed().as_millis();
+        let question = Question {
+            goal: &job.goal,
+            added: &added,
+            done_so_far: &done_so_far[done_so_far.len().saturating_sub(14)..],
+            app: &seen.app,
+            title: &seen.title,
+            windows: &windows,
+            sight: &seen.sight,
+            jpeg_base64: &jpeg,
+            stuck,
+        };
+        let asked = Instant::now();
+        let answer = tokio::select! {
+            r = planner.ask(app, job.channel.routing_mode, &question, job.session_id.as_deref()) => r,
+            end = stopped() => return Err(end),
+        };
+        crate::storage::logs::append(
+            "control",
+            &format!("第 {round} 轮：看屏 {looked_ms}ms，{} 个控件，图 {}KB，模型 {}ms", seen.sight.elements.len(), jpeg.len() * 3 / 4096, asked.elapsed().as_millis()),
+        );
+        let (plan, tier) = answer.map_err(End::Failed)?;
+        update(app, |c| {
+            c.snapshot.step = round;
+            c.snapshot.cost_usd = planner.cost_usd;
+            c.snapshot.active_router_tier = tier.into();
+            if !plan.say.is_empty() {
+                c.snapshot.message = plan.say.clone();
+            }
+        });
+
+        // The user may have changed the screen while the model was thinking.
+        if give_way(app).await? && capture::grab_screen(seen.sight.area, PICTURE_WIDTH).is_ok_and(|f| f.differs_from(&seen.frame)) {
+            done_so_far.push(format!("{}. （用户自己动了一下，画面变了）", done_so_far.len() + 1));
+            continue;
+        }
+
+        let live_tier = current_snapshot().safety_tier;
+        let acts = plan.steps.iter().filter(|s| !matches!(s.action, ActionPrimitive::Done { .. })).count();
+        if live_tier == ControlSafetyTier::DryRun && acts > 0 {
+            let list: Vec<String> = plan.steps.iter().filter(|s| !matches!(s.action, ActionPrimitive::Done { .. })).map(|s| s.action.describe(s.label.as_deref())).collect();
+            if let Some((x, y)) = plan.steps.iter().find_map(|s| s.action.spot()) {
+                overlay::show_dry_run_preview([x - 22, y - 22, 44, 44], &list[0]);
+                tokio::time::sleep(Duration::from_millis(2200)).await;
+            }
+            return Ok(End::Done(format!("打算：{}", list.join("，"))));
+        }
+
+        let before = capture::grab_screen(seen.sight.area, GLANCE_WIDTH).ok();
+        let mut opened = false;
+        for (i, step) in plan.steps.iter().enumerate() {
+            match &step.action {
+                ActionPrimitive::Done { summary } => {
+                    note(app, job, round, step, &plan.say, tier, (&seen.app, &seen.title), started, summary);
+                    return Ok(End::Done(summary.clone()));
+                }
+                ActionPrimitive::AskHuman { question } => return Ok(End::NeedsUser(question.clone())),
+                _ => {}
+            }
+            if i > 0 {
+                // The first action may have brought up another window.
+                let (window, app_name, title, _) = capture::window_in_front();
+                (seen.window, seen.app, seen.title) = (window, app_name, title);
+                if let Some(reason) = safety::private_window(&seen.app, &seen.title, &job.blocked_processes, &job.blocked_keywords) {
+                    return Ok(End::Private(reason));
+                }
+                if give_way(app).await? {
+                    break;
+                }
+            }
+            if (step.action.types() || step.action.spot().is_some()) && capture::out_of_reach(seen.window, step.action.spot()) {
+                return Ok(End::Failed(as_administrator(&seen.title)));
+            }
+            let said = step.action.describe(step.label.as_deref());
+            let wary = safety::needs_consent(&step.action, step.label.as_deref(), &seen.app, &seen.title, &job.workspace);
+            let ask = wary.or_else(|| (live_tier == ControlSafetyTier::ConfirmEvery).then(|| "每一步都先问你".to_string()));
+            if let Some(reason) = ask {
+                if !consent(app, &said, &reason, step.action.spot()).await? {
+                    note(app, job, round, step, &plan.say, tier, (&seen.app, &seen.title), started, "没有得到同意");
+                    return Ok(End::Declined(format!("「{said}」没有得到同意，先停在这里")));
+                }
+            }
+            update(app, |c| c.snapshot.message = said.clone());
+            let outcome = perform(&step.action, seen.window).await;
+            let line = match &outcome {
+                Ok(out) => out.clone(),
+                Err(e) => format!("没做成：{e}"),
+            };
+            note(app, job, round, step, &plan.say, tier, (&seen.app, &seen.title), started, &line);
+            done_so_far.push(format!("{}. {said} → {line}", done_so_far.len() + 1));
+            opened |= matches!(step.action, ActionPrimitive::OpenApp { .. } | ActionPrimitive::OpenUrl { .. });
+            if outcome.is_err() {
+                errors += 1;
+                if errors >= 5 {
+                    return Ok(End::Failed(format!("试了几次都没做成：{line}")));
+                }
+                break;
+            }
+            // What comes next may be clicked on something that is only now appearing.
+            let pause = if step.action.types() { 40 } else { 120 };
+            tokio::time::sleep(Duration::from_millis(pause)).await;
+        }
+        let at_most = Duration::from_millis(if opened { 2500 } else { 1100 });
+        let moved = match &before {
+            Some(b) => settle(seen.sight.area, b, at_most).await,
+            None => true,
+        };
+        stuck = if moved { 0 } else { stuck + 1 };
+        if !moved {
+            if let Some(last) = done_so_far.last_mut() {
+                last.push_str("（画面没有变化）");
+            }
+        }
+    }
+    Ok(End::Failed(format!("做了 {} 轮还没做完", job.max_steps)))
+}
+
+async fn look_off_thread(patience: Duration) -> Result<Look, End> {
+    tauri::async_runtime::spawn_blocking(move || look(patience))
+        .await
+        .map_err(|e| End::Failed(format!("看屏幕时出错：{e}")))?
+        .map_err(End::Failed)
+}
+
+/// Writes an action down: for the bar, for the conversation and for the audit log.
+#[allow(clippy::too_many_arguments)]
+fn note(app: &AppHandle, job: &Job, round: u32, step: &Step, say: &str, tier: &str, window: (&str, &str), started: Instant, outcome: &str) {
+    let action = step.action.describe(step.label.as_deref());
+    update(app, |c| {
+        c.snapshot.history.push(ControlStepView {
+            step: round,
+            action: action.clone(),
+            thought: say.to_string(),
+            dry_run: false,
+            router_tier: tier.to_string(),
+            outcome: outcome.to_string(),
+        });
+    });
+    if let Some(session_id) = &job.session_id {
+        let _ = app.emit(
+            "glimpse://agent-computer-use",
+            AgentComputerUseProgress {
+                session_id: session_id.clone(),
+                run_id: job.run_id.clone(),
+                step: round,
+                action: action.clone(),
+                router_tier: tier.to_string(),
+                outcome: outcome.to_string(),
+                done: false,
+                status: ControlRunStatus::Running,
+            },
+        );
+    }
+    let typed = match &step.action {
+        ActionPrimitive::Type { text } => Some(audit::redact_sensitive_input(text, window.0, window.1, false)),
         _ => None,
     };
-    let win_desc = if proc_name.is_empty() {
-        win_title.to_string()
-    } else {
-        format!("{proc_name} · {win_title}")
-    };
+    // The words typed are in a column of their own, with secrets taken out.
+    let kind = if typed.is_some() { "输入文字".to_string() } else { action };
+    let place = step.action.spot().map(|(x, y)| format!("{x},{y}"));
     let st = app.state::<AppState>();
     let conn = st.db.lock().unwrap();
     let _ = audit::record_entry(
         &conn,
-        run_id,
-        source,
-        session_id,
-        step,
-        goal,
-        &prim.short_label(),
-        &win_desc,
-        target_label,
-        coords.as_deref(),
-        redacted.as_deref(),
-        router_tier,
-        duration_ms,
+        &job.run_id,
+        job.source(),
+        job.session_id.as_deref(),
+        round,
+        &job.goal,
+        &kind,
+        &format!("{} · {}", window.0, window.1),
+        step.label.as_deref(),
+        place.as_deref(),
+        typed.as_deref(),
+        tier,
+        started.elapsed().as_millis() as u64,
         outcome,
     );
 }
 
-fn hybrid_prefers_local(has_local: bool, has_cloud: bool, local_misses: u32) -> bool {
-    has_local && (local_misses < 2 || !has_cloud)
+/// Does one action. `window` is the one the user works in: the keys have to end up there, not in our own bar.
+async fn perform(action: &ActionPrimitive, window: isize) -> Result<String, String> {
+    const DONE: &str = "好了";
+    if let ActionPrimitive::Wait { ms } = action {
+        tokio::time::sleep(Duration::from_millis(*ms)).await;
+        return Ok(DONE.into());
+    }
+    let action = action.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        if action.types() && window != 0 && computer_input::we_are_in_front() {
+            computer_input::bring_to_front(window);
+            std::thread::sleep(Duration::from_millis(60));
+        }
+        let _aside = action.spot().map(|(x, y)| capture::step_aside(x, y));
+        match &action {
+            ActionPrimitive::Click { x, y, button } => computer_input::inject_click(*x, *y, button)?,
+            ActionPrimitive::DoubleClick { x, y } => computer_input::inject_double_click(*x, *y)?,
+            ActionPrimitive::Drag { from_x, from_y, to_x, to_y } => computer_input::inject_drag(*from_x, *from_y, *to_x, *to_y)?,
+            ActionPrimitive::Type { text } => computer_input::inject_type(text)?,
+            ActionPrimitive::KeyCombo { keys } => computer_input::inject_key_combo(keys)?,
+            // The wheel counts away from the user as up.
+            ActionPrimitive::Scroll { x, y, right, down } => computer_input::inject_scroll(*x, *y, *right, -*down)?,
+            ActionPrimitive::FocusWindow { title } => {
+                return computer_input::focus_window_by_title(title).map(|t| format!("到了「{t}」"));
+            }
+            ActionPrimitive::OpenApp { name } => return open_app(name),
+            ActionPrimitive::OpenUrl { url } => {
+                let before = capture::open_windows();
+                crate::engine::browser::open_external(url)?;
+                bring_up_what_opened(&before);
+            }
+            ActionPrimitive::Wait { .. } | ActionPrimitive::Done { .. } | ActionPrimitive::AskHuman { .. } => {}
+        }
+        Ok(DONE.to_string())
+    })
+    .await
+    .map_err(|e| format!("执行时出错：{e}"))?
 }
 
-#[allow(clippy::too_many_arguments)]
-async fn plan_step_routed(
-    app: &AppHandle,
-    use_api: &UseApiConfig,
-    api_key: Option<&str>,
-    goal: &str,
-    step: u32,
-    proc_name: &str,
-    win_title: &str,
-    width: u32,
-    height: u32,
-    frame_changed: bool,
-    capture_ms: u64,
-    elements: &[crate::win::ui_text::UiElementNode],
-    image_base64: &Option<String>,
-    image_mime: &Option<String>,
-    local_misses: &mut u32,
-    session_id: Option<&str>,
-) -> Result<(PlannerDecision, String, f64, Option<String>), String> {
-    if step == 1 {
-        if let Some(hit) = try_local_ui_shortcut(goal, elements) {
-            return Ok((hit, "local_rule".into(), 0.0, None));
-        }
-    }
-
-    let has_local = !use_api.local_base_url.trim().is_empty() && !use_api.local_model.trim().is_empty();
-    let has_cloud = !use_api.cloud_base_url.trim().is_empty() && !use_api.cloud_model.trim().is_empty();
-
-    match use_api.routing_mode {
-        UseApiRoutingMode::LocalOnly => {
-            let (d, c) = call_planner_endpoint(
-                app,
-                ProviderKind::OpenAiCompatible,
-                &use_api.local_base_url,
-                "",
-                &use_api.local_model,
-                goal,
-                step,
-                proc_name,
-                win_title,
-                width,
-                height,
-                frame_changed,
-                capture_ms,
-                elements,
-                image_base64,
-                image_mime,
-                Duration::from_secs(30),
-                session_id,
-            )
-            .await?;
-            Ok((d, "local_model".into(), c, None))
-        }
-        UseApiRoutingMode::CloudOnly => {
-            let (d, c) = call_planner_endpoint(
-                app,
-                use_api.cloud_provider,
-                &use_api.cloud_base_url,
-                api_key.unwrap_or(""),
-                &use_api.cloud_model,
-                goal,
-                step,
-                proc_name,
-                win_title,
-                width,
-                height,
-                frame_changed,
-                capture_ms,
-                elements,
-                image_base64,
-                image_mime,
-                Duration::from_secs(60),
-                session_id,
-            )
-            .await?;
-            Ok((d, "cloud_model".into(), c, None))
-        }
-        UseApiRoutingMode::Hybrid => {
-            if hybrid_prefers_local(has_local, has_cloud, *local_misses) {
-                let t0 = Instant::now();
-                let local_try = call_planner_endpoint(
-                    app,
-                    ProviderKind::OpenAiCompatible,
-                    &use_api.local_base_url,
-                    "",
-                    &use_api.local_model,
-                    goal,
-                    step,
-                    proc_name,
-                    win_title,
-                    width,
-                    height,
-                    frame_changed,
-                    capture_ms,
-                    elements,
-                    image_base64,
-                    image_mime,
-                    Duration::from_secs(7),
-                    session_id,
-                )
-                .await;
-
-                match local_try {
-                    Ok((d, c)) if t0.elapsed() <= Duration::from_secs(6) => {
-                        return Ok((d, "local_model".into(), c, None));
-                    }
-                    Ok((d, c)) => {
-                        *local_misses += 1;
-                        let notice = Some(format!(
-                            "本地模型单步耗时 {}ms 较慢，后续复杂步骤将自动切换云端规划",
-                            t0.elapsed().as_millis()
-                        ));
-                        return Ok((d, "local_model".into(), c, notice));
-                    }
-                    Err(err) if has_cloud => {
-                        *local_misses += 1;
-                        let (d, c) = call_planner_endpoint(
-                            app,
-                            use_api.cloud_provider,
-                            &use_api.cloud_base_url,
-                            api_key.unwrap_or(""),
-                            &use_api.cloud_model,
-                            goal,
-                            step,
-                            proc_name,
-                            win_title,
-                            width,
-                            height,
-                            frame_changed,
-                            capture_ms,
-                            elements,
-                            image_base64,
-                            image_mime,
-                            Duration::from_secs(60),
-                            session_id,
-                        )
-                        .await?;
-                        return Ok((
-                            d,
-                            "cloud_model".into(),
-                            c,
-                            Some(format!("本地模型未就绪或连续未命中（{err}），已自动回退云端 UseAPI")),
-                        ));
-                    }
-                    Err(err) => return Err(err),
-                }
-            }
-
-            if has_cloud {
-                let reason = if *local_misses >= 2 && has_local {
-                    Some("本地模型连续未推进界面变化，已切换云端复杂规划".to_string())
-                } else {
-                    None
-                };
-                let (d, c) = call_planner_endpoint(
-                    app,
-                    use_api.cloud_provider,
-                    &use_api.cloud_base_url,
-                    api_key.unwrap_or(""),
-                    &use_api.cloud_model,
-                    goal,
-                    step,
-                    proc_name,
-                    win_title,
-                    width,
-                    height,
-                    frame_changed,
-                    capture_ms,
-                    elements,
-                    image_base64,
-                    image_mime,
-                    Duration::from_secs(60),
-                    session_id,
-                )
-                .await?;
-                Ok((d, "cloud_model".into(), c, reason))
-            } else {
-                Err("混合路由需要配置云端 UseAPI 或本地视觉/操控模型".into())
-            }
-        }
-    }
+fn open_app(name: &str) -> Result<String, String> {
+    let before = capture::open_windows();
+    let Some(found) = apps::find(name) else {
+        // Not in the Start menu, but it may be running.
+        return computer_input::focus_window_by_title(name)
+            .map(|t| format!("到了「{t}」"))
+            .map_err(|_| format!("开始菜单里没有「{name}」"));
+    };
+    apps::start(&found)?;
+    bring_up_what_opened(&before);
+    Ok(format!("{}打开了", found.name))
 }
 
-async fn wait_kill_or_abort() {
-    let notify = input_monitor::control_interrupt_notify();
-    loop {
-        if input_monitor::is_kill_switch_tripped() || coordinator().lock().unwrap().aborted {
+/// Windows leaves what a program in the background starts behind the other windows.
+fn bring_up_what_opened(before: &[(isize, String, String)]) {
+    const PATIENCE: Duration = Duration::from_millis(4000);
+    let front = capture::window_in_front().0;
+    let started = Instant::now();
+    while started.elapsed() < PATIENCE {
+        std::thread::sleep(Duration::from_millis(60));
+        // It was already running and came to the front by itself.
+        if capture::window_in_front().0 != front {
             return;
         }
-        notify.notified().await;
+        if let Some((new, ..)) = capture::open_windows().iter().find(|(h, ..)| !before.iter().any(|(b, ..)| b == h)) {
+            computer_input::bring_to_front(*new);
+            return;
+        }
     }
-}
-
-async fn check_interrupt(app: &AppHandle) -> bool {
-    if input_monitor::is_kill_switch_tripped() {
-        abort_run(app, true);
-        return true;
-    }
-    if coordinator().lock().unwrap().aborted {
-        return true;
-    }
-    if input_monitor::is_human_takeover_tripped() {
-        pause_run(app, Some("检测到人工移动鼠标或敲击键盘，已自动暂停并交还控制权"));
-    }
-    while coordinator().lock().unwrap().paused {
-        if input_monitor::is_kill_switch_tripped() {
-            abort_run(app, true);
-            return true;
-        }
-        if coordinator().lock().unwrap().aborted {
-            return true;
-        }
-        input_monitor::control_interrupt_notify().notified().await;
-    }
-    false
-}
-
-#[allow(clippy::too_many_arguments)]
-fn push_step(
-    app: &AppHandle,
-    step: u32,
-    cost_usd: f64,
-    prim: &ActionPrimitive,
-    thought: &str,
-    dry_run: bool,
-    router_tier: &str,
-    outcome: &str,
-) {
-    let coord = coordinator();
-    let snap = {
-        let mut c = coord.lock().unwrap();
-        c.snapshot.step = step;
-        c.snapshot.cost_usd = cost_usd;
-        c.snapshot.active_router_tier = router_tier.to_string();
-        c.snapshot.history.push(ControlStepView {
-            step,
-            action: prim.short_label(),
-            thought: thought.to_string(),
-            dry_run,
-            router_tier: router_tier.to_string(),
-            outcome: outcome.to_string(),
-        });
-        c.snapshot.clone()
-    };
-    emit_snapshot(app, &snap);
-}
-
-fn finish_with(app: &AppHandle, status: ControlRunStatus, message: String) {
-    overlay::hide_dry_run_preview();
-    input_monitor::disarm_control_kill_switch();
-    let coord = coordinator();
-    let snap = {
-        let mut c = coord.lock().unwrap();
-        c.snapshot.pending_approval = None;
-        c.snapshot.status = status;
-        c.snapshot.message = message;
-        c.snapshot.clone()
-    };
-    emit_snapshot(app, &snap);
-}
-
-async fn execute_primitive(primitive: &ActionPrimitive) -> Result<String, String> {
-    match primitive {
-        ActionPrimitive::Click { x, y, button } => {
-            computer_input::inject_click(*x, *y, button)?;
-            computer_input::nudge_cursor_micro(4, 4);
-            Ok(format!("已点击 ({x}, {y})"))
-        }
-        ActionPrimitive::DoubleClick { x, y } => {
-            computer_input::inject_double_click(*x, *y)?;
-            computer_input::nudge_cursor_micro(4, 4);
-            Ok(format!("已双击 ({x}, {y})"))
-        }
-        ActionPrimitive::Drag { from_x, from_y, to_x, to_y } => {
-            computer_input::inject_drag(*from_x, *from_y, *to_x, *to_y)?;
-            Ok(format!("已拖拽 ({from_x},{from_y}) -> ({to_x},{to_y})"))
-        }
-        ActionPrimitive::Type { text } => {
-            computer_input::inject_type(text)?;
-            Ok("已输入文本".to_string())
-        }
-        ActionPrimitive::KeyCombo { keys } => {
-            computer_input::inject_key_combo(keys)?;
-            Ok(format!("已触发 {}", keys.join("+")))
-        }
-        ActionPrimitive::Scroll { x, y, delta_x, delta_y } => {
-            computer_input::inject_scroll(*x, *y, *delta_x, *delta_y)?;
-            Ok("已滚动页面".to_string())
-        }
-        ActionPrimitive::FocusWindow { title_query } => {
-            let found = computer_input::focus_window_by_title(title_query)?;
-            Ok(format!("已激活窗口「{found}」"))
-        }
-        ActionPrimitive::Wait { duration_ms } => {
-            tokio::time::sleep(Duration::from_millis((*duration_ms).min(10_000))).await;
-            Ok(format!("等待 {duration_ms}ms"))
-        }
-        ActionPrimitive::Done { summary } => Ok(summary.clone()),
-        ActionPrimitive::AskHuman { question } => Ok(question.clone()),
-    }
-}
-
-fn foreground_process_and_title() -> (String, String, isize) {
-    if let Ok(info) = get_foreground_context() {
-        return (info.app_name, info.window_title, info.hwnd);
-    }
-    (String::new(), String::new(), 0)
-}
-
-#[allow(clippy::too_many_arguments)]
-async fn call_planner_endpoint(
-    app: &AppHandle,
-    provider: ProviderKind,
-    base_url: &str,
-    api_key: &str,
-    model: &str,
-    goal: &str,
-    step: u32,
-    proc_name: &str,
-    win_title: &str,
-    width: u32,
-    height: u32,
-    frame_changed: bool,
-    capture_ms: u64,
-    elements: &[crate::win::ui_text::UiElementNode],
-    image_base64: &Option<String>,
-    image_mime: &Option<String>,
-    timeout: Duration,
-    session_id: Option<&str>,
-) -> Result<(PlannerDecision, f64), String> {
-    let base = base_url.trim();
-    let m = model.trim();
-    if base.is_empty() || m.is_empty() {
-        return Err("UseAPI 模型或服务地址未配置".to_string());
-    }
-
-    let ui_json = serde_json::to_string(elements).unwrap_or_else(|_| "[]".to_string());
-    let prompt = format!(
-        "任务目标: {goal}\n第 {step} 步 | 前台进程: {proc_name} | 窗口标题: {win_title} | 屏幕: {width}x{height} (changed={frame_changed}, capture={capture_ms}ms)\n可用 UI 控件(像素坐标): {ui_json}\n\
-         仅输出合法 JSON：单步 {{\"thought\":\"...\",\"action\":\"click|double_click|drag|type|key_combo|scroll|focus_window|wait|done|ask_human\", ...}}；若 UI 坐标明确可一次连贯完成（如点击输入框+输入+回车），可用 \"sequence\":[...] 批量输出以提升速度。"
-    );
-
-    let system = "你是 Glimpse 桌面操控规划器（openSkydive 高速内核）。仅输出合法 JSON，优先使用 UI 控件精确坐标和 sequence 批量序列。";
-    // Skip re-attaching screenshot when frame pixels are identical & UIA tree already reflects the window
-    let attach_img = frame_changed || step == 1 || elements.is_empty();
-    let image = if attach_img {
-        match (image_base64, image_mime) {
-            (Some(data), Some(mime)) => Some(ImageInput {
-                mime_type: mime.clone(),
-                base64_data: data.clone(),
-            }),
-            _ => None,
-        }
-    } else {
-        None
-    };
-    let msgs = vec![ChatMessageInput {
-        role: "user".to_string(),
-        content: prompt,
-        image,
-    }];
-
-    let client = crate::engine::agent_tools::proxied_client(timeout);
-    let mut streamed = String::new();
-    let mut last_emit = Instant::now();
-    let (reply_text, usage) = stream_completion(
-        &client,
-        provider,
-        base,
-        api_key,
-        m,
-        system,
-        &msgs,
-        |delta| {
-            streamed.push_str(delta);
-            if last_emit.elapsed() >= Duration::from_millis(220) {
-                last_emit = Instant::now();
-                let preview: String = streamed
-                    .replace('\n', " ")
-                    .trim()
-                    .chars()
-                    .rev()
-                    .take(54)
-                    .collect::<Vec<_>>()
-                    .into_iter()
-                    .rev()
-                    .collect();
-                if !preview.is_empty() {
-                    if let Some(sid) = session_id {
-                        let _ = app.emit(
-                            "glimpse://agent-computer-use",
-                            AgentComputerUseProgress {
-                                run_id: sid.to_string(),
-                                session_id: sid.to_string(),
-                                step,
-                                status: ControlRunStatus::Running,
-                                action: "规划中".into(),
-                                router_tier: "stream".into(),
-                                outcome: preview,
-                                done: false,
-                                pending_approval: None,
-                            },
-                        );
-                    } else {
-                        let mut snap = current_snapshot();
-                        if snap.status == ControlRunStatus::Running {
-                            snap.message = format!("规划中：{preview}");
-                            emit_snapshot(app, &snap);
-                        }
-                    }
-                }
-            }
-        },
-    )
-    .await?;
-
-    let cost_usd = {
-        let st = app.state::<AppState>();
-        let conn = st.db.lock().unwrap();
-        let origin = ledger::Origin {
-            source: ledger::source::COMPUTER_USE,
-            session_id,
-        };
-        let _ = ledger::record(&conn, chrono::Utc::now().timestamp(), origin, &usage);
-        (ledger::estimate_cost_micros(&conn, &usage) as f64) / 1_000_000.0
-    };
-
-    let decision = parse_planner_decision(&reply_text)?;
-    Ok((decision, cost_usd))
 }
 
 #[cfg(test)]
@@ -1551,50 +987,22 @@ mod tests {
     }
 
     #[test]
-    fn hybrid_router_escalates_to_cloud_after_repeated_local_misses() {
-        assert!(hybrid_prefers_local(true, true, 0));
-        assert!(hybrid_prefers_local(true, true, 1));
-        assert!(!hybrid_prefers_local(true, true, 2));
-        assert!(hybrid_prefers_local(true, false, 5));
-        assert!(!hybrid_prefers_local(false, true, 0));
+    fn controls_on_another_screen_are_left_out() {
+        let el = |bounding_box| UiElementNode { role: "button".into(), name: "x".into(), bounding_box };
+        let area = (0, 0, 1920, 1080);
+        assert!(on_area(&el([1900, 10, 60, 30]), area));
+        assert!(!on_area(&el([1920, 10, 60, 30]), area));
+        assert!(!on_area(&el([-80, 10, 60, 30]), area));
     }
 
+    /// How long a look takes here and what it brings.
     #[test]
-    fn ephemeral_cleanup_guard_releases_guardrails_on_drop() {
-        assert!(ControlSafetyTier::DryRun != ControlSafetyTier::GuardedAuto);
-        let guard = EphemeralCleanupGuard;
-        drop(guard);
-        assert!(!input_monitor::is_kill_switch_tripped());
-    }
-
-    #[test]
-    fn epoch_barge_in_and_uia_calibration_work() {
-        let e1 = current_epoch();
-        let e2 = bump_epoch();
-        assert!(e2 > e1);
-
-        let nodes = vec![crate::win::ui_text::UiElementNode {
-            role: "button".into(),
-            name: "Confirm".into(),
-            bounding_box: [900, 500, 80, 40],
-        }];
-        let click = ActionPrimitive::Click {
-            x: 920,
-            y: 510,
-            button: "left".into(),
-        };
-        let (calibrated, hit) = calibrate_and_snap_primitive(&click, false, &nodes);
-        assert_eq!(
-            calibrated,
-            ActionPrimitive::Click {
-                x: 940,
-                y: 520,
-                button: "left".into()
-            }
-        );
-        assert_eq!(hit.as_deref(), Some("Confirm"));
-        assert!(is_sensitive_auth_or_lock_process("LockApp.exe"));
-        assert!(is_sensitive_auth_or_lock_process("1Password.exe"));
-        assert!(!is_sensitive_auth_or_lock_process("notepad.exe"));
+    #[ignore = "needs a desktop"]
+    fn a_look_is_quick() {
+        for _ in 0..3 {
+            let started = Instant::now();
+            let seen = look(Duration::from_millis(700)).unwrap();
+            println!("{:?} 控件 {} 窗口 {} {}x{}", started.elapsed(), seen.sight.elements.len(), seen.app, seen.sight.width, seen.sight.height);
+        }
     }
 }

@@ -1470,15 +1470,22 @@ pub fn config_path() -> PathBuf {
 }
 
 /// The newest step of `migrate`.
-const CONFIG_VERSION: u32 = 1;
+const CONFIG_VERSION: u32 = 2;
 
 /// One-time changes to a config written by an older version; `true` when something changed.
 fn migrate(cfg: &mut AppConfig) -> bool {
     if cfg.config_version >= CONFIG_VERSION {
         return false;
     }
-    // 2.0.1: Today no longer opens by itself unless the user turns it back on.
-    cfg.today_on_open = false;
+    if cfg.config_version < 1 {
+        // 2.0.1: Today no longer opens by itself unless the user turns it back on.
+        cfg.today_on_open = false;
+    }
+    // 4.0.0-beta.12: early betas wrote "only show what it would do" into every config, so Skydive never did anything.
+    // It can still be picked in the settings.
+    if cfg.use_api.safety_tier == ControlSafetyTier::DryRun {
+        cfg.use_api.safety_tier = ControlSafetyTier::GuardedAuto;
+    }
     cfg.config_version = CONFIG_VERSION;
     true
 }
@@ -1559,6 +1566,14 @@ mod tests {
         old.today_on_open = true;
         assert!(!migrate(&mut old));
         assert!(old.today_on_open);
+        // A choice made since the first step is left alone by the second, but for a Skydive that only pretends.
+        let mut newer = AppConfig { today_on_open: true, config_version: 1, ..AppConfig::default() };
+        newer.use_api.safety_tier = ControlSafetyTier::DryRun;
+        assert!(migrate(&mut newer));
+        assert!(newer.today_on_open);
+        assert_eq!(newer.use_api.safety_tier, ControlSafetyTier::GuardedAuto);
+        newer.use_api.safety_tier = ControlSafetyTier::DryRun;
+        assert!(!migrate(&mut newer));
         let mut fresh = AppConfig::default();
         assert!(!fresh.today_on_open);
         assert!(!migrate(&mut fresh));

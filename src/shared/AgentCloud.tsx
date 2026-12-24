@@ -217,10 +217,10 @@ export function MorphOrb({
 }
 
 /** Panel avatar: the same morphing body scaled down, without the floating shadow. */
-export function AssistantAvatar({ size, agent }: { size: number; agent: AgentCloudState | null }) {
+export function AssistantAvatar({ size, agent, looking }: { size: number; agent: AgentCloudState | null; looking?: boolean }) {
   return (
     <span className="orb-avatar" style={{ zoom: size / 34 }}>
-      <MorphOrb agent={agent} />
+      <MorphOrb agent={agent} eyesLook={looking} />
     </span>
   );
 }

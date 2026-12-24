@@ -82,8 +82,8 @@ pub enum ToolCall {
     /// Hands a self-contained research job to a read-only subagent with its own context; only
     /// its summary comes back.
     Task { description: String, prompt: String },
-    /// Ephemeral non-resident desktop GUI automation via unified `openSkydive` kernel.
-    ComputerUse { goal: String, dry_run: Option<bool>, max_steps: Option<u32> },
+    /// Works the programs on the desktop with mouse and keyboard (`engine::computer_use`).
+    ComputerUse { goal: String, max_steps: Option<u32> },
     /// One of the personal-assistant tools (`engine::assistant`): the user's schedule and
     /// memory, live info, the web.
     Assistant(crate::engine::assistant::Call),
@@ -132,7 +132,6 @@ impl ToolCall {
                 crate::engine::assistant::Effect::Change => ToolClass::Edit,
                 _ => ToolClass::Read,
             },
-            ToolCall::ComputerUse { dry_run: Some(true), .. } => ToolClass::Read,
             ToolCall::ComputerUse { .. } => ToolClass::Command,
             // Lookups the user lets run on their own go along with the other reads.
             ToolCall::Connected(call) if call.read_only && !call.asks => ToolClass::Read,
@@ -159,14 +158,7 @@ impl ToolCall {
             }
             ToolCall::Finish { .. } => "结束本轮".to_string(),
             ToolCall::Task { description, .. } => description.clone(),
-            ToolCall::ComputerUse { goal, dry_run, .. } => {
-                let preview: String = goal.chars().take(42).collect();
-                if *dry_run == Some(true) {
-                    format!("桌面操控演练 · {preview}")
-                } else {
-                    format!("桌面操控 · {preview}")
-                }
-            }
+            ToolCall::ComputerUse { goal, .. } => goal.chars().take(42).collect(),
             ToolCall::Assistant(call) => crate::engine::assistant::summary(call),
             ToolCall::Connected(call) => call.summary(),
         }
@@ -185,11 +177,7 @@ impl ToolCall {
             // The panel renders the checklist from this JSON.
             ToolCall::Checklist { items } => serde_json::to_string(items).ok(),
             ToolCall::Connected(call) => call.detail(),
-            ToolCall::ComputerUse { goal, dry_run, max_steps } => Some(format!(
-                "目标：{goal}\n模式：{}\n步数上限：{}",
-                if *dry_run == Some(true) { "Dry-Run 观察预览（不注入键鼠）" } else { "实操执行（Esc+Esc 硬急停与隐私黑名单生效）" },
-                max_steps.unwrap_or(12)
-            )),
+            ToolCall::ComputerUse { goal, .. } => Some(format!("{goal}\n\n连按两次 Esc 随时停下")),
             _ => None,
         }
     }
@@ -223,12 +211,8 @@ pub fn native_tool_schema(connected: &crate::engine::connectors::Toolset) -> Val
         f("Task", "把独立调研交给只读子代理", serde_json::json!({ "description": s("简短标题"), "prompt": s("完整的调研要求") }), &["prompt"]),
         f(
             "ComputerUse",
-            "临时调用桌面 GUI 操控内核操作内置浏览器以外的桌面软件/系统窗口（用完立即释放，不常驻）；只读模式下仅允许 dry_run=true 预览",
-            serde_json::json!({
-                "goal": s("需要完成的桌面操作子目标，清晰描述目标应用与动作"),
-                "dry_run": { "type": "boolean", "description": "true 仅描框预演不注入键鼠；false 实际操控" },
-                "max_steps": n("单次调用最多执行步数，默认 12，最多 25")
-            }),
+            crate::engine::computer_use::TOOL_DESCRIPTION,
+            serde_json::json!({ "goal": s(crate::engine::computer_use::GOAL_DESCRIPTION) }),
             &["goal"],
         ),
         f("Write", "新建文件或整体重写", serde_json::json!({ "path": s("文件路径"), "content": s("完整内容") }), &["path", "content"]),
@@ -528,14 +512,13 @@ fn parse_call_value(v: &Value, connected: &crate::engine::connectors::Toolset) -
         }),
         Some("ComputerUse") => Ok(ToolCall::ComputerUse {
             goal: need("goal")?,
-            dry_run: v.get("dry_run").and_then(Value::as_bool),
             max_steps: v.get("max_steps").and_then(Value::as_u64).map(|x| x as u32),
         }),
         Some(other) if crate::engine::connectors::is_connected(other) => Err(format!(
             "外部工具 {other} 现在用不了：它所在的服务没有接入或已停用，或者这个工具被关掉了。"
         )),
         Some(other) => Err(format!(
-            "未知工具 {other}，可用：Read / List / Search / Glob / Agenda / Calendar / Todo / Remind / Memory / Knowledge / Life / Info / WebSearch / WebFetch / Checklist / Task / Write / Edit / Command / Finish"
+            "未知工具 {other}，可用：Read / List / Search / Glob / Agenda / Calendar / Todo / Remind / Memory / Knowledge / Life / Info / WebSearch / WebFetch / Checklist / Task / ComputerUse / Write / Edit / Command / Finish"
         )),
         None => Err("缺少 tool 字段".to_string()),
     }

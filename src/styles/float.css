@@ -1,0 +1,145 @@
+/* What floats over other programs: the menu at a selection, and everything around the orb. The same tokens as the
+   windows; each sits in a transparent window of its own, so a shadow has to end within a few pixels. */
+
+.float-doc {
+  --shadow-pop: 0 2px 8px rgba(10, 12, 16, 0.16);
+}
+
+.float-doc.dark {
+  --border-hairline: #2c2c32;
+  --shadow-pop: 0 2px 8px rgba(0, 0, 0, 0.4);
+}
+
+@supports (corner-shape: superellipse(1.7)) {
+  .float-doc :is(.orb-dock, .orb-action, .float-pill, .float-pill-btn, .float-round, .ui-pill, .ui-trigger) {
+    corner-shape: round;
+  }
+}
+
+.float-window {
+  padding: 10px;
+  user-select: none;
+}
+
+.float-surface {
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-menu);
+  color: var(--text-primary);
+  box-shadow: var(--shadow-pop);
+}
+
+.float-doc .ui-pill:not([data-tone]) {
+  background: var(--bg-subtle);
+}
+
+.float-doc .ui-pill:not([data-tone]):hover {
+  background: var(--bg-press);
+}
+
+/* At a selection: a pill, and the card it turns into. */
+.float-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 9999px;
+  animation: float-in 140ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.float-pill-btn {
+  height: 28px;
+  padding: 0 12px;
+  border-radius: 9999px;
+  font-size: var(--fs-ui);
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 140ms ease;
+}
+
+.float-pill-btn:hover {
+  background: var(--bg-subtle);
+}
+
+.float-doc .float-pill > .ui-icon-btn {
+  width: 28px;
+  height: 28px;
+  border-radius: 9999px;
+  corner-shape: round;
+}
+
+.float-card {
+  display: flex;
+  flex-direction: column;
+  width: 380px;
+  max-height: 440px;
+  border-radius: calc(18px * var(--smooth));
+  overflow: hidden;
+  animation: float-in 160ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@keyframes float-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+}
+
+/* Around the orb. */
+.float-doc .orb-action {
+  border-color: var(--border-strong);
+  background: var(--bg-menu);
+  color: var(--text-secondary);
+  box-shadow: var(--shadow-pop);
+}
+
+.float-doc .orb-action:hover {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: #ffffff;
+}
+
+.float-doc .orb-tip {
+  border-color: var(--border-hairline);
+  border-radius: var(--r-nested);
+  background: var(--bg-menu);
+  color: var(--text-primary);
+  font-size: var(--fs-caption);
+}
+
+.orb-menu {
+  width: 216px;
+  outline: none;
+}
+
+.orb-phrase {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  height: 34px;
+  padding: 0 8px 0 14px;
+  border-radius: 9999px;
+  font-size: var(--fs-ui);
+  cursor: pointer;
+}
+
+.orb-phrase:hover {
+  background: var(--bg-subtle);
+}
+
+.orb-ask {
+  max-width: 100%;
+  padding: 11px 9px 9px 14px;
+  border-radius: calc(17px * var(--smooth));
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .float-pill,
+  .float-card,
+  .orb-pop,
+  .orb-pop-up,
+  .voice-island {
+    animation: none;
+  }
+}

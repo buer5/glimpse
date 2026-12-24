@@ -18,8 +18,8 @@ pub struct UiElementNode {
     pub bounding_box: [i32; 4],
 }
 
-/// Reads interactive UI Automation controls (buttons, inputs, links, tabs, menus) with screen
-/// bounding boxes on a dedicated COM thread bounded by `timeout`.
+/// The controls of a window that can be clicked or typed into, with where they are on the screen, on a COM thread
+/// of its own that gets `timeout`.
 pub fn read_ui_elements(hwnd: isize, max_elements: usize, timeout: Duration) -> Vec<UiElementNode> {
     if hwnd == 0 || max_elements == 0 {
         return Vec::new();
@@ -36,101 +36,67 @@ fn read_elements_blocking(_hwnd: isize, _max_elements: usize) -> Vec<UiElementNo
     Vec::new()
 }
 
+/// One query that brings every property along. Asking control by control crosses into the other process for each
+/// answer, which takes seconds in a browser.
 #[cfg(windows)]
 fn read_elements_blocking(hwnd: isize, max_elements: usize) -> Vec<UiElementNode> {
+    use windows::core::VARIANT;
     use windows::Win32::Foundation::HWND;
-    use windows::Win32::System::Com::{
-        CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER,
-        COINIT_MULTITHREADED,
-    };
-    use windows::Win32::UI::Accessibility::{
-        CUIAutomation, IUIAutomation, UIA_ButtonControlTypeId, UIA_CheckBoxControlTypeId,
-        UIA_ComboBoxControlTypeId, UIA_EditControlTypeId, UIA_HyperlinkControlTypeId,
-        UIA_ListItemControlTypeId, UIA_MenuItemControlTypeId, UIA_RadioButtonControlTypeId,
-        UIA_TabItemControlTypeId,
-    };
+    use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED};
+    use windows::Win32::UI::Accessibility::*;
 
-    unsafe fn walk(
-        walker: &windows::Win32::UI::Accessibility::IUIAutomationTreeWalker,
-        el: windows::Win32::UI::Accessibility::IUIAutomationElement,
-        depth: usize,
-        visited: &mut usize,
-        max_elements: usize,
-        out: &mut Vec<UiElementNode>,
-    ) {
-        if *visited >= MAX_NODES || out.len() >= max_elements || depth > MAX_DEPTH {
-            return;
+    const ROLES: [(UIA_CONTROLTYPE_ID, &str); 13] = [
+        (UIA_ButtonControlTypeId, "button"),
+        (UIA_EditControlTypeId, "input"),
+        (UIA_HyperlinkControlTypeId, "link"),
+        (UIA_ComboBoxControlTypeId, "select"),
+        (UIA_CheckBoxControlTypeId, "checkbox"),
+        (UIA_RadioButtonControlTypeId, "radio"),
+        (UIA_TabItemControlTypeId, "tab"),
+        (UIA_MenuItemControlTypeId, "menuitem"),
+        (UIA_ListItemControlTypeId, "listitem"),
+        (UIA_TreeItemControlTypeId, "treeitem"),
+        (UIA_SplitButtonControlTypeId, "button"),
+        (UIA_SliderControlTypeId, "slider"),
+        (UIA_DocumentControlTypeId, "document"),
+    ];
+    unsafe fn read(hwnd: HWND, max_elements: usize) -> windows::core::Result<Vec<UiElementNode>> {
+        let uia: IUIAutomation = CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER)?;
+        let cache = uia.CreateCacheRequest()?;
+        for p in [UIA_NamePropertyId, UIA_ControlTypePropertyId, UIA_BoundingRectanglePropertyId, UIA_IsPasswordPropertyId] {
+            cache.AddProperty(p)?;
         }
-        *visited += 1;
-        if el.CurrentIsPassword().map(|b| b.as_bool()).unwrap_or(false) {
-            return;
+        let mut kinds = uia.CreatePropertyCondition(UIA_ControlTypePropertyId, &VARIANT::from(ROLES[0].0 .0 as i32))?;
+        for (id, _) in &ROLES[1..] {
+            let kind = uia.CreatePropertyCondition(UIA_ControlTypePropertyId, &VARIANT::from(id.0 as i32))?;
+            kinds = uia.CreateOrCondition(&kinds, &kind)?;
         }
-        if el.CurrentIsOffscreen().map(|b| b.as_bool()).unwrap_or(false) {
-            return;
-        }
-        if let Ok(ctype) = el.CurrentControlType() {
-            let role = if ctype == UIA_ButtonControlTypeId {
-                Some("button")
-            } else if ctype == UIA_EditControlTypeId {
-                Some("input")
-            } else if ctype == UIA_HyperlinkControlTypeId {
-                Some("link")
-            } else if ctype == UIA_ComboBoxControlTypeId {
-                Some("select")
-            } else if ctype == UIA_CheckBoxControlTypeId {
-                Some("checkbox")
-            } else if ctype == UIA_RadioButtonControlTypeId {
-                Some("radio")
-            } else if ctype == UIA_TabItemControlTypeId {
-                Some("tab")
-            } else if ctype == UIA_MenuItemControlTypeId {
-                Some("menuitem")
-            } else if ctype == UIA_ListItemControlTypeId {
-                Some("listitem")
-            } else {
-                None
-            };
-            if let Some(role) = role {
-                if let Ok(r) = el.CurrentBoundingRectangle() {
-                    let w = r.right - r.left;
-                    let h = r.bottom - r.top;
-                    if w > 4 && h > 4 {
-                        let name = el.CurrentName().map(|s| s.to_string()).unwrap_or_default();
-                        let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
-                        if !name.is_empty() {
-                            out.push(UiElementNode {
-                                name: name.chars().take(80).collect(),
-                                role: role.to_string(),
-                                bounding_box: [r.left, r.top, w, h],
-                            });
-                        }
-                    }
-                }
-            }
-        }
-        let mut child = walker.GetFirstChildElement(&el).ok();
-        while let Some(c) = child {
-            if *visited >= MAX_NODES || out.len() >= max_elements {
+        let seen = uia.CreatePropertyCondition(UIA_IsOffscreenPropertyId, &VARIANT::from(false))?;
+        let wanted = uia.CreateAndCondition(&seen, &kinds)?;
+        let found = uia.ElementFromHandle(hwnd)?.FindAllBuildCache(TreeScope_Descendants, &wanted, &cache)?;
+        let mut out: Vec<UiElementNode> = Vec::new();
+        for i in 0..found.Length()? {
+            if out.len() >= max_elements {
                 break;
             }
-            let next = walker.GetNextSiblingElement(&c).ok();
-            walk(walker, c, depth + 1, visited, max_elements, out);
-            child = next;
+            let el = found.GetElement(i)?;
+            let kind = el.CachedControlType()?;
+            let Some((_, role)) = ROLES.iter().find(|(id, _)| *id == kind) else { continue };
+            let r = el.CachedBoundingRectangle()?;
+            let (w, h) = (r.right - r.left, r.bottom - r.top);
+            let name = el.CachedName().map(|s| s.to_string()).unwrap_or_default();
+            let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
+            // A box to type in is worth knowing without a name; any other control without one says nothing.
+            if w <= 4 || h <= 4 || el.CachedIsPassword()?.as_bool() || (name.is_empty() && !matches!(*role, "input" | "document")) {
+                continue;
+            }
+            out.push(UiElementNode { name: name.chars().take(60).collect(), role: role.to_string(), bounding_box: [r.left, r.top, w, h] });
         }
+        Ok(out)
     }
-
     unsafe {
         let inited = CoInitializeEx(None, COINIT_MULTITHREADED).is_ok();
-        let out = (|| {
-            let uia: IUIAutomation = CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).ok()?;
-            let root = uia.ElementFromHandle(HWND(hwnd as *mut _)).ok()?;
-            let walker = uia.ControlViewWalker().ok()?;
-            let mut visited = 0usize;
-            let mut elements = Vec::new();
-            walk(&walker, root, 0, &mut visited, max_elements, &mut elements);
-            Some(elements)
-        })()
-        .unwrap_or_default();
+        let out = read(HWND(hwnd as *mut _), max_elements).unwrap_or_default();
         if inited {
             CoUninitialize();
         }

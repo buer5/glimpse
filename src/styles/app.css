@@ -759,6 +759,47 @@
   }
 }
 
+/* Glimpse is thinking: the orb looks about and the words ripple. */
+.thinking {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--text-muted);
+}
+
+.thinking-orb {
+  display: inline-flex;
+  animation: thinking-bob 1.6s ease-in-out infinite;
+}
+
+.thinking-char {
+  display: inline-block;
+  animation: thinking-char 1.5s ease-in-out infinite;
+}
+
+@keyframes thinking-bob {
+  0%,
+  100% {
+    transform: translateY(1.5px) rotate(-3deg);
+  }
+  50% {
+    transform: translateY(-2.5px) rotate(3deg);
+  }
+}
+
+@keyframes thinking-char {
+  0%,
+  55%,
+  100% {
+    color: var(--text-muted);
+    transform: none;
+  }
+  25% {
+    color: var(--text-primary);
+    transform: translateY(-2px);
+  }
+}
+
 /* Folds away in place. */
 .unfold {
   display: grid;
@@ -1784,6 +1825,8 @@
 
 @media (prefers-reduced-motion: reduce) {
   .slide-in,
+  .thinking-orb,
+  .thinking-char,
   .ui-popup {
     animation: none;
   }

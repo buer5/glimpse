@@ -104,8 +104,9 @@ static LAST_NAME_EMIT: OnceLock<std::sync::Mutex<Instant>> = OnceLock::new();
 static RAW_INPUT_READY: AtomicBool = AtomicBool::new(false);
 static KILL_SWITCH_ARMED: AtomicBool = AtomicBool::new(false);
 static KILL_SWITCH_TRIPPED: AtomicBool = AtomicBool::new(false);
-static HUMAN_TAKEOVER_TRIPPED: AtomicBool = AtomicBool::new(false);
-static SYNTHETIC_INPUT_ACTIVE: AtomicBool = AtomicBool::new(false);
+/// When the user last used the mouse or the keyboard while the desktop is being worked, epoch ms.
+static LAST_HAND_MS: AtomicU64 = AtomicU64::new(0);
+static LAST_MOUSE_MS: AtomicU64 = AtomicU64::new(0);
 static LAST_ESC_DOWN_MS: AtomicU64 = AtomicU64::new(0);
 static PHYSICAL_MOUSE_ACCUM: AtomicI32 = AtomicI32::new(0);
 static SHAKE_STATE: OnceLock<std::sync::Mutex<MouseShakeDetector>> = OnceLock::new();
@@ -155,16 +156,15 @@ fn now_epoch_ms() -> u64 {
         .unwrap_or(0)
 }
 
-/// Arms the global `Esc+Esc` kill switch and human-takeover physical monitor.
+/// Arms the global `Esc+Esc` kill switch and starts noticing the user's own mouse and keyboard.
 /// Refuses to enter live control mode when the underlying Raw Input listener is unavailable.
 pub fn arm_control_kill_switch(require_raw_input: bool) -> Result<(), String> {
     if require_raw_input && !RAW_INPUT_READY.load(Ordering::Acquire) {
         return Err("全局 Esc+Esc 急停监听未就绪，已禁止进入桌面实操模式".to_string());
     }
     KILL_SWITCH_TRIPPED.store(false, Ordering::Release);
-    HUMAN_TAKEOVER_TRIPPED.store(false, Ordering::Release);
     LAST_ESC_DOWN_MS.store(0, Ordering::Release);
-    PHYSICAL_MOUSE_ACCUM.store(0, Ordering::Release);
+    forget_hand();
     KILL_SWITCH_ARMED.store(true, Ordering::Release);
     Ok(())
 }
@@ -178,17 +178,25 @@ pub fn is_kill_switch_tripped() -> bool {
     KILL_SWITCH_TRIPPED.load(Ordering::Acquire)
 }
 
-pub fn is_human_takeover_tripped() -> bool {
-    HUMAN_TAKEOVER_TRIPPED.load(Ordering::Acquire)
+/// How long the user has kept off the mouse and the keyboard.
+pub fn hand_idle_ms() -> u64 {
+    now_epoch_ms().saturating_sub(LAST_HAND_MS.load(Ordering::Acquire))
 }
 
-pub fn clear_human_takeover() {
-    HUMAN_TAKEOVER_TRIPPED.store(false, Ordering::Release);
+/// Leaves out what the user did up to now: they answered a question about the run, not taken the mouse from it.
+pub fn forget_hand() {
+    LAST_HAND_MS.store(0, Ordering::Release);
     PHYSICAL_MOUSE_ACCUM.store(0, Ordering::Release);
 }
 
-pub fn set_synthetic_input_active(active: bool) {
-    SYNTHETIC_INPUT_ACTIVE.store(active, Ordering::Release);
+/// Counts a movement of the real mouse. A nudge of the desk is a few counts, and they do not add up over a long run.
+fn mouse_moved(by: i32, now_ms: u64) -> bool {
+    const STROKE_GAP_MS: u64 = 250;
+    const STROKE: i32 = 60;
+    if now_ms.saturating_sub(LAST_MOUSE_MS.swap(now_ms, Ordering::AcqRel)) > STROKE_GAP_MS {
+        PHYSICAL_MOUSE_ACCUM.store(0, Ordering::Release);
+    }
+    PHYSICAL_MOUSE_ACCUM.fetch_add(by, Ordering::AcqRel) + by >= STROKE
 }
 
 pub fn raw_input_monitor_ready() -> bool {
@@ -258,18 +266,16 @@ unsafe extern "system" fn input_wndproc(
                     // Only inspect VK_ESCAPE / human keystrokes while computer-use control is armed;
                     // regular desktop watching never inspects keycodes.
                     if KILL_SWITCH_ARMED.load(Ordering::Acquire) {
-                        if is_keydown && kbd.VKey == VK_ESC {
+                        // A key that was injected has no device.
+                        let by_hand = is_keydown && !raw.header.hDevice.0.is_null();
+                        if by_hand && kbd.VKey == VK_ESC {
                             if record_escape_press(now_epoch_ms()) {
                                 KILL_SWITCH_TRIPPED.store(true, Ordering::Release);
                                 super::computer_input::release_all_modifiers();
                                 control_interrupt_notify().notify_waiters();
                             }
-                        } else if is_keydown
-                            && !raw.header.hDevice.0.is_null()
-                            && !SYNTHETIC_INPUT_ACTIVE.load(Ordering::Acquire)
-                        {
-                            HUMAN_TAKEOVER_TRIPPED.store(true, Ordering::Release);
-                            control_interrupt_notify().notify_waiters();
+                        } else if by_hand {
+                            LAST_HAND_MS.store(now_epoch_ms(), Ordering::Release);
                         }
                     }
                     if let Some(tx) = SIGNAL_TX.get() {
@@ -279,7 +285,6 @@ unsafe extern "system" fn input_wndproc(
                     let mouse = raw.data.mouse;
                     if KILL_SWITCH_ARMED.load(Ordering::Acquire)
                         && !raw.header.hDevice.0.is_null()
-                        && !SYNTHETIC_INPUT_ACTIVE.load(Ordering::Acquire)
                     {
                         let flags = mouse.Anonymous.Anonymous.usButtonFlags;
                         let physical_delta = mouse.lLastX.abs() + mouse.lLastY.abs();
@@ -292,11 +297,8 @@ unsafe extern "system" fn input_wndproc(
                             KILL_SWITCH_TRIPPED.store(true, Ordering::Release);
                             super::computer_input::release_all_modifiers();
                             control_interrupt_notify().notify_waiters();
-                        } else if flags != 0
-                            || PHYSICAL_MOUSE_ACCUM.fetch_add(physical_delta, Ordering::AcqRel) + physical_delta >= 28
-                        {
-                            HUMAN_TAKEOVER_TRIPPED.store(true, Ordering::Release);
-                            control_interrupt_notify().notify_waiters();
+                        } else if flags != 0 || mouse_moved(physical_delta, now_epoch_ms()) {
+                            LAST_HAND_MS.store(now_epoch_ms(), Ordering::Release);
                         }
                     }
                     let flags = mouse.Anonymous.Anonymous.usButtonFlags;
@@ -520,6 +522,18 @@ mod tests {
         // Drag > 10px
         t.on_left_down(300, 300);
         assert!(t.on_left_up(340, 305, 5000, 500));
+    }
+
+    #[test]
+    fn small_nudges_far_apart_are_not_the_user_taking_over() {
+        forget_hand();
+        for i in 0..20 {
+            assert!(!mouse_moved(8, 10_000 + i * 400));
+        }
+        assert!(!mouse_moved(30, 30_000));
+        assert!(mouse_moved(40, 30_020));
+        forget_hand();
+        assert!(hand_idle_ms() > 60_000);
     }
 
     #[test]

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { firstLine, quoteOf, READ_ALOUD_MAX } from "../../shared/agent/AnswerBar";
 import { displayText } from "../../shared/agent/protocol";
 import { CloseIcon } from "../../shared/icons";
 import { api } from "../../shared/ipc";
@@ -14,15 +15,6 @@ import { Composer } from "./Composer";
 import { Messages, type MessageActions } from "./Messages";
 import { Start } from "./Start";
 import { useFiles } from "./useFiles";
-
-const READ_ALOUD_MAX = 90;
-const QUOTE_MAX = 80;
-
-const firstLine = (text: string) =>
-  text
-    .split("\n")
-    .map((l) => l.trim())
-    .find((l) => l && !l.startsWith("```")) ?? "";
 
 /** The conversation, with the composer under it. */
 export function ChatView({ onMenu }: { onMenu: () => void }) {
@@ -69,8 +61,7 @@ export function ChatView({ onMenu }: { onMenu: () => void }) {
       focus();
     },
     quote: (text) => {
-      const line = firstLine(text).slice(0, QUOTE_MAX);
-      if (line) setDraft(`> ${line}\n\n${draft}`);
+      setDraft(quoteOf(text) + draft);
       requestAnimationFrame(focus);
     },
     again: () => void regenerateLastReply(),

@@ -13,8 +13,10 @@ use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindow, WebviewWindo
 use tokio::sync::mpsc::unbounded_channel;
 
 pub const LABEL: &str = "selection";
-const PILL_LOGICAL_W: f64 = 178.0;
-const PILL_LOGICAL_H: f64 = 40.0;
+const PILL_LOGICAL_W: f64 = 159.0;
+const PILL_LOGICAL_H: f64 = 56.0;
+/// Room around what is drawn for its shadow. The same as `EDGE` in src/selection/SelectionApp.tsx.
+const EDGE: f64 = 10.0;
 
 static PINNED: AtomicBool = AtomicBool::new(false);
 static VISIBLE: AtomicBool = AtomicBool::new(false);
@@ -76,6 +78,15 @@ pub fn clamp_popup_to_work_area(
     x = x.clamp(wl + margin, (wr - width_px - margin).max(wl + margin));
     y = y.clamp(wt + margin, (wb - height_px - margin).max(wt + margin));
     (x, y)
+}
+
+/// Where a window of this size goes so that what is drawn in it lies by the cursor and on the screen.
+fn place_by_cursor(cursor: (i32, i32), logical_w: f64, logical_h: f64) -> (i32, i32, i32, i32) {
+    let (scale, work) = monitor_scale_and_work_area(cursor.0, cursor.1);
+    let px = |v: f64| (v * scale).round() as i32;
+    let (w, h, edge) = (px(logical_w), px(logical_h), px(EDGE));
+    let (x, y) = clamp_popup_to_work_area(cursor.0, cursor.1, w - 2 * edge, h - 2 * edge, work);
+    (x - edge, y - edge, w, h)
 }
 
 #[cfg(windows)]
@@ -234,10 +245,7 @@ pub fn resize_popup(app: &AppHandle, logical_w: f64, logical_h: f64) -> Result<(
         return Ok(());
     };
     let anchor = LAST_ANCHOR.lock().unwrap().unwrap_or((300, 300));
-    let (scale, work) = monitor_scale_and_work_area(anchor.0, anchor.1);
-    let w_px = (logical_w.clamp(140.0, 680.0) * scale).round() as i32;
-    let h_px = (logical_h.clamp(36.0, 560.0) * scale).round() as i32;
-    let (x, y) = clamp_popup_to_work_area(anchor.0, anchor.1, w_px, h_px, work);
+    let (x, y, w_px, h_px) = place_by_cursor(anchor, logical_w.clamp(140.0, 680.0), logical_h.clamp(36.0, 560.0));
     position_and_show_noactivate(&w, x, y, w_px, h_px);
     Ok(())
 }
@@ -311,7 +319,6 @@ fn foreground_window_info() -> Option<(isize, u32, String)> {
 
 #[cfg(windows)]
 mod clip_guard {
-    use crate::win::input_monitor;
     use std::ptr::copy_nonoverlapping;
     use std::thread::sleep;
     use std::time::Duration;
@@ -448,7 +455,6 @@ mod clip_guard {
         let backup = snapshot_clipboard();
         let before_seq = unsafe { GetClipboardSequenceNumber() };
 
-        input_monitor::set_synthetic_input_active(true);
         let send_ctrl_c = || unsafe {
             let alt_held = (GetAsyncKeyState(VK_MENU.0 as i32) as u16 & 0x8000) != 0;
             let shift_held = (GetAsyncKeyState(VK_SHIFT.0 as i32) as u16 & 0x8000) != 0;
@@ -481,7 +487,6 @@ mod clip_guard {
         }
         let copied = if changed { read_unicode_clipboard() } else { None };
         restore_clipboard(&backup);
-        input_monitor::set_synthetic_input_active(false);
         copied
     }
 }
@@ -549,10 +554,7 @@ fn try_extract_and_show(app: &AppHandle, cursor_x: i32, cursor_y: i32) {
         return;
     }
 
-    let (scale, work) = monitor_scale_and_work_area(cursor_x, cursor_y);
-    let w_px = (PILL_LOGICAL_W * scale).round() as i32;
-    let h_px = (PILL_LOGICAL_H * scale).round() as i32;
-    let (px, py) = clamp_popup_to_work_area(cursor_x, cursor_y, w_px, h_px, work);
+    let (px, py, w_px, h_px) = place_by_cursor((cursor_x, cursor_y), PILL_LOGICAL_W, PILL_LOGICAL_H);
     *LAST_ANCHOR.lock().unwrap() = Some((cursor_x, cursor_y));
 
     let payload = SelectionPopupPayload {

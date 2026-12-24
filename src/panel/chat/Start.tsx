@@ -103,7 +103,7 @@ export function Start() {
         </button>
 
         {day.length > 0 && (
-          <div className="ui-panel ui-panel-rows mt-7 -mx-[20px]">
+          <div className="mt-6 -mx-[12px]">
             {day.map((l) => (
               <button
                 key={l.key}

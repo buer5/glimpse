@@ -1543,20 +1543,6 @@ export const api = {
     isTauriRuntime()
       ? invoke<string>("test_use_api_connection")
       : Promise.resolve("预览模式：UseAPI 连通性检测通过"),
-  startComputerUseTask: (goal: string, dryRun = true): Promise<ControlRunSnapshot> =>
-    isTauriRuntime()
-      ? invoke<ControlRunSnapshot>("start_computer_use_task", { goal, dryRun })
-      : Promise.resolve({
-          run_id: "preview",
-          goal,
-          status: "completed",
-          dry_run: dryRun,
-          step: 1,
-          cost_usd: 0,
-          message: "预览模式：Dry-Run 完成",
-          pending_approval: null,
-          history: [],
-        }),
   pauseComputerUseTask: (reason?: string): Promise<void> =>
     isTauriRuntime() ? invoke<void>("pause_computer_use_task", { reason: reason ?? null }) : Promise.resolve(),
   resumeComputerUseTask: (): Promise<void> =>
@@ -1570,9 +1556,12 @@ export const api = {
       ? invoke<ControlRunSnapshot>("get_computer_use_status")
       : Promise.resolve({
           run_id: "",
+          source: "",
           goal: "",
           status: "idle",
-          dry_run: true,
+          safety_tier: "guarded_auto",
+          active_router_tier: "",
+          voice_listening: false,
           step: 0,
           cost_usd: 0,
           message: "",
@@ -1707,7 +1696,18 @@ export const api = {
           microsoft_detail: "可用 · 你好世界",
         }),
   selectionLatestPayload: (): Promise<SelectionPopupPayload | null> =>
-    isTauriRuntime() ? invoke<SelectionPopupPayload | null>("selection_latest_payload") : Promise.resolve(null),
+    isTauriRuntime()
+      ? invoke<SelectionPopupPayload | null>("selection_latest_payload")
+      : Promise.resolve({
+          id: 1,
+          text: "The quick brown fox jumps over the lazy dog, and then it stops to look back at the road it came from.",
+          app_name: "preview",
+          x: 0,
+          y: 0,
+          theme: "system",
+          default_target_lang: "auto",
+          engine_priority: "google_first",
+        }),
   selectionTranslate: (
     text: string,
     targetLang?: string,

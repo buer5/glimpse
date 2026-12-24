@@ -1,7 +1,9 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { Ripple } from "../shared/agent/Thinking";
 import { api } from "../shared/ipc";
 import { CloseIcon } from "../shared/icons";
 import type { VoiceRewriteEvent } from "../shared/types";
+import { IconButton } from "../shared/ui";
 import { useCopyFeedback } from "../shared/useCopyFeedback";
 import { speechText, type VoiceUi } from "../shared/useVoice";
 
@@ -202,10 +204,8 @@ export function VoiceIsland({
       return;
     }
     const el = boxRef.current;
-    const report = () => {
-      const r = el.getBoundingClientRect();
-      onSize({ w: Math.ceil(r.width), h: Math.ceil(r.height) });
-    };
+    // Its size at rest: it is still small when it starts to grow out of the orb.
+    const report = () => onSize({ w: el.offsetWidth, h: el.offsetHeight });
     report();
     const ro = new ResizeObserver(report);
     ro.observe(el);
@@ -220,7 +220,7 @@ export function VoiceIsland({
   const expanded = Boolean(shownReply) || Boolean(rewriteCard) || voice.phase === "error";
   const orbRoom = orbSize + ISLAND_PAD * 2;
   // Concentric with .orb[data-mood="chat"] (14% of 34px ≈ 4.8px) + ISLAND_PAD (6px) => 11px
-  const chatCornerRadius = orbMood === "chat" ? 11 : undefined;
+  const chatCornerRadius = orbMood === "chat" ? "calc(11px * var(--smooth))" : undefined;
 
   const dismiss = () => {
     hideIsland();
@@ -236,16 +236,16 @@ export function VoiceIsland({
   const status = listening
     ? voice.hold
       ? voice.target === "rewrite"
-        ? "松开即改写/直输"
+        ? "松开就改写"
         : "松开就发送"
       : voice.meta === "followup"
-        ? "追问窗 · 直接继续说"
+        ? "直接接着说"
         : voice.meta === "duplex"
-          ? "自由对讲 · 在听"
+          ? "在听"
           : "在听"
     : voice.phase === "thinking"
       ? voice.meta === "retranscribe"
-        ? "正在重译"
+        ? "正在重新识别"
         : "正在识别"
       : answering && !shownReply
         ? "正在想"
@@ -256,17 +256,11 @@ export function VoiceIsland({
             : null;
 
   const closeButton = (
-    <button
-      type="button"
-      title="关闭"
-      onClick={(e) => {
-        e.stopPropagation();
-        dismiss();
-      }}
-      className="w-7 h-7 shrink-0 rounded-full flex items-center justify-center text-zinc-500 hover:text-zinc-100 hover:bg-white/10 cursor-pointer"
-    >
-      <CloseIcon className="w-3.5 h-3.5" />
-    </button>
+    <span className="shrink-0" onClick={(e) => e.stopPropagation()}>
+      <IconButton label="关闭" onClick={dismiss}>
+        <CloseIcon />
+      </IconButton>
+    </span>
   );
 
   // The pill: one row the height of the orb, text to its right (or left when right-anchored).
@@ -277,6 +271,7 @@ export function VoiceIsland({
 
   if (!expanded || (listening && !keepFollowUpCard)) {
     const line = voice.text;
+    const busy = voice.phase === "thinking" || answering;
     return (
       <div
         ref={boxRef}
@@ -299,19 +294,18 @@ export function VoiceIsland({
           paddingRight: isRight ? orbRoom : 6,
           ...cornerStyle,
         }}
-        className={`voice-island orb-surface inline-flex items-center gap-2 rounded-full text-zinc-100 max-w-[300px] ${
+        className={`voice-island float-surface float-round inline-flex items-center gap-2 rounded-full max-w-[300px] ${
           isRight ? "flex-row-reverse" : ""
         } ${listening ? "cursor-pointer" : ""}`}
       >
         <div className={`min-w-0 flex flex-col justify-center ${isRight ? "text-right" : ""}`}>
           {line ? (
-            <span className="text-[13px] leading-tight truncate">{line}</span>
+            <span className="text-ui leading-tight truncate">{line}</span>
           ) : (
-            <span className="text-[12.5px] text-zinc-400">{status}</span>
+            <span className="text-ui text-[var(--text-muted)] whitespace-nowrap">{busy ? <Ripple text={status ?? ""} /> : status}</span>
           )}
-          {line && status && <span className="text-[10.5px] leading-tight text-zinc-500">{status}</span>}
+          {line && status && <span className="text-caption leading-tight text-[var(--text-muted)]">{status}</span>}
         </div>
-        {voice.phase === "thinking" && <span className="voice-dots text-zinc-400" aria-hidden="true" />}
         {closeButton}
       </div>
     );
@@ -334,14 +328,14 @@ export function VoiceIsland({
       }}
       onClick={!rewriteCard ? openConversation : undefined}
       style={cornerStyle}
-      className={`voice-island orb-surface w-[300px] rounded-[20px] text-zinc-100 ${sessionRef.current && !rewriteCard ? "cursor-pointer" : ""}`}
+      className={`voice-island float-surface w-[300px] rounded-[calc(23px*var(--smooth))] ${sessionRef.current && !rewriteCard ? "cursor-pointer" : ""}`}
     >
-      <div className="px-3.5 pt-3">
+      <div className="px-4 pt-3.5">
         {rewriteCard ? (
           <div className="space-y-1.5">
-            <div className="text-[11px] text-zinc-400 truncate">改写指令：{rewriteCard.instruction}</div>
-            <div className="text-[12.5px] leading-relaxed text-zinc-50 line-clamp-5">{rewriteCard.rewritten}</div>
-            <div className="pt-1 flex items-center gap-1.5">
+            <div className="text-caption text-[var(--text-muted)] truncate">{rewriteCard.instruction}</div>
+            <div className="text-body leading-relaxed line-clamp-5">{rewriteCard.rewritten}</div>
+            <div className="-mr-2 pt-1 flex items-center justify-end gap-1">
               <button
                 type="button"
                 onClick={(e) => {
@@ -349,7 +343,8 @@ export function VoiceIsland({
                   api.voiceRewriteApply(rewriteCard.rewritten).catch(() => {});
                   hideIsland();
                 }}
-                className="h-6 px-2.5 rounded-full bg-[#2563eb] hover:bg-[#1d4ed8] text-[11px] text-white cursor-pointer"
+                data-tone="primary"
+                className="ui-pill order-last"
               >
                 替换回原窗口
               </button>
@@ -360,7 +355,7 @@ export function VoiceIsland({
                   navigator.clipboard?.writeText(rewriteCard.rewritten).catch(() => {});
                   markCopied(true);
                 }}
-                className="h-6 px-2 rounded-full bg-white/10 hover:bg-white/20 text-[11px] text-zinc-200 cursor-pointer"
+                className="ui-pill"
               >
                 {copiedFlag ? "已复制" : "复制"}
               </button>
@@ -368,24 +363,24 @@ export function VoiceIsland({
           </div>
         ) : voice.phase === "error" ? (
           <div className="space-y-1.5">
-            <div className="text-[13px] leading-snug text-zinc-200">{voice.text}</div>
+            <div className="text-body leading-snug">{voice.text}</div>
             <button
               type="button"
               onClick={(e) => {
                 e.stopPropagation();
                 api.voiceRetranscribe().catch(() => {});
               }}
-              className="h-6 px-2.5 rounded-full bg-white/10 hover:bg-white/20 text-[11px] text-zinc-200 cursor-pointer"
+              className="ui-pill -ml-1"
             >
-              一键重译
+              重新识别
             </button>
           </div>
         ) : (
           <>
-            {voice.text && <div className="text-[11.5px] leading-snug text-zinc-400 line-clamp-2">{voice.text}</div>}
-            <div className="mt-1.5 text-[13px] leading-relaxed text-zinc-50 line-clamp-6">{shownReply}</div>
+            {voice.text && <div className="text-caption leading-snug text-[var(--text-muted)] line-clamp-2">{voice.text}</div>}
+            <div className="mt-1.5 text-body leading-relaxed line-clamp-6">{shownReply}</div>
             {!answering && shownReply && (
-              <div className="mt-2 pt-1.5 border-t border-white/10 flex items-center gap-1.5 text-[10.5px]">
+              <div className="-ml-1 mt-2 flex items-center gap-1">
                 <button
                   type="button"
                   onClick={(e) => {
@@ -393,9 +388,9 @@ export function VoiceIsland({
                     setSpeakingState(true);
                     api.voiceSpeak(speechText(shownReply, 68)).catch(() => setSpeakingState(false));
                   }}
-                  className="h-6 px-2.5 rounded-full bg-white/10 hover:bg-white/20 text-zinc-200 cursor-pointer"
+                  className="ui-pill"
                 >
-                  重播
+                  再读一遍
                 </button>
                 <button
                   type="button"
@@ -404,7 +399,7 @@ export function VoiceIsland({
                     navigator.clipboard?.writeText(shownReply).catch(() => {});
                     markCopied(true);
                   }}
-                  className="h-6 px-2.5 rounded-full bg-white/10 hover:bg-white/20 text-zinc-200 cursor-pointer"
+                  className="ui-pill"
                 >
                   {copiedFlag ? "已复制" : "复制"}
                 </button>
@@ -414,7 +409,7 @@ export function VoiceIsland({
                     e.stopPropagation();
                     api.voiceStart("assistant").catch(() => {});
                   }}
-                  className="h-6 px-2.5 rounded-full bg-white/10 hover:bg-white/20 text-zinc-200 cursor-pointer"
+                  className="ui-pill"
                 >
                   追问
                 </button>
@@ -431,8 +426,8 @@ export function VoiceIsland({
         }}
         className={`flex items-center justify-between gap-2 ${isRight ? "flex-row-reverse" : ""}`}
       >
-        <span className="text-[11px] text-zinc-500 truncate">
-          {rewriteCard ? "Alt+D 划词改写" : voice.phase === "error" ? "再说一次或点重译" : status}
+        <span className="text-caption text-[var(--text-muted)] truncate">
+          {rewriteCard ? "改写好了" : voice.phase === "error" ? "也可以再说一次" : status}
         </span>
         {closeButton}
       </div>

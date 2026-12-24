@@ -145,22 +145,9 @@ function steer(e: KeyboardEvent<HTMLDivElement>) {
   next.focus();
 }
 
-/** A list of things to do. `note` stands above it, `children` between the note and the list. */
-export function Menu({
-  from,
-  align,
-  label,
-  items,
-  note,
-  onClose,
-}: {
-  from: Origin;
-  align?: "start" | "end";
-  label: string;
-  items: MenuItems;
-  note?: string;
-  onClose: () => void;
-}) {
+/** The entries of a menu and the keys that move between them, for whatever holds them. `onDone` comes before an entry
+ *  does its work, which may put the focus somewhere of its own. */
+export function useMenuList(items: MenuItems, onDone: () => void, note?: string) {
   /** The entry whose choices, or whose question, take the place of the list. */
   const [inner, setInner] = useState<MenuItem | null>(null);
   const list: MenuItems = !inner
@@ -176,23 +163,15 @@ export function Menu({
       setInner(item);
       return;
     }
-    // Before `onPick`, which may put the focus somewhere of its own.
-    if (from instanceof HTMLElement) from.focus();
-    onClose();
+    onDone();
     item.onPick?.();
   };
-  return (
-    <Popup
-      from={from}
-      align={align}
-      label={label}
-      role="menu"
-      onClose={onClose}
-      onKeyDown={(e) => {
-        if (e.key === "ArrowLeft" && inner) setInner(null);
-        else steer(e);
-      }}
-    >
+  const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
+    if (e.key === "ArrowLeft" && inner) setInner(null);
+    else steer(e);
+  };
+  const entries = (
+    <>
       {inner?.choices && (
         <button type="button" onClick={() => setInner(null)} className="ui-menu-item !text-[var(--text-muted)]">
           <ChevronLeftIcon className="-ml-1 w-4 h-4 shrink-0" />
@@ -218,6 +197,35 @@ export function Menu({
           {item.choices && <ChevronRightIcon className="-mr-1 w-4 h-4 shrink-0 text-[var(--text-muted)]" />}
         </button>
       ))}
+    </>
+  );
+  return { entries, onKeyDown };
+}
+
+/** A list of things to do. `note` stands above it. */
+export function Menu({
+  from,
+  align,
+  label,
+  items,
+  note,
+  onClose,
+}: {
+  from: Origin;
+  align?: "start" | "end";
+  label: string;
+  items: MenuItems;
+  note?: string;
+  onClose: () => void;
+}) {
+  const done = () => {
+    if (from instanceof HTMLElement) from.focus();
+    onClose();
+  };
+  const { entries, onKeyDown } = useMenuList(items, done, note);
+  return (
+    <Popup from={from} align={align} label={label} role="menu" onClose={onClose} onKeyDown={onKeyDown}>
+      {entries}
     </Popup>
   );
 }

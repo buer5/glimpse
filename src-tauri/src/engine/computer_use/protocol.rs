@@ -1,396 +1,448 @@
-//! Open-source SkyDive-style action primitives & deterministic UI-tree fast matcher.
+//! What the model may do on the desktop, and how its answer is read.
 
 use crate::win::ui_text::UiElementNode;
-use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(tag = "action", rename_all = "snake_case")]
+/// One thing done on the desktop. Places are pixels of the screen, wheel turns are notches, down and right positive.
+#[derive(Debug, Clone, PartialEq)]
 pub enum ActionPrimitive {
-    Click {
-        x: i32,
-        y: i32,
-        #[serde(default = "default_left_button")]
-        button: String,
-    },
-    DoubleClick {
-        x: i32,
-        y: i32,
-    },
-    Drag {
-        from_x: i32,
-        from_y: i32,
-        to_x: i32,
-        to_y: i32,
-    },
-    Type {
-        text: String,
-    },
-    KeyCombo {
-        keys: Vec<String>,
-    },
-    Scroll {
-        x: i32,
-        y: i32,
-        #[serde(default)]
-        delta_x: i32,
-        #[serde(default)]
-        delta_y: i32,
-    },
-    FocusWindow {
-        title_query: String,
-    },
-    Wait {
-        #[serde(default = "default_wait_ms")]
-        duration_ms: u64,
-    },
-    Done {
-        summary: String,
-    },
-    AskHuman {
-        question: String,
-    },
+    Click { x: i32, y: i32, button: String },
+    DoubleClick { x: i32, y: i32 },
+    Drag { from_x: i32, from_y: i32, to_x: i32, to_y: i32 },
+    Type { text: String },
+    KeyCombo { keys: Vec<String> },
+    Scroll { x: i32, y: i32, right: i32, down: i32 },
+    FocusWindow { title: String },
+    OpenApp { name: String },
+    OpenUrl { url: String },
+    Wait { ms: u64 },
+    Done { summary: String },
+    AskHuman { question: String },
 }
 
-fn default_left_button() -> String {
-    "left".to_string()
+#[derive(Debug, Clone, PartialEq)]
+pub struct Step {
+    pub action: ActionPrimitive,
+    /// The control it lands on.
+    pub label: Option<String>,
 }
 
-fn default_wait_ms() -> u64 {
-    600
+#[derive(Debug, Clone, PartialEq)]
+pub struct Plan {
+    pub say: String,
+    pub steps: Vec<Step>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct PlannerDecision {
-    pub thought: String,
-    pub primitive: ActionPrimitive,
-    /// Optional high-speed multi-step action batch (openSkydive fast path) executed sequentially
-    /// before capturing the next full visual observation.
-    #[serde(default)]
-    pub sequence: Vec<ActionPrimitive>,
-    #[serde(default)]
-    pub target_label: Option<String>,
-    #[serde(default)]
-    pub target_rect: Option<[i32; 4]>,
-    /// When true, `(x, y)` coordinates are normalized `[0..=1000]` and calibrated to the virtual screen.
-    #[serde(default)]
-    pub normalized_coords: bool,
+/// What the model was shown: a picture `width` by `height` of the screen area `(left, top, right, bottom)`, and the
+/// controls in it, counted from 1.
+pub struct Sight {
+    pub width: u32,
+    pub height: u32,
+    pub area: (i32, i32, i32, i32),
+    pub elements: Vec<UiElementNode>,
 }
 
-/// Converts a `[0..=1000]` normalized coordinate into physical virtual-screen pixels,
-/// supporting negative multi-monitor offsets.
-pub fn denormalize_coord(val: i32, origin: i32, span: i32, normalized: bool) -> i32 {
-    if !normalized {
-        return val;
+impl Sight {
+    fn to_screen(&self, x: f64, y: f64) -> (i32, i32) {
+        let (left, top, right, bottom) = self.area;
+        let sx = left + (x / self.width as f64 * (right - left) as f64).round() as i32;
+        let sy = top + (y / self.height as f64 * (bottom - top) as f64).round() as i32;
+        (sx.clamp(left, right - 1), sy.clamp(top, bottom - 1))
     }
-    let clamped = val.clamp(0, 1000) as f64;
-    origin + ((clamped / 1000.0) * (span.max(1) - 1) as f64).round() as i32
-}
 
-/// Returns `true` for simple pointer/scroll actions that do not require verbose reasoning tokens.
-pub fn is_simple_click_action(prim: &ActionPrimitive) -> bool {
-    matches!(
-        prim,
-        ActionPrimitive::Click { .. } | ActionPrimitive::DoubleClick { .. } | ActionPrimitive::Scroll { .. }
-    )
-}
+    /// The middle of the part of a control that is on this screen, in the picture's pixels.
+    pub fn in_picture(&self, el: &UiElementNode) -> (i32, i32) {
+        let (left, top, right, bottom) = self.area;
+        let (x, y) = self.middle(el);
+        let px = (x - left) as f64 / (right - left) as f64 * self.width as f64;
+        let py = (y - top) as f64 / (bottom - top) as f64 * self.height as f64;
+        (px.round() as i32, py.round() as i32)
+    }
 
-/// Snaps `(x, y)` to the center of the nearest interactive UI Automation element bounding box
-/// when inside the element or within `max_dist_px`, eliminating pointer drift on small buttons.
-pub fn snap_to_uia_center(
-    x: i32,
-    y: i32,
-    elements: &[UiElementNode],
-    max_dist_px: i32,
-) -> (i32, i32, Option<String>) {
-    let mut best: Option<(i64, i32, i32, String)> = None;
-    let max_d2 = (max_dist_px as i64) * (max_dist_px as i64);
-    for el in elements {
-        let [bx, by, bw, bh] = el.bounding_box;
-        if bw <= 0 || bh <= 0 || bw > 900 || bh > 400 {
-            continue;
+    fn middle(&self, el: &UiElementNode) -> (i32, i32) {
+        let (left, top, right, bottom) = self.area;
+        let [x, y, w, h] = el.bounding_box;
+        ((x.max(left) + (x + w).min(right)) / 2, (y.max(top) + (y + h).min(bottom)) / 2)
+    }
+
+    /// The smallest control under a place on the screen.
+    pub fn control_at(&self, x: i32, y: i32) -> Option<&UiElementNode> {
+        self.elements
+            .iter()
+            .filter(|e| {
+                let [ex, ey, w, h] = e.bounding_box;
+                (ex..=ex + w).contains(&x) && (ey..=ey + h).contains(&y)
+            })
+            .min_by_key(|e| e.bounding_box[2] as i64 * e.bounding_box[3] as i64)
+    }
+
+    /// Where an action lands and on what: the control it names, or the place it gives. A place on a small control is
+    /// moved to its middle.
+    fn target(&self, v: &Value) -> Result<Option<((i32, i32), Option<String>)>, String> {
+        if let Some(n) = number(&v["el"]) {
+            let el = (n >= 1.0)
+                .then(|| self.elements.get(n as usize - 1))
+                .flatten()
+                .ok_or_else(|| format!("没有编号 {n} 的控件"))?;
+            return Ok(Some((self.middle(el), Some(el.name.clone()))));
         }
-        let cx = bx + bw / 2;
-        let cy = by + bh / 2;
-        let inside = x >= bx && x <= bx + bw && y >= by && y <= by + bh;
-        let dx = (x - cx) as i64;
-        let dy = (y - cy) as i64;
-        let d2 = dx * dx + dy * dy;
-        if inside || d2 <= max_d2 {
-            let score = if inside { d2 / 4 } else { d2 };
-            if best.as_ref().is_none_or(|b| score < b.0) {
-                best = Some((score, cx, cy, el.name.clone()));
+        let Some((x, y)) = place(v) else { return Ok(None) };
+        let (x, y) = if v["normalized_coords"] == true {
+            (x / 1000.0 * self.width as f64, y / 1000.0 * self.height as f64)
+        } else {
+            (x, y)
+        };
+        let (sx, sy) = self.to_screen(x, y);
+        Ok(Some(match self.control_at(sx, sy) {
+            Some(el) if el.bounding_box[2] <= 420 && el.bounding_box[3] <= 90 && el.role != "slider" => {
+                (self.middle(el), Some(el.name.clone()))
             }
-        }
+            Some(el) => ((sx, sy), Some(el.name.clone())),
+            None => ((sx, sy), None),
+        }))
     }
-    if let Some((_, cx, cy, name)) = best {
-        (cx, cy, Some(name))
-    } else {
-        (x, y, None)
+}
+
+fn number(v: &Value) -> Option<f64> {
+    v.as_f64().or_else(|| v.as_str()?.trim().parse().ok())
+}
+
+fn pair(v: &Value) -> Option<(f64, f64)> {
+    Some((number(v.get(0)?)?, number(v.get(1)?)?))
+}
+
+fn place(v: &Value) -> Option<(f64, f64)> {
+    match (number(&v["x"]), number(&v["y"])) {
+        (Some(x), Some(y)) => Some((x, y)),
+        _ => pair(&v["coordinate"]).or_else(|| pair(&v["position"])),
+    }
+}
+
+fn text(v: &Value, names: &[&str]) -> Option<String> {
+    names.iter().find_map(|n| v[*n].as_str()).map(str::trim).filter(|s| !s.is_empty()).map(str::to_string)
+}
+
+fn keys(v: &Value) -> Vec<String> {
+    let of = |s: &str| s.split('+').map(|k| k.trim().to_lowercase()).filter(|k| !k.is_empty()).collect::<Vec<_>>();
+    match v {
+        Value::String(s) => of(s),
+        Value::Array(list) => list.iter().filter_map(Value::as_str).flat_map(of).collect(),
+        _ => Vec::new(),
     }
 }
 
 impl ActionPrimitive {
-    pub fn short_label(&self) -> String {
+    /// What it does, in words for the user.
+    pub fn describe(&self, label: Option<&str>) -> String {
+        let short = |s: &str, n: usize| {
+            let line = s.split_whitespace().collect::<Vec<_>>().join(" ");
+            if line.chars().count() > n { format!("{}…", line.chars().take(n).collect::<String>()) } else { line }
+        };
+        let on = |verb: &str| match label.filter(|l| !l.is_empty()) {
+            Some(l) => format!("{verb}「{}」", short(l, 18)),
+            None => verb.to_string(),
+        };
         match self {
-            Self::Click { x, y, button } => format!("{button} click ({x}, {y})"),
-            Self::DoubleClick { x, y } => format!("double_click ({x}, {y})"),
-            Self::Drag { from_x, from_y, to_x, to_y } => {
-                format!("drag ({from_x},{from_y}) -> ({to_x},{to_y})")
+            Self::Click { button, .. } if button == "right" => on("右键点"),
+            Self::Click { .. } => on("点击"),
+            Self::DoubleClick { .. } => on("双击"),
+            Self::Drag { .. } => "拖动".into(),
+            Self::Type { text } => format!("输入「{}」", short(text, 18)),
+            Self::KeyCombo { keys } => format!("按 {}", keys.iter().map(|k| key_name(k)).collect::<Vec<_>>().join("+")),
+            Self::Scroll { down, right, .. } => {
+                let way = match (*down, *right) {
+                    (d, _) if d > 0 => "下",
+                    (d, _) if d < 0 => "上",
+                    (_, r) if r > 0 => "右",
+                    _ => "左",
+                };
+                format!("向{way}滚动")
             }
-            Self::Type { text } => {
-                let preview: String = text.chars().take(24).collect();
-                format!("type \"{preview}\"")
+            Self::FocusWindow { title } => format!("切到「{}」", short(title, 18)),
+            Self::OpenApp { name } => format!("打开{}", short(name, 18)),
+            Self::OpenUrl { url } => {
+                let host = url.split("://").nth(1).unwrap_or(url).split('/').next().unwrap_or(url);
+                format!("打开 {}", short(host.trim_start_matches("www."), 26))
             }
-            Self::KeyCombo { keys } => format!("key_combo {}", keys.join("+")),
-            Self::Scroll { delta_y, .. } => format!("scroll ({delta_y})"),
-            Self::FocusWindow { title_query } => format!("focus_window \"{title_query}\""),
-            Self::Wait { duration_ms } => format!("wait {duration_ms}ms"),
-            Self::Done { summary } => format!("done: {summary}"),
-            Self::AskHuman { question } => format!("ask: {question}"),
+            Self::Wait { .. } => "等一下".into(),
+            Self::Done { .. } => "完成".into(),
+            Self::AskHuman { .. } => "问你一件事".into(),
         }
     }
 
-    pub fn overlay_rect(&self, target_rect: Option<[i32; 4]>) -> [i32; 4] {
-        if let Some(r) = target_rect {
-            if r[2] > 0 && r[3] > 0 {
-                return r;
-            }
-        }
+    /// The place it lands on, for the box drawn around it.
+    pub fn spot(&self) -> Option<(i32, i32)> {
         match *self {
-            Self::Click { x, y, .. } | Self::DoubleClick { x, y } | Self::Scroll { x, y, .. } => {
-                [x - 22, y - 22, 44, 44]
-            }
-            Self::Drag { to_x, to_y, .. } => [to_x - 24, to_y - 24, 48, 48],
-            _ => [40, 40, 260, 44],
+            Self::Click { x, y, .. } | Self::DoubleClick { x, y } | Self::Scroll { x, y, .. } => Some((x, y)),
+            Self::Drag { from_x, from_y, .. } => Some((from_x, from_y)),
+            _ => None,
+        }
+    }
+
+    /// Goes to whichever window has the keyboard.
+    pub fn types(&self) -> bool {
+        matches!(self, Self::Type { .. } | Self::KeyCombo { .. })
+    }
+}
+
+fn key_name(key: &str) -> String {
+    match key {
+        "ctrl" | "control" => "Ctrl".into(),
+        "win" | "super" | "meta" | "cmd" => "Win".into(),
+        "enter" | "return" => "回车".into(),
+        "space" => "空格".into(),
+        k if k.chars().count() == 1 => k.to_uppercase(),
+        k => {
+            let mut chars = k.chars();
+            chars.next().map(|c| c.to_uppercase().chain(chars).collect()).unwrap_or_default()
         }
     }
 }
 
-/// Parses either raw JSON or a ```json fenced block returned by a vision/control model.
-pub fn parse_planner_decision(raw: &str) -> Result<PlannerDecision, String> {
-    let trimmed = raw.trim();
-    let json_slice = if let Some(start) = trimmed.find('{') {
-        if let Some(end) = trimmed.rfind('}') {
-            &trimmed[start..=end]
-        } else {
-            return Err("模型响应缺少闭合 JSON 大括号".to_string());
-        }
-    } else {
-        return Err("模型响应未包含 JSON 指令".to_string());
+/// Reads the model's answer: the first JSON value in it, holding a list of actions or a single one.
+pub fn parse_plan(raw: &str, sight: &Sight) -> Result<Plan, String> {
+    const MOST_AT_ONCE: usize = 16;
+    let start = raw.find(['{', '[']).ok_or("没有给出动作")?;
+    let v: Value = serde_json::Deserializer::from_str(&raw[start..])
+        .into_iter::<Value>()
+        .next()
+        .ok_or("没有给出动作")?
+        .map_err(|e| format!("JSON 不完整：{e}"))?;
+    let list: Vec<&Value> = match ["do", "sequence", "actions", "steps"].iter().find_map(|k| v[*k].as_array()).or(v.as_array()) {
+        Some(list) => list.iter().collect(),
+        None => vec![["do", "primitive"].iter().map(|k| &v[*k]).find(|p| p.is_object()).unwrap_or(&v)],
     };
-    let val: serde_json::Value =
-        serde_json::from_str(json_slice).map_err(|e| format!("JSON 解析失败: {e}"))?;
-    let thought = val
-        .get("thought")
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .to_string();
-    let target_label = val
-        .get("target_label")
-        .and_then(|v| v.as_str())
-        .map(str::to_string);
-    let target_rect = val.get("target_rect").and_then(|v| {
-        let arr = v.as_array()?;
-        if arr.len() != 4 {
-            return None;
-        }
-        Some([
-            arr[0].as_i64()? as i32,
-            arr[1].as_i64()? as i32,
-            arr[2].as_i64()? as i32,
-            arr[3].as_i64()? as i32,
-        ])
-    });
-
-    // Support both flat `{ "action": "click", "x": ... }`, nested `{ "primitive": { ... } }`,
-    // and batched `{ "actions": [...] }` / `{ "sequence": [...] }`.
-    let sequence: Vec<ActionPrimitive> = val
-        .get("sequence")
-        .or_else(|| val.get("actions"))
-        .and_then(|v| serde_json::from_value(v.clone()).ok())
-        .unwrap_or_default();
-
-    let primitive: ActionPrimitive = if let Some(first) = sequence.first() {
-        first.clone()
-    } else {
-        let action_val = val.get("primitive").unwrap_or(&val);
-        serde_json::from_value(action_val.clone()).map_err(|e| format!("动作原语解析失败: {e}"))?
-    };
-
-    let normalized_coords = val
-        .get("normalized_coords")
-        .and_then(|v| v.as_bool())
-        .unwrap_or(false);
-
-    Ok(PlannerDecision {
-        thought,
-        primitive,
-        sequence,
-        target_label,
-        target_rect,
-        normalized_coords,
-    })
-}
-
-/// Fast local rule matcher: for simple single-button click goals like "点击 保存",
-/// resolves exact UI Automation coordinates immediately without calling a cloud planner.
-pub fn try_local_ui_shortcut(goal: &str, elements: &[UiElementNode]) -> Option<PlannerDecision> {
-    let clean = goal.trim();
-    let lower = clean.to_lowercase();
-
-    // Deterministic keyboard & window instant primitives without an LLM roundtrip
-    let instant_combo: Option<(&str, Vec<&str>)> = match lower.as_str() {
-        "复制" | "copy" => Some(("快捷复制", vec!["ctrl", "c"])),
-        "粘贴" | "paste" => Some(("快捷粘贴", vec!["ctrl", "v"])),
-        "全选" | "select all" => Some(("快捷全选", vec!["ctrl", "a"])),
-        "保存" | "save" => Some(("快捷保存", vec!["ctrl", "s"])),
-        "撤销" | "undo" => Some(("快捷撤销", vec!["ctrl", "z"])),
-        "回车" | "确认" | "enter" => Some(("按下回车", vec!["enter"])),
-        _ => None,
-    };
-    if let Some((desc, keys)) = instant_combo {
-        return Some(PlannerDecision {
-            thought: format!("本地即时指令：{desc}"),
-            primitive: ActionPrimitive::KeyCombo {
-                keys: keys.into_iter().map(str::to_string).collect(),
-            },
-            sequence: Vec::new(),
-            target_label: Some(desc.to_string()),
-            target_rect: None,
-            normalized_coords: false,
-        });
-    }
-    if matches!(lower.as_str(), "向下滚动" | "往下滑" | "scroll down") {
-        return Some(PlannerDecision {
-            thought: "本地即时指令：向下滚动页面".into(),
-            primitive: ActionPrimitive::Scroll { x: 640, y: 400, delta_x: 0, delta_y: -360 },
-            sequence: Vec::new(),
-            target_label: Some("向下滚动".into()),
-            target_rect: None,
-            normalized_coords: false,
-        });
-    }
-    if matches!(lower.as_str(), "向上滚动" | "往上滑" | "scroll up") {
-        return Some(PlannerDecision {
-            thought: "本地即时指令：向上滚动页面".into(),
-            primitive: ActionPrimitive::Scroll { x: 640, y: 400, delta_x: 0, delta_y: 360 },
-            sequence: Vec::new(),
-            target_label: Some("向上滚动".into()),
-            target_rect: None,
-            normalized_coords: false,
-        });
-    }
-    for prefix in ["切换到", "激活窗口", "focus "] {
-        if lower.starts_with(prefix) {
-            let win_q = clean[prefix.len()..].trim();
-            if !win_q.is_empty() && win_q.chars().count() <= 30 {
-                return Some(PlannerDecision {
-                    thought: format!("本地窗口激活：{win_q}"),
-                    primitive: ActionPrimitive::FocusWindow {
-                        title_query: win_q.to_string(),
-                    },
-                    sequence: Vec::new(),
-                    target_label: Some(win_q.to_string()),
-                    target_rect: None,
-                    normalized_coords: false,
-                });
-            }
-        }
-    }
-
-    let prefixes = ["点击", "按下", "打开", "click ", "press "];
-    let mut target = None;
-    for p in prefixes {
-        if lower.starts_with(p) {
-            let offset = p.len();
-            target = Some(clean[offset..].trim().trim_matches(&['"', '\'', '「', '」'][..]));
+    let mut steps = Vec::new();
+    for one in list.into_iter().take(MOST_AT_ONCE) {
+        read_action(one, sight, &mut steps)?;
+        if matches!(steps.last(), Some(Step { action: ActionPrimitive::Done { .. } | ActionPrimitive::AskHuman { .. }, .. })) {
             break;
         }
     }
-    let query = target?.trim();
-    if query.is_empty() || query.contains(' ') && query.chars().count() > 20 {
-        return None;
+    if steps.is_empty() {
+        return Err("没有给出动作".into());
     }
-    let ql = query.to_lowercase();
-    let hit = elements.iter().find(|n| {
-        let nl = n.name.trim().to_lowercase();
-        !nl.is_empty() && (nl == ql || nl.contains(&ql))
-    })?;
-    let [x, y, w, h] = hit.bounding_box;
-    if w <= 0 || h <= 0 {
-        return None;
+    Ok(Plan { say: text(&v, &["say", "thought"]).unwrap_or_default(), steps })
+}
+
+fn read_action(v: &Value, sight: &Sight, out: &mut Vec<Step>) -> Result<(), String> {
+    if v["action"].is_object() {
+        return read_action(&v["action"], sight, out);
     }
-    Some(PlannerDecision {
-        thought: format!("本地 UI 控件快速匹配命中「{}」({}x{}@{},{})", hit.name, w, h, x, y),
-        primitive: ActionPrimitive::Click {
-            x: x + w / 2,
-            y: y + h / 2,
-            button: "left".to_string(),
-        },
-        sequence: Vec::new(),
-        target_label: Some(hit.name.clone()),
-        target_rect: Some(hit.bounding_box),
-        normalized_coords: false,
-    })
+    let kind = text(v, &["action", "type"]).ok_or("动作缺少 action")?.to_lowercase();
+    let mut push = |action, label| out.push(Step { action, label });
+    let click = |(x, y): (i32, i32), button: &str| ActionPrimitive::Click { x, y, button: button.into() };
+    match kind.as_str() {
+        "click" | "left_click" | "right_click" | "double_click" | "tap" => {
+            let (at, label) = sight.target(v)?.ok_or("点击缺少 el 或 x、y")?;
+            let button = if kind == "right_click" { "right".into() } else { text(v, &["button"]).unwrap_or("left".into()) };
+            if kind == "double_click" || v["double"] == true {
+                push(ActionPrimitive::DoubleClick { x: at.0, y: at.1 }, label);
+            } else {
+                push(click(at, &button), label);
+            }
+        }
+        "type" | "input" | "type_text" => {
+            // The text is kept as written, line breaks included.
+            let words = v["text"].as_str().or_else(|| v["content"].as_str()).ok_or("输入缺少 text")?;
+            if let Some((at, label)) = sight.target(v)? {
+                push(click(at, "left"), label);
+            }
+            if v["clear"] == true {
+                push(ActionPrimitive::KeyCombo { keys: vec!["ctrl".into(), "a".into()] }, None);
+            }
+            if !words.is_empty() {
+                push(ActionPrimitive::Type { text: words.to_string() }, None);
+            }
+            if v["enter"] == true {
+                push(ActionPrimitive::KeyCombo { keys: vec!["enter".into()] }, None);
+            }
+        }
+        "key" | "key_combo" | "keys" | "hotkey" | "press" => {
+            let keys = ["keys", "key", "text"].iter().map(|k| keys(&v[*k])).find(|k| !k.is_empty()).ok_or("按键缺少 keys")?;
+            push(ActionPrimitive::KeyCombo { keys }, None);
+        }
+        "scroll" => {
+            let (left, top, right, bottom) = sight.area;
+            let ((x, y), label) = sight.target(v)?.unwrap_or((((left + right) / 2, (top + bottom) / 2), None));
+            let turns = number(&v["amount"]).map(f64::abs).unwrap_or(5.0).clamp(1.0, 30.0) as i32;
+            // Given as a distance instead, it is in pixels, about a hundred to a notch.
+            let notches = |name: &str| number(&v[name]).map(|d| if d.abs() > 30.0 { d / 100.0 } else { d } as i32).unwrap_or(0);
+            let (right, down) = match text(v, &["direction"]).as_deref() {
+                Some("up") => (0, -turns),
+                Some("left") => (-turns, 0),
+                Some("right") => (turns, 0),
+                Some(_) => (0, turns),
+                None => match (notches("delta_x"), notches("delta_y")) {
+                    (0, 0) => (0, turns),
+                    d => d,
+                },
+            };
+            push(ActionPrimitive::Scroll { x, y, right, down }, label);
+        }
+        "drag" => {
+            let ends = pair(&v["from"]).zip(pair(&v["to"])).or_else(|| {
+                let at = |a: &str, b: &str| Some((number(&v[a])?, number(&v[b])?));
+                at("from_x", "from_y").zip(at("to_x", "to_y"))
+            });
+            let (from, to) = ends.ok_or("拖动缺少 from、to")?;
+            let ((from_x, from_y), (to_x, to_y)) = (sight.to_screen(from.0, from.1), sight.to_screen(to.0, to.1));
+            push(ActionPrimitive::Drag { from_x, from_y, to_x, to_y }, None);
+        }
+        "open" | "open_app" | "launch" => {
+            let name = text(v, &["name", "app", "text"]).ok_or("打开缺少 name")?;
+            push(if is_web_address(&name) { ActionPrimitive::OpenUrl { url: with_scheme(&name) } } else { ActionPrimitive::OpenApp { name } }, None);
+        }
+        "url" | "open_url" | "goto" => {
+            let url = with_scheme(&text(v, &["url", "name"]).ok_or("网址缺少 url")?);
+            if !is_web_address(&url) {
+                return Err(format!("不是网址：{url}"));
+            }
+            push(ActionPrimitive::OpenUrl { url }, None);
+        }
+        "focus" | "focus_window" | "switch" => {
+            push(ActionPrimitive::FocusWindow { title: text(v, &["title", "title_query", "name"]).ok_or("切换窗口缺少 title")? }, None);
+        }
+        "wait" => {
+            let ms = number(&v["ms"]).or_else(|| number(&v["duration_ms"])).unwrap_or(600.0);
+            push(ActionPrimitive::Wait { ms: ms.clamp(50.0, 10_000.0) as u64 }, None);
+        }
+        "done" | "finish" | "finished" => {
+            push(ActionPrimitive::Done { summary: text(v, &["summary", "text", "message"]).unwrap_or_else(|| "做好了".into()) }, None);
+        }
+        "ask" | "ask_human" => {
+            push(ActionPrimitive::AskHuman { question: text(v, &["question", "text"]).unwrap_or_else(|| "接下来要你来做".into()) }, None);
+        }
+        other => return Err(format!("没有「{other}」这个动作")),
+    }
+    Ok(())
+}
+
+fn with_scheme(address: &str) -> String {
+    if address.contains("://") { address.to_string() } else { format!("https://{address}") }
+}
+
+/// An http(s) address, with or without the scheme. Anything else a link can start stays out of reach.
+fn is_web_address(s: &str) -> bool {
+    let rest = match s.split_once("://") {
+        Some(("http" | "https", rest)) => rest,
+        Some(_) => return false,
+        None => s,
+    };
+    let host = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let host = host.rsplit_once(':').filter(|(_, port)| port.chars().all(|c| c.is_ascii_digit())).map_or(host, |(h, _)| h);
+    let named = host.rsplit_once('.').is_some_and(|(a, tld)| !a.is_empty() && tld.len() >= 2 && tld.chars().all(|c| c.is_ascii_alphanumeric()));
+    !s.contains(char::is_whitespace) && !host.ends_with(".exe") && (named || (s.contains("://") && host == "localhost"))
+}
+
+/// A goal that is a single action by itself, done without asking a model.
+pub fn instant(goal: &str) -> Option<ActionPrimitive> {
+    let clean = goal.trim().trim_end_matches(['。', '.', '！', '!', '吧']).trim();
+    let lower = clean.to_lowercase();
+    let combo = |keys: &[&str]| Some(ActionPrimitive::KeyCombo { keys: keys.iter().map(|k| k.to_string()).collect() });
+    match lower.as_str() {
+        "复制" | "copy" => return combo(&["ctrl", "c"]),
+        "粘贴" | "paste" => return combo(&["ctrl", "v"]),
+        "全选" | "select all" => return combo(&["ctrl", "a"]),
+        "保存" | "save" => return combo(&["ctrl", "s"]),
+        "撤销" | "undo" => return combo(&["ctrl", "z"]),
+        "回车" | "enter" => return combo(&["enter"]),
+        "回到桌面" | "显示桌面" | "show desktop" => return combo(&["win", "d"]),
+        _ => {}
+    }
+    let after = |prefixes: &[&str]| {
+        let p = prefixes.iter().find(|p| lower.starts_with(**p))?;
+        let rest = clean.get(p.len()..)?.trim().trim_matches(['"', '\'', '「', '」', '“', '”']).trim();
+        // More than a name means there is more to do.
+        let more = ["然后", "并", "再", "，", ",", "；", ";", "、", "里", "的", "和", " and ", " then "];
+        (!rest.is_empty() && rest.chars().count() <= 24 && !more.iter().any(|m| rest.contains(m))).then(|| rest.to_string())
+    };
+    if let Some(title) = after(&["切换到", "切到", "激活窗口", "switch to ", "focus "]) {
+        return Some(ActionPrimitive::FocusWindow { title });
+    }
+    let name = after(&["打开", "启动", "open ", "launch "])?;
+    Some(if is_web_address(&name) { ActionPrimitive::OpenUrl { url: with_scheme(&name) } } else { ActionPrimitive::OpenApp { name } })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    fn el(role: &str, name: &str, bounding_box: [i32; 4]) -> UiElementNode {
+        UiElementNode { role: role.into(), name: name.into(), bounding_box }
+    }
+
+    /// A 2560x1440 screen to the left of the main one, shown at half its size.
+    fn sight() -> Sight {
+        Sight {
+            width: 1280,
+            height: 720,
+            area: (-2560, 0, 0, 1440),
+            elements: vec![el("button", "保存", [-2000, 200, 80, 32]), el("document", "正文", [-2560, 100, 2560, 1300])],
+        }
+    }
+
+    fn actions(raw: &str) -> Vec<ActionPrimitive> {
+        parse_plan(raw, &sight()).unwrap().steps.into_iter().map(|s| s.action).collect()
+    }
+
     #[test]
-    fn parses_fenced_planner_decision() {
-        let raw = "```json\n{\"thought\":\"click save\",\"action\":\"click\",\"x\":120,\"y\":240,\"button\":\"left\",\"target_label\":\"保存\"}\n```";
-        let d = parse_planner_decision(raw).unwrap();
-        assert_eq!(d.thought, "click save");
+    fn a_control_is_clicked_by_its_number_and_a_place_by_the_picture() {
+        let plan = parse_plan("```json\n{\"say\":\"存一下\",\"do\":[{\"action\":\"click\",\"el\":1}]}\n```", &sight()).unwrap();
+        assert_eq!(plan.say, "存一下");
+        assert_eq!(plan.steps[0].action, ActionPrimitive::Click { x: -1960, y: 216, button: "left".into() });
+        assert_eq!(plan.steps[0].label.as_deref(), Some("保存"));
+        // Two pixels off the middle of the button in the picture still lands on its middle.
+        assert_eq!(actions(r#"{"action":"click","x":302,"y":110}"#), [ActionPrimitive::Click { x: -1960, y: 216, button: "left".into() }]);
+        // In the body of a page the place itself counts.
+        assert_eq!(actions(r#"{"action":"click","x":640,"y":360}"#), [ActionPrimitive::Click { x: -1280, y: 720, button: "left".into() }]);
+        assert_eq!(actions(r#"{"action":"click","x":500,"y":500,"normalized_coords":true}"#), [ActionPrimitive::Click { x: -1280, y: 720, button: "left".into() }]);
+        assert!(parse_plan(r#"{"action":"click","el":9}"#, &sight()).is_err());
+        assert_eq!(sight().in_picture(&sight().elements[0]), (300, 108));
+    }
+
+    #[test]
+    fn typing_into_a_box_is_one_action_for_the_model() {
         assert_eq!(
-            d.primitive,
-            ActionPrimitive::Click {
-                x: 120,
-                y: 240,
-                button: "left".to_string()
-            }
+            actions(r#"{"do":[{"action":"type","el":1,"text":"你好","clear":true,"enter":true},{"action":"done"},{"action":"click","el":1}]}"#),
+            [
+                ActionPrimitive::Click { x: -1960, y: 216, button: "left".into() },
+                ActionPrimitive::KeyCombo { keys: vec!["ctrl".into(), "a".into()] },
+                ActionPrimitive::Type { text: "你好".into() },
+                ActionPrimitive::KeyCombo { keys: vec!["enter".into()] },
+                ActionPrimitive::Done { summary: "做好了".into() },
+            ]
         );
     }
 
     #[test]
-    fn local_fast_matcher_hits_ui_button() {
-        let nodes = vec![UiElementNode {
-            role: "button".to_string(),
-            name: "立即保存".to_string(),
-            bounding_box: [100, 200, 80, 32],
-        }];
-        let d = try_local_ui_shortcut("点击立即保存", &nodes).unwrap();
-        assert_eq!(
-            d.primitive,
-            ActionPrimitive::Click {
-                x: 140,
-                y: 216,
-                button: "left".to_string()
-            }
-        );
-
-        let batch = parse_planner_decision(
-            r#"{"thought":"fill & submit","sequence":[{"action":"click","x":10,"y":20},{"action":"type","text":"hello"},{"action":"key_combo","keys":["enter"]}]}"#,
-        )
-        .unwrap();
-        assert_eq!(batch.sequence.len(), 3);
-        assert!(matches!(batch.primitive, ActionPrimitive::Click { x: 10, y: 20, .. }));
+    fn answers_shaped_a_little_differently_are_understood() {
+        assert_eq!(actions(r#"{"thought":"x","sequence":[{"action":"key_combo","keys":"Ctrl+S"}]} 好了"#), [ActionPrimitive::KeyCombo { keys: vec!["ctrl".into(), "s".into()] }]);
+        assert_eq!(actions(r#"{"action":"scroll","delta_y":500}"#), [ActionPrimitive::Scroll { x: -1280, y: 720, right: 0, down: 5 }]);
+        assert_eq!(actions(r#"{"action":"scroll","direction":"up","amount":3,"el":2}"#), [ActionPrimitive::Scroll { x: -1280, y: 750, right: 0, down: -3 }]);
+        assert_eq!(actions(r#"{"action":"open","name":"github.com/buer"}"#), [ActionPrimitive::OpenUrl { url: "https://github.com/buer".into() }]);
+        assert!(parse_plan(r#"{"action":"url","url":"file:///c:/windows"}"#, &sight()).is_err());
+        assert!(parse_plan("我看不到屏幕", &sight()).is_err());
+        assert!(parse_plan(r#"{"do":[{"action":"click","el":"#, &sight()).is_err());
     }
 
     #[test]
-    fn denormalizes_negative_monitor_and_snaps_to_uia_center() {
-        assert_eq!(denormalize_coord(500, -1920, 3840, true), 0);
-        assert_eq!(denormalize_coord(1000, 0, 1920, true), 1919);
-        assert_eq!(denormalize_coord(320, 0, 1920, false), 320);
+    fn a_goal_that_is_one_action_needs_no_model() {
+        assert_eq!(instant("打开记事本。"), Some(ActionPrimitive::OpenApp { name: "记事本".into() }));
+        assert_eq!(instant("open github.com"), Some(ActionPrimitive::OpenUrl { url: "https://github.com".into() }));
+        assert_eq!(instant("切换到微信"), Some(ActionPrimitive::FocusWindow { title: "微信".into() }));
+        assert_eq!(instant("复制"), Some(ActionPrimitive::KeyCombo { keys: vec!["ctrl".into(), "c".into()] }));
+        assert_eq!(instant("打开记事本，写一首诗"), None);
+        assert_eq!(instant("打开微信里的文件传输助手"), None);
+        assert_eq!(instant("帮我订票"), None);
+    }
 
-        let nodes = vec![UiElementNode {
-            role: "button".into(),
-            name: "Submit".into(),
-            bounding_box: [400, 300, 100, 40],
-        }];
-        let (sx, sy, hit) = snap_to_uia_center(412, 315, &nodes, 24);
-        assert_eq!((sx, sy), (450, 320));
-        assert_eq!(hit.as_deref(), Some("Submit"));
+    #[test]
+    fn actions_read_as_words() {
+        let at = ActionPrimitive::Click { x: 1, y: 1, button: "left".into() };
+        assert_eq!(at.describe(Some("保存")), "点击「保存」");
+        assert_eq!(at.describe(None), "点击");
+        assert_eq!(ActionPrimitive::KeyCombo { keys: vec!["ctrl".into(), "s".into()] }.describe(None), "按 Ctrl+S");
+        assert_eq!(ActionPrimitive::OpenUrl { url: "https://www.example.com/a/b".into() }.describe(None), "打开 example.com");
     }
 }

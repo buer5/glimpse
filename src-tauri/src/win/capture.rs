@@ -8,9 +8,9 @@ use windows::Win32::{
         Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS},
         Gdi::{
             BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject, GetDC,
-            GetDIBits, GetMonitorInfoW, MonitorFromPoint, MonitorFromWindow, ReleaseDC,
+            GetDIBits, GetMonitorInfoW, MonitorFromPoint, MonitorFromWindow, ReleaseDC, SetStretchBltMode, StretchBlt,
             SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, MONITORINFO,
-            MONITOR_DEFAULTTOPRIMARY, MONITOR_DEFAULTTONEAREST, SRCCOPY,
+            MONITOR_DEFAULTTOPRIMARY, MONITOR_DEFAULTTONEAREST, HALFTONE, SRCCOPY,
         },
     },
     System::Threading::{
@@ -18,9 +18,9 @@ use windows::Win32::{
         PROCESS_QUERY_LIMITED_INFORMATION,
     },
     UI::WindowsAndMessaging::{
-        EnumWindows, GetForegroundWindow, GetWindow, GetWindowLongPtrW, GetWindowRect,
+        EnumWindows, FindWindowW, GetAncestor, GetForegroundWindow, GetWindow, GetWindowLongPtrW, GetWindowRect,
         GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsIconic,
-        IsWindowVisible, GWL_EXSTYLE, GW_HWNDNEXT, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+        IsWindowVisible, ShowWindow, WindowFromPoint, GA_ROOT, GWL_EXSTYLE, GW_HWNDNEXT, SW_HIDE, SW_SHOWNA, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
         WS_EX_TOPMOST,
     },
 };
@@ -77,358 +77,61 @@ pub fn hamming_distance(a: u64, b: u64) -> u32 {
     (a ^ b).count_ones()
 }
 
-/// Result of a low-latency control-mode frame capture.
-#[derive(Debug, Clone, serde::Serialize)]
-pub struct ControlFrameResult {
+/// One look at a monitor, scaled down, as BGRA rows from the top.
+pub struct Frame {
     pub width: u32,
     pub height: u32,
-    pub skipped: bool,
-    pub diff_ratio: f32,
-    pub capture_ms: f64,
-    pub encode_ms: f64,
-    pub bytes_len: usize,
-    pub block_hashes: Vec<u64>,
-    pub jpeg_base64: Option<String>,
+    bgra: Vec<u8>,
 }
 
-/// Computes an 8×8 grid of lightweight luminance checksums for fast block-level diff detection.
-pub fn compute_block_hashes(img: &RgbImage) -> Vec<u64> {
-    const GRID: u32 = 8;
-    let w = img.width().max(1);
-    let h = img.height().max(1);
-    let mut out = Vec::with_capacity((GRID * GRID) as usize);
-    for gy in 0..GRID {
-        for gx in 0..GRID {
-            let x0 = gx * w / GRID;
-            let x1 = ((gx + 1) * w / GRID).max(x0 + 1);
-            let y0 = gy * h / GRID;
-            let y1 = ((gy + 1) * h / GRID).max(y0 + 1);
-            let step_x = ((x1 - x0) / 4).max(1);
-            let step_y = ((y1 - y0) / 4).max(1);
-            let mut acc: u64 = 14695981039346656037;
-            let mut y = y0;
-            while y < y1 {
-                let mut x = x0;
-                while x < x1 {
-                    let p = img.get_pixel(x.min(w - 1), y.min(h - 1)).0;
-                    let lum = ((p[0] as u64 * 299 + p[1] as u64 * 587 + p[2] as u64 * 114) / 1000) >> 2;
-                    acc ^= lum;
-                    acc = acc.wrapping_mul(1099511628211);
-                    x += step_x;
-                }
-                y += step_y;
-            }
-            out.push(acc);
+impl Frame {
+    /// Whether enough of the picture is different to matter: a caret that blinks does not count.
+    pub fn differs_from(&self, before: &Frame) -> bool {
+        const NOTICEABLE: u8 = 14;
+        const PIXELS: usize = 40;
+        if (self.width, self.height) != (before.width, before.height) {
+            return true;
         }
+        self.bgra
+            .chunks_exact(4)
+            .zip(before.bgra.chunks_exact(4))
+            .filter(|(a, b)| (0..3).any(|c| a[c].abs_diff(b[c]) > NOTICEABLE))
+            .nth(PIXELS)
+            .is_some()
     }
-    out
-}
 
-/// Fraction of differing blocks between two equal-sized block-hash grids (`0.0..=1.0`).
-pub fn block_diff_ratio(prev: &[u64], cur: &[u64]) -> f32 {
-    if prev.len() != cur.len() || cur.is_empty() {
-        return 1.0;
-    }
-    let changed = prev.iter().zip(cur.iter()).filter(|(a, b)| a != b).count();
-    changed as f32 / cur.len() as f32
-}
-
-pub const MAX_CONTROL_FRAME_BYTES: usize = 190 * 1024;
-
-/// Downscales `img` into a `48x27` luminance buffer for fast grayscale frame-diff gating.
-pub fn compute_grayscale_thumb(img: &RgbImage) -> Vec<u8> {
-    let small = image::imageops::resize(img, 48, 27, FilterType::Nearest);
-    small
-        .pixels()
-        .map(|p| ((p[0] as u16 * 77 + p[1] as u16 * 150 + p[2] as u16 * 29) >> 8) as u8)
-        .collect()
-}
-
-/// Returns normalized `[0.0..=1.0]` pixel-change fraction between two `48x27` grayscale thumbs.
-pub fn grayscale_diff_ratio(prev: &[u8], cur: &[u8]) -> f32 {
-    if prev.len() != cur.len() || cur.is_empty() {
-        return 1.0;
-    }
-    let changed = prev
-        .iter()
-        .zip(cur.iter())
-        .filter(|(&a, &b)| a.abs_diff(b) > 10)
-        .count();
-    changed as f32 / cur.len() as f32
-}
-
-/// Crops a local region around `(cursor_x, cursor_y)` in screen coordinates and zooms it to
-/// `zoom_width` for dense small-icon disambiguation (`Crop & Zoom`).
-pub fn crop_and_zoom_region(
-    img: &RgbImage,
-    cursor_x: i32,
-    cursor_y: i32,
-    crop_w: u32,
-    crop_h: u32,
-    zoom_width: u32,
-    quality: u8,
-) -> Option<String> {
-    if img.width() == 0 || img.height() == 0 {
-        return None;
-    }
-    let cw = crop_w.clamp(64, img.width());
-    let ch = crop_h.clamp(48, img.height());
-    let x0 = (cursor_x - (cw as i32) / 2).clamp(0, (img.width() - cw) as i32) as u32;
-    let y0 = (cursor_y - (ch as i32) / 2).clamp(0, (img.height() - ch) as i32) as u32;
-    let cropped = image::imageops::crop_imm(img, x0, y0, cw, ch).to_image();
-    let zw = zoom_width.max(cw);
-    let zh = ((ch as f64 * zw as f64) / cw as f64).round().max(1.0) as u32;
-    let zoomed = image::imageops::resize(&cropped, zw, zh, FilterType::Triangle);
-    let mut buf = Vec::with_capacity(32 * 1024);
-    let mut enc = JpegEncoder::new_with_quality(&mut buf, quality.clamp(45, 90));
-    enc.encode_image(&zoomed).ok()?;
-    Some(B64.encode(&buf))
-}
-
-/// Encodes a control frame with block-level + grayscale change detection, capping JPEG size at
-/// `<= 190 KB` (`MAX_CONTROL_FRAME_BYTES`) for low-latency streaming.
-pub fn encode_control_frame(
-    img: &RgbImage,
-    target_width: u32,
-    prev_blocks: Option<&[u64]>,
-    quality: u8,
-    min_diff: f32,
-    capture_ms: f64,
-) -> ControlFrameResult {
-    let cur_blocks = compute_block_hashes(img);
-    let diff = prev_blocks.map_or(1.0, |p| block_diff_ratio(p, &cur_blocks));
-    if prev_blocks.is_some() && diff < min_diff {
-        return ControlFrameResult {
-            width: img.width(),
-            height: img.height(),
-            skipped: true,
-            diff_ratio: diff,
-            capture_ms,
-            encode_ms: 0.0,
-            bytes_len: 0,
-            block_hashes: cur_blocks,
-            jpeg_base64: None,
-        };
-    }
-    let t_enc = std::time::Instant::now();
-    let scaled = if target_width > 0 && img.width() > target_width {
-        let th = ((img.height() as f64 * target_width as f64) / img.width() as f64).round().max(1.0) as u32;
-        image::imageops::resize(img, target_width, th, FilterType::Triangle)
-    } else {
-        img.clone()
-    };
-    let mut q = quality.clamp(40, 90);
-    let mut buf = Vec::with_capacity(64 * 1024);
-    loop {
-        buf.clear();
-        let mut enc = JpegEncoder::new_with_quality(&mut buf, q);
-        let _ = enc.encode_image(&scaled);
-        if buf.len() <= MAX_CONTROL_FRAME_BYTES || q <= 42 {
-            break;
-        }
-        q = q.saturating_sub(12).max(42);
-    }
-    let encode_ms = t_enc.elapsed().as_secs_f64() * 1000.0;
-    let bytes_len = buf.len();
-    ControlFrameResult {
-        width: scaled.width(),
-        height: scaled.height(),
-        skipped: false,
-        diff_ratio: diff,
-        capture_ms,
-        encode_ms,
-        bytes_len,
-        block_hashes: cur_blocks,
-        jpeg_base64: Some(B64.encode(&buf)),
+    pub fn jpeg_base64(&self) -> Result<String, String> {
+        let rgb: Vec<u8> = self.bgra.chunks_exact(4).flat_map(|p| [p[2], p[1], p[0]]).collect();
+        let mut out = Vec::with_capacity(96 * 1024);
+        JpegEncoder::new_with_quality(&mut out, 74)
+            .encode(&rgb, self.width, self.height, image::ExtendedColorType::Rgb8)
+            .map_err(|e| format!("压缩截图失败：{e}"))?;
+        Ok(B64.encode(out))
     }
 }
 
-/// Captures the primary monitor via non-blocking DXGI Desktop Duplication (falling back to GDI
-/// when DXGI is unavailable) and encodes with diff gating (`<= 190 KB`).
-pub fn capture_control_frame(
-    target_width: u32,
-    prev_blocks: Option<&[u64]>,
-    quality: u8,
-) -> Result<ControlFrameResult, String> {
-    let t0 = std::time::Instant::now();
-    let img = capture_desktop_fast_rgb()?;
-    let capture_ms = t0.elapsed().as_secs_f64() * 1000.0;
-    let res = encode_control_frame(&img, target_width, prev_blocks, quality, 0.02, capture_ms);
-    crate::storage::logs::append(
-        "control",
-        &format!(
-            "frame {}x{} cap={:.1}ms enc={:.1}ms diff={:.2} skipped={} bytes={}",
-            res.width, res.height, res.capture_ms, res.encode_ms, res.diff_ratio, res.skipped, res.bytes_len
-        ),
-    );
-    Ok(res)
-}
-
+/// Reads the part `(left, top, right, bottom)` of the screen, at most `max_width` wide. It goes through GDI:
+/// a desktop duplication that was only just opened hands out a black first frame.
 #[cfg(windows)]
-fn capture_dxgi_frame_rgb() -> Result<RgbImage, String> {
-    use windows::core::Interface;
-    use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_HARDWARE;
-    use windows::Win32::Graphics::Direct3D11::{
-        D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext, ID3D11Texture2D,
-        D3D11_CPU_ACCESS_READ, D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_MAPPED_SUBRESOURCE,
-        D3D11_MAP_READ, D3D11_SDK_VERSION, D3D11_TEXTURE2D_DESC, D3D11_USAGE_STAGING,
-    };
-    use windows::Win32::Graphics::Dxgi::{
-        IDXGIDevice, IDXGIOutput1, IDXGIOutputDuplication, IDXGIResource, DXGI_OUTDUPL_FRAME_INFO,
-    };
+pub fn grab_screen(rect: (i32, i32, i32, i32), max_width: i32) -> Result<Frame, String> {
+    let (w, h) = ((rect.2 - rect.0).max(1), (rect.3 - rect.1).max(1));
+    let out_w = w.min(max_width);
+    let out_h = ((h as i64 * out_w as i64) / w as i64).max(1) as i32;
     unsafe {
-        let mut device: Option<ID3D11Device> = None;
-        let mut ctx: Option<ID3D11DeviceContext> = None;
-        D3D11CreateDevice(
-            None,
-            D3D_DRIVER_TYPE_HARDWARE,
-            None,
-            D3D11_CREATE_DEVICE_BGRA_SUPPORT,
-            None,
-            D3D11_SDK_VERSION,
-            Some(&mut device),
-            None,
-            Some(&mut ctx),
-        )
-        .map_err(|e| format!("D3D11CreateDevice: {e}"))?;
-        let device = device.ok_or_else(|| "no d3d11 device".to_string())?;
-        let ctx = ctx.ok_or_else(|| "no d3d11 context".to_string())?;
-        let dxgi_dev: IDXGIDevice = device.cast().map_err(|e| format!("dxgi_dev: {e}"))?;
-        let adapter = dxgi_dev.GetAdapter().map_err(|e| format!("GetAdapter: {e}"))?;
-        let output = adapter.EnumOutputs(0).map_err(|e| format!("EnumOutputs: {e}"))?;
-        let output1: IDXGIOutput1 = output.cast().map_err(|e| format!("IDXGIOutput1: {e}"))?;
-        let dupl: IDXGIOutputDuplication = output1
-            .DuplicateOutput(&device)
-            .map_err(|e| format!("DuplicateOutput: {e}"))?;
-
-        let mut frame_info = DXGI_OUTDUPL_FRAME_INFO::default();
-        let mut res: Option<IDXGIResource> = None;
-        dupl.AcquireNextFrame(16, &mut frame_info, &mut res)
-            .map_err(|e| format!("AcquireNextFrame: {e}"))?;
-        let tex: ID3D11Texture2D = res
-            .ok_or_else(|| "missing dxgi resource".to_string())?
-            .cast()
-            .map_err(|e| format!("tex cast: {e}"))?;
-        let mut desc = D3D11_TEXTURE2D_DESC::default();
-        tex.GetDesc(&mut desc);
-        desc.Usage = D3D11_USAGE_STAGING;
-        desc.BindFlags = 0;
-        desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ.0 as u32;
-        desc.MiscFlags = 0;
-        let mut staging: Option<ID3D11Texture2D> = None;
-        device
-            .CreateTexture2D(&desc, None, Some(&mut staging))
-            .map_err(|e| format!("CreateTexture2D: {e}"))?;
-        let staging = staging.ok_or_else(|| "no staging tex".to_string())?;
-        ctx.CopyResource(&staging, &tex);
-        let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
-        ctx.Map(&staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))
-            .map_err(|e| format!("Map: {e}"))?;
-
-        let w = desc.Width as usize;
-        let h = desc.Height as usize;
-        let pitch = mapped.RowPitch as usize;
-        let ptr = mapped.pData as *const u8;
-        let mut rgb = Vec::with_capacity(w * h * 3);
-        for y in 0..h {
-            let row = std::slice::from_raw_parts(ptr.add(y * pitch), w * 4);
-            for px in row.chunks_exact(4) {
-                rgb.push(px[2]);
-                rgb.push(px[1]);
-                rgb.push(px[0]);
-            }
+        let screen = GetDC(None);
+        if screen.is_invalid() {
+            return Err("读不到屏幕".into());
         }
-        ctx.Unmap(&staging, 0);
-        let _ = dupl.ReleaseFrame();
-        RgbImage::from_raw(desc.Width, desc.Height, rgb)
-            .ok_or_else(|| "failed to build RgbImage from DXGI".to_string())
-    }
-}
-
-/// Captures primary screen via DXGI Desktop Duplication first, falling back to GDI BitBlt.
-pub fn capture_desktop_fast_rgb() -> Result<RgbImage, String> {
-    #[cfg(windows)]
-    {
-        if let Ok(img) = capture_dxgi_frame_rgb() {
-            return Ok(img);
-        }
-        return capture_primary_rgb();
-    }
-    #[cfg(not(windows))]
-    {
-        Err("desktop capture unsupported on this platform".to_string())
-    }
-}
-
-static RING_ACTIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-static RING_BUFFER: std::sync::OnceLock<std::sync::Mutex<std::collections::VecDeque<ControlFrameResult>>> =
-    std::sync::OnceLock::new();
-
-fn ring_store() -> &'static std::sync::Mutex<std::collections::VecDeque<ControlFrameResult>> {
-    RING_BUFFER.get_or_init(|| std::sync::Mutex::new(std::collections::VecDeque::with_capacity(8)))
-}
-
-/// Starts the non-blocking 20 FPS local capture ring buffer for low-latency control runs.
-pub fn start_control_ring(target_width: u32, quality: u8) {
-    use std::sync::atomic::Ordering;
-    if RING_ACTIVE.swap(true, Ordering::AcqRel) {
-        return;
-    }
-    std::thread::spawn(move || {
-        let mut prev_blocks: Option<Vec<u64>> = None;
-        while RING_ACTIVE.load(Ordering::Acquire) {
-            if let Ok(res) = capture_control_frame(target_width, prev_blocks.as_deref(), quality) {
-                if !res.skipped {
-                    prev_blocks = Some(res.block_hashes.clone());
-                    let mut buf = ring_store().lock().unwrap();
-                    if buf.len() >= 8 {
-                        buf.pop_front();
-                    }
-                    buf.push_back(res);
-                }
-            }
-            std::thread::sleep(std::time::Duration::from_millis(50));
-        }
-    });
-}
-
-pub fn stop_control_ring() {
-    RING_ACTIVE.store(false, std::sync::atomic::Ordering::Release);
-    ring_store().lock().unwrap().clear();
-}
-
-pub fn latest_ring_frame() -> Option<ControlFrameResult> {
-    ring_store().lock().unwrap().back().cloned()
-}
-
-#[cfg(windows)]
-fn capture_primary_rgb() -> Result<RgbImage, String> {
-    unsafe {
-        let hdc_screen = GetDC(None);
-        if hdc_screen.0.is_null() {
-            return Err("无法获取屏幕 DC".to_string());
-        }
-        let mut mi = MONITORINFO {
-            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
-            ..Default::default()
-        };
-        let mon = MonitorFromPoint(windows::Win32::Foundation::POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY);
-        let (left, top, w, h) = if GetMonitorInfoW(mon, &mut mi).as_bool() {
-            let r = mi.rcMonitor;
-            (r.left, r.top, (r.right - r.left).max(1), (r.bottom - r.top).max(1))
-        } else {
-            let _ = ReleaseDC(None, hdc_screen);
-            return Err("无法获取主显示器尺寸".to_string());
-        };
-        let hdc_mem = CreateCompatibleDC(hdc_screen);
-        let hbm = CreateCompatibleBitmap(hdc_screen, w, h);
-        let old = SelectObject(hdc_mem, hbm);
-        let _ = BitBlt(hdc_mem, 0, 0, w, h, hdc_screen, left, top, SRCCOPY);
-        let mut bmi = BITMAPINFO {
+        let mem = CreateCompatibleDC(screen);
+        let bitmap = CreateCompatibleBitmap(screen, out_w, out_h);
+        let old = SelectObject(mem, bitmap);
+        SetStretchBltMode(mem, HALFTONE);
+        let drawn = StretchBlt(mem, 0, 0, out_w, out_h, screen, rect.0, rect.1, w, h, SRCCOPY).as_bool();
+        let mut info = BITMAPINFO {
             bmiHeader: BITMAPINFOHEADER {
                 biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
-                biWidth: w,
-                biHeight: -h,
+                biWidth: out_w,
+                biHeight: -out_h,
                 biPlanes: 1,
                 biBitCount: 32,
                 biCompression: BI_RGB.0,
@@ -436,36 +139,165 @@ fn capture_primary_rgb() -> Result<RgbImage, String> {
             },
             ..Default::default()
         };
-        let mut bgra = vec![0u8; (w * h * 4) as usize];
-        let copied = GetDIBits(
-            hdc_mem,
-            hbm,
-            0,
-            h as u32,
-            Some(bgra.as_mut_ptr() as *mut _),
-            &mut bmi,
-            DIB_RGB_COLORS,
-        );
-        SelectObject(hdc_mem, old);
-        let _ = DeleteObject(hbm);
-        let _ = DeleteDC(hdc_mem);
-        let _ = ReleaseDC(None, hdc_screen);
-        if copied == 0 {
-            return Err("读取屏幕像素失败".to_string());
+        let mut bgra = vec![0u8; out_w as usize * out_h as usize * 4];
+        let rows = GetDIBits(mem, bitmap, 0, out_h as u32, Some(bgra.as_mut_ptr() as *mut _), &mut info, DIB_RGB_COLORS);
+        SelectObject(mem, old);
+        let _ = DeleteObject(bitmap);
+        let _ = DeleteDC(mem);
+        ReleaseDC(None, screen);
+        if !drawn || rows == 0 {
+            return Err("读不到屏幕".into());
         }
-        let mut rgb = Vec::with_capacity((w * h * 3) as usize);
-        for px in bgra.chunks_exact(4) {
-            rgb.push(px[2]);
-            rgb.push(px[1]);
-            rgb.push(px[0]);
-        }
-        RgbImage::from_raw(w as u32, h as u32, rgb).ok_or_else(|| "构造帧缓冲失败".to_string())
+        Ok(Frame { width: out_w as u32, height: out_h as u32, bgra })
     }
 }
 
 #[cfg(not(windows))]
-fn capture_primary_rgb() -> Result<RgbImage, String> {
-    Err("仅支持 Windows 屏幕采集".to_string())
+pub fn grab_screen(_rect: (i32, i32, i32, i32), _max_width: i32) -> Result<Frame, String> {
+    Err("只支持 Windows".into())
+}
+
+/// The window the user works in, ours left out: `(handle, process, title, its monitor)`. Unlike
+/// `get_foreground_context` it also names the Start menu and other shell surfaces while they are in front.
+#[cfg(windows)]
+pub fn window_in_front() -> (isize, String, String, (i32, i32, i32, i32)) {
+    unsafe {
+        let front = GetForegroundWindow();
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(front, Some(&mut pid));
+        let hwnd = if pid != 0 && pid != GetCurrentProcessId() { Some(front) } else { resolve_target_foreground_window() };
+        let monitor = match hwnd {
+            Some(h) => MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST),
+            None => MonitorFromPoint(windows::Win32::Foundation::POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY),
+        };
+        let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+        let _ = GetMonitorInfoW(monitor, &mut mi);
+        let area = (mi.rcMonitor.left, mi.rcMonitor.top, mi.rcMonitor.right, mi.rcMonitor.bottom);
+        match hwnd {
+            Some(h) => (h.0 as isize, get_process_basename(h), get_window_title(h), area),
+            None => (0, "explorer.exe".into(), "桌面".into(), area),
+        }
+    }
+}
+
+#[cfg(not(windows))]
+pub fn window_in_front() -> (isize, String, String, (i32, i32, i32, i32)) {
+    (0, String::new(), String::new(), (0, 0, 1920, 1080))
+}
+
+pub fn taskbar_window() -> isize {
+    #[cfg(windows)]
+    unsafe {
+        use windows::core::w;
+        FindWindowW(w!("Shell_TrayWnd"), None).map_or(0, |h| h.0 as isize)
+    }
+    #[cfg(not(windows))]
+    0
+}
+
+/// Whether Windows keeps our clicks and keys away from this window, or from the one at `spot`, because it runs with
+/// higher rights than we do. It drops them without an error.
+#[cfg(windows)]
+pub fn out_of_reach(window: isize, spot: Option<(i32, i32)>) -> bool {
+    use windows::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows::Win32::Security::{
+        GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, TokenIntegrityLevel, TOKEN_MANDATORY_LABEL, TOKEN_QUERY,
+    };
+    use windows::Win32::System::Threading::OpenProcessToken;
+
+    unsafe fn rights(pid: u32) -> Option<u32> {
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+        let mut token = HANDLE::default();
+        let opened = OpenProcessToken(process, TOKEN_QUERY, &mut token);
+        let _ = CloseHandle(process);
+        opened.ok()?;
+        // Room for the label and the SID behind it, aligned for the pointer inside.
+        let mut room = [0u64; 16];
+        let mut used = 0u32;
+        let read = GetTokenInformation(token, TokenIntegrityLevel, Some(room.as_mut_ptr().cast()), std::mem::size_of_val(&room) as u32, &mut used);
+        let _ = CloseHandle(token);
+        read.ok()?;
+        let sid = (*room.as_ptr().cast::<TOKEN_MANDATORY_LABEL>()).Label.Sid;
+        Some(*GetSidSubAuthority(sid, (*GetSidSubAuthorityCount(sid)).checked_sub(1)? as u32))
+    }
+    unsafe {
+        let owner = |hwnd: HWND| {
+            let mut pid = 0u32;
+            GetWindowThreadProcessId(hwnd, Some(&mut pid));
+            pid
+        };
+        let ours = GetCurrentProcessId();
+        let under = spot.map(|(x, y)| owner(WindowFromPoint(windows::Win32::Foundation::POINT { x, y }))).filter(|p| *p != 0 && *p != ours);
+        let pid = under.unwrap_or_else(|| owner(HWND(window as *mut _)));
+        pid != 0 && rights(pid).zip(rights(ours)).is_some_and(|(theirs, mine)| theirs > mine)
+    }
+}
+
+#[cfg(not(windows))]
+pub fn out_of_reach(_window: isize, _spot: Option<(i32, i32)>) -> bool {
+    false
+}
+
+/// Keeps a window of ours that lay under the mouse hidden until it is dropped.
+pub struct Aside(Option<isize>);
+
+/// Takes our own window away from a place that is about to be clicked, so that the click reaches what is below.
+pub fn step_aside(x: i32, y: i32) -> Aside {
+    #[cfg(windows)]
+    unsafe {
+        let hwnd = GetAncestor(WindowFromPoint(windows::Win32::Foundation::POINT { x, y }), GA_ROOT);
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        if pid == GetCurrentProcessId() {
+            let _ = ShowWindow(hwnd, SW_HIDE);
+            return Aside(Some(hwnd.0 as isize));
+        }
+    }
+    let _ = (x, y);
+    Aside(None)
+}
+
+impl Drop for Aside {
+    fn drop(&mut self) {
+        #[cfg(windows)]
+        if let Some(hwnd) = self.0 {
+            let _ = unsafe { ShowWindow(HWND(hwnd as *mut _), SW_SHOWNA) };
+        }
+    }
+}
+
+/// The windows that can be switched to, the front one first: `(handle, process, title)`.
+#[cfg(windows)]
+pub fn open_windows() -> Vec<(isize, String, String)> {
+    unsafe extern "system" fn each(hwnd: HWND, out: LPARAM) -> BOOL {
+        let out = &mut *(out.0 as *mut Vec<(isize, String, String)>);
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        if !IsWindowVisible(hwnd).as_bool() || pid == GetCurrentProcessId() {
+            return BOOL(1);
+        }
+        let mut cloaked = 0u32;
+        let _ = DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, &mut cloaked as *mut u32 as *mut _, 4);
+        let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+        if cloaked != 0 || ex & (WS_EX_TOOLWINDOW.0 | WS_EX_NOACTIVATE.0) != 0 {
+            return BOOL(1);
+        }
+        let (title, app) = (get_window_title(hwnd), get_process_basename(hwnd));
+        if !is_system_shell_window(&app, &title) {
+            out.push((hwnd.0 as isize, app, title));
+        }
+        BOOL(1)
+    }
+    let mut out: Vec<(isize, String, String)> = Vec::new();
+    unsafe {
+        let _ = EnumWindows(Some(each), LPARAM(&mut out as *mut _ as isize));
+    }
+    out
+}
+
+#[cfg(not(windows))]
+pub fn open_windows() -> Vec<(isize, String, String)> {
+    Vec::new()
 }
 
 impl CapturedFrame {
@@ -1073,37 +905,29 @@ mod tests {
     }
 
     #[test]
-    fn control_frame_skips_unchanged_1080p_and_encodes_changes() {
-        let img = RgbImage::from_pixel(1920, 1080, image::Rgb([24, 32, 48]));
-        let first = encode_control_frame(&img, 1280, None, 70, 0.02, 0.0);
-        assert!(!first.skipped && first.width == 1280 && first.jpeg_base64.is_some());
-        let second = encode_control_frame(&img, 1280, Some(&first.block_hashes), 70, 0.02, 0.0);
-        assert!(second.skipped && second.jpeg_base64.is_none());
-        let mut changed = img.clone();
-        for y in 100..400 {
-            for x in 100..600 {
-                changed.put_pixel(x, y, image::Rgb([240, 120, 40]));
-            }
-        }
-        let third = encode_control_frame(&changed, 1280, Some(&first.block_hashes), 70, 0.02, 0.0);
-        assert!(!third.skipped && third.diff_ratio >= 0.02 && third.bytes_len > 0);
-        assert!(third.bytes_len <= MAX_CONTROL_FRAME_BYTES);
+    fn a_frame_differs_by_what_can_be_seen() {
+        let blank = |v: u8| Frame { width: 64, height: 32, bgra: vec![v; 64 * 32 * 4] };
+        assert!(!blank(30).differs_from(&blank(30)));
+        assert!(!blank(30).differs_from(&blank(36)));
+        assert!(blank(30).differs_from(&blank(90)));
+        // A caret is a few pixels.
+        let mut caret = blank(30);
+        caret.bgra[..16 * 4].fill(255);
+        assert!(!caret.differs_from(&blank(30)));
+        assert!(blank(30).jpeg_base64().unwrap().starts_with("/9j/"));
     }
 
+    /// What reaches the model has to show the screen: a black picture is how this once went wrong.
     #[test]
-    fn grayscale_diff_and_crop_zoom_work() {
-        let a = RgbImage::from_pixel(1280, 720, image::Rgb([30, 30, 30]));
-        let mut b = a.clone();
-        for y in 100..300 {
-            for x in 100..400 {
-                b.put_pixel(x, y, image::Rgb([220, 220, 220]));
-            }
-        }
-        let ga = compute_grayscale_thumb(&a);
-        let gb = compute_grayscale_thumb(&b);
-        assert_eq!(grayscale_diff_ratio(&ga, &ga), 0.0);
-        assert!(grayscale_diff_ratio(&ga, &gb) > 0.05);
-        let crop = crop_and_zoom_region(&b, 250, 200, 240, 160, 480, 72);
-        assert!(crop.is_some());
+    #[ignore = "needs a desktop"]
+    fn a_grab_shows_the_screen() {
+        let (_, _, _, area) = window_in_front();
+        let started = std::time::Instant::now();
+        let frame = grab_screen(area, 1280).unwrap();
+        let grabbed = started.elapsed();
+        let jpeg = frame.jpeg_base64().unwrap();
+        let shades: std::collections::HashSet<[u8; 3]> = frame.bgra.chunks_exact(4).map(|p| [p[0], p[1], p[2]]).collect();
+        println!("{}x{} 截屏 {grabbed:?} 连压缩 {:?} {} 字节 {} 种颜色", frame.width, frame.height, started.elapsed(), jpeg.len() * 3 / 4, shades.len());
+        assert!(shades.len() > 50);
     }
 }

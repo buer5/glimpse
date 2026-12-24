@@ -1,13 +1,13 @@
 import { memo, useEffect, useMemo, useState, type ReactNode } from "react";
+import { AnswerBar, Followups } from "../../shared/agent/AnswerBar";
 import { ChangesCard, ChatWebTrace, SummaryDivider, ToolActivity, VoiceBriefFold } from "../../shared/agent/activity";
 import { askAnswer } from "../../shared/agent/AskBar";
 import { displayText, splitVoiceBrief } from "../../shared/agent/protocol";
-import { AssistantAvatar } from "../../shared/AgentCloud";
-import { ArrowUpIcon, EditIcon, FileIcon, RefreshIcon } from "../../shared/icons";
+import { Thinking } from "../../shared/agent/Thinking";
+import { ArrowUpIcon, EditIcon, FileIcon } from "../../shared/icons";
 import { MarkdownView } from "../../shared/MarkdownView";
-import { MoreButton } from "../../shared/menu";
 import type { PanelTab, ToolCard } from "../../shared/types";
-import { CopyButton, IconButton } from "../../shared/ui";
+import { IconButton } from "../../shared/ui";
 import { useFollow } from "../../shared/useFollow";
 import type { UiMessage } from "../store";
 import { fileName, groupTurns, lastWords, splitFileRefs, type AnswerPart } from "./turns";
@@ -137,76 +137,33 @@ const Answer = memo(
   }) {
     const words = lastWords(parts);
     const text = words ? displayText(words.content) : "";
-    const kept = words && [
-      starred && "已标星",
-      words.savedMemory && "已存入记忆本",
-      words.savedNoteId && "已存入随手记",
-      words.downvoted && "以后少提这类",
-    ].filter(Boolean).join(" · ");
     return (
       <div data-row data-msg={words?.id} className="msg-cv space-y-2.5">
         {parts.map((p) => (
           <Part key={p.id} part={p} live={live} act={act} />
         ))}
         {words && !live && (
-          <div className="-ml-1.5 -mb-2 flex items-center gap-0.5">
-            <span className={`flex items-center gap-0.5 ${last ? "" : "on-point"}`}>
-              <CopyButton text={text} />
-              {last && (
-                <IconButton label="重新回答" size="sm" onClick={act.again}>
-                  <RefreshIcon />
-                </IconButton>
-              )}
-              <MoreButton
-                items={[
-                  { label: "接着这段问", onPick: () => act.quote(text) },
-                  { label: "读出来", onPick: () => act.readAloud(text) },
-                  { label: starred ? "取消标星" : "标星", onPick: () => act.star(words.id) },
-                  { label: words.savedMemory ? "从记忆本移除" : "存入记忆本", apart: true, onPick: () => act.toMemory(words) },
-                  { label: words.savedNoteId ? "从随手记移除" : "存入随手记", onPick: () => act.toNote(words) },
-                  { label: "没帮助，以后少提这类", apart: true, disabled: words.downvoted, onPick: () => act.notUseful(words) },
-                ]}
-              />
-            </span>
-            {kept && <span className="pl-1 text-caption text-[var(--text-muted)]">{kept}</span>}
-          </div>
+          <AnswerBar
+            text={text}
+            last={last}
+            kept={{ starred, memory: words.savedMemory, note: words.savedNoteId !== undefined, downvoted: words.downvoted }}
+            onAgain={act.again}
+            onQuote={() => act.quote(text)}
+            onRead={() => act.readAloud(text)}
+            onStar={() => act.star(words.id)}
+            onMemory={() => act.toMemory(words)}
+            onNote={() => act.toNote(words)}
+            onNotUseful={() => act.notUseful(words)}
+          />
         )}
         {last && !live && words?.followups && words.followups.length > 0 && (
-          <div className="-ml-[10px] pt-1 flex flex-wrap">
-            {words.followups.map((q) => (
-              <button key={q} type="button" onClick={() => act.ask(q)} className="ui-chip text-left">
-                {q}
-              </button>
-            ))}
-          </div>
+          <Followups list={words.followups} onAsk={act.ask} />
         )}
       </div>
     );
   },
   (a, b) => a.last === b.last && a.live === b.live && a.starred === b.starred && a.act === b.act && sameParts(a.parts, b.parts)
 );
-
-/** Before the first word, or when nothing has come for a while. A slow model can take minutes: the seconds show that
- *  the request is still alive. */
-function Pending({ messages, says, patient }: { messages: UiMessage[]; says: string; patient: boolean }) {
-  const [secs, setSecs] = useState(0);
-  useEffect(() => {
-    setSecs(0);
-    const since = Date.now();
-    const id = window.setInterval(() => setSecs(Math.floor((Date.now() - since) / 1000)), 1000);
-    return () => window.clearInterval(id);
-  }, [messages]);
-  if (patient && secs < 8) return null;
-  return (
-    <p className="flex items-center gap-2.5 text-[var(--text-muted)]">
-      <AssistantAvatar size={20} agent={says.startsWith("Agent") ? "run" : null} />
-      <span>
-        {says}
-        {secs >= 5 && <span className="font-mono-num"> · {secs} 秒</span>}
-      </span>
-    </p>
-  );
-}
 
 /** The conversation in its scrolling column, held at its end while it grows. */
 export const Messages = memo(function Messages({
@@ -286,11 +243,11 @@ export const Messages = memo(function Messages({
             );
           })}
           {scanning ? (
-            <Pending messages={messages} says="正在看你的屏幕" patient={false} />
+            <Thinking beat={messages} says="正在看你的屏幕" />
           ) : (
             streaming &&
             !waiting &&
-            !calling && <Pending messages={messages} says={agent ? "Agent 在做了" : "在想了"} patient={doing?.kind === "text"} />
+            !calling && <Thinking beat={messages} agent={agent} says={agent ? "Agent 在做了" : "在想了"} patient={doing?.kind === "text"} />
           )}
           {children}
         </div>

@@ -315,8 +315,10 @@ export type ControlRunStatus =
   | "running"
   | "paused_takeover"
   | "waiting_approval"
+  | "asking"
   | "aborted_kill_switch"
   | "blocked_privacy"
+  | "stopped"
   | "completed"
   | "failed";
 
@@ -331,14 +333,13 @@ export interface ControlStepView {
 
 export interface ControlRunSnapshot {
   run_id: string;
+  /** `control_mode` for a task from the Skydive bar, `agent_tool` for one from a conversation. */
+  source: string;
   goal: string;
   status: ControlRunStatus;
-  dry_run: boolean;
-  safety_tier?: ControlSafetyTier;
-  router_mode?: UseApiRoutingMode;
-  active_router_tier?: string;
-  fallback_notice?: string | null;
-  voice_listening?: boolean;
+  safety_tier: ControlSafetyTier;
+  active_router_tier: string;
+  voice_listening: boolean;
   step: number;
   cost_usd: number;
   message: string;
@@ -373,7 +374,6 @@ export interface AgentComputerUseProgress {
   outcome: string;
   done: boolean;
   status: ControlRunStatus;
-  pending_approval: { action: string; reason: string } | null;
 }
 
 export interface SaveUseApiInput {

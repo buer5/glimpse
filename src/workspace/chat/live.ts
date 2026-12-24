@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { parseCard } from "../../shared/agent/protocol";
+import { extractFollowups, parseCard } from "../../shared/agent/protocol";
 import { api } from "../../shared/ipc";
 import type { AgentEvent, MessageItem, ToolCard } from "../../shared/types";
 import { addCard, addText, beforeLive, buildTimeline, type LiveTurn, type TurnPart } from "./timeline";
@@ -85,6 +85,8 @@ const failure = (turn: Turn | undefined): Turn | undefined =>
 interface Live {
   /** The turn going on or just finished, by conversation. */
   turns: Record<string, Turn | undefined>;
+  /** What could be asked after the last answer. The history does not keep it. */
+  next: Readonly<Record<string, string[] | undefined>>;
   /** The conversations an agent works in. */
   running: ReadonlySet<string>;
   /** Those of them that hold still for you, with the call they ask about. */
@@ -92,7 +94,7 @@ interface Live {
 }
 
 // Kept outside the pages: a turn goes on, and can wait for you, while another page is open.
-let live: Live = { turns: {}, running: new Set(), asked: {} };
+let live: Live = { turns: {}, next: {}, running: new Set(), asked: {} };
 const readers = new Set<() => void>();
 
 /** The same object for as long as nothing in it changes: a turn changes with every word. */
@@ -166,7 +168,9 @@ export function followTurns() {
       // What comes after a call is said below it.
       const last = turn.order[turn.order.length - 1];
       const id = last in turn.text ? last : `${ev.request_id}-${turn.order.length}`;
-      putTurn(ev.session_id, { ...said(turn, id, (turn.text[id] ?? "") + (ev.delta ?? "")), done: ev.done, error: ev.error });
+      const text = (turn.text[id] ?? "") + (ev.delta ?? "");
+      if (ev.done || live.next[ev.session_id]) update({ next: { ...live.next, [ev.session_id]: ev.done ? extractFollowups(text) : undefined } });
+      putTurn(ev.session_id, { ...said(turn, id, text), done: ev.done, error: ev.error });
     }),
     api.onChatTool((ev) => putTurn(ev.session_id, did(reply(ev.session_id, ev.request_id), ev.card))),
   ];
@@ -177,7 +181,11 @@ export function followTurns() {
 
 /** Shows a run that was just asked for, before its first event. */
 export function beginRun(sessionId: string) {
-  update({ turns: { ...live.turns, [sessionId]: newRun() }, running: new Set(live.running).add(sessionId) });
+  update({
+    turns: { ...live.turns, [sessionId]: newRun() },
+    next: { ...live.next, [sessionId]: undefined },
+    running: new Set(live.running).add(sessionId),
+  });
 }
 
 /** Lets go of a turn that can be read from the history now. */
@@ -243,8 +251,13 @@ export function useConversation(sessionId: string | null) {
 
   const now = useMemo<LiveTurn | null>(() => {
     const parts = turn ? partsOf(turn) : [];
-    return busy || parts.length > 0 ? { parts, placeholder: streaming ? "在想" : "在想下一步" } : null;
-  }, [turn, busy, streaming]);
+    // A call that is running or waits for you says so itself.
+    const doing = parts[parts.length - 1];
+    const calling = doing?.kind === "tools" && doing.cards.some((c) => c.status === "running" || c.status === "pending");
+    const thinking = busy && !calling ? { says: running ? "Agent 在做了" : "在想了", agent: running } : null;
+    return busy || parts.length > 0 ? { parts, thinking } : null;
+  }, [turn, busy, running]);
+  const next = useSyncExternalStore(subscribe, () => (sessionId ? live.next[sessionId] : undefined));
   const items = useMemo(
     () => buildTimeline(now ? beforeLive(messages, now.parts) : messages),
     // Words are in the turn before they are stored, so they need not be compared with every one that comes in.
@@ -264,5 +277,5 @@ export function useConversation(sessionId: string | null) {
     return null;
   }, [turn?.cards, messages]);
 
-  return { items, now, turn, running, streaming, busy, waiting, load, error: unread || (ended && turn?.error) || "" };
+  return { items, now, next, turn, running, streaming, busy, waiting, load, error: unread || (ended && turn?.error) || "" };
 }

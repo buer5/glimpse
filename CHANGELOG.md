@@ -1,5 +1,22 @@
 # Changelog
 
+## 4.0.0-beta.12
+
+-   **ComputerUse 换上新的操控内核**（[computer_use/](src-tauri/src/engine/computer_use)）：
+    -   对话、Agent、Bots 和例行任务都知道自己能操作电脑，需要时直接调用；对话里开始前征得一次同意，Agent 按你选的权限档位执行，只读档不允许操控。
+    -   一次看清屏幕画面和全部控件，一轮连做几步，做完不必再看就直接收尾；「打开某个应用」「切换到某个窗口」和常用快捷键不经模型立即执行。
+    -   点击按控件编号或画面位置换算到真实屏幕，多显示器和缩放下都对得上；记得已经做过什么，画面没变化就换做法（[protocol.rs](src-tauri/src/engine/computer_use/protocol.rs)、[planner.rs](src-tauri/src/engine/computer_use/planner.rs)）。
+    -   你自己动鼠标键盘时它先让开，停手后接着做；删除、发送、付款这类操作先问你；银行、密码管理器和你列入黑名单的窗口不会截给模型看（[safety.rs](src-tauri/src/engine/computer_use/safety.rs)）。
+    -   遇到以管理员身份运行的窗口，直接说明 Windows 不允许操作它，以及可以怎么办。
+    -   能按名字打开开始菜单里的应用（[apps.rs](src-tauri/src/win/apps.rs)）。
+    -   原来停在「演练」档的设置升级时改为「自动执行，危险操作先问」，想只看打算可以随时在 Skydive 条上切到 Guide。
+-   **Skydive 发出指令就动手**（[SkydiveBarApp.tsx](src/skydive/SkydiveBarApp.tsx)、[skydive_bar.rs](src-tauri/src/win/skydive_bar.rs)）：修复第一次切到操控模式时整个程序卡死的问题；执行时变成云朵，实时写着正在做什么；点那行字可以补充一句，随时能停下；它要你确认或回答时，问题显示在条的下方。对话和 Agent 调用 ComputerUse 时也显示同样的云朵。
+-   **思考动画**（[Thinking.tsx](src/shared/agent/Thinking.tsx)）：大窗口和小窗用同一个，小球左右张望，文字依次起伏，超过 5 秒显示已用时间。
+-   **大窗口每条回答下面有了复制、重新回答和「⋯」**（[AnswerBar.tsx](src/shared/agent/AnswerBar.tsx)）：接着这段问、读出来、标星、存入记忆本、存入随手记、以后少提这类；下方列出可以接着问的问题。Bots 的对话同样适用。
+-   **划词菜单和翻译小窗重做**（[SelectionApp.tsx](src/selection/SelectionApp.tsx)）：和两个窗口同一套设计；翻译、解释在同一张卡片上切换，换语言在原处选，高度跟着内容走，两种结果都能继续追问。
+-   **小球周围的界面重做**（[CapsuleApp.tsx](src/capsule/CapsuleApp.tsx)、[VoiceIsland.tsx](src/capsule/VoiceIsland.tsx)）：右键菜单里直接选运行模式和停靠的角落；等你同意的事写全内容，配「同意」「拒绝」；菜单、提示、快捷动作和语音气泡跟随深浅主题。
+-   **小窗**：顶栏的固定按钮排在页面按钮左边，出现和消失时其他按钮位置不变；新对话页的今日提示去掉外框，和页面融为一体。
+
 ## 4.0.0-beta.11
 
 -   **大窗口和小窗一起重做，用同一套设计**（[app.css](src/styles/app.css)、[panel.css](src/styles/panel.css)）：

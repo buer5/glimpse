@@ -91,9 +91,8 @@ pub fn offers(surface: Surface, tool: &str) -> bool {
     match tool {
         "Agent" => surface == Surface::Chat,
         "Team" | "Browser" => surface == Surface::Agent,
-        // Routines can invoke ephemeral ComputerUse while Chat routes through dedicated Control mode
-        // and Agent uses its native ToolCall::ComputerUse schema.
-        "ComputerUse" => surface == Surface::Routine,
+        // An agent has its own `ToolCall::ComputerUse`, gated like a command.
+        "ComputerUse" => surface != Surface::Agent,
         // A routine runs with nobody there to answer.
         "Routine" | "Ask" => surface != Surface::Routine,
         _ => true,
@@ -341,7 +340,7 @@ fn validate(tool: &'static str, obj: &Value) -> Result<Call, String> {
                     need("to", "队友称呼，或 all")?;
                     need("content", "留言内容")?;
                 }
-                ("ComputerUse", _) => need("goal", "桌面操控目标")?,
+                ("ComputerUse", _) => need("goal", "要在桌面上做什么")?,
                 ("Project", "add") => {
                     need("name", "项目名称")?;
                     if str_arg(&args, "folder").is_some_and(|f| !std::path::Path::new(f).is_absolute()) {
@@ -475,7 +474,7 @@ pub fn summary(call: &Call) -> String {
             }
         }
         ("Team", _) => format!("留言给 {} · {}", text("to"), one_line(&text("content"), 30)),
-        ("ComputerUse", _) => format!("桌面操控 · {}", one_line(&text("goal"), 36)),
+        ("ComputerUse", _) => one_line(&text("goal"), 42),
         ("Project", "add") => match call.str("folder") {
             Some(folder) => format!("新项目 · {} · {folder}", text("name")),
             None => format!("新项目 · {}", text("name")),
@@ -535,17 +534,8 @@ pub async fn run(app: &AppHandle, session_id: Option<&str>, call: &Call) -> Resu
         "Browser" => crate::engine::browser::tool(app, call).await.map(Outcome::text),
         "ComputerUse" => {
             let goal = call.str("goal").unwrap_or("");
-            let dry_run = call.args["dry_run"].as_bool().unwrap_or(false);
             let max_steps = call.args["max_steps"].as_u64().map(|x| x as u32);
-            let out = crate::engine::computer_use::run_ephemeral_subtask(
-                app,
-                session_id.unwrap_or("routine"),
-                goal,
-                dry_run,
-                max_steps,
-                crate::engine::agent_tools::AgentMode::Auto,
-            )
-            .await?;
+            let out = crate::engine::computer_use::run_for_session(app, session_id.unwrap_or("routine"), goal, max_steps).await?;
             Ok(Outcome::text(out))
         }
         "Knowledge" => {
@@ -2257,12 +2247,8 @@ pub fn schema(surface: Surface) -> Vec<Value> {
         ),
         f(
             "ComputerUse",
-            "临时调用桌面 GUI 操控内核操作桌面应用或系统窗口（执行完即释放，不常驻；受 Esc+Esc 急停与隐私黑名单保护）",
-            json!({
-                "goal": s("需要完成的桌面操作目标"),
-                "dry_run": { "type": "boolean", "description": "true 仅描框演练；false 实际执行" },
-                "max_steps": { "type": "integer", "description": "最多步数，默认 12" }
-            }),
+            crate::engine::computer_use::TOOL_DESCRIPTION,
+            json!({ "goal": s(crate::engine::computer_use::GOAL_DESCRIPTION) }),
             &["goal"],
         ),
     ];
@@ -2505,11 +2491,12 @@ mod tests {
         };
         assert_eq!(
             names(Surface::Chat),
-            TOOL_NAMES.iter().filter(|t| !matches!(**t, "Team" | "Browser" | "ComputerUse")).map(|t| t.to_string()).collect::<Vec<_>>()
+            TOOL_NAMES.iter().filter(|t| !matches!(**t, "Team" | "Browser")).map(|t| t.to_string()).collect::<Vec<_>>()
         );
         assert!(names(Surface::Agent).contains(&"Browser".to_string()));
         assert!(names(Surface::Agent).contains(&"Team".to_string()));
         assert!(!names(Surface::Agent).contains(&"Agent".to_string()));
+        assert!(names(Surface::Chat).contains(&"ComputerUse".to_string()) && !names(Surface::Agent).contains(&"ComputerUse".to_string()));
         assert!(names(Surface::Agent).contains(&"Routine".to_string()));
         let routine = names(Surface::Routine);
         assert!(!routine.contains(&"Agent".to_string()) && !routine.contains(&"Routine".to_string()));

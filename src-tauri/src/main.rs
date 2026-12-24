@@ -406,11 +406,10 @@ fn main() {
                         if win::skydive_bar::is_visible() {
                             let _ = commands::close_skydive_mode(app.clone(), app.state::<AppState>());
                         } else {
-                            let _ = commands::set_interaction_mode(
-                                app.clone(),
-                                app.state::<AppState>(),
-                                storage::config::InteractionMode::Control,
-                            );
+                            let app = app.clone();
+                            std::thread::spawn(move || {
+                                let _ = commands::switch_interaction_mode(app, storage::config::InteractionMode::Control);
+                            });
                         }
                     } else if pressed == normalize_shortcut(WORKSPACE_HOTKEY) {
                         open_workspace_logged(app);
@@ -647,7 +646,6 @@ fn main() {
             commands::detect_hardware,
             commands::list_local_models,
             commands::probe_local_model_endpoints,
-            commands::capture_control_frame_cmd,
             commands::read_ui_elements_cmd,
             commands::create_backup,
             commands::restore_backup,
@@ -798,7 +796,6 @@ fn main() {
             commands::get_use_api_config,
             commands::save_use_api_config,
             commands::test_use_api_connection,
-            commands::start_computer_use_task,
             commands::pause_computer_use_task,
             commands::resume_computer_use_task,
             commands::abort_computer_use_task,
@@ -842,7 +839,7 @@ fn main() {
         .expect("error while building Glimpse")
         .run(|app, event| {
             if let tauri::RunEvent::Exit = event {
-                engine::computer_use::abort_run(app, false);
+                engine::computer_use::abort_run(app);
                 win::window_coordinator::shutdown_cleanup(app);
                 // A server that ignores its closed stdin would outlive Glimpse.
                 let hub = app.state::<engine::mcp::McpHub>();

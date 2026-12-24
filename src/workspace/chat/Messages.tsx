@@ -1,11 +1,14 @@
 import { memo, useState, type ReactNode } from "react";
+import { AnswerBar, Followups } from "../../shared/agent/AnswerBar";
 import { askAnswer } from "../../shared/agent/AskBar";
 import { SummaryDivider, ToolActivity } from "../../shared/agent/activity";
 import { displayText } from "../../shared/agent/protocol";
+import { Thinking } from "../../shared/agent/Thinking";
 import { ArrowUpIcon, EditIcon } from "../../shared/icons";
 import { MarkdownView } from "../../shared/MarkdownView";
 import type { ToolCard } from "../../shared/types";
 import { IconButton } from "../../shared/ui";
+import type { AnswerActions, KeptAnswers } from "./useAnswers";
 import type { LiveTurn, TimelineItem, TurnPart } from "./timeline";
 import { useFollow } from "../../shared/useFollow";
 
@@ -28,13 +31,65 @@ function Part({ part, onUndo }: { part: TurnPart; onUndo?: (card: ToolCard) => v
   );
 }
 
+/** An answer that is complete, with what can be done with it under its last words. */
+function Answer({
+  item,
+  last,
+  next,
+  kept,
+  act,
+  onUndo,
+}: {
+  item: Extract<TimelineItem, { kind: "turn" }>;
+  last: boolean;
+  next?: string[];
+  kept: KeptAnswers;
+  act: AnswerActions;
+  onUndo?: (card: ToolCard) => void;
+}) {
+  const words = [...item.parts].reverse().find((p) => p.kind === "text");
+  return (
+    <div data-row data-msg={words?.id} className="msg-cv space-y-3">
+      {item.parts.map((p) => (
+        <Part key={p.id} part={p} onUndo={onUndo} />
+      ))}
+      {words && (
+        <AnswerBar
+          text={words.text}
+          last={last}
+          kept={kept[words.id] ?? NOTHING}
+          onAgain={act.again}
+          onQuote={() => act.quote(words.text)}
+          onRead={() => act.readAloud(words.text)}
+          onStar={() => act.star(words.id)}
+          onMemory={() => act.toMemory(words.id, words.text)}
+          onNote={() => act.toNote(words.id, words.text)}
+          onNotUseful={() => act.notUseful(words.id, words.text)}
+        />
+      )}
+      {next && next.length > 0 && <Followups list={next} onAsk={act.ask} />}
+    </div>
+  );
+}
+
+const NOTHING = {};
+
 /** What is already said. Drawn again only when it changes, not with every token of the reply below it. */
 const Past = memo(function Past({
   items,
+  next,
+  still,
+  kept,
+  act,
   onEdit,
   onUndo,
 }: {
   items: TimelineItem[];
+  next?: string[];
+  /** Nothing is being answered. */
+  still: boolean;
+  kept: KeptAnswers;
+  act: AnswerActions;
   onEdit?: (index: number, text: string) => void;
   onUndo?: (card: ToolCard) => void;
 }) {
@@ -50,13 +105,8 @@ const Past = memo(function Past({
       {items.slice(hidden).map((item) => {
         if (item.kind === "summary") return <SummaryDivider key={item.id} text={item.text} />;
         if (item.kind === "turn") {
-          return (
-            <div key={item.id} className="msg-cv space-y-3">
-              {item.parts.map((p) => (
-                <Part key={p.id} part={p} onUndo={onUndo} />
-              ))}
-            </div>
-          );
+          const last = still && item === items[items.length - 1];
+          return <Answer key={item.id} item={item} last={last} next={last ? next : undefined} kept={kept} act={act} onUndo={onUndo} />;
         }
         const text = displayText(item.text);
         return (
@@ -85,16 +135,7 @@ function Now({ turn, onUndo }: { turn: LiveTurn; onUndo?: (card: ToolCard) => vo
       {turn.parts.map((p) => (
         <Part key={p.id} part={p} onUndo={onUndo} />
       ))}
-      {turn.parts.length === 0 && (
-        <div className="flex items-center gap-2.5 text-[var(--text-muted)]">
-          <span className="typing-dots">
-            <i />
-            <i />
-            <i />
-          </span>
-          {turn.placeholder}
-        </div>
-      )}
+      {turn.thinking && <Thinking {...turn.thinking} beat={turn} patient={turn.parts[turn.parts.length - 1]?.kind === "text"} />}
     </div>
   );
 }
@@ -103,12 +144,20 @@ function Now({ turn, onUndo }: { turn: LiveTurn; onUndo?: (card: ToolCard) => vo
 export function Messages({
   items,
   live,
+  next,
+  kept,
+  act,
   onEdit,
   onUndo,
   children,
 }: {
   items: TimelineItem[];
   live?: LiveTurn | null;
+  /** What could be asked after the last answer. */
+  next?: string[];
+  /** What was done with the answers, and what can be done with them. */
+  kept: KeptAnswers;
+  act: AnswerActions;
   /** Offers to change a message of yours and go on from there. */
   onEdit?: (index: number, text: string) => void;
   /** Takes back something the assistant added. */
@@ -121,7 +170,7 @@ export function Messages({
     <div className="relative flex-1 min-h-0">
       <div ref={box} className="h-full overflow-y-auto glass-scroll">
         <div ref={content} className="chat-column py-5 flex flex-col gap-6">
-          <Past items={items} onEdit={onEdit} onUndo={onUndo} />
+          <Past items={items} next={next} still={!live} kept={kept} act={act} onEdit={onEdit} onUndo={onUndo} />
           {live && <Now turn={live} onUndo={onUndo} />}
           {children}
         </div>

@@ -4,6 +4,7 @@ import { PlusIcon } from "../../shared/icons";
 import type { Bot, Team } from "../../shared/types";
 import { MenuButton } from "../../shared/menu";
 import { SideHeading, SideRow } from "../../shared/panels";
+import { IconButton } from "../../shared/ui";
 import { TEAM_STATUS_LABEL, teamLive, teamTitle, toneOf, type BotStatus } from "./status";
 
 /** What the page shows: a bot, a team, a form for either, or what waits for you. An empty team id starts one. */
@@ -46,7 +47,7 @@ export function BotList({
             size="sm"
             items={[
               { label: "新建 Bot", onPick: () => onSelect({ kind: "newBot" }) },
-              bots.length > 0 && { label: "让几个 Bot 一起做", onPick: () => onSelect({ kind: "team", id: "" }) },
+              bots.length > 0 && { label: "新建 Team", onPick: () => onSelect({ kind: "team", id: "" }) },
               { label: "导入或导出", apart: true, onPick: onPacks },
             ]}
           >
@@ -75,14 +76,48 @@ export function BotList({
           />
         );
       })}
-      {teams.length > 0 && (
+      {bots.length > 0 && (
         <div className="pt-5">
-          <SideHeading>一起做的事</SideHeading>
+          <SideHeading
+            actions={
+              teams.length > 0 && (
+                <IconButton label="新建 Team" size="sm" onClick={() => onSelect({ kind: "team", id: "" })}>
+                  <PlusIcon />
+                </IconButton>
+              )
+            }
+          >
+            Team
+          </SideHeading>
+          {teams.length === 0 && (
+            <SideRow
+              active={selection?.kind === "team"}
+              onClick={() => onSelect({ kind: "team", id: "" })}
+              lead={
+                <span className="flex -space-x-2.5">
+                  {bots.slice(0, 3).map((b) => (
+                    <BotAvatar key={b.id} bot={b} state="idle" size={24} frozen />
+                  ))}
+                </span>
+              }
+              title="让几个 Bot 一起做"
+            />
+          )}
           {(allTeams ? teams : teams.slice(0, TEAMS)).map((t) => (
             <SideRow
               key={t.id}
               active={selection?.kind === "team" && selection.id === t.id}
               onClick={() => onSelect({ kind: "team", id: t.id })}
+              lead={
+                <span className="flex -space-x-2.5">
+                  {bots
+                    .filter((b) => t.members.includes(b.id))
+                    .slice(0, 3)
+                    .map((b) => (
+                      <BotAvatar key={b.id} bot={b} state={teamLive(t) ? "working" : "idle"} size={24} frozen={!teamLive(t)} />
+                    ))}
+                </span>
+              }
               title={teamTitle(t)}
               meta={t.status === "done" ? undefined : TEAM_STATUS_LABEL[t.status]}
               tone={toneOf(teamLive(t) ? "waiting" : t.status === "failed" ? "blocked" : "idle")}

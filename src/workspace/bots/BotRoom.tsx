@@ -121,7 +121,7 @@ export function BotRoom({
         <MoreButton
           size="md"
           items={[
-            { label: "拉上别的 Bot 一起做", onPick: onTeam },
+            { label: "和别的 Bot 组 Team", onPick: onTeam },
             sessionId !== null && { label: "在小窗里继续", onPick: () => void api.openSessionInPanel(sessionId) },
             { label: browsing ? "收起浏览器" : "打开浏览器", onPick: onToggleBrowser },
             { label: "改设定", apart: true, onPick: onEdit },

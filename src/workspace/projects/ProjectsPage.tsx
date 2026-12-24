@@ -161,7 +161,7 @@ export function ProjectsPage({
               <MoreButton
                 size="md"
                 items={[
-                  !project.archived && { label: "让几个 Bot 一起做", onPick: () => onStartTeam(project.id) },
+                  !project.archived && { label: "交给 Team 做", onPick: () => onStartTeam(project.id) },
                   { label: "修改", onPick: () => setEditing(true) },
                   {
                     label: project.archived ? "取消归档" : "归档",

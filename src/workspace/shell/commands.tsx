@@ -29,7 +29,7 @@ export function baseCommands(act: {
   });
   return [
     action("new-chat", "新对话", "new chat", <PlusIcon className={ICON} />, act.newChat, { quick: true, hint: "Ctrl+N" }),
-    action("new-team", "新团队任务", "agent team 团队 群聊", <AgentIcon className={ICON} />, act.newTeam, { quick: true }),
+    action("new-team", "新建 Team", "agent team 团队 群聊 一起做", <AgentIcon className={ICON} />, act.newTeam, { quick: true }),
     action("new-project", "新建项目", "project", <FolderIcon className={ICON} />, act.newProject, { quick: true }),
     action(
       "duplex",

@@ -202,7 +202,15 @@ export function BotsPage({
 
       {selection?.kind === "team" &&
         (selection.id ? (
-          <TeamBoard key={selection.id} teamId={selection.id} bots={bots} />
+          <TeamBoard
+            key={selection.id}
+            teamId={selection.id}
+            bots={bots}
+            onStarted={(id) => {
+              load();
+              select({ kind: "team", id });
+            }}
+          />
         ) : (
           bots.length > 0 && (
             <NewTeam

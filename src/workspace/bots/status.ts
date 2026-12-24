@@ -66,5 +66,11 @@ const GROUP_CHAT = "[自由群聊] 请各位参与的 Bot 围绕以下话题自�
 /** The goal a team gets when it is meant to talk something over instead of splitting it into tasks. */
 export const groupChatGoal = (topic: string) => GROUP_CHAT + topic;
 
+const BEFORE = "\n\n[这个 Team 上一次的交付]\n";
+const BEFORE_CHARS = 3000;
+
+/** The goal of a team that goes on from what it delivered. */
+export const nextGoal = (text: string, before: Team) => (before.summary ? `${text}${BEFORE}${before.summary.slice(0, BEFORE_CHARS)}` : text);
+
 /** A team's goal as you wrote it. */
-export const teamTitle = (t: Team) => t.goal.replace(/^\[自由群聊\][^\n]*\n/, "");
+export const teamTitle = (t: Team) => t.goal.replace(/^\[自由群聊\][^\n]*\n/, "").split(BEFORE)[0];

@@ -1,5 +1,11 @@
 # Changelog
 
+## 4.0.0-beta.13
+
+-   **Team 常驻 Bots 侧栏**（[BotList.tsx](src/workspace/bots/BotList.tsx)、[TeamBoard.tsx](src/workspace/bots/TeamBoard.tsx)）：写下目标、选好成员，总管拆成任务，成员并行去做、互相留言，最后汇总交付；做完后可以接着给同一个 Team 派活，它会带上这次的交付继续。
+-   **大窗口发出消息后马上显示思考动画**（[commands.rs](src-tauri/src/commands.rs)）：从发出那一刻到第一个字出现，一直看得到它在想、想了多久。
+-   **划词**（[selection_menu.rs](src-tauri/src/win/selection_menu.rs)、[ui_text.rs](src-tauri/src/win/ui_text.rs)）：拖选后松开鼠标就读取选中的文字，程序反应慢时会再读一次；焦点不在文字上时，改从鼠标所在的位置读取。
+
 ## 4.0.0-beta.12
 
 -   **ComputerUse 换上新的操控内核**（[computer_use/](src-tauri/src/engine/computer_use)）：

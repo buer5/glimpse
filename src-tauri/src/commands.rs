@@ -663,7 +663,6 @@ pub fn send_chat_message(
     let handle = tauri::async_runtime::spawn(async move {
         let st = app_clone.state::<AppState>();
         let mut llm_messages = llm_messages;
-        crate::engine::agent_tools::attach_linked_pages(&mut llm_messages).await;
 
         let emit_delta = |delta: &str| {
             if is_voice_background {
@@ -686,6 +685,11 @@ pub fn send_chat_message(
                 },
             );
         };
+        // The big window knows a reply only by its events: without one now it would show nothing until the first word.
+        if side {
+            emit_delta("");
+        }
+        crate::engine::agent_tools::attach_linked_pages(&mut llm_messages).await;
         let turn = crate::engine::chat_turn::Turn {
             app: &app_clone,
             cfg: &cfg,

@@ -56,9 +56,9 @@ export function NewTeam({
   };
 
   return (
-    <section aria-label="让几个 Bot 一起做" className="ui-panel flex-1 overflow-y-auto glass-scroll">
+    <section aria-label="新建 Team" className="ui-panel flex-1 overflow-y-auto glass-scroll">
       <div className="mx-auto max-w-[640px] px-8 pt-[12vh] pb-8">
-        <h1 className="mb-6 text-center text-display font-semibold tracking-tight">让几个 Bot 一起做</h1>
+        <h1 className="mb-6 text-center text-display font-semibold tracking-tight">让 Team 一起做</h1>
         <form
           onSubmit={(e) => {
             e.preventDefault();

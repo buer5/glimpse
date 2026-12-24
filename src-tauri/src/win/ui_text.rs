@@ -117,28 +117,28 @@ pub fn read_window_text(hwnd: isize, max_chars: usize, timeout: Duration) -> Opt
     rx.recv_timeout(timeout).ok().flatten().filter(|s| !s.trim().is_empty())
 }
 
-/// Reads currently selected text from the focused UI Automation element (`TextPattern::GetSelection`)
-/// on a dedicated COM thread bounded by `timeout`. Returns `None` without touching the clipboard
+/// Reads currently selected text from the focused UI Automation element (`TextPattern::GetSelection`), or from the one
+/// under the mouse at `at`, on a dedicated COM thread bounded by `timeout`. Returns `None` without touching the clipboard
 /// when the target window does not expose UIA text selections or is a password field.
-pub fn read_selected_text(hwnd: isize, timeout: Duration) -> Option<String> {
+pub fn read_selected_text(hwnd: isize, at: (i32, i32), timeout: Duration) -> Option<String> {
     if hwnd == 0 {
         return None;
     }
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
-        let _ = tx.send(read_selected_blocking(hwnd));
+        let _ = tx.send(read_selected_blocking(hwnd, at));
     });
     rx.recv_timeout(timeout).ok().flatten().filter(|s| !s.trim().is_empty())
 }
 
 #[cfg(not(windows))]
-fn read_selected_blocking(_hwnd: isize) -> Option<String> {
+fn read_selected_blocking(_hwnd: isize, _at: (i32, i32)) -> Option<String> {
     None
 }
 
 #[cfg(windows)]
-fn read_selected_blocking(hwnd: isize) -> Option<String> {
-    use windows::Win32::Foundation::HWND;
+fn read_selected_blocking(hwnd: isize, at: (i32, i32)) -> Option<String> {
+    use windows::Win32::Foundation::{HWND, POINT};
     use windows::Win32::System::Com::{
         CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER,
         COINIT_MULTITHREADED,
@@ -187,6 +187,17 @@ fn read_selected_blocking(hwnd: isize) -> Option<String> {
                 if let Some(txt) = extract_from_el(&focused) {
                     return Some(txt);
                 }
+            }
+            // Text that can be marked but not focused: what holds it is somewhere above the word under the mouse.
+            const LEVELS: usize = 8;
+            let up = uia.ControlViewWalker().ok()?;
+            let mut el = uia.ElementFromPoint(POINT { x: at.0, y: at.1 }).ok();
+            for _ in 0..LEVELS {
+                let Some(here) = el else { break };
+                if let Some(txt) = extract_from_el(&here) {
+                    return Some(txt);
+                }
+                el = up.GetParentElement(&here).ok();
             }
             let root = uia.ElementFromHandle(HWND(hwnd as *mut _)).ok()?;
             extract_from_el(&root)

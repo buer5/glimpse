@@ -541,12 +541,20 @@ fn try_extract_and_show(app: &AppHandle, cursor_x: i32, cursor_y: i32) {
         }
     }
 
-    // 1) Non-intrusive UI Automation selected range
+    // 1) Non-intrusive UI Automation selected range. A drag is over only with the mouse-up, and some programs take
+    //    a moment longer than that to say what was marked, so an empty answer is asked for again.
     // 2) Clipboard-snapshot preserving Ctrl+C fallback only when UIA returns None
-    let selected = ui_text::read_selected_text(fg_hwnd, Duration::from_millis(220))
-        .or_else(clip_guard::fallback_copy_and_restore);
+    let read = |after_ms: u64| {
+        std::thread::sleep(Duration::from_millis(after_ms));
+        ui_text::read_selected_text(fg_hwnd, (cursor_x, cursor_y), Duration::from_millis(260))
+    };
+    let selected = read(0)
+        .or_else(|| read(90))
+        .or_else(clip_guard::fallback_copy_and_restore)
+        .or_else(|| read(120));
 
     let Some(raw_text) = selected else {
+        crate::storage::logs::append("selection", &format!("{proc_name}：松开鼠标后没有读到选中的文字"));
         return;
     };
     let text = raw_text.trim();

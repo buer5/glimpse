@@ -9,7 +9,7 @@ import { MarkdownView } from "../../shared/MarkdownView";
 import type { Bot, Project, TeamBoard as Board, TeamTask } from "../../shared/types";
 import { MoreButton } from "../../shared/menu";
 import { Fold, PanelHead } from "../../shared/panels";
-import { TEAM_STATUS_LABEL, teamLive, teamTitle } from "./status";
+import { TEAM_STATUS_LABEL, nextGoal, teamLive, teamTitle } from "./status";
 
 const COLUMNS: { label: string; has: (t: TeamTask) => boolean }[] = [
   { label: "等人领", has: (t) => t.status === "pending" },
@@ -136,8 +136,30 @@ function Steer({ members, onSend }: { members: Bot[]; onSend: (text: string, to:
   );
 }
 
+/** Gives a team that is through something more to do. It goes on from what it delivered. */
+function Next({ onSend }: { onSend: (text: string) => Promise<boolean> }) {
+  const [text, setText] = useState("");
+  const [busy, setBusy] = useState(false);
+  return (
+    <form
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (!text.trim() || busy) return;
+        setBusy(true);
+        void onSend(text.trim()).then((sent) => !sent && setBusy(false));
+      }}
+      className="ui-entry mx-[20px] mb-[20px] mt-1 shrink-0"
+    >
+      <input aria-label="再给这个 Team 的活" value={text} onChange={(e) => setText(e.target.value)} placeholder="接着让这个 Team 做什么" />
+      <button type="submit" aria-label="发送" disabled={!text.trim() || busy} className="send-btn !ml-0">
+        <ArrowUpIcon className="w-[18px] h-[18px]" />
+      </button>
+    </form>
+  );
+}
+
 /** One thing several bots do together: what came of it, who does what, and what they told each other. */
-export function TeamBoard({ teamId, bots }: { teamId: string; bots: Bot[] }) {
+export function TeamBoard({ teamId, bots, onStarted }: { teamId: string; bots: Bot[]; onStarted: (teamId: string) => void }) {
   const { openSession, setScheduleView } = useHost();
   const [board, setBoard] = useState<Board | null>(null);
   const [projects, setProjects] = useState<Project[]>([]);
@@ -303,7 +325,26 @@ export function TeamBoard({ teamId, bots }: { teamId: string; bots: Bot[] }) {
           ))}
       </div>
 
-      {live && <Steer members={members} onSend={(text, to) => attempt(() => api.steerTeam(team.id, text, to))} />}
+      {live ? (
+        <Steer members={members} onSend={(text, to) => attempt(() => api.steerTeam(team.id, text, to))} />
+      ) : (
+        members.length > 0 && (
+          <Next
+            onSend={(text) =>
+              api.startTeam(nextGoal(text, team), members.map((b) => b.id), team.project_id).then(
+                (id) => {
+                  onStarted(id);
+                  return true;
+                },
+                (e) => {
+                  setError(String(e));
+                  return false;
+                }
+              )
+            }
+          />
+        )
+      )}
     </section>
   );
 }

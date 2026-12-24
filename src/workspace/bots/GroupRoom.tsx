@@ -14,7 +14,7 @@ import type { Bot, TeamBoard, TeamMessage } from "../../shared/types";
 import { CopyButton } from "../../shared/ui";
 import { useFollow } from "../../shared/useFollow";
 import { Composer, type ComposerHandle } from "../chat/Composer";
-import { useConversation, useRunning } from "../chat/live";
+import { useAsked, useConversation, useRunning } from "../chat/live";
 import { Part } from "../chat/Messages";
 import type { LiveTurn } from "../chat/timeline";
 import { goalFromTalk } from "./status";
@@ -100,8 +100,12 @@ function Said({ message: m, who, onOpen, onAnswer }: { message: TeamMessage; who
   );
 }
 
-/** What the one whose turn it is does and says right now. */
-function Saying({ who, now }: { who: Bot; now: LiveTurn | null }) {
+/** What someone who is speaking does and says right now. */
+function Saying({ who, sessionId }: { who: Bot; sessionId: string }) {
+  const { now: current } = useConversation(sessionId);
+  const last = useRef<LiveTurn | null>(null);
+  if (current) last.current = current;
+  const now = last.current;
   const parts = (now?.parts ?? []).filter((p) => p.kind !== "text" || !PASS.startsWith(p.text.trim().slice(0, PASS.length)));
   const calling = parts[parts.length - 1]?.kind === "tools";
   return (
@@ -143,21 +147,33 @@ export function GroupRoom({
   const [about, setAbout] = useState(false);
   const [error, setError] = useState("");
   const running = useRunning();
+  const asked = useAsked();
   const members = bots.filter((b) => team.members.includes(b.id));
   const talking = team.status === "talking";
 
-  // Whoever has the word keeps it until what it said is here, so nothing blinks in between.
-  const live = seats.find((s) => running.has(s.session_id));
-  const [turn, setTurn] = useState<{ sid: string; bot: string; after: number } | null>(null);
+  // Several can speak at once. Each stays until what it said is here, so nothing blinks in between.
+  const [turns, setTurns] = useState<{ sid: string; bot: string; after: number }[]>([]);
+  const live = talking ? seats.filter((s) => running.has(s.session_id)) : [];
+  const said = (bot: string) => messages.filter((m) => m.sender === bot).length;
+  const liveIds = live.map((s) => s.session_id).join();
   useEffect(() => {
-    if (live) setTurn({ sid: live.session_id, bot: live.bot_id, after: messages.filter((m) => m.sender === live.bot_id).length });
+    const on = (sid: string) => live.some((s) => s.session_id === sid);
+    setTurns((cur) => [
+      ...cur.filter((t) => said(t.bot) === t.after),
+      ...live
+        .filter((s) => !cur.some((t) => t.sid === s.session_id && said(t.bot) === t.after))
+        .map((s) => ({ sid: s.session_id, bot: s.bot_id, after: said(s.bot_id) })),
+    ]);
+    // One that let it pass leaves nothing behind.
+    const wait = window.setTimeout(() => setTurns((cur) => (cur.every((t) => on(t.sid)) ? cur : cur.filter((t) => on(t.sid)))), 1500);
+    return () => window.clearTimeout(wait);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [live?.session_id]);
-  const speaking = talking && turn && messages.filter((m) => m.sender === turn.bot).length === turn.after ? turn : null;
-  const { now, waiting } = useConversation(speaking?.sid ?? null);
-  const last = useRef<{ turn: typeof turn; now: LiveTurn | null }>({ turn: null, now: null });
-  if (now || last.current.turn !== speaking) last.current = { turn: speaking, now };
-  const speaker = bots.find((b) => b.id === speaking?.bot);
+  }, [liveIds, messages.length]);
+  const speaking = turns.flatMap((t) => {
+    const who = bots.find((b) => b.id === t.bot);
+    return talking && who && said(t.bot) === t.after ? [{ ...t, who }] : [];
+  });
+  const waiting = speaking.flatMap(({ sid, who }) => (asked[sid] ? [{ card: asked[sid], who: who.handle }] : []));
 
   const attempt = (work: Promise<unknown>): Promise<boolean> => {
     setError("");
@@ -187,9 +203,10 @@ export function GroupRoom({
       <PanelHead
         lead={
           <span className="flex -space-x-2.5">
-            {members.slice(0, 4).map((b) => (
-              <BotAvatar key={b.id} bot={b} state={b === speaker ? "working" : "idle"} size={32} frozen={b !== speaker} />
-            ))}
+            {members.slice(0, 4).map((b) => {
+              const on = speaking.some((t) => t.bot === b.id);
+              return <BotAvatar key={b.id} bot={b} state={on ? "working" : "idle"} size={32} frozen={!on} />;
+            })}
           </span>
         }
         title={team.goal}
@@ -237,7 +254,9 @@ export function GroupRoom({
                 />
               );
             })}
-            {speaker && <Saying key={`${speaking!.sid}|${speaking!.after}`} who={speaker} now={last.current.now} />}
+            {speaking.map((t) => (
+              <Saying key={`${t.sid}|${t.after}`} who={t.who} sessionId={t.sid} />
+            ))}
             {problem && (
               <p role="alert" className="text-ui text-[var(--danger)]">
                 {problem}
@@ -259,8 +278,11 @@ export function GroupRoom({
           placeholder={talking ? "随时插话，大家接着就能看到" : "说给大家听，或者用 @ 点名"}
           bots={members}
           running={talking}
-          asking={waiting !== null}
-          note={waiting && speaker && <WaitingNote card={waiting} who={speaker.handle} onRespond={(ok) => void attempt(api.respondAgentTool(waiting.id, ok))} />}
+          asking={waiting.length > 0}
+          note={
+            waiting.length > 0 &&
+            waiting.map(({ card, who }) => <WaitingNote key={card.id} card={card} who={who} onRespond={(ok) => void attempt(api.respondAgentTool(card.id, ok))} />)
+          }
           onSend={({ text }) => {
             toEnd();
             return attempt(api.sayInGroup(team.id, text));

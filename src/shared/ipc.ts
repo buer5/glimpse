@@ -141,6 +141,7 @@ import type {
   ControlAuditEntry,
   ControlSafetyTier,
   SelectionAiDelta,
+  NotifyConfig,
   SelectionMenuConfig,
   SelectionPopupPayload,
   SelectionTranslatePriority,
@@ -321,6 +322,20 @@ let previewGroup: TeamBoard = {
     previewSaid("g4", "b3", "那就用现有的 SQLite，加一个 `daily_pick` 查询和一页卡片。半天出原型。", 210),
   ],
   seats: [],
+};
+
+const previewDone = { way: "system", when: "away" } as const;
+const previewDue = { way: "both", when: "always" } as const;
+let previewNotify: NotifyConfig = {
+  chat: previewDone,
+  agent: previewDone,
+  bots: previewDone,
+  team: previewDone,
+  group: previewDone,
+  routine: previewDue,
+  reminder: previewDue,
+  ask: previewDone,
+  min_secs: 0,
 };
 
 export const api = {
@@ -1727,6 +1742,14 @@ export const api = {
     isTauriRuntime()
       ? invoke<SelectionMenuConfig>("save_selection_menu_config", { config })
       : Promise.resolve(config),
+  getNotifyConfig: (): Promise<NotifyConfig> =>
+    isTauriRuntime() ? invoke<NotifyConfig>("get_notify_config") : Promise.resolve(previewNotify),
+  saveNotifyConfig: (config: NotifyConfig): Promise<NotifyConfig> =>
+    isTauriRuntime() ? invoke<NotifyConfig>("save_notify_config", { config }) : Promise.resolve((previewNotify = config)),
+  /** Why Windows would not show a notification, if it would not. */
+  notificationsBlocked: () => (isTauriRuntime() ? invoke<string | null>("notifications_blocked") : Promise.resolve(null)),
+  tryNotification: () => (isTauriRuntime() ? invoke<void>("try_notification") : Promise.resolve()),
+  openNotificationSettings: () => (isTauriRuntime() ? invoke<void>("open_notification_settings") : Promise.resolve()),
   testSelectionTranslateEngines: (): Promise<TranslateEngineCheck> =>
     isTauriRuntime()
       ? invoke<TranslateEngineCheck>("test_selection_translate_engines")

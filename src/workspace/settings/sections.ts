@@ -5,6 +5,7 @@ export const SETTINGS_SECTIONS = [
   { id: "voice", label: "语音", keywords: "voice stt tts 语音 说话 朗读 唤醒词 麦克风" },
   { id: "agents", label: "Agents 与权限", keywords: "agent permission 权限 命令 工作区 操控 预算 skydive" },
   { id: "calendar", label: "日历与同步", keywords: "calendar feed email 日历 订阅 邮件 同步 飞书 outlook" },
+  { id: "notify", label: "通知", keywords: "notification toast 通知 提醒 提示音 声音 完成 勿扰" },
   { id: "selection", label: "划词菜单", keywords: "selection 划词 翻译 解释" },
   { id: "shortcuts", label: "快捷键", keywords: "shortcut hotkey 快捷键 热键" },
   { id: "general", label: "通用", keywords: "theme update beta backup 主题 深色 外观 更新 预览版 备份 开机启动 天气 城市" },

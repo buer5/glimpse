@@ -329,6 +329,22 @@ pub const WAITING_HINT: &str = "待审批 · 点我查看";
 /// result, otherwise the current chat (`open_panel_window` announces the active session to the
 /// frontend).
 pub fn open_unread_session(app: &AppHandle) {
+    let page = {
+        let state = app.state::<AppState>();
+        let mut rt = state.runtime.lock().unwrap();
+        let page = rt.hook_phrase.as_ref().and(rt.hook_session.clone()).filter(|key| key.contains(':'));
+        if page.is_some() {
+            rt.hook_phrase = None;
+            rt.hook_session = None;
+        }
+        page
+    };
+    if page.is_some() {
+        // A Bot or a Team, which only the big window has a page for.
+        crate::engine::notify::open_big(app, page);
+        emit_state(app);
+        return;
+    }
     {
         let state = app.state::<AppState>();
         let mut rt = state.runtime.lock().unwrap();
@@ -375,7 +391,7 @@ pub fn show_hook_phrase(app: &AppHandle, phrase: String, duration_secs: u64) {
     show_hook_for(app, phrase, duration_secs, None);
 }
 
-/// Shows `phrase` at the orb; a click on the orb while it shows opens `session`.
+/// Shows `phrase` at the orb; a click on the orb while it shows opens `session`: a conversation, `bot:…` or `team:…`.
 pub fn show_hook_for(app: &AppHandle, phrase: String, duration_secs: u64, session: Option<String>) {
     let seq = {
         let state = app.state::<AppState>();

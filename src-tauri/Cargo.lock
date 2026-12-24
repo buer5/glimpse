@@ -1617,7 +1617,7 @@ dependencies = [
 
 [[package]]
 name = "glimpse"
-version = "4.0.0-beta.14"
+version = "4.0.0-beta.15"
 dependencies = [
  "auto-launch",
  "base64 0.22.1",

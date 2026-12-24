@@ -642,6 +642,75 @@ pub struct AppConfig {
     /// Global mouse text selection floating toolbar & translate/explain settings.
     #[serde(default)]
     pub selection_menu: SelectionMenuConfig,
+    /// How the user is told that something is through.
+    #[serde(default)]
+    pub notify: NotifyConfig,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NotifyWay {
+    /// A notification of Windows.
+    System,
+    /// A line at the orb.
+    Orb,
+    Both,
+    Off,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NotifyWhen {
+    /// Only while another program is in front.
+    Away,
+    Always,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NotifyRule {
+    pub way: NotifyWay,
+    pub when: NotifyWhen,
+}
+
+/// How and when each part of Glimpse tells the user something.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct NotifyConfig {
+    pub chat: NotifyRule,
+    pub agent: NotifyRule,
+    pub bots: NotifyRule,
+    pub team: NotifyRule,
+    pub group: NotifyRule,
+    pub routine: NotifyRule,
+    pub reminder: NotifyRule,
+    /// Something waits for the user's answer.
+    pub ask: NotifyRule,
+    /// Work that was through sooner is not worth a word.
+    pub min_secs: u64,
+}
+
+impl Default for NotifyConfig {
+    fn default() -> Self {
+        let done = NotifyRule { way: NotifyWay::System, when: NotifyWhen::Away };
+        let due = NotifyRule { way: NotifyWay::Both, when: NotifyWhen::Always };
+        Self { chat: done, agent: done, bots: done, team: done, group: done, routine: due, reminder: due, ask: done, min_secs: 0 }
+    }
+}
+
+impl NotifyConfig {
+    pub fn rule(&self, topic: crate::engine::notify::Topic) -> NotifyRule {
+        use crate::engine::notify::Topic;
+        match topic {
+            Topic::Chat => self.chat,
+            Topic::Agent => self.agent,
+            Topic::Bots => self.bots,
+            Topic::Team => self.team,
+            Topic::Group => self.group,
+            Topic::Routine => self.routine,
+            Topic::Reminder => self.reminder,
+            Topic::Ask => self.ask,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -674,6 +743,8 @@ impl Default for SelectionModifier {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SelectionTranslatePriority {
+    /// Both at once, and the light model when neither answers.
+    Stable,
     GoogleFirst,
     MicrosoftFirst,
 }
@@ -1208,6 +1279,7 @@ impl Default for AppConfig {
             default_calendar_source: default_sync_source(),
             default_todo_source: default_sync_source(),
             selection_menu: SelectionMenuConfig::default(),
+            notify: NotifyConfig::default(),
         }
     }
 }
@@ -1764,6 +1836,13 @@ mod tests {
         assert!(cfg.is_process_blacklisted("Glimpse.exe"));
         assert!(!cfg.is_process_blacklisted("msedge.exe"));
         assert!(!cfg.is_process_blacklisted("Code.exe"));
+    }
+
+    #[test]
+    fn an_older_config_gets_the_usual_notifications() {
+        let cfg: AppConfig = serde_json::from_str("{\"notify\":{\"chat\":{\"way\":\"off\",\"when\":\"always\"}}}").unwrap_or_default();
+        assert_eq!(cfg.notify.agent, NotifyConfig::default().agent);
+        assert_eq!(serde_json::from_str::<NotifyConfig>("{\"min_secs\":30}").unwrap(), NotifyConfig { min_secs: 30, ..Default::default() });
     }
 
     #[test]

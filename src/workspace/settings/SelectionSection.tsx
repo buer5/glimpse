@@ -23,8 +23,9 @@ const LANGUAGES: readonly { id: string; label: string; hint?: string }[] = [
 ];
 
 const ENGINES: readonly { id: SelectionTranslatePriority; label: string }[] = [
-  { id: "google_first", label: "Google" },
-  { id: "microsoft_first", label: "Microsoft" },
+  { id: "stable", label: "稳定优先" },
+  { id: "google_first", label: "先用 Google" },
+  { id: "microsoft_first", label: "先用 Microsoft" },
 ];
 
 const labelOf = (list: readonly { id: string; label: string }[], id: string) => list.find((x) => x.id === id)?.label ?? id;
@@ -100,15 +101,15 @@ export function SelectionSection() {
           </Group>
         )}
 
-        <Group title="翻译" value={`${labelOf(LANGUAGES, cfg.default_target_lang)}，先用 ${labelOf(ENGINES, cfg.engine_priority)}`}>
+        <Group title="翻译" value={`${labelOf(LANGUAGES, cfg.default_target_lang)}，${labelOf(ENGINES, cfg.engine_priority)}`}>
           <Row title="翻译成" desc={cfg.default_target_lang === "auto" ? "中文译成英文，其他译成中文" : undefined}>
             <Choice label="翻译成" value={cfg.default_target_lang} options={LANGUAGES} onChange={(default_target_lang) => save({ default_target_lang })} />
           </Row>
-          <Row title="先用哪家" desc="连不上时自动换另一家">
+          <Row title="翻译引擎" desc={cfg.engine_priority === "stable" ? "两家同时译，谁先好用谁的；都连不上就用轻量档模型" : "连不上时自动换另一家"}>
             <button type="button" disabled={check === "busy"} onClick={test} className="ui-link on-point pr-2 text-ui">
               {check === "busy" ? "正在测试" : "测一下能不能用"}
             </button>
-            <Choice label="先用哪家" value={cfg.engine_priority} options={ENGINES} onChange={(engine_priority) => save({ engine_priority })} />
+            <Choice label="翻译引擎" value={cfg.engine_priority} options={ENGINES} onChange={(engine_priority) => save({ engine_priority })} />
           </Row>
           {check && check !== "busy" && (
             <>

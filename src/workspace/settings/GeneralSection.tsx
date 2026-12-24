@@ -217,7 +217,7 @@ function Updates({ config: { cfg, update } }: { config: Config }) {
   const install = (url: string) => attempt("正在下载，完成后 Glimpse 会关闭并打开安装程序", () => api.installUpdate(url));
   useEffect(() => void check(), []);
 
-  const stands = info && (info.newer ? `可以更新到 ${info.latest}` : "已经是最新");
+  const stands = info && (!info.newer ? "已经是最新" : info.installer_url ? `可以更新到 ${info.latest}` : `有 ${info.latest} 了，还没有安装包`);
   return (
     <Group
       title="更新"
@@ -277,7 +277,6 @@ export function GeneralSection({ config }: { config: Config }) {
           <Choice label="主题" value={cfg.theme as Theme} options={THEMES} onChange={(theme) => void update({ theme })} />
         </Row>
         <Toggle label="开机时启动" desc="只出现角落的小球" checked={cfg.autostart_silent} onChange={(autostart_silent) => void update({ autostart_silent })} />
-        <Toggle label="提示音" desc="任务做完或有要紧的提醒时" checked={cfg.sound_enabled} onChange={(sound_enabled) => void update({ sound_enabled })} />
         <Toggle
           label="小窗每天第一次打开时先看 Today"
           checked={todayFirst}

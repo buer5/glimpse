@@ -856,7 +856,7 @@ pub fn spawn(app: AppHandle) {
             if lead >= 0 {
                 let due = take_alerts(&app.state::<AppState>().db.lock().unwrap(), Local::now(), Duration::minutes(lead));
                 match due {
-                    Ok(phrases) => phrases.iter().for_each(|p| crate::engine::reminders::announce(&app, p, None)),
+                    Ok(due) => due.iter().for_each(|(when, what)| crate::engine::reminders::announce(&app, crate::engine::notify::Topic::Reminder, when, what, None)),
                     Err(e) => logs::append("app", &format!("calendar alerts: {e}")),
                 }
             }
@@ -865,9 +865,9 @@ pub fn spawn(app: AppHandle) {
     });
 }
 
-/// What to announce now. Each occurrence is announced once, also across restarts; one that moves
+/// What to announce now: when it begins, and what. Each occurrence is announced once, also across restarts; one that moves
 /// to another time is announced again.
-fn take_alerts(conn: &Connection, now: DateTime<Local>, lead: Duration) -> Result<Vec<String>, String> {
+fn take_alerts(conn: &Connection, now: DateTime<Local>, lead: Duration) -> Result<Vec<(String, String)>, String> {
     let err = |e: rusqlite::Error| format!("记录日程提醒失败：{e}");
     let just_started = now - Duration::minutes(1);
     let mut phrases = Vec::new();
@@ -885,7 +885,7 @@ fn take_alerts(conn: &Connection, now: DateTime<Local>, lead: Duration) -> Resul
             let minutes = (e.start_at - now.timestamp() + 59) / 60;
             let when = if minutes > 0 { format!("{minutes} 分钟后") } else { "现在开始".into() };
             let place = e.location.as_deref().and_then(short_place).map(|p| format!(" · {p}")).unwrap_or_default();
-            phrases.push(format!("{when} · {}{place}", e.title));
+            phrases.push((when, format!("{}{place}", e.title)));
         }
     }
     conn.execute("DELETE FROM calendar_alerts WHERE start_at < ?1", [(now - Duration::days(2)).timestamp()]).map_err(err)?;
@@ -1058,7 +1058,7 @@ mod tests {
         let lead = Duration::minutes(10);
         let first = take_alerts(&conn, now, lead).unwrap();
         assert_eq!(first.len(), 1, "{first:?}");
-        assert!(first[0].ends_with("分钟后 · 评审 · 三号会议室"), "{first:?}");
+        assert!(first[0].0.ends_with("分钟后") && first[0].1 == "评审 · 三号会议室", "{first:?}");
         assert!(take_alerts(&conn, now, lead).unwrap().is_empty());
         let mut moved = soon.fields();
         (moved.start, moved.end) = (at(5), Some(at(30)));

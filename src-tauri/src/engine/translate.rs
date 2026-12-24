@@ -15,18 +15,19 @@ use reqwest::Client;
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::future::Future;
-use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager};
 
 const TRANSLATE_TIMEOUT: Duration = Duration::from_millis(3800);
+/// Both engines turn away what does not look like a browser.
+const BROWSER: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36 Edg/131.0.0.0";
 
 #[derive(Debug, Clone, Serialize)]
 pub struct TranslateResult {
     pub translated_text: String,
     pub detected_lang: String,
     pub target_lang: String,
-    /// `"Google"` | `"Microsoft"`
+    /// `"Google"` | `"Microsoft"` | `"AI 轻量"`
     pub provider: String,
 }
 
@@ -47,18 +48,11 @@ pub struct TranslateEngineCheck {
     pub microsoft_detail: String,
 }
 
-struct CachedMsToken {
-    token: String,
-    fetched_at: Instant,
-}
-
-static MS_AUTH_CACHE: Mutex<Option<CachedMsToken>> = Mutex::new(None);
-
 fn direct_client(timeout: Duration) -> Client {
     Client::builder()
         .no_proxy()
         .timeout(timeout)
-        .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36 Edg/131.0.0.0")
+        .user_agent(BROWSER)
         .build()
         .unwrap_or_else(|_| proxied_client(timeout))
 }
@@ -101,28 +95,17 @@ pub(crate) fn map_ms_lang(lang: &str) -> &str {
     }
 }
 
+/// `[["译文","en"]]`, or `[[["译","text"],…],null,"en"]` with a part for each sentence.
 pub(crate) fn parse_google_response(val: &Value) -> Result<(String, String), String> {
-    let outer = val
-        .as_array()
-        .and_then(|arr| arr.first())
-        .and_then(Value::as_array)
-        .ok_or_else(|| "Google 翻译返回格式异常".to_string())?;
-    let mut text = String::new();
-    for seg in outer {
-        if let Some(part) = seg.as_array().and_then(|a| a.first()).and_then(Value::as_str) {
-            text.push_str(part);
-        }
-    }
+    let outer = val[0].as_array().ok_or_else(|| "Google 翻译返回格式异常".to_string())?;
+    let (text, detected) = match outer.first().and_then(Value::as_str) {
+        Some(whole) => (whole.to_string(), outer.get(1).unwrap_or(&Value::Null)),
+        None => (outer.iter().filter_map(|part| part[0].as_str()).collect(), &val[2]),
+    };
     if text.trim().is_empty() {
         return Err("Google 翻译未返回有效译文".to_string());
     }
-    let detected = val
-        .as_array()
-        .and_then(|a| a.get(2))
-        .and_then(Value::as_str)
-        .unwrap_or("auto")
-        .to_string();
-    Ok((text, detected))
+    Ok((text, detected.as_str().unwrap_or("auto").to_string()))
 }
 
 pub(crate) fn parse_microsoft_response(val: &Value) -> Result<(String, String), String> {
@@ -170,27 +153,30 @@ where
             make_req(direct)
                 .await
                 .map_err(|_| format!("请求超时或连接失败：{first_err}"))
+                .and_then(|r| if r.status().is_success() { Ok(r) } else { Err(format!("HTTP {}", r.status())) })
         }
     }
 }
 
 pub async fn translate_google(text: &str, target_lang: &str) -> Result<TranslateResult, String> {
     let (_, resolved_tl) = resolve_target_language(text, target_lang);
-    let url = format!(
-        "https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl={}&dt=t&q={}",
-        urlencoding(&resolved_tl),
-        urlencoding(text),
-    );
-    let resp = send_with_direct_fallback(|client| {
-        let u = url.clone();
-        async move { client.get(u).send().await }
-    })
-    .await?;
-    let val: Value = resp
-        .json()
-        .await
-        .map_err(|e| format!("解析 Google 翻译响应失败：{e}"))?;
-    let (translated, detected) = parse_google_response(&val)?;
+    let query = format!("sl=auto&tl={}&q={}", urlencoding(&resolved_tl), urlencoding(text));
+    let ask = |url: String| async move {
+        let resp = send_with_direct_fallback(|client| {
+            let u = url.clone();
+            async move { client.get(u).header(reqwest::header::USER_AGENT, BROWSER).send().await }
+        })
+        .await?;
+        let val: Value = resp.json().await.map_err(|e| format!("解析 Google 翻译响应失败：{e}"))?;
+        parse_google_response(&val)
+    };
+    // The second one limits how often an address may ask much earlier.
+    let (translated, detected) = match ask(format!("https://clients5.google.com/translate_a/t?client=dict-chrome-ex&{query}")).await {
+        Ok(found) => found,
+        Err(first) => ask(format!("https://translate.googleapis.com/translate_a/single?client=gtx&dt=t&{query}"))
+            .await
+            .map_err(|second| format!("{first}；{second}"))?,
+    };
     Ok(TranslateResult {
         translated_text: translated,
         detected_lang: detected,
@@ -199,48 +185,15 @@ pub async fn translate_google(text: &str, target_lang: &str) -> Result<Translate
     })
 }
 
-async fn get_ms_auth_token() -> Result<String, String> {
-    {
-        let guard = MS_AUTH_CACHE.lock().unwrap();
-        if let Some(cached) = guard.as_ref() {
-            if cached.fetched_at.elapsed() < Duration::from_secs(420) && !cached.token.is_empty() {
-                return Ok(cached.token.clone());
-            }
-        }
-    }
-    let resp = send_with_direct_fallback(|client| async move {
-        client.get("https://edge.microsoft.com/translate/auth").send().await
-    })
-    .await?;
-    let token = resp
-        .text()
-        .await
-        .map_err(|e| format!("读取 Microsoft 翻译令牌失败：{e}"))?;
-    let clean = token.trim().to_string();
-    if clean.is_empty() {
-        return Err("Microsoft 翻译未返回有效令牌".into());
-    }
-    *MS_AUTH_CACHE.lock().unwrap() = Some(CachedMsToken {
-        token: clean.clone(),
-        fetched_at: Instant::now(),
-    });
-    Ok(clean)
-}
-
 pub async fn translate_microsoft(text: &str, target_lang: &str) -> Result<TranslateResult, String> {
     let (_, resolved_tl) = resolve_target_language(text, target_lang);
     let ms_tl = map_ms_lang(&resolved_tl).to_string();
-    let token = get_ms_auth_token().await?;
-    let url = format!(
-        "https://api-edge.cognitive.microsofttranslator.com/translate?from=&to={}&api-version=3.0",
-        urlencoding(&ms_tl)
-    );
-    let body = json!([{ "Text": text }]);
+    let url = format!("https://edge.microsoft.com/translate/translatetext?from=&to={}&isEnterpriseClient=false", urlencoding(&ms_tl));
+    let body = json!([text]);
     let resp = send_with_direct_fallback(|client| {
         let u = url.clone();
-        let tok = token.clone();
         let b = body.clone();
-        async move { client.post(u).bearer_auth(tok).json(&b).send().await }
+        async move { client.post(u).header(reqwest::header::USER_AGENT, BROWSER).json(&b).send().await }
     })
     .await?;
     let val: Value = resp
@@ -276,6 +229,19 @@ where
     }
 }
 
+/// Asks both at the same time and takes the first translation there is.
+pub(crate) async fn first_to_answer(
+    a: impl Future<Output = Result<TranslateResult, String>>,
+    b: impl Future<Output = Result<TranslateResult, String>>,
+) -> Result<TranslateResult, String> {
+    tokio::pin!(a, b);
+    let (failed, other) = tokio::select! {
+        r = &mut a => match r { Ok(res) => return Ok(res), Err(e) => (e, b.await) },
+        r = &mut b => match r { Ok(res) => return Ok(res), Err(e) => (e, a.await) },
+    };
+    other.map_err(|e| format!("翻译引擎均不可用（{failed}；{e}）"))
+}
+
 pub async fn translate_text(
     text: &str,
     target_lang: &str,
@@ -286,6 +252,9 @@ pub async fn translate_text(
         return Err("没有可翻译的文本".into());
     }
     match priority {
+        SelectionTranslatePriority::Stable => {
+            first_to_answer(translate_google(clean, target_lang), translate_microsoft(clean, target_lang)).await
+        }
         SelectionTranslatePriority::GoogleFirst => {
             run_with_fallback(
                 || translate_google(clean, target_lang),
@@ -336,6 +305,40 @@ fn lang_display_name(code: &str) -> &str {
     }
 }
 
+fn translate_prompt(target: &str) -> String {
+    format!(
+        "你是专业翻译助手。将用户选中的内容准确、自然、流畅地翻译为{}。\
+        保持专有名词、代码标识符与原始语境；只输出最终译文，不要加任何前言、解释或引号。",
+        lang_display_name(target)
+    )
+}
+
+/// Translates with the light model, for when neither engine can be reached.
+pub async fn translate_light(app: &AppHandle, text: &str, target_lang: &str) -> Result<TranslateResult, String> {
+    let st = app.state::<AppState>();
+    let (cfg, _, api_key) = crate::commands::resolve_model_and_key(&st)?;
+    let (_, target) = resolve_target_language(text, target_lang);
+    let message = ChatMessageInput { role: "user".into(), content: text.trim().to_string(), image: None };
+    let (translated, usage) = stream_completion(
+        &proxied_client(Duration::from_secs(30)),
+        cfg.provider,
+        &cfg.base_url,
+        &api_key,
+        &cfg.light_model,
+        &translate_prompt(&target),
+        &[message],
+        |_| {},
+    )
+    .await?;
+    let origin = Origin { source: ledger::source::SELECTION, session_id: None };
+    let _ = crate::llm::quota::record_usage(&st.db.lock().unwrap(), &usage, false, origin);
+    let translated = translated.trim();
+    if translated.is_empty() {
+        return Err("模型没有给出译文".into());
+    }
+    Ok(TranslateResult { translated_text: translated.to_string(), detected_lang: "auto".into(), target_lang: target, provider: "AI 轻量".into() })
+}
+
 /// Streams Fast / Light-tier AI translation or explanation back to the `"selection"` popup window
 /// and records token & cost usage into `storage::ledger::source::SELECTION`.
 pub async fn run_selection_light_ai(
@@ -365,14 +368,7 @@ pub async fn run_selection_light_ai(
 
     let (system_prompt, user_prompt) = if mode == "ai_translate" {
         let (_, resolved_tl) = resolve_target_language(&text, target_lang.as_deref().unwrap_or("auto"));
-        let tl_name = lang_display_name(&resolved_tl);
-        (
-            format!(
-                "你是专业翻译助手。将用户选中的内容准确、自然、流畅地翻译为{tl_name}。\
-                保持专有名词、代码标识符与原始语境；只输出最终译文，不要加任何前言、解释或引号。"
-            ),
-            text,
-        )
+        (translate_prompt(&resolved_tl), text)
     } else {
         (
             "你是桌面划词解释助手。针对用户选中的内容（可能是专业术语、代码片段、报错信息或外语长难句），\
@@ -479,6 +475,9 @@ mod tests {
         let (gt, gl) = parse_google_response(&g).unwrap();
         assert_eq!(gt, "你好，世界");
         assert_eq!(gl, "en");
+        let whole = json!([["你好世界。\n第二行", "en"]]);
+        assert_eq!(parse_google_response(&whole).unwrap(), ("你好世界。\n第二行".into(), "en".into()));
+        assert!(parse_google_response(&json!({"error": 429})).is_err());
 
         let m = json!([{
             "detectedLanguage": { "language": "en", "score": 1.0 },
@@ -487,6 +486,30 @@ mod tests {
         let (mt, ml) = parse_microsoft_response(&m).unwrap();
         assert_eq!(mt, "你好世界");
         assert_eq!(ml, "en");
+    }
+
+    #[tokio::test]
+    #[ignore = "asks Google and Microsoft"]
+    async fn both_engines_answer() {
+        let check = test_translate_engines().await;
+        assert!(check.google_ok && check.microsoft_ok, "{check:?}");
+        let lines = translate_microsoft("你好\n世界", "auto").await.unwrap().translated_text;
+        assert_eq!(lines.lines().count(), 2, "{lines}");
+    }
+
+    #[tokio::test]
+    async fn the_first_translation_wins_and_a_failure_waits_for_the_other() {
+        let answer = |provider: &str, ms: u64| {
+            let provider = provider.to_string();
+            async move {
+                tokio::time::sleep(Duration::from_millis(ms)).await;
+                Ok::<_, String>(TranslateResult { translated_text: "好".into(), detected_lang: "en".into(), target_lang: "zh-CN".into(), provider })
+            }
+        };
+        assert_eq!(first_to_answer(answer("Google", 300), answer("Microsoft", 5)).await.unwrap().provider, "Microsoft");
+        assert_eq!(first_to_answer(async { Err("超时".into()) }, answer("Microsoft", 20)).await.unwrap().provider, "Microsoft");
+        let none = first_to_answer(async { Err("甲".into()) }, async { Err("乙".into()) }).await.unwrap_err();
+        assert!(none.contains('甲') && none.contains('乙'));
     }
 
     #[tokio::test]

@@ -1,5 +1,17 @@
 # Changelog
 
+## 4.0.0-beta.15
+
+-   **群聊里大家同时说**（[team_group.rs](src-tauri/src/engine/team_group.rs)、[GroupRoom.tsx](src/workspace/bots/GroupRoom.tsx)）：你说一句，被点到的 Bot 同时开始想、同时用工具，谁先说完谁先发出来。有人说了话，立即转给还在忙的人，他们会顺着刚说的接着做；没来得及看到的，说完后补看一遍，有新东西才再开口。你随时插话也一样立即送到每个人手里。
+-   **Team 的结果即时共享**（[team.rs](src-tauri/src/engine/team.rs)）：一张任务卡做完，结果马上告诉还在干活的队友。
+-   **系统通知**（[notify.rs](src-tauri/src/engine/notify.rs)、[toast.rs](src-tauri/src/win/toast.rs)、[NotifySection.tsx](src/workspace/settings/NotifySection.tsx)）：回答写完、任务做完、等你同意或回答时，由 Windows 弹出通知，点一下就打开对应的对话、Bot 或 Team。
+    -   「设置 → 通知」里，对话、Agent、Bots、Team、群聊、例行任务、提醒和日程、等我同意或回答，各自选怎么通知（系统通知、小球提示、两种都要、不通知）和什么时候通知（没在用 Glimpse 时、总是）。
+    -   可以设置至少做了多久才通知；提示音的开关也在这里；「发一条试试」能马上看到效果。
+    -   共享屏幕、全屏游戏和隐身时不弹通知。
+-   **翻译引擎加了「稳定优先」**（[translate.rs](src-tauri/src/engine/translate.rs)）：在「设置 → 划词菜单 → 翻译」里选。Google 和 Microsoft 同时译，谁先好用谁的；两家都连不上时，用你的轻量档模型译出来。
+    -   微软原来的取令牌接口已经停用，换成现在可用的接口；Google 也换了更不容易被限流的接口，原来的留作后备。三种选法都受益。
+-   **设置里的数值**（[fields.tsx](src/workspace/settings/fields.tsx)）：平时只显示常用值的下拉，选「自定义」时才在左边出现输入框。
+
 ## 4.0.0-beta.14
 
 -   **Skydive**（[computer_use/](src-tauri/src/engine/computer_use)、[AnnotateApp.tsx](src/skydive/AnnotateApp.tsx)、[pointer.ts](src/skydive/pointer.ts)、[annotate.rs](src-tauri/src/win/annotate.rs)）：

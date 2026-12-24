@@ -8,6 +8,7 @@ use crate::engine::agent_tools::{
     walk_files, AgentMode, Decision, ToolCall, ToolClass,
 };
 use crate::engine::connectors::Toolset;
+use crate::engine::notify::Topic;
 use crate::engine::worktree::{self, MergeReport, WorktreeLease};
 use crate::llm::prompts::{
     agent_session_update, build_agent_prompt_layered, build_subagent_prompt, AgentContext, LayerTokens, LayeredPrompt,
@@ -1031,6 +1032,7 @@ fn launch_agent(
     let sid = session_id.clone();
     let run_id_clone = run_id.clone();
     let from = bot.map(|b| b.handle);
+    let started = std::time::Instant::now();
     let handle = tauri::async_runtime::spawn(async move {
         let worktree_note = worktree_lease.as_ref().map(|l| {
             format!(
@@ -1124,9 +1126,14 @@ fn launch_agent(
         refresh_status(&app_clone, None);
         crate::engine::async_tasks::spawn_auto_memory_extract(app_clone.clone(), sid.clone());
         let finished = error.is_none();
-        emit(&app_clone, AgentEvent::Done { session_id: sid.clone(), error, stopped: false });
-        if let (true, false, Some(from)) = (finished, relay.team, from) {
-            relay_on(&app_clone, &sid, &from, mode, goal_clone, relay);
+        emit(&app_clone, AgentEvent::Done { session_id: sid.clone(), error: error.clone(), stopped: false });
+        if relay.team {
+            // The team or the group says when it is through.
+            return;
+        }
+        let passed_on = finished && from.is_some_and(|from| relay_on(&app_clone, &sid, &from, mode, goal_clone, relay));
+        if !passed_on {
+            crate::engine::notify::answered(&app_clone, Topic::Agent, &sid, false, error, started.elapsed());
         }
     });
     let mut rt = st.runtime.lock().unwrap();
@@ -1140,8 +1147,8 @@ fn launch_agent(
 }
 
 /// Passes the work on when a colleague's reply ends with `@Name what to do`, within the limits
-/// on hand-offs and send-backs; past them, the user is asked to decide.
-fn relay_on(app: &AppHandle, session_id: &str, from: &str, mode: AgentMode, goal: Option<String>, relay: Relay) {
+/// on hand-offs and send-backs; past them, the user is asked to decide. True when a colleague goes on.
+fn relay_on(app: &AppHandle, session_id: &str, from: &str, mode: AgentMode, goal: Option<String>, relay: Relay) -> bool {
     let st = app.state::<AppState>();
     let next = {
         let conn = st.db.lock().unwrap();
@@ -1151,8 +1158,11 @@ fn relay_on(app: &AppHandle, session_id: &str, from: &str, mode: AgentMode, goal
     };
     let (bot, task) = match next {
         Ok(Some(next)) if !next.0.handle.eq_ignore_ascii_case(from) => next,
-        Ok(_) => return,
-        Err(e) => return crate::storage::logs::agent_log(session_id, &format!("hand-off: {e}")),
+        Ok(_) => return false,
+        Err(e) => {
+            crate::storage::logs::agent_log(session_id, &format!("hand-off: {e}"));
+            return false;
+        }
     };
     let relay = Relay { hops: relay.hops + 1, sendbacks: relay.sendbacks + u8::from(from.eq_ignore_ascii_case(REVIEWER)), team: false };
     if relay.hops > MAX_HOPS || relay.sendbacks > MAX_SENDBACKS {
@@ -1163,14 +1173,18 @@ fn relay_on(app: &AppHandle, session_id: &str, from: &str, mode: AgentMode, goal
             crate::storage::logs::agent_log(session_id, &format!("hand-off: {e}"));
         }
         let _ = crate::events::session_updated(app, session_id.to_string());
-        return;
+        return false;
     }
     let text = format!("@{} {task}\n（@{from} 转交）", bot.handle);
     match launch_agent(app.clone(), Some(session_id.to_string()), text, mode, goal, true, relay, None, RunBudget::default(), None) {
         Ok(_) => {
             let _ = crate::events::session_updated(app, session_id.to_string());
+            true
         }
-        Err(e) => crate::storage::logs::agent_log(session_id, &format!("hand-off: {e}")),
+        Err(e) => {
+            crate::storage::logs::agent_log(session_id, &format!("hand-off: {e}"));
+            false
+        }
     }
 }
 
@@ -1509,6 +1523,15 @@ fn take_steering(ctx: &RunCtx<'_>) -> Vec<String> {
 
 fn steering_pending(ctx: &RunCtx<'_>) -> bool {
     ctx.app.state::<AppState>().runtime.lock().unwrap().agent_steer.iter().any(|(sid, _)| sid == ctx.session_id)
+}
+
+/// Withdraws what the agent of `session_id` was sent and has not read; returns how much that was.
+pub(crate) fn drop_steering(app: &AppHandle, session_id: &str) -> usize {
+    let st = app.state::<AppState>();
+    let mut rt = st.runtime.lock().unwrap();
+    let before = rt.agent_steer.len();
+    rt.agent_steer.retain(|(sid, _)| sid != session_id);
+    before - rt.agent_steer.len()
 }
 
 /// Queues a message for the running agent of `session_id`.
@@ -2585,6 +2608,7 @@ impl<T> Question<'_, T> {
 }
 
 fn wait_on_user(app: &AppHandle, card: &ToolCard, session_id: &str, answer: Answer) {
+    let question = matches!(answer, Answer::Reply(_));
     let hinted = {
         let st = app.state::<AppState>();
         let mut rt = st.runtime.lock().unwrap();
@@ -2597,6 +2621,7 @@ fn wait_on_user(app: &AppHandle, card: &ToolCard, session_id: &str, answer: Answ
     if hinted {
         emit_state(app);
     }
+    crate::engine::notify::asks(app, session_id, question, &card.summary);
 }
 
 impl<T> Drop for Question<'_, T> {

@@ -7,7 +7,6 @@ use crate::storage::history::{create_session_with_message, get_session_messages,
 use crate::storage::memory::{list_memories, upsert_memory, UpsertMemoryInput};
 use crate::win::capture::{capture_on_demand, CaptureOutcome};
 use crate::win::crypto::decrypt_secret;
-use crate::win::sound::play_soft_chime;
 use chrono::Utc;
 use tauri::{AppHandle, Manager};
 
@@ -287,6 +286,7 @@ pub fn spawn_async_deep_task(
         f.burn();
     }
 
+    let asked_at = std::time::Instant::now();
     let app_clone = app.clone();
     tauri::async_runtime::spawn(async move {
         let st = app_clone.state::<AppState>();
@@ -336,26 +336,20 @@ pub fn spawn_async_deep_task(
             sid
         };
 
-        let should_chime = {
+        {
             let mut rt = st.runtime.lock().unwrap();
-            if let Some(sid) = session_id {
+            if let Some(sid) = session_id.clone() {
                 set_unread_session(&mut rt, sid, if title.is_empty() { "后台深度分析" } else { &title });
             }
             if rt.panel_open {
                 rt.visual_state = derive_visual_state(rt.config.mode, rt.temp_privacy_until);
-                false
             } else {
                 rt.visual_state = VisualState::UnreadResult;
                 rt.unread_async_count += 1;
-                rt.config.sound_enabled
-                    && !rt.stealth_hidden
-                    && rt.auto_stealth_reason.is_none()
-                    && !rt.game_suppressed
             }
-        };
-
-        if should_chime {
-            play_soft_chime();
+        }
+        if let Some(sid) = &session_id {
+            crate::engine::notify::answered(&app_clone, crate::engine::notify::Topic::Agent, sid, true, None, asked_at.elapsed());
         }
         emit_state(&app_clone);
     });

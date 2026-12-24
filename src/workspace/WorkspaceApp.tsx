@@ -181,12 +181,18 @@ export function WorkspaceApp() {
 
   useEffect(followTurns, []);
 
-  // A conversation the small window handed over with 在大窗口里打开.
+  // What the small window handed over with 在大窗口里打开, or a notification that was clicked.
   useEffect(() => {
-    api.takeWorkspaceSession().then((sid) => sid && open.session(sid)).catch(() => {});
-    const un = api.onWorkspaceSession((sid) => {
+    const show = (key: string) => {
+      const [kind, id] = key.split(":");
+      if (id && kind === "team") open.team(id);
+      else if (id && kind === "bot") open.bot(id);
+      else open.session(key);
+    };
+    api.takeWorkspaceSession().then((key) => key && show(key)).catch(() => {});
+    const un = api.onWorkspaceSession((key) => {
       void api.takeWorkspaceSession();
-      open.session(sid);
+      show(key);
     });
     return () => {
       un.then((fn) => fn());

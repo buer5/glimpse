@@ -12,6 +12,7 @@ pub mod power;
 pub mod selection_menu;
 pub mod skydive_bar;
 pub mod sound;
+pub mod toast;
 pub mod tts;
 pub mod stealth;
 pub mod ui_text;

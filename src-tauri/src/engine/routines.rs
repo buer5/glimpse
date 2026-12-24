@@ -10,6 +10,7 @@ use crate::engine::agent_tools::attach_linked_pages;
 use crate::engine::assistant::Surface;
 use crate::engine::chat_turn::{self, Turn};
 use crate::engine::connectors::{is_connected, Toolset};
+use crate::engine::notify::Topic;
 use crate::engine::reminders::{announce, parse_when};
 use crate::llm::prompts::{build_chat_prompt, now_line, strip_silent_lines, ROUTINE_RULE, SILENT_SENTINEL};
 use crate::llm::provider::ChatMessageInput;
@@ -823,12 +824,12 @@ fn finish(app: &AppHandle, routine: &Routine, outcome: Outcome) {
     if let Err(e) = saved {
         crate::storage::logs::append("app", &format!("routines: {e}"));
     }
-    let (session, phrase) = match outcome {
+    let (session, title, body) = match outcome {
         Outcome::Quiet => return,
-        Outcome::Report { session, headline, .. } => (Some(session), format!("{} · {headline}", routine.name)),
+        Outcome::Report { session, headline, .. } => (Some(session), routine.name.clone(), headline),
         Outcome::Failed { why, session } => {
             let why: String = why.lines().next().unwrap_or_default().chars().take(HEADLINE_CHARS).collect();
-            (session, format!("{} 没有完成 · {why}", routine.name))
+            (session, format!("{} 没有完成", routine.name), why)
         }
     };
     if let Some(session) = &session {
@@ -838,7 +839,7 @@ fn finish(app: &AppHandle, routine: &Routine, outcome: Outcome) {
             rt.visual_state = VisualState::UnreadResult;
         }
     }
-    announce(app, &phrase, session.as_deref());
+    announce(app, Topic::Routine, &title, &body, session.as_deref());
 }
 
 fn record(conn: &Connection, id: &str, outcome: &Outcome, now: i64) -> Result<(), String> {

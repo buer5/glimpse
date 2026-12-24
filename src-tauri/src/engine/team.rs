@@ -21,6 +21,8 @@ const TEAM_UPDATED: &str = "glimpse://team";
 const MAX_TASKS: usize = 8;
 const TICK: Duration = Duration::from_millis(1500);
 const RESULT_CHARS: usize = 1500;
+/// How much of a result a teammate at work gets to read.
+const TOLD_CHARS: usize = 600;
 
 #[path = "team_group.rs"]
 pub mod group;
@@ -65,7 +67,7 @@ pub fn start(app: &AppHandle, goal: &str, member_ids: &[String], project_id: Opt
     let id = team.id.clone();
     tauri::async_runtime::spawn(async move {
         if let Err(e) = run(&app, &id).await {
-            let _ = team::set_status(&app.state::<AppState>().inner().db.lock().unwrap(), &id, "failed", &e, now());
+            failed(&app, &id, &e);
         }
         changed(&app, &id);
     });
@@ -200,7 +202,7 @@ pub fn retry_task(app: &AppHandle, team_id: &str, task_id: &str, assignee: Optio
         let id = team_id.to_string();
         tauri::async_runtime::spawn(async move {
             if let Err(e) = run_board(&app, &id).await {
-                let _ = team::set_status(&app.state::<AppState>().inner().db.lock().unwrap(), &id, "failed", &e, now());
+                failed(&app, &id, &e);
             }
             changed(&app, &id);
         });
@@ -227,6 +229,11 @@ pub fn save_as_artifact(app: &AppHandle, team_id: &str) -> Result<String, String
     };
     let _ = crate::events::life_updated(app);
     Ok(id)
+}
+
+fn failed(app: &AppHandle, team_id: &str, why: &str) {
+    let _ = team::set_status(&app.state::<AppState>().inner().db.lock().unwrap(), team_id, "failed", why, now());
+    crate::engine::notify::team_done(app, team_id, None);
 }
 
 fn status(app: &AppHandle, team_id: &str) -> Result<String, String> {
@@ -282,7 +289,7 @@ async fn run_board(app: &AppHandle, team_id: &str) -> Result<(), String> {
         if status(app, team_id)? == "stopped" {
             return Ok(());
         }
-        let mut moved = settle_finished(app, team_id)?;
+        let mut moved = settle_finished(app, team_id, &members)?;
         let tasks = team::tasks(&app.state::<AppState>().inner().db.lock().unwrap(), team_id)?;
         for bot in &members {
             if tasks.iter().any(|t| t.status == "in_progress" && t.owner.as_deref() == Some(&bot.id)) {
@@ -442,8 +449,8 @@ fn last_reply(app: &AppHandle, session_id: &str) -> Result<Option<String>, Strin
     Ok(reply)
 }
 
-/// Records the tasks whose runs have ended; true when any did.
-fn settle_finished(app: &AppHandle, team_id: &str) -> Result<bool, String> {
+/// Records the tasks whose runs have ended and tells the colleagues still at work; true when any did.
+fn settle_finished(app: &AppHandle, team_id: &str, members: &[Bot]) -> Result<bool, String> {
     let tasks = team::tasks(&app.state::<AppState>().inner().db.lock().unwrap(), team_id)?;
     let mut any = false;
     for t in tasks.iter().filter(|t| t.status == "in_progress") {
@@ -456,6 +463,21 @@ fn settle_finished(app: &AppHandle, team_id: &str) -> Result<bool, String> {
             None => ("failed", "没有交出结果就结束了".to_string()),
         };
         team::finish_task(&app.state::<AppState>().inner().db.lock().unwrap(), &t.id, status, &result, now())?;
+        if status == "completed" {
+            let who = t.owner.as_deref().and_then(|id| members.iter().find(|b| b.id == id)).map_or(String::new(), |b| format!("@{} ", b.handle));
+            let note = format!(
+                "（队友 {who}刚做完 #{} {}，供你参考，不是用户说的）{}\n\n接着做你自己的这张卡，最后照样写清它的完整结果。",
+                t.seq,
+                t.subject,
+                result.chars().take(TOLD_CHARS).collect::<String>()
+            );
+            // Those still at work hear of it at once; one that is just through no longer needs to.
+            for mate in tasks.iter().filter(|o| o.status == "in_progress" && o.id != t.id) {
+                if let Some(sid) = &mate.session_id {
+                    let _ = crate::engine::agent::steer_agent(app, sid, &note);
+                }
+            }
+        }
         any = true;
     }
     Ok(any)
@@ -513,6 +535,8 @@ async fn summarize(
     let conn = app.state::<AppState>().inner().db.lock().unwrap();
     team::set_summary(&conn, team_id, &summary, None, now())?;
     team::set_status(&conn, team_id, "done", "", now())?;
+    drop(conn);
+    crate::engine::notify::team_done(app, team_id, None);
     Ok(())
 }
 

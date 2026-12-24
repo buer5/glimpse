@@ -1,6 +1,7 @@
 //! Reminders: set from chat (`REMIND:` line), the agent's Remind tool or `/remind`, delivered
 //! by the corner orb when they fall due.
-use crate::state::{emit_state, show_hook_for, AppState};
+use crate::engine::notify::Topic;
+use crate::state::{emit_state, AppState};
 use chrono::{DateTime, Datelike, Duration, Local, NaiveDate, NaiveDateTime, NaiveTime, TimeZone, Weekday};
 use rusqlite::{params, Connection};
 use serde::Serialize;
@@ -385,22 +386,14 @@ pub fn spawn_reminder_loop(app: AppHandle) {
 fn deliver(app: &AppHandle, r: &Reminder) {
     let late = Local::now().timestamp() - r.due_at > 120;
     let when = Local.timestamp_opt(r.due_at, 0).single().map(|t| t.format("%H:%M").to_string()).unwrap_or_default();
-    let phrase = if late { format!("{when} 的提醒 · {}", r.text) } else { format!("提醒 · {}", r.text) };
-    announce(app, &phrase, r.session_id.as_deref());
+    let title = if late { format!("{when} 的提醒") } else { "提醒".to_string() };
+    announce(app, Topic::Reminder, &title, &r.text, r.session_id.as_deref());
 }
 
-/// Says `phrase` at the corner orb, with a chime unless sounds are off or the orb is hidden.
-pub fn announce(app: &AppHandle, phrase: &str, session_id: Option<&str>) {
-    let chime = {
-        let st = app.state::<AppState>();
-        let rt = st.runtime.lock().unwrap();
-        rt.config.sound_enabled && !rt.stealth_hidden && rt.auto_stealth_reason.is_none() && !rt.game_suppressed
-    };
-    show_hook_for(app, phrase.to_string(), 30, session_id.map(str::to_string));
-    if chime {
-        crate::win::sound::play_soft_chime();
-    }
-    let _ = app.emit("glimpse://reminder", serde_json::json!({ "text": phrase, "session_id": session_id }));
+/// Tells the user of something that came due, the way they set for `topic`, and the windows that list it.
+pub fn announce(app: &AppHandle, topic: Topic, title: &str, body: &str, session_id: Option<&str>) {
+    crate::engine::notify::due(app, topic, title, body, session_id);
+    let _ = app.emit("glimpse://reminder", serde_json::json!({ "text": format!("{title} · {body}"), "session_id": session_id }));
     emit_state(app);
 }
 

@@ -19,6 +19,7 @@ pub mod live_transcript;
 pub mod mcp;
 pub mod model_manager;
 pub mod node;
+pub mod notify;
 pub mod reminders;
 pub mod routines;
 pub mod scan_guard;

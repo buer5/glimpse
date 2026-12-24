@@ -1535,7 +1535,8 @@ export interface SyncedItem {
 
 export type SelectionTriggerMode = "direct" | "modifier";
 export type SelectionModifier = "ctrl" | "alt" | "shift";
-export type SelectionTranslatePriority = "google_first" | "microsoft_first";
+/** `stable`: both at once, and the light model when neither answers. */
+export type SelectionTranslatePriority = "stable" | "google_first" | "microsoft_first";
 
 export interface SelectionMenuConfig {
   enabled: boolean;
@@ -1546,6 +1547,22 @@ export interface SelectionMenuConfig {
   process_blacklist: string[];
   fullscreen_silent: boolean;
 }
+
+export type NotifyWay = "system" | "orb" | "both" | "off";
+
+export interface NotifyRule {
+  way: NotifyWay;
+  /** `away`: only while another program is in front. */
+  when: "away" | "always";
+}
+
+export type NotifyTopic = "chat" | "agent" | "bots" | "team" | "group" | "routine" | "reminder" | "ask";
+
+/** How and when each part of Glimpse tells you something. */
+export type NotifyConfig = Record<NotifyTopic, NotifyRule> & {
+  /** Work that was through sooner is not worth a word. */
+  min_secs: number;
+};
 
 export interface SelectionPopupPayload {
   id: number;

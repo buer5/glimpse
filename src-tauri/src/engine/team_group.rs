@@ -5,7 +5,7 @@ use super::{changed, last_reply, now, running};
 use crate::state::AppState;
 use crate::storage::bots::{self, Bot};
 use crate::storage::team::{self, Message, Seat};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet};
 use std::sync::{LazyLock, Mutex};
 use std::time::Duration;
 use tauri::{AppHandle, Manager};
@@ -64,7 +64,7 @@ fn present(conn: &rusqlite::Connection, ids: &[String]) -> Result<Vec<String>, S
     Ok(members)
 }
 
-/// Says `text` in the group. Those it calls with `@` answer, or else everyone in turn.
+/// Says `text` in the group. Those it calls with `@` answer, or else everyone.
 pub fn say(app: &AppHandle, id: &str, text: &str) -> Result<(), String> {
     if text.trim().is_empty() {
         return Err("先说点什么".into());
@@ -86,10 +86,13 @@ pub fn say(app: &AppHandle, id: &str, text: &str) -> Result<(), String> {
             n
         };
         tauri::async_runtime::spawn(async move {
-            if let Err(e) = talk(&app, &id, n, heard).await {
-                if goes_on(&id, n) {
+            let began = std::time::Instant::now();
+            let ended = talk(&app, &id, n, heard).await;
+            if goes_on(&id, n) {
+                if let Err(e) = ended {
                     let _ = team::set_status(&app.state::<AppState>().inner().db.lock().unwrap(), &id, "open", &e, now());
                 }
+                crate::engine::notify::team_done(&app, &id, Some(began.elapsed()));
             }
             changed(&app, &id);
         });
@@ -97,7 +100,7 @@ pub fn say(app: &AppHandle, id: &str, text: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Ends the round: whoever is speaking stops.
+/// Ends the round: everyone who is speaking stops.
 pub fn hush(app: &AppHandle, id: &str) -> Result<(), String> {
     TALKS.lock().unwrap().remove(id);
     let seats = {
@@ -112,13 +115,15 @@ pub fn hush(app: &AppHandle, id: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Who speaks next.
+/// Who has something to say.
 #[derive(Default)]
 struct Round {
-    /// The colleagues still to speak, and whether each was asked for an answer.
-    queue: VecDeque<(String, bool)>,
-    /// How often they may still answer each other.
+    /// The colleagues to speak next, and whether each was asked for an answer.
+    due: Vec<(String, bool)>,
+    /// How often they may still call on each other.
     answers: usize,
+    /// Those who already came back to what they missed while they were speaking.
+    again: HashSet<String>,
 }
 
 impl Round {
@@ -126,7 +131,8 @@ impl Round {
         let called = called(&m.content, members);
         if m.sender == "user" {
             self.answers = ANSWERS;
-            self.queue = if called.is_empty() {
+            self.again.clear();
+            self.due = if called.is_empty() {
                 // Someone has to answer; the others add to it if they have something.
                 members.iter().enumerate().map(|(i, b)| (b.id.clone(), i == 0)).collect()
             } else {
@@ -135,10 +141,19 @@ impl Round {
             return;
         }
         for id in called {
-            if id != m.sender && self.answers > 0 && !self.queue.iter().any(|(q, _)| *q == id) {
+            if id != m.sender && self.answers > 0 && !self.due.iter().any(|(d, _)| *d == id) {
                 self.answers -= 1;
-                self.queue.push_back((id, false));
+                self.due.push((id, false));
             }
+        }
+    }
+
+    /// `id` has spoken. What it read meanwhile is answered with that; what it `missed` it may come back to, once.
+    fn spoke(&mut self, id: &str, missed: bool) {
+        if !missed {
+            self.due.retain(|(d, _)| d != id);
+        } else if !self.due.iter().any(|(d, _)| d == id) && self.again.insert(id.to_string()) {
+            self.due.push((id.to_string(), false));
         }
     }
 }
@@ -162,99 +177,147 @@ fn called(text: &str, members: &[Bot]) -> Vec<String> {
     out
 }
 
-/// Lets them speak one after another until nobody has anything left to say. `heard` messages were there before.
-async fn talk(app: &AppHandle, id: &str, n: u64, mut heard: usize) -> Result<(), String> {
-    let mut round = Round::default();
-    loop {
-        let (bot, asked, members) = {
-            let conn = app.state::<AppState>().inner().db.lock().unwrap();
-            let group = team::get(&conn, id)?;
-            if !goes_on(id, n) {
-                return Ok(());
-            }
-            let members: Vec<Bot> = bots::list(&conn)?.into_iter().filter(|b| group.members.contains(&b.id)).collect();
-            let said = team::messages(&conn, id)?;
-            for m in &said[heard..] {
-                round.hear(m, &members);
-            }
-            heard = said.len();
-            let Some((next, asked)) = round.queue.pop_front() else {
-                // Under the same lock as the look at the messages, so nothing said meanwhile is missed.
-                return team::set_status(&conn, id, "open", &group.note, now());
-            };
-            let Some(bot) = members.iter().find(|b| b.id == next).cloned() else { continue };
-            (bot, asked, members)
-        };
-        if let Err(e) = speak(app, id, n, &bot, asked, &members).await {
-            let conn = app.state::<AppState>().inner().db.lock().unwrap();
-            if goes_on(id, n) {
-                team::set_status(&conn, id, "talking", &format!("{} 没说成：{e}", bot.handle), now())?;
-            }
-        }
-        changed(app, id);
+/// A colleague that is speaking.
+struct Speaker {
+    bot: Bot,
+    session: String,
+    /// How much of the group it knew when it began.
+    began: usize,
+    /// The places of what was said since and passed on to it.
+    told: Vec<usize>,
+    /// The first thing that came too late to pass on.
+    late: Option<usize>,
+}
+
+impl Speaker {
+    /// The first thing it has not read, when `unread` of what it was told are still waiting for it.
+    fn missed(&self, unread: usize) -> Option<usize> {
+        self.told.get(self.told.len().saturating_sub(unread)).copied().or(self.late)
+    }
+
+    /// How much of the group it knows by now.
+    fn knows(&self, missed: Option<usize>) -> usize {
+        missed.unwrap_or_else(|| self.told.last().map_or(self.began, |at| at + 1))
     }
 }
 
-/// Lets `bot` read what is new to it and say something. When it was not `asked` it may also let it pass.
-async fn speak(app: &AppHandle, id: &str, n: u64, bot: &Bot, asked: bool, members: &[Bot]) -> Result<(), String> {
-    let (text, project_id, seat, name, count) = {
-        let conn = app.state::<AppState>().inner().db.lock().unwrap();
-        let group = team::get(&conn, id)?;
-        let seat = team::seats(&conn, id)?.into_iter().find(|s| s.bot_id == bot.id);
-        let said = team::messages(&conn, id)?;
-        let from = seat.as_ref().map_or(said.len().saturating_sub(CATCH_UP), |s| s.heard);
-        let text = brief(&group.goal, bot, asked, members, &said[from..]);
-        (text, group.project_id, seat.map(|s| s.session_id), group.goal, said.len())
-    };
-    let new = seat.is_none();
-    let session = crate::engine::agent::start_team_run(app.clone(), seat, text, bot.mode, project_id.as_deref())?;
-    {
-        let conn = app.state::<AppState>().inner().db.lock().unwrap();
-        team::set_seat(&conn, id, &Seat { bot_id: bot.id.clone(), session_id: session.clone(), heard: count })?;
-        if new {
-            crate::storage::history::rename_session(&conn, &session, &format!("{name} · {}", bot.handle))?;
+/// Lets everyone who has something to say speak at the same time, and passes on what one says to the others at once,
+/// until nobody has anything left to say. `heard` messages were there before.
+async fn talk(app: &AppHandle, id: &str, n: u64, mut heard: usize) -> Result<(), String> {
+    let mut round = Round::default();
+    let mut speaking: Vec<Speaker> = Vec::new();
+    loop {
+        let (through, rest): (Vec<Speaker>, Vec<Speaker>) = speaking.into_iter().partition(|s| !running(app, &s.session));
+        speaking = rest;
+        for s in through {
+            let missed = s.missed(crate::engine::agent::drop_steering(app, &s.session));
+            round.spoke(&s.bot.id, missed.is_some());
+            let reply = last_reply(app, &s.session)?;
+            {
+                let conn = app.state::<AppState>().inner().db.lock().unwrap();
+                if !goes_on(id, n) {
+                    return Ok(());
+                }
+                team::set_seat(&conn, id, &Seat { bot_id: s.bot.id.clone(), session_id: s.session.clone(), heard: s.knows(missed) })?;
+                match reply {
+                    Some(r) if r.trim_matches(|c: char| !c.is_alphanumeric()) == PASS => {}
+                    Some(r) => team::post(&conn, id, &s.bot.id, None, &r, true, now())?,
+                    None => team::set_status(&conn, id, "talking", &format!("{} 没说成：没有收到回答", s.bot.handle), now())?,
+                }
+            }
+            changed(app, id);
         }
-    }
-    changed(app, id);
-    while running(app, &session) {
-        if !goes_on(id, n) {
-            // It started just as the talk was ended.
-            crate::engine::agent::stop_run(app, &session);
-            return Ok(());
+        let turns = {
+            let conn = app.state::<AppState>().inner().db.lock().unwrap();
+            if !goes_on(id, n) {
+                return Ok(());
+            }
+            let group = team::get(&conn, id)?;
+            let members: Vec<Bot> = bots::list(&conn)?.into_iter().filter(|b| group.members.contains(&b.id)).collect();
+            let said = team::messages(&conn, id)?;
+            for (at, m) in said.iter().enumerate().skip(heard) {
+                round.hear(m, &members);
+                for s in speaking.iter_mut().filter(|s| s.bot.id != m.sender) {
+                    match crate::engine::agent::steer_agent(app, &s.session, &aside(m, &members)) {
+                        Ok(()) => s.told.push(at),
+                        Err(_) => s.late = s.late.or(Some(at)),
+                    }
+                }
+            }
+            heard = said.len();
+            let (wait, next): (Vec<_>, Vec<_>) = std::mem::take(&mut round.due).into_iter().partition(|(b, _)| speaking.iter().any(|s| s.bot.id == *b));
+            round.due = wait;
+            let seats = team::seats(&conn, id)?;
+            let turns: Vec<_> = next
+                .into_iter()
+                .filter_map(|(b, asked)| members.iter().find(|m| m.id == b).map(|bot| (bot, asked)))
+                .map(|(bot, asked)| {
+                    let seat = seats.iter().find(|s| s.bot_id == bot.id);
+                    let from = seat.map_or(said.len().saturating_sub(CATCH_UP), |s| s.heard);
+                    let text = brief(&group.goal, bot, asked, &members, &said[from..]);
+                    (bot.clone(), seat.map(|s| s.session_id.clone()), text)
+                })
+                .collect();
+            if turns.is_empty() && speaking.is_empty() {
+                // Under the same lock as the look at the messages, so nothing said meanwhile is missed.
+                return team::set_status(&conn, id, "open", &group.note, now());
+            }
+            turns.into_iter().map(|(bot, seat, text)| (bot, seat, text, group.project_id.clone(), group.goal.clone())).collect::<Vec<_>>()
+        };
+        for (bot, seat, text, project_id, name) in turns {
+            let handle = bot.handle.clone();
+            match begin(app, id, bot, seat, text, project_id.as_deref(), &name, heard) {
+                Ok(s) if !goes_on(id, n) => {
+                    // It started just as the talk was ended.
+                    crate::engine::agent::stop_run(app, &s.session);
+                    return Ok(());
+                }
+                Ok(s) => speaking.push(s),
+                Err(e) => team::set_status(&app.state::<AppState>().inner().db.lock().unwrap(), id, "talking", &format!("{handle} 没说成：{e}"), now())?,
+            }
+            changed(app, id);
         }
         tokio::time::sleep(TICK).await;
     }
-    let reply = last_reply(app, &session)?;
+}
+
+/// Gives `bot` the word with `text`, in its `seat` or a new one.
+#[allow(clippy::too_many_arguments)]
+fn begin(app: &AppHandle, id: &str, bot: Bot, seat: Option<String>, text: String, project_id: Option<&str>, name: &str, knows: usize) -> Result<Speaker, String> {
+    let new = seat.is_none();
+    let session = crate::engine::agent::start_team_run(app.clone(), seat, text, bot.mode, project_id)?;
     let conn = app.state::<AppState>().inner().db.lock().unwrap();
-    if !goes_on(id, n) {
-        return Ok(());
+    team::set_seat(&conn, id, &Seat { bot_id: bot.id.clone(), session_id: session.clone(), heard: knows })?;
+    if new {
+        crate::storage::history::rename_session(&conn, &session, &format!("{name} · {}", bot.handle))?;
     }
-    let reply = reply.ok_or("没有收到回答")?;
-    if reply.trim_matches(|c: char| !c.is_alphanumeric()) != PASS {
-        team::post(&conn, id, &bot.id, None, &reply, true, now())?;
-    }
-    Ok(())
+    Ok(Speaker { bot, session, began: knows, told: Vec::new(), late: None })
+}
+
+/// `m` the way a member reads it.
+fn line(m: &Message, members: &[Bot]) -> String {
+    let who = match m.sender.as_str() {
+        "user" => "用户",
+        sender => members.iter().find(|b| b.id == sender).map_or("已经不在群里的 Bot", |b| &b.handle),
+    };
+    format!("{who}：{}", m.content.chars().take(SAID_CHARS).collect::<String>())
+}
+
+/// What someone who is speaking is told when `m` is said.
+fn aside(m: &Message, members: &[Bot]) -> String {
+    format!("（群里刚有人说话）{}\n\n你这次要说的还没发到群里：顺着刚说的接着做完，别重复，最后说一段完整的。", line(m, members))
 }
 
 /// What `bot` is told before it speaks.
 fn brief(name: &str, bot: &Bot, asked: bool, members: &[Bot], said: &[Message]) -> String {
-    let mates: Vec<String> = members.iter().filter(|b| b.id != bot.id).map(|b| format!("@{}（{}）", b.handle, b.name)).collect();
-    let who = |id: &str| match id {
-        "user" => "用户".to_string(),
-        _ => members.iter().find(|b| b.id == id).map_or("已经不在群里的 Bot".into(), |b| b.handle.clone()),
-    };
-    let lines: Vec<String> = said
-        .iter()
-        .filter(|m| m.sender != bot.id)
-        .map(|m| format!("{}：{}", who(&m.sender), m.content.chars().take(SAID_CHARS).collect::<String>()))
-        .collect();
+    let lines: Vec<String> = said.iter().filter(|m| m.sender != bot.id).map(|m| line(m, members)).collect();
     let mut text = format!("@{} 【群聊】{name}\n群里有用户", bot.handle);
-    for m in &mates {
-        text.push_str(&format!("、{m}"));
+    for b in members.iter().filter(|b| b.id != bot.id) {
+        text.push_str(&format!("、@{}（{}）", b.handle, b.name));
     }
     text.push_str(&format!(
-        "。\n\n刚说的话：\n{}\n\n轮到你说。像在群里聊天那样直接说，短一点，别重复别人说过的，也别加自己的名字开头；\
-         要查证或动手就先用工具。想听谁接着说，就在话里写「@称呼」。",
+        "。\n\n刚说的话：\n{}\n\n轮到你说，别人可能也同时在说，他们一说完你就会看到。像在群里聊天那样直接说，短一点，说你这一行最该说的，\
+         别重复别人说过的，也别加自己的名字开头；要查证或动手就先用工具。想听谁接着说，就在话里写「@称呼」。",
         lines.join("\n\n")
     ));
     if !asked {
@@ -292,16 +355,43 @@ mod tests {
         assert_eq!(called("@Scout2 你说", &members), ["3"]);
         let mut round = Round::default();
         round.hear(&message("user", "大家怎么看"), &members);
-        assert_eq!(round.queue, [("1".to_string(), true), ("2".to_string(), false), ("3".to_string(), false)]);
+        assert_eq!(round.due, [("1".to_string(), true), ("2".to_string(), false), ("3".to_string(), false)]);
         round.hear(&message("user", "@Scout 你来"), &members);
-        assert_eq!(round.queue, [("2".to_string(), true)]);
-        round.queue.clear();
+        assert_eq!(round.due, [("2".to_string(), true)]);
+        round.due.clear();
         round.hear(&message("2", "@Scout 我自己，@Lead 你定"), &members);
-        assert_eq!(round.queue, [("1".to_string(), false)]);
+        assert_eq!(round.due, [("1".to_string(), false)]);
         for _ in 0..20 {
-            round.queue.clear();
+            round.due.clear();
             round.hear(&message("2", "@Lead 你定"), &members);
         }
-        assert!(round.queue.is_empty());
+        assert!(round.due.is_empty());
+    }
+
+    #[test]
+    fn what_was_missed_while_speaking_is_come_back_to_once() {
+        let mut round = Round::default();
+        round.due = vec![("1".into(), false)];
+        round.spoke("1", false);
+        assert!(round.due.is_empty());
+        round.spoke("1", true);
+        assert_eq!(round.due, [("1".to_string(), false)]);
+        round.due.clear();
+        round.spoke("1", true);
+        assert!(round.due.is_empty());
+        round.hear(&message("user", "再想想"), &[]);
+        round.spoke("1", true);
+        assert_eq!(round.due.len(), 1);
+    }
+
+    #[test]
+    fn a_speaker_knows_what_it_read_up_to_the_first_thing_it_missed() {
+        let mut s = Speaker { bot: bot("1", "Lead"), session: String::new(), began: 3, told: vec![], late: None };
+        assert_eq!((s.missed(0), s.knows(None)), (None, 3));
+        s.told = vec![3, 5, 6];
+        assert_eq!((s.missed(0), s.knows(s.missed(0))), (None, 7));
+        assert_eq!((s.missed(2), s.knows(s.missed(2))), (Some(5), 5));
+        s.late = Some(8);
+        assert_eq!((s.missed(0), s.missed(1)), (Some(8), Some(6)));
     }
 }

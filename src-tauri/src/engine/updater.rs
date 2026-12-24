@@ -246,7 +246,8 @@ pub fn spawn_startup_check(app: AppHandle) {
         loop {
             let wanted = tauri::Manager::state::<crate::state::AppState>(&app).runtime.lock().unwrap().config.update_check_minutes > 0;
             if let (true, Ok(info)) = (wanted, check(&app).await) {
-                if info.newer {
+                // One without an installer cannot be updated to yet.
+                if info.newer && info.installer_url.is_some() {
                     let _ = app.emit("glimpse://update-available", &info);
                     if last_notified.as_deref() != Some(info.latest.as_str()) {
                         show_hook_phrase(&app, format!("Glimpse {} 可以更新了 · 设置里一键安装", info.latest), 20);

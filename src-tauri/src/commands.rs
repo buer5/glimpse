@@ -4,6 +4,7 @@ use crate::engine::agent::{self, to_llm_messages};
 use crate::engine::agent_tools::AgentMode;
 use crate::engine::calendar::{self, EventFields, EventItem, OwnEvent};
 use crate::engine::knowledge_index;
+use crate::engine::notify::Topic;
 use crate::llm::prompts::{
     build_chat_prompt, build_system_prompt, extract_hook_and_body, implied_agent_request, now_line,
     strip_silent_lines, AUTO_TITLE_PROMPT, PRIVACY_SENTINEL, SILENT_SENTINEL,
@@ -659,6 +660,9 @@ pub fn send_chat_message(
         .chain(voice_brief_msg_id.clone())
         .collect();
     let window_tag = input.window.clone();
+    // What is read out needs no other word that it is there.
+    let spoken = input.use_voice_model || is_voice_background;
+    let asked_at = std::time::Instant::now();
     let app_clone = app.clone();
     let handle = tauri::async_runtime::spawn(async move {
         let st = app_clone.state::<AppState>();
@@ -716,6 +720,9 @@ pub fn send_chat_message(
                     let _ = crate::events::session_updated(&app_clone, sid_clone.clone());
                     let _ = crate::events::life_updated(&app_clone);
                     return;
+                }
+                if !spoken {
+                    crate::engine::notify::answered(&app_clone, Topic::Chat, &sid_clone, !side, Some(err.clone()), asked_at.elapsed());
                 }
                 let _ = app_clone.emit(
                     "glimpse://chat-stream",
@@ -790,6 +797,11 @@ pub fn send_chat_message(
             spawn_auto_title(app_clone.clone(), sid_clone.clone(), asked_text.clone(), clean_db_text.clone());
         }
         spawn_auto_memory_extract(app_clone.clone(), sid_clone.clone());
+        match &agent_task {
+            Some(task) if !is_voice_background => crate::engine::notify::asks(&app_clone, &sid_clone, false, &format!("交给 Agent：{task}")),
+            _ if !spoken => crate::engine::notify::answered(&app_clone, Topic::Chat, &sid_clone, !side, None, asked_at.elapsed()),
+            _ => {}
+        }
         // The model may only ask; the panel shows an approval card before any agent runs.
         if !is_voice_background {
             if let Some(task) = agent_task {
@@ -2841,7 +2853,7 @@ pub fn set_focus_timer(
         let app_clone = app.clone();
         tauri::async_runtime::spawn(async move {
             tokio::time::sleep(std::time::Duration::from_secs((mins as u64) * 60)).await;
-            let (should_notify, chime, speak_opts) = {
+            let (should_notify, speak_opts) = {
                 let st = app_clone.state::<AppState>();
                 let mut rt = st.runtime.lock().unwrap();
                 if rt.focus_seq == seq {
@@ -2859,16 +2871,13 @@ pub fn set_focus_timer(
                             kokoro_speaker: rt.config.voice.kokoro_speaker.clone(),
                             speed: rt.config.voice.tts_speed,
                         });
-                    (true, sound, opts)
+                    (true, opts)
                 } else {
-                    (false, false, None)
+                    (false, None)
                 }
             };
             if should_notify {
-                show_hook_phrase(&app_clone, format!("{clean_label}结束 · 起来活动下"), 12);
-                if chime {
-                    crate::win::sound::play_soft_chime();
-                }
+                crate::engine::notify::due(&app_clone, Topic::Reminder, &format!("{clean_label}结束"), "起来活动下", None);
                 if let Some(opts) = speak_opts {
                     crate::win::tts::speak_with_options(&format!("{clean_label}结束，起来活动一下。"), opts);
                 }
@@ -4099,6 +4108,38 @@ pub fn save_selection_menu_config(
 }
 
 #[tauri::command]
+pub fn get_notify_config(state: State<'_, AppState>) -> crate::storage::config::NotifyConfig {
+    state.runtime.lock().unwrap().config.notify.clone()
+}
+
+#[tauri::command]
+pub fn save_notify_config(
+    state: State<'_, AppState>,
+    config: crate::storage::config::NotifyConfig,
+) -> Result<crate::storage::config::NotifyConfig, String> {
+    let mut rt = state.runtime.lock().unwrap();
+    rt.config.notify = config.clone();
+    save_config_to_disk(&rt.config)?;
+    Ok(config)
+}
+
+/// Why Windows would not show a notification of Glimpse, if it would not.
+#[tauri::command]
+pub async fn notifications_blocked() -> Option<String> {
+    crate::win::toast::blocked()
+}
+
+#[tauri::command]
+pub async fn try_notification(app: AppHandle) -> Result<(), String> {
+    crate::engine::notify::try_out(&app)
+}
+
+#[tauri::command]
+pub async fn open_notification_settings() -> Result<(), String> {
+    crate::win::toast::open_settings()
+}
+
+#[tauri::command]
 pub async fn test_selection_translate_engines(
 ) -> crate::engine::translate::TranslateEngineCheck {
     crate::engine::translate::test_translate_engines().await
@@ -4111,6 +4152,7 @@ pub fn selection_latest_payload() -> Option<crate::win::selection_menu::Selectio
 
 #[tauri::command]
 pub async fn selection_translate(
+    app: AppHandle,
     state: State<'_, AppState>,
     text: String,
     target_lang: Option<String>,
@@ -4125,7 +4167,13 @@ pub async fn selection_translate(
     };
     let tl = target_lang.unwrap_or(def_lang);
     let prio = priority.unwrap_or(def_prio);
-    crate::engine::translate::translate_text(&text, &tl, prio).await
+    let translated = crate::engine::translate::translate_text(&text, &tl, prio).await;
+    match translated {
+        Err(why) if prio == crate::storage::config::SelectionTranslatePriority::Stable && !text.trim().is_empty() => {
+            crate::engine::translate::translate_light(&app, &text, &tl).await.map_err(|e| format!("{why}；轻量档模型也没译出来：{e}"))
+        }
+        other => other,
+    }
 }
 
 #[tauri::command]

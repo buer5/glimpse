@@ -115,8 +115,8 @@ export interface Preset {
 /** `[5, 10]` in minutes as `5 分钟`, `10 分钟`. */
 export const inUnit = (unit: string, values: readonly number[]): Preset[] => values.map((value) => ({ value, label: `${value} ${unit}` }));
 
-/** A number saved shortly after it stops changing. With `presets` the usual ones can be picked beside the box; 自定义
- *  leads back into it. */
+/** A number saved shortly after it stops changing. With `presets` the usual ones are picked from a list, and 自定义
+ *  brings the box to type another one in. */
 export function NumberField({
   label,
   value,
@@ -152,41 +152,53 @@ export function NumberField({
     save();
   };
   useEffect(() => settle, []);
-  const usual = presets?.find((p) => p.value === value);
+  const [typing, setTyping] = useState(false);
+  const usual = typing ? undefined : presets?.find((p) => p.value === value);
   const pick = (next: number) => {
+    setTyping(false);
     if (due.current) window.clearTimeout(due.current.timer);
     due.current = null;
     if (next !== value) onCommit(next);
   };
   const type = () => {
-    const input = box.current?.querySelector("input");
+    setTyping(true);
     // Once the menu has closed and given the focus back.
     window.setTimeout(() => {
+      const input = box.current?.querySelector("input");
       input?.focus();
       input?.select();
     });
   };
   return (
-    <div ref={box} onBlur={settle} className={presets && "num-pick"}>
-      <NumberInput
-        ariaLabel={label}
-        min={min}
-        max={max}
-        step={step}
-        unit={nothing ? undefined : unit}
-        placeholder={none}
-        value={nothing ? "" : value}
-        onChange={(text) => {
-          const typed = text === "" && none !== undefined ? noneAt : Number(text) || 0;
-          const next = Math.min(max ?? Infinity, Math.max(min, typed));
-          if (due.current) window.clearTimeout(due.current.timer);
-          due.current = { save: () => next !== value && onCommit(next), timer: window.setTimeout(settle, 700) };
-        }}
-        className="!w-[116px]"
-      />
+    <div
+      ref={box}
+      onBlur={(e) => {
+        settle();
+        if (e.target instanceof HTMLInputElement && !box.current?.contains(e.relatedTarget)) setTyping(false);
+      }}
+      className={presets && "num-pick"}
+    >
+      {!usual && (
+        <NumberInput
+          ariaLabel={label}
+          min={min}
+          max={max}
+          step={step}
+          unit={nothing ? undefined : unit}
+          placeholder={none}
+          value={nothing ? "" : value}
+          onChange={(text) => {
+            const typed = text === "" && none !== undefined ? noneAt : Number(text) || 0;
+            const next = Math.min(max ?? Infinity, Math.max(min, typed));
+            if (due.current) window.clearTimeout(due.current.timer);
+            due.current = { save: () => next !== value && onCommit(next), timer: window.setTimeout(settle, 700) };
+          }}
+          className="!w-[116px]"
+        />
+      )}
       {presets && (
         <MenuButton
-          label={`${label}，常用的`}
+          label={label}
           className="ui-trigger ui-choice shrink-0"
           items={[
             ...presets.map((p) => ({ label: p.label, checked: p.value === value, onPick: () => pick(p.value) })),

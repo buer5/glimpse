@@ -6,6 +6,7 @@ import { AgentsSection } from "./AgentsSection";
 import { CalendarSection } from "./CalendarSection";
 import { GeneralSection } from "./GeneralSection";
 import { ModelSection } from "./ModelSection";
+import { NotifySection } from "./NotifySection";
 import { PrivacySection } from "./PrivacySection";
 import { SelectionSection } from "./SelectionSection";
 import { SETTINGS_SECTIONS, type SettingsSection } from "./sections";
@@ -59,6 +60,7 @@ export function SettingsPage({ request, onGo }: { request: Request<{ section: Se
                 {section === "voice" && <VoiceSection />}
                 {section === "agents" && <AgentsSection config={config} onOpenMcp={() => onGo("mcp")} />}
                 {section === "calendar" && <CalendarSection />}
+                {section === "notify" && <NotifySection config={config} />}
                 {section === "selection" && <SelectionSection />}
                 {section === "shortcuts" && <ShortcutsSection config={config} />}
                 {section === "general" && <GeneralSection config={config} />}

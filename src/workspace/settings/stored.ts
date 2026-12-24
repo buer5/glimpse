@@ -91,4 +91,5 @@ export function useControl() {
 }
 
 export const useSelectionMenu = () => useStored(api.getSelectionMenuConfig, api.saveSelectionMenuConfig);
+export const useNotify = () => useStored(api.getNotifyConfig, api.saveNotifyConfig);
 export const usePermissions = () => useStored(api.getDomainPermissions, api.saveDomainPermissions);

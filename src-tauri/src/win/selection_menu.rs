@@ -574,6 +574,7 @@ fn try_extract_and_show(app: &AppHandle, cursor_x: i32, cursor_y: i32) {
         theme,
         default_target_lang: cfg.default_target_lang,
         engine_priority: match cfg.engine_priority {
+            crate::storage::config::SelectionTranslatePriority::Stable => "stable".into(),
             crate::storage::config::SelectionTranslatePriority::GoogleFirst => "google_first".into(),
             crate::storage::config::SelectionTranslatePriority::MicrosoftFirst => "microsoft_first".into(),
         },

@@ -4,27 +4,24 @@ import { ArrowUpIcon } from "../../shared/icons";
 import { api } from "../../shared/ipc";
 import type { Bot, Project } from "../../shared/types";
 import { Choice } from "../../shared/menu";
-import { groupChatGoal } from "./status";
+import { Segmented } from "../../shared/ui";
 
-type Kind = "split" | "talk";
+type Kind = "talk" | "split";
 
 const isLead = (b: Bot) => b.handle.toLowerCase() === "lead";
 
-/** Starts something several bots do together: a goal the lead splits into tasks, or a topic they talk over. */
+/** Brings several bots together: in a group that keeps talking, or to work on a goal the lead splits into tasks. */
 export function NewTeam({
   bots,
   projectId: startProject = null,
-  botId = null,
   onStarted,
 }: {
   bots: Bot[];
   projectId?: string | null;
-  /** The bot this was started from. */
-  botId?: string | null;
   onStarted: (teamId: string) => void;
 }) {
   const lead = bots.find(isLead) ?? bots[0];
-  const [kind, setKind] = useState<Kind>(botId ? "talk" : "split");
+  const [kind, setKind] = useState<Kind>("talk");
   const [goal, setGoal] = useState("");
   const [left, setLeft] = useState<string[]>([]);
   const [projects, setProjects] = useState<Project[]>([]);
@@ -35,7 +32,7 @@ export function NewTeam({
     api.listProjects().then((list) => setProjects(list.filter((p) => !p.archived))).catch(() => {});
   }, []);
 
-  // The lead splits and sums up the work; it takes tasks of its own only in a discussion.
+  // The lead splits and sums up the work, and takes no tasks of its own.
   const candidates = kind === "talk" ? bots : bots.filter((b) => b !== lead);
   const members = candidates.filter((b) => !left.includes(b.id));
   const project = projects.find((p) => p.id === projectId);
@@ -46,8 +43,7 @@ export function NewTeam({
     if (!ready) return;
     setBusy(true);
     setError("");
-    api
-      .startTeam(kind === "talk" ? groupChatGoal(text) : text, members.map((b) => b.id), projectId || null)
+    (kind === "talk" ? api.openGroup : api.startTeam)(text, members.map((b) => b.id), projectId || null)
       .then(onStarted)
       .catch((e) => {
         setError(String(e));
@@ -58,7 +54,18 @@ export function NewTeam({
   return (
     <section aria-label="新建 Team" className="ui-panel flex-1 overflow-y-auto glass-scroll">
       <div className="mx-auto max-w-[640px] px-8 pt-[12vh] pb-8">
-        <h1 className="mb-6 text-center text-display font-semibold tracking-tight">让 Team 一起做</h1>
+        <h1 className="mb-4 text-center text-display font-semibold tracking-tight">{kind === "talk" ? "拉个群一起聊" : "分工去做一件事"}</h1>
+        <div className="mb-6 flex justify-center">
+          <Segmented
+            label="怎么配合"
+            value={kind}
+            options={[
+              { id: "talk", label: "群聊" },
+              { id: "split", label: "分工" },
+            ]}
+            onChange={setKind}
+          />
+        </div>
         <form
           onSubmit={(e) => {
             e.preventDefault();
@@ -70,7 +77,7 @@ export function NewTeam({
           <div className="composer-line">
             <textarea
               autoFocus
-              aria-label={kind === "talk" ? "聊什么" : "要做成什么"}
+              aria-label={kind === "talk" ? "第一句话" : "要做成什么"}
               value={goal}
               onChange={(e) => setGoal(e.target.value)}
               onKeyDown={(e) => {
@@ -78,18 +85,9 @@ export function NewTeam({
                 e.preventDefault();
                 start();
               }}
-              placeholder={kind === "talk" ? "抛一个话题，大家会互相补充、点名接着说" : "写清目标、范围，和做到什么样算完"}
+              placeholder={kind === "talk" ? "说第一句话，群里的 Bot 会接着聊" : `写清目标和做到什么样算完，${lead.handle} 来拆开和汇总`}
             />
             <div className="col-span-2 flex items-center min-w-0">
-              <Choice
-                label="怎么配合"
-                value={kind}
-                options={[
-                  { id: "split", label: "分工去做", hint: `${lead.handle} 拆开再汇总` },
-                  { id: "talk", label: "一起讨论", hint: "互相补充" },
-                ]}
-                onChange={setKind}
-              />
               <Choice
                 label="在哪个项目里"
                 value={projectId}

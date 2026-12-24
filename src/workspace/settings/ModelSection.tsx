@@ -19,7 +19,7 @@ import type {
 import { IconButton, InlineEdit } from "../../shared/ui";
 import { Choice, ConfirmDelete, MenuButton } from "../../shared/menu";
 import { Unfold } from "../../shared/panels";
-import { Group, Note, NumberField, Panel, Row, Toggle } from "./fields";
+import { Group, inUnit, Note, NumberField, Panel, Row, Toggle } from "./fields";
 import { useControl, type Config } from "./stored";
 
 const PROVIDERS: readonly { id: ProviderKind; label: string }[] = [
@@ -237,10 +237,10 @@ function ControlModel({ control: c, update }: ControlProps) {
   const own = c.enabled || Boolean(c.cloud_model || c.local_model);
   const [open, setOpen] = useState(own);
   return (
-    <Group title="操控桌面用的模型" value={own ? [c.cloud_model, c.local_model].filter(Boolean).join("、") : "跟深度档一样"}>
+    <Group title="操控桌面用的模型" value={own ? [c.cloud_model, c.local_model].filter(Boolean).join("、") : "跟轻量档一样"}>
       <Toggle
         label="单独指定"
-        desc="不指定就用深度档模型"
+        desc="不指定就用轻量档模型，反应快"
         checked={open}
         onChange={(on) => {
           setOpen(on);
@@ -371,10 +371,11 @@ function Limits({ config: { cfg, update } }: { config: Config }) {
           value={Number((cfg.daily_token_limit / 1e6).toFixed(3))}
           onCommit={(m) => void update({ daily_token_limit: Math.round(m * 1e6) })}
           unit="百万"
+          presets={inUnit("百万", [0.5, 2, 5, 20])}
         />
       </Row>
       <Row title="看屏幕" state={usage && <Used text={`今天看了 ${usage.vision_calls} 次`} used={usage.vision_calls} limit={cfg.daily_call_limit} />}>
-        <NumberField label="每天看屏幕的次数上限" min={1} value={cfg.daily_call_limit} onCommit={(n) => void update({ daily_call_limit: Math.round(n) })} unit="次" />
+        <NumberField label="每天看屏幕的次数上限" min={1} value={cfg.daily_call_limit} onCommit={(n) => void update({ daily_call_limit: Math.round(n) })} unit="次" presets={inUnit("次", [50, 120, 300, 1000])} />
       </Row>
       <Toggle
         label="到上限后停止主动看屏幕"

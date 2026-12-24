@@ -7,7 +7,7 @@ import type { Backup, Place, PlaceInfo, ReleaseItem, UpdateCheckInfo } from "../
 import { Choice, ConfirmDelete, MenuButton } from "../../shared/menu";
 import { Unfold } from "../../shared/panels";
 import { THEMES, type Theme } from "../shell/useTheme";
-import { Group, Heading, Note, Panel, Row, Toggle } from "./fields";
+import { Group, Heading, Note, NumberField, Panel, Row, Toggle, type Preset } from "./fields";
 import type { Config } from "./stored";
 
 /** Where the weather is for: found from the IP address, or picked. */
@@ -187,6 +187,14 @@ function Releases({ busy, onInstall }: { busy: boolean; onInstall: (url: string)
   );
 }
 
+const CHECKS: readonly Preset[] = [
+  { value: 30, label: "30 分钟" },
+  { value: 60, label: "1 小时" },
+  { value: 360, label: "6 小时" },
+  { value: 1440, label: "1 天" },
+  { value: 0, label: "不自动检查" },
+];
+
 function Updates({ config: { cfg, update } }: { config: Config }) {
   const [info, setInfo] = useState<UpdateCheckInfo | null>(null);
   const [channelRound, setChannelRound] = useState(0);
@@ -238,6 +246,19 @@ function Updates({ config: { cfg, update } }: { config: Config }) {
           })
         }
       />
+      <Row title="多久自动检查一次" desc="有新版本时小球会说一声，装不装由你">
+        <NumberField
+          label="多久自动检查一次更新"
+          min={0}
+          max={10080}
+          step={10}
+          value={cfg.update_check_minutes}
+          onCommit={(n) => void update({ update_check_minutes: Math.round(n) })}
+          unit="分钟"
+          none="不检查"
+          presets={CHECKS}
+        />
+      </Row>
       <Releases key={channelRound} busy={busy} onInstall={(url) => void install(url)} />
     </Group>
   );

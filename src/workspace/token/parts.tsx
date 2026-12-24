@@ -1,7 +1,6 @@
-import type { ReactNode } from "react";
 import { CloseIcon } from "../../shared/icons";
 import type { LedgerTally } from "../../shared/types";
-import { compact, modelName, moneyShort, numStyle, seriesColors, tokensOfKinds, type HudTheme } from "./theme";
+import { compact, INK, moneyShort, numStyle, tokensOfKinds } from "./theme";
 
 /** What the figures are narrowed down to; a click widens them again. */
 export function FilterChip({ label, onClear }: { label: string; onClear: () => void }) {
@@ -13,76 +12,59 @@ export function FilterChip({ label, onClear }: { label: string; onClear: () => v
   );
 }
 
-/** Calls, tokens and money by model or by use. With `onPick`, a click on a row narrows the page down to it. */
-export function Breakdown({
-  theme,
-  title,
+/** Who used how much, the most first. With `onPick`, a click narrows the page down to one of them, or widens it again. */
+export function Shares({
   rows,
   name,
+  picked,
   onPick,
 }: {
-  theme: HudTheme;
-  title: string;
   rows: [string, LedgerTally][];
-  name: (id: string) => ReactNode;
+  name: (id: string) => string;
+  picked?: string;
   onPick?: (id: string) => void;
 }) {
-  if (rows.length === 0)
-    return (
-      <p className="text-ui" style={{ color: theme.tertiary }}>
-        这段时间没有调用
-      </p>
-    );
+  if (rows.length === 0) return <p className="py-1 text-[var(--text-muted)]">这段时间没有调用</p>;
+  const total = rows.reduce((sum, [, t]) => sum + tokensOfKinds(t.kinds), 0);
   return (
-    <table className="w-full self-start text-ui">
-      <thead>
-        <tr style={{ color: theme.tertiary }} className="text-left">
-          <th className="font-normal pb-1.5">{title}</th>
-          <th className="font-normal pb-1.5 text-right">调用</th>
-          <th className="font-normal pb-1.5 text-right">Token</th>
-          <th className="font-normal pb-1.5 text-right">花费</th>
-        </tr>
-      </thead>
-      <tbody>
-        {rows.map(([id, t]) => (
-          <tr
-            key={id}
-            onClick={onPick && (() => onPick(id))}
-            className={onPick && "cursor-pointer"}
-            style={{ borderTop: `1px solid ${theme.divider}` }}
-          >
-            <td className="py-1.5 pr-2 truncate max-w-[200px]">{name(id)}</td>
-            <td className="py-1.5 text-right" style={numStyle}>
-              {t.calls}
-            </td>
-            <td className="py-1.5 text-right" style={numStyle}>
-              {compact(tokensOfKinds(t.kinds))}
-            </td>
-            <td className="py-1.5 text-right" style={numStyle}>
-              {moneyShort(t.cost_micros, t.unpriced_calls, t.calls)}
-            </td>
-          </tr>
-        ))}
-      </tbody>
-    </table>
-  );
-}
-
-/** `Breakdown` by model, each with its colour in the charts. */
-export function ModelBreakdown({ theme, rows, onPick }: { theme: HudTheme; rows: [string, LedgerTally][]; onPick?: (model: string) => void }) {
-  const colors = seriesColors(rows.map(([m]) => m));
-  return (
-    <Breakdown
-      theme={theme}
-      title="模型"
-      rows={rows}
-      name={(m) => (
-        <>
-          <span className="inline-block w-2 h-2 rounded-full mr-1.5" style={{ background: colors.get(m) }} />
-          {modelName(m)}
-        </>
-      )}
-      onPick={onPick}
-    />
+    <ul className="-mx-row">
+      {rows.map(([id, t]) => {
+        const tokens = tokensOfKinds(t.kinds);
+        const part = total > 0 ? (tokens / total) * 100 : 0;
+        const body = (
+          <>
+            <span className="flex items-baseline gap-3">
+              <span className="min-w-0 flex-1 truncate">{name(id)}</span>
+              <span className="shrink-0 text-ui" style={{ ...numStyle, color: INK.tertiary }}>
+                {t.calls} 次 · {moneyShort(t.cost_micros, t.unpriced_calls, t.calls)}
+              </span>
+              <span className="shrink-0 w-14 text-right font-semibold" style={numStyle}>
+                {compact(tokens)}
+              </span>
+            </span>
+            <span className="ui-meter mt-2 block" title={`${part.toFixed(1)}%`}>
+              <span style={{ width: `${part}%` }} />
+            </span>
+          </>
+        );
+        return (
+          <li key={id}>
+            {onPick ? (
+              <button
+                type="button"
+                aria-pressed={picked === id}
+                title={picked === id ? "看全部" : `只看${name(id)}`}
+                onClick={() => onPick(id)}
+                className="share-row"
+              >
+                {body}
+              </button>
+            ) : (
+              <div className="share-row">{body}</div>
+            )}
+          </li>
+        );
+      })}
+    </ul>
   );
 }

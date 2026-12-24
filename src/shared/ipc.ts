@@ -98,6 +98,7 @@ import type {
   PermissionDomain,
   CrudAction,
   DomainPermissionsMatrix,
+  Drawing,
   SyncAccountView,
   SyncedItem,
   ReminderItem,
@@ -281,6 +282,7 @@ const previewTask = (seq: number, subject: string, status: TeamTask["status"], o
 const previewBoard: TeamBoard = {
   team: {
     id: "team-1",
+    kind: "work",
     goal: "给读书笔记小站加上全文搜索，并补齐测试",
     lead_id: "b1",
     members: ["b2", "b3", "b4"],
@@ -305,6 +307,19 @@ const previewBoard: TeamBoard = {
     { id: "m1", team_id: "team-1", sender: "b3", recipient: "b2", content: "search 接口返回 { id, title, snippet }，snippet 里命中词用 <mark> 包好了。", created_at: previewNow - 300 },
     { id: "m2", team_id: "team-1", sender: "b2", recipient: null, content: "搜索框放在顶栏右侧，快捷键 Ctrl+F。", created_at: previewNow - 200 },
   ],
+  seats: [],
+};
+const previewSaid = (id: string, sender: string, content: string, ago: number) => ({ id, team_id: "group-1", sender, recipient: null, content, created_at: previewNow - ago });
+let previewGroup: TeamBoard = {
+  team: { ...previewBoard.team, id: "group-1", kind: "chat", goal: "周末做个什么小项目", members: ["b1", "b2", "b3"], status: "open", updated_at: previewNow - 30 },
+  tasks: [],
+  messages: [
+    previewSaid("g1", "user", "周末想做个小项目，两天能做完的，大家有什么主意？", 400),
+    previewSaid("g2", "b1", "先定范围：一个页面、一份数据、能发给朋友用。我倾向做**读书笔记的随机回顾**，@Scout 你看看有没有现成的可以借鉴？", 340),
+    previewSaid("g3", "b2", "有两个思路接近的：Readwise 的每日回顾，和 Anki 的到期复习。前者只要随机抽，两天够。", 280),
+    previewSaid("g4", "b3", "那就用现有的 SQLite，加一个 `daily_pick` 查询和一页卡片。半天出原型。", 210),
+  ],
+  seats: [],
 };
 
 export const api = {
@@ -417,6 +432,10 @@ export const api = {
     isTauriRuntime()
       ? invoke<CalendarSettings>("set_calendar_alert", { minutes })
       : Promise.resolve(previewCalendar.setAlert(minutes)),
+  setCalendarSync: (minutes: number) =>
+    isTauriRuntime()
+      ? invoke<CalendarSettings>("set_calendar_sync", { minutes })
+      : Promise.resolve(previewCalendar.setSync(minutes)),
   addCalendarFeed: (url: string, name: string) =>
     isTauriRuntime()
       ? invoke<CalendarSettings>("add_calendar_feed", { url, name })
@@ -866,6 +885,21 @@ export const api = {
       ? invoke<string>("start_team", { goal, memberIds, projectId: projectId ?? null })
       : Promise.resolve(previewBoard.team.id),
   stopTeam: (id: string) => (isTauriRuntime() ? invoke<void>("stop_team", { id }) : Promise.resolve()),
+  /** Deletes a team; a group goes with everything said in it. */
+  deleteTeam: (id: string) => (isTauriRuntime() ? invoke<void>("delete_team", { id }) : Promise.resolve()),
+  /** Opens a group with the first thing said in it; returns its id. */
+  openGroup: (text: string, memberIds: string[], projectId?: string | null) =>
+    isTauriRuntime()
+      ? invoke<string>("open_group", { text, memberIds, projectId: projectId ?? null })
+      : Promise.resolve(previewGroup.team.id),
+  sayInGroup: async (id: string, text: string): Promise<void> => {
+    if (isTauriRuntime()) return invoke<void>("say_in_group", { id, text });
+    previewGroup = { ...previewGroup, messages: [...previewGroup.messages, previewSaid(crypto.randomUUID(), "user", text, 0)] };
+  },
+  changeGroup: async (id: string, name: string, memberIds: string[]): Promise<void> => {
+    if (isTauriRuntime()) return invoke<void>("change_group", { id, name, memberIds });
+    previewGroup = { ...previewGroup, team: { ...previewGroup.team, goal: name, members: memberIds } };
+  },
   steerTeam: (id: string, content: string, recipient?: string | null) =>
     isTauriRuntime()
       ? invoke<string>("steer_team", { id, content, recipient: recipient ?? null })
@@ -916,8 +950,8 @@ export const api = {
     if (!path) return null;
     return invoke<TemplateImportReport>("import_template_pack", { path });
   },
-  listTeams: () => (isTauriRuntime() ? invoke<Team[]>("list_teams") : Promise.resolve([previewBoard.team])),
-  teamBoard: (id: string) => (isTauriRuntime() ? invoke<TeamBoard>("team_board", { id }) : Promise.resolve(previewBoard)),
+  listTeams: () => (isTauriRuntime() ? invoke<Team[]>("list_teams") : Promise.resolve([previewGroup.team, previewBoard.team])),
+  teamBoard: (id: string) => (isTauriRuntime() ? invoke<TeamBoard>("team_board", { id }) : Promise.resolve(id === previewGroup.team.id ? previewGroup : previewBoard)),
   onTeamUpdated: (cb: (teamId: string) => void): Promise<UnlistenFn> => safeListen<string>("glimpse://team", cb),
   /** Gives a colleague work in its own conversation; returns that conversation. */
   sendToBot: (botId: string, text: string) =>
@@ -1526,7 +1560,6 @@ export const api = {
           show_control_mode_debug: false,
           routing_mode: "hybrid",
           safety_tier: "guarded_auto",
-          voice_feedback: true,
         }),
   saveUseApiConfig: (input: SaveUseApiInput): Promise<UseApiConfigView> =>
     isTauriRuntime()
@@ -1537,7 +1570,6 @@ export const api = {
           cloud_api_key_masked: input.cloud_api_key ? "sk-••••" : null,
           routing_mode: input.routing_mode ?? "hybrid",
           safety_tier: input.safety_tier ?? "guarded_auto",
-          voice_feedback: input.voice_feedback ?? true,
         }),
   testUseApiConnection: (): Promise<string> =>
     isTauriRuntime()
@@ -1568,6 +1600,8 @@ export const api = {
           pending_approval: null,
           history: [],
         }),
+  listAnnotations: (): Promise<Drawing[]> => (isTauriRuntime() ? invoke<Drawing[]>("list_annotations") : Promise.resolve([])),
+  onAnnotations: (cb: (drawn: Drawing[]) => void): Promise<UnlistenFn> => safeListen<Drawing[]>("glimpse://annotate", cb),
   onComputerUse: (cb: (snap: ControlRunSnapshot) => void): Promise<UnlistenFn> =>
     isTauriRuntime() ? safeListen<ControlRunSnapshot>("glimpse://computer-use", cb) : Promise.resolve(() => {}),
   voiceRewriteApply: (text: string): Promise<void> =>

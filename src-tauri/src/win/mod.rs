@@ -1,3 +1,4 @@
+pub mod annotate;
 pub mod apps;
 pub mod audio_tools;
 pub mod capture;

@@ -13,7 +13,7 @@ export function PageActions({ children }: { children: ReactNode }) {
 export function Page({ width, children }: { width?: number; children: ReactNode }) {
   return (
     <div className="h-full overflow-y-auto glass-scroll">
-      <div className={`px-2 pb-8 ${width ? "mx-auto" : ""}`} style={{ maxWidth: width ?? 1480 }}>
+      <div className={`page-rise px-2 pb-8 ${width ? "mx-auto" : ""}`} style={{ maxWidth: width ?? 1480 }}>
         {children}
       </div>
     </div>

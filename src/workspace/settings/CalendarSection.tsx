@@ -5,17 +5,10 @@ import { api } from "../../shared/ipc";
 import type { CalendarSettings, SyncAccountView, SyncProvider } from "../../shared/types";
 import { IconButton, Segmented } from "../../shared/ui";
 import { Choice, ConfirmDelete } from "../../shared/menu";
-import { Field, Group, Note, Panel, Row } from "./fields";
+import { Field, Group, inUnit, Note, NumberField, Panel, Row, type Preset } from "./fields";
 
-const ALERTS = [
-  { id: "-1", label: "不提醒" },
-  { id: "0", label: "准时" },
-  { id: "5", label: "5 分钟" },
-  { id: "10", label: "10 分钟" },
-  { id: "15", label: "15 分钟" },
-  { id: "30", label: "30 分钟" },
-  { id: "60", label: "1 小时" },
-] as const;
+const ALERTS: readonly Preset[] = [{ value: -1, label: "不提醒" }, { value: 0, label: "准时" }, ...inUnit("分钟", [5, 10, 15, 30]), { value: 60, label: "1 小时" }];
+const SYNCS: readonly Preset[] = [...inUnit("分钟", [5, 15, 30]), { value: 60, label: "1 小时" }, { value: 0, label: "不自动同步" }];
 
 const PROVIDERS: readonly { id: SyncProvider; label: string }[] = [
   { id: "google", label: "Google" },
@@ -354,11 +347,29 @@ export function CalendarSection() {
       {error && <Note>{error}</Note>}
       <Panel>
         <Row title="日程开始前提醒">
-          <Choice
+          <NumberField
             label="日程开始前多久提醒"
-            value={String(settings.alert_minutes) as "10"}
-            options={ALERTS}
-            onChange={(v) => void change(api.setCalendarAlert(Number(v))).then((failed) => setError(failed ?? ""))}
+            min={-1}
+            max={1440}
+            value={settings.alert_minutes}
+            onCommit={(n) => void change(api.setCalendarAlert(Math.round(n))).then((failed) => setError(failed ?? ""))}
+            unit="分钟"
+            none="不提醒"
+            noneAt={-1}
+            presets={ALERTS}
+          />
+        </Row>
+        <Row title="多久同步一次" desc="账号和订阅的日历">
+          <NumberField
+            label="日历多久同步一次"
+            min={0}
+            max={1440}
+            step={5}
+            value={settings.sync_minutes}
+            onCommit={(n) => void change(api.setCalendarSync(Math.round(n))).then((failed) => setError(failed ?? ""))}
+            unit="分钟"
+            none="不自动"
+            presets={SYNCS}
           />
         </Row>
         {places.length > 1 && (

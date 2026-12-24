@@ -101,6 +101,7 @@ const STEPS: &[(&str, Step)] = &[
         }
         Ok(())
     }),
+    ("teams.kind", |c| add_columns(c, "teams", &[("kind", "TEXT NOT NULL DEFAULT 'work'")])),
 ];
 
 pub const LATEST: u32 = STEPS.len() as u32;

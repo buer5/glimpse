@@ -17,7 +17,7 @@ export interface BotsView {
   /** The first bot until you pick one. A team with an empty id is a new one. */
   picked: Selection | null;
   /** What a new team starts with. */
-  seed: { projectId?: string | null; botId?: string | null };
+  seed: { projectId?: string | null };
   /** Shows the settings of the picked bot instead of its conversation. */
   editing?: boolean;
   /** Text for the box of the picked bot. */
@@ -142,6 +142,12 @@ export function BotsPage({
         waiting={pending.length}
         selection={selection}
         onSelect={select}
+        onDeleteTeam={(id) =>
+          void api.deleteTeam(id).then(() => {
+            load();
+            if (selection?.kind === "team" && selection.id === id) select(null);
+          })
+        }
         onPacks={() => setPacksOpen(true)}
       />
 
@@ -178,7 +184,7 @@ export function BotsPage({
             browsing={Boolean(beside)}
             onToggleBrowser={onToggleBrowser}
             onEdit={() => edit(true)}
-            onTeam={() => select({ kind: "team", id: "" }, { botId: bot.id })}
+            onTeam={() => select({ kind: "team", id: "" })}
             onStarted={(sid) => {
               beginRun(sid);
               load();
@@ -210,14 +216,17 @@ export function BotsPage({
               load();
               select({ kind: "team", id });
             }}
+            onDeleted={() => {
+              load();
+              select(null);
+            }}
           />
         ) : (
           bots.length > 0 && (
             <NewTeam
-              key={`${seed.projectId ?? ""}|${seed.botId ?? ""}`}
+              key={seed.projectId ?? ""}
               bots={bots}
               projectId={seed.projectId}
-              botId={seed.botId}
               onStarted={(id) => {
                 load();
                 select({ kind: "team", id });

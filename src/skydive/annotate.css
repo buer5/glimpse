@@ -1,0 +1,113 @@
+/* What Skydive draws on the screen. It lies on any window, so every line has a dark edge and the words their own ground. */
+.mark {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+}
+
+.mark > svg {
+  position: absolute;
+  inset: 0;
+  overflow: visible;
+}
+
+.mark-edge,
+.mark-line,
+.mark-tip {
+  fill: none;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.mark-edge,
+.mark-line {
+  stroke-dasharray: 1;
+  animation: mark-draw 420ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.mark-edge {
+  stroke: rgba(8, 15, 32, 0.4);
+  stroke-width: 6px;
+}
+
+.mark-line,
+.mark-tip {
+  stroke: #4a9eff;
+  stroke-width: 3px;
+}
+
+.mark-words {
+  position: absolute;
+  max-width: 320px;
+  padding: 7px 14px;
+  border-radius: 16px;
+  background: #111214;
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.14);
+  color: #fff;
+  font: 500 14px/1.5 "Plus Jakarta Sans", "Source Han Sans SC", "Noto Sans SC", "Microsoft YaHei UI", sans-serif;
+  overflow-wrap: anywhere;
+  animation: mark-seed 240ms cubic-bezier(0.22, 1, 0.36, 1) 120ms both;
+}
+
+.mark-words > span {
+  display: block;
+  animation: mark-write 360ms cubic-bezier(0.65, 0, 0.35, 1) 200ms both;
+}
+
+.mark[data-gone="true"] {
+  opacity: 0;
+  transition: opacity 200ms ease;
+}
+
+/* Where a click lands: there and gone. */
+.mark[data-passing="true"] {
+  animation: mark-pass 620ms ease both;
+}
+
+.mark[data-passing="true"] :is(.mark-edge, .mark-line) {
+  animation: none;
+}
+
+@keyframes mark-draw {
+  from {
+    stroke-dashoffset: 1;
+  }
+}
+
+@keyframes mark-seed {
+  from {
+    opacity: 0;
+    transform: scale(0.7);
+  }
+}
+
+@keyframes mark-write {
+  from {
+    clip-path: inset(0 100% 0 0);
+  }
+  to {
+    clip-path: inset(0);
+  }
+}
+
+@keyframes mark-pass {
+  0% {
+    opacity: 0;
+  }
+  12%,
+  55% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mark-edge,
+  .mark-line,
+  .mark-words,
+  .mark-words > span {
+    animation: none;
+  }
+}

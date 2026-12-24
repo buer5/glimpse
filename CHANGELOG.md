@@ -1,5 +1,21 @@
 # Changelog
 
+## 4.0.0-beta.14
+
+-   **Skydive**（[computer_use/](src-tauri/src/engine/computer_use)、[AnnotateApp.tsx](src/skydive/AnnotateApp.tsx)、[annotate.rs](src-tauri/src/win/annotate.rs)）：
+    -   安静做事：短条上写着当前这一步在做什么；你问的问题，答案显示在条的下方。
+    -   会在屏幕上批注：圈出、框选、划线、箭头、手绘线条和文字，像用笔画上去一样，不挡鼠标，也不会被截进画面。点击前先标出要点的位置，需要你同意时框出是哪一处。
+    -   Guide 档变成“教你做”：把下一步画在屏幕上，等你自己做完再讲下一步。
+    -   更快：模型一边写计划，前面的动作一边就执行；默认用轻量档模型和最低思考强度，想换可以在设置里指定。
+-   **Team 可以是群聊**（[GroupRoom.tsx](src/workspace/bots/GroupRoom.tsx)、[team_group.rs](src-tauri/src/engine/team_group.rs)）：拉几个 Bot 进群，说一句大家依次接话；用 `@` 点名就由它回答，Bot 之间也能互相点名。随时插话、停下、改名、换成员，聊好了可以直接分工去做。
+-   **Team 可以删除**（[team.rs](src-tauri/src/engine/team.rs)）：侧栏每一行和 Team 顶栏都有删除，正在进行的会先停下。
+-   **设置**（[fields.tsx](src/workspace/settings/fields.tsx)）：
+    -   选数值的地方左边是输入框，右边是常用值和“自定义”，填多少都行。
+    -   可以设置多久自动检查一次更新，多久同步一次日历账号和订阅，也可以关掉自动。
+    -   Google 日历的授权范围收窄到日程读写和日历列表；已经连接的账号照常使用，下次重新连接时生效。
+-   **用量页换成 Glimpse 的样式**（[UsageDashboard.tsx](src/workspace/token/UsageDashboard.tsx)）：五个数字排在图上方，点哪个图就看哪个；模型和用途各列一张占比表，点一行只看它；配色统一为单一蓝色的深浅。
+-   **补间动画**（[app.css](src/styles/app.css)）：页面切换、标签和分段选择的滑动、按钮按下、新消息、任务卡、柱状图、进度条和数字都有过渡；系统设为减少动态效果时关闭。
+
 ## 4.0.0-beta.13
 
 -   **Team 常驻 Bots 侧栏**（[BotList.tsx](src/workspace/bots/BotList.tsx)、[TeamBoard.tsx](src/workspace/bots/TeamBoard.tsx)）：写下目标、选好成员，总管拆成任务，成员并行去做、互相留言，最后汇总交付；做完后可以接着给同一个 Team 派活，它会带上这次的交付继续。

@@ -22,6 +22,7 @@ export default defineConfig({
     rollupOptions: {
       input: {
         main: resolve(__dirname, "index.html"),
+        annotate: resolve(__dirname, "annotate.html"),
         capsule: resolve(__dirname, "capsule.html"),
         selection: resolve(__dirname, "selection.html"),
         skydive: resolve(__dirname, "skydive.html"),

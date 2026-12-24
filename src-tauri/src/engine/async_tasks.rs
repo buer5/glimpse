@@ -11,6 +11,18 @@ use crate::win::sound::play_soft_chime;
 use chrono::Utc;
 use tauri::{AppHandle, Manager};
 
+/// Waits as many minutes as the setting says by then, so that a shorter one counts at once; 0 waits until there is one.
+pub async fn wait_minutes(app: &AppHandle, setting: fn(&crate::storage::config::AppConfig) -> u32) {
+    let started = std::time::Instant::now();
+    loop {
+        tokio::time::sleep(std::time::Duration::from_secs(20)).await;
+        let minutes = setting(&app.state::<AppState>().runtime.lock().unwrap().config);
+        if minutes > 0 && started.elapsed().as_secs() >= u64::from(minutes) * 60 {
+            return;
+        }
+    }
+}
+
 const MEMORY_CATEGORIES: [&str; 3] = ["习惯", "进行中项目", "偏好"];
 
 pub fn parse_auto_memory_lines(text: &str) -> Vec<(String, String, String)> {

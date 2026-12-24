@@ -222,12 +222,9 @@ pub fn spawn_background_sync(app: AppHandle) {
     tauri::async_runtime::spawn(async move {
         // Delay first tick so startup remains fast and non-blocking.
         tokio::time::sleep(Duration::from_secs(45)).await;
-        let _ = sync_all_accounts(&app).await;
-        let mut ticker = tokio::time::interval(Duration::from_secs(15 * 60));
-        ticker.tick().await;
         loop {
-            ticker.tick().await;
             let _ = sync_all_accounts(&app).await;
+            crate::engine::async_tasks::wait_minutes(&app, |c| c.calendar_sync_minutes).await;
         }
     });
 }

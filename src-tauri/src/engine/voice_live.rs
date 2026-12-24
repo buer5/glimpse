@@ -214,21 +214,6 @@ pub fn interrupt_reply() {
     crate::win::tts::stop();
 }
 
-pub async fn speak_control_feedback(app: &AppHandle, text: &str) {
-    let clean = text.trim();
-    if clean.is_empty() {
-        return;
-    }
-    let st = app.state::<AppState>();
-    let silent = {
-        let rt = st.runtime.lock().unwrap();
-        rt.config.voice.silent_subtitle || rt.config.mode == AppMode::PrivacyClosed
-    };
-    if !silent {
-        crate::commands::voice_speak(st, clean.to_string());
-    }
-}
-
 pub fn set_duplex_mode(app: &AppHandle, active: bool) -> bool {
     let prev = DUPLEX_ACTIVE.swap(active, Ordering::AcqRel);
     if active {

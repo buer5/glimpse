@@ -102,6 +102,7 @@ let previewConfig: ConfigView = {
   scan_other_desktops: true,
   scan_saver: true,
   battery_saver: true,
+  update_check_minutes: 60,
 };
 
 let previewReminders: ReminderItem[] = [

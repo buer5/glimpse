@@ -7,33 +7,26 @@ use tauri::{AppHandle, Emitter, LogicalPosition, Manager, PhysicalPosition, Phys
 
 #[cfg(windows)]
 use windows::Win32::{
-    Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
+    Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
     Graphics::Dwm::{
         DwmGetWindowAttribute, DwmSetWindowAttribute, DWMWA_CLOAKED,
         DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND,
     },
     Graphics::Gdi::{
-        BeginPaint, CombineRgn, CreateFontW, CreatePen, CreateRectRgn, CreateSolidBrush,
-        DeleteObject, DrawTextW, EndPaint, FillRect, GetMonitorInfoW, GetStockObject,
-        InvalidateRect, MonitorFromPoint, SelectObject, SetBkMode, SetTextColor, SetWindowRgn,
-        DT_CALCRECT, DT_LEFT, DT_SINGLELINE, DT_VCENTER, HRGN, MONITORINFO,
-        MONITOR_DEFAULTTOPRIMARY, NULL_BRUSH, PAINTSTRUCT, PS_SOLID, RGN_OR, TRANSPARENT,
+        CombineRgn, CreateRectRgn, DeleteObject, GetMonitorInfoW, MonitorFromPoint, SetWindowRgn,
+        HRGN, MONITORINFO, MONITOR_DEFAULTTOPRIMARY, RGN_OR,
     },
-    System::LibraryLoader::GetModuleHandleW,
     UI::HiDpi::GetDpiForWindow,
     UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_MENU},
     UI::WindowsAndMessaging::{
-        CallWindowProcW, CreateWindowExW, DefWindowProcW, DispatchMessageW, GetCursorPos,
-        GetMessageW, GetWindow, GetWindowLongPtrW, GetWindowRect, IsWindowVisible, PostMessageW,
-        SetLayeredWindowAttributes, SetWindowDisplayAffinity, SetWindowLongPtrW, SetWindowPos,
-        ShowWindow, TranslateMessage, GWL_EXSTYLE, GWL_STYLE, GWLP_WNDPROC, GW_HWNDPREV,
-        HWND_TOPMOST, LWA_ALPHA, LWA_COLORKEY, MA_NOACTIVATE, MINMAXINFO, MSG, SWP_FRAMECHANGED,
-        SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW,
-        SW_SHOWNOACTIVATE, WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WM_APP, WM_DISPLAYCHANGE,
-        WM_GETMINMAXINFO, WM_MOUSEACTIVATE, WM_NCACTIVATE, WM_NCPAINT, WM_PAINT, WM_SETTINGCHANGE,
-        WNDCLASSW, WNDPROC, WS_CAPTION, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
-        WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU,
-        WS_THICKFRAME,
+        CallWindowProcW, GetCursorPos, GetWindow, GetWindowLongPtrW, GetWindowRect,
+        IsWindowVisible, SetWindowDisplayAffinity, SetWindowLongPtrW, SetWindowPos, ShowWindow,
+        GWL_EXSTYLE, GWL_STYLE, GWLP_WNDPROC, GW_HWNDPREV, HWND_TOPMOST, MA_NOACTIVATE,
+        MINMAXINFO, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
+        SW_SHOWNOACTIVATE, WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WM_DISPLAYCHANGE, WM_GETMINMAXINFO,
+        WM_MOUSEACTIVATE, WM_NCACTIVATE, WM_NCPAINT, WM_SETTINGCHANGE, WNDPROC, WS_CAPTION,
+        WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_MAXIMIZEBOX, WS_MINIMIZEBOX,
+        WS_SYSMENU, WS_THICKFRAME,
     },
 };
 
@@ -831,219 +824,6 @@ pub fn spawn_hit_test_loop(
             tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
         }
     });
-}
-
-#[cfg(windows)]
-#[derive(Clone, Default)]
-struct DryRunSpec {
-    visible: bool,
-    rect: [i32; 4],
-    label: String,
-}
-
-#[cfg(windows)]
-static DRY_RUN_SPEC: OnceLock<Mutex<DryRunSpec>> = OnceLock::new();
-#[cfg(windows)]
-static DRY_RUN_HWND: OnceLock<Mutex<Option<isize>>> = OnceLock::new();
-#[cfg(windows)]
-const WM_APP_DRYRUN_SYNC: u32 = WM_APP + 42;
-#[cfg(windows)]
-const DRYRUN_COLORKEY: u32 = 0x00010203; // #030201 BGR colorkey
-
-#[cfg(windows)]
-unsafe extern "system" fn dry_run_wndproc(
-    hwnd: HWND,
-    msg: u32,
-    wparam: WPARAM,
-    lparam: LPARAM,
-) -> LRESULT {
-    match msg {
-        WM_APP_DRYRUN_SYNC => {
-            let spec = DRY_RUN_SPEC.get_or_init(|| Mutex::new(DryRunSpec::default())).lock().unwrap().clone();
-            if !spec.visible {
-                let _ = SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_HIDEWINDOW);
-            } else {
-                let pad_top = 28i32;
-                let pad = 6i32;
-                let win_x = (spec.rect[0] - pad).max(0);
-                let win_y = (spec.rect[1] - pad_top).max(0);
-                let win_w = (spec.rect[2] + pad * 2).max(180);
-                let win_h = (spec.rect[3] + pad_top + pad).max(64);
-                let _ = SetWindowPos(
-                    hwnd,
-                    HWND_TOPMOST,
-                    win_x,
-                    win_y,
-                    win_w,
-                    win_h,
-                    SWP_NOACTIVATE | SWP_SHOWWINDOW,
-                );
-                let _ = InvalidateRect(hwnd, None, true);
-            }
-            LRESULT(0)
-        }
-        WM_PAINT => {
-            let spec = DRY_RUN_SPEC.get_or_init(|| Mutex::new(DryRunSpec::default())).lock().unwrap().clone();
-            let mut ps = PAINTSTRUCT::default();
-            let hdc = BeginPaint(hwnd, &mut ps);
-            let mut client = RECT::default();
-            let _ = windows::Win32::UI::WindowsAndMessaging::GetClientRect(hwnd, &mut client);
-            let clear_brush = CreateSolidBrush(COLORREF(DRYRUN_COLORKEY));
-            let _ = FillRect(hdc, &client, clear_brush);
-            let _ = DeleteObject(clear_brush);
-
-            if spec.visible {
-                let pad_top = 28i32;
-                let pad = 6i32;
-                let bx = pad;
-                let by = pad_top;
-                let bw = spec.rect[2].max(24);
-                let bh = spec.rect[3].max(24);
-
-                let pen = CreatePen(PS_SOLID, 2, COLORREF(0x00EB6325)); // #2563EB BGR
-                let old_pen = SelectObject(hdc, pen);
-                let null_brush = GetStockObject(NULL_BRUSH);
-                let old_brush = SelectObject(hdc, null_brush);
-                let _ = windows::Win32::Graphics::Gdi::Rectangle(hdc, bx, by, bx + bw, by + bh);
-                let _ = SelectObject(hdc, old_brush);
-                let _ = SelectObject(hdc, old_pen);
-                let _ = DeleteObject(pen);
-
-                let mut utf16: Vec<u16> = spec.label.encode_utf16().collect();
-                let font = CreateFontW(
-                    15,
-                    0,
-                    0,
-                    0,
-                    600,
-                    0,
-                    0,
-                    0,
-                    1,
-                    0,
-                    0,
-                    0,
-                    0,
-                    windows::core::w!("Segoe UI"),
-                );
-                let old_font = SelectObject(hdc, font);
-                let mut measure = RECT { left: bx, top: 2, right: bx + 360, bottom: 24 };
-                let _ = DrawTextW(hdc, &mut utf16, &mut measure, DT_CALCRECT | DT_SINGLELINE);
-                let pill_rect = RECT {
-                    left: bx,
-                    top: 2,
-                    right: (measure.right + 14).min(client.right - 2),
-                    bottom: 24,
-                };
-                let pill_bg = CreateSolidBrush(COLORREF(0x001B1818)); // #18181B
-                let _ = FillRect(hdc, &pill_rect, pill_bg);
-                let _ = DeleteObject(pill_bg);
-
-                let _ = SetBkMode(hdc, TRANSPARENT);
-                let _ = SetTextColor(hdc, COLORREF(0x00FFFFFF));
-                let mut text_rect = RECT {
-                    left: pill_rect.left + 7,
-                    top: pill_rect.top,
-                    right: pill_rect.right - 4,
-                    bottom: pill_rect.bottom,
-                };
-                let _ = DrawTextW(hdc, &mut utf16, &mut text_rect, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-                let _ = SelectObject(hdc, old_font);
-                let _ = DeleteObject(font);
-            }
-            let _ = EndPaint(hwnd, &ps);
-            LRESULT(0)
-        }
-        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
-    }
-}
-
-#[cfg(windows)]
-fn ensure_dry_run_hwnd() -> Option<HWND> {
-    let store = DRY_RUN_HWND.get_or_init(|| Mutex::new(None));
-    if let Some(raw) = *store.lock().unwrap() {
-        return Some(HWND(raw as *mut _));
-    }
-    let (tx, rx) = std::sync::mpsc::channel::<Option<isize>>();
-    std::thread::Builder::new()
-        .name("glimpse-dry-run-overlay".to_string())
-        .spawn(move || unsafe {
-            let hinst = GetModuleHandleW(None).unwrap_or_default();
-            let class_name = windows::core::w!("GlimpseDryRunOverlay");
-            let wc = WNDCLASSW {
-                lpfnWndProc: Some(dry_run_wndproc),
-                hInstance: hinst.into(),
-                lpszClassName: class_name,
-                ..Default::default()
-            };
-            windows::Win32::UI::WindowsAndMessaging::RegisterClassW(&wc);
-            let created = CreateWindowExW(
-                WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
-                class_name,
-                windows::core::w!("GlimpseDryRun"),
-                WS_POPUP,
-                0,
-                0,
-                200,
-                64,
-                None,
-                None,
-                hinst,
-                None,
-            )
-            .ok();
-            if let Some(hwnd) = created {
-                let _ = SetLayeredWindowAttributes(hwnd, COLORREF(DRYRUN_COLORKEY), 245, LWA_COLORKEY | LWA_ALPHA);
-                let _ = tx.send(Some(hwnd.0 as isize));
-                let mut msg = MSG::default();
-                while GetMessageW(&mut msg, None, 0, 0).as_bool() {
-                    let _ = TranslateMessage(&msg);
-                    DispatchMessageW(&msg);
-                }
-            } else {
-                let _ = tx.send(None);
-            }
-        })
-        .ok()?;
-    let created = rx.recv().ok().flatten()?;
-    *store.lock().unwrap() = Some(created);
-    Some(HWND(created as *mut _))
-}
-
-/// Renders a click-through `#2563EB` bounding box + action badge above target screen coordinates.
-pub fn show_dry_run_preview(rect: [i32; 4], label: &str) {
-    #[cfg(windows)]
-    {
-        {
-            let mut guard = DRY_RUN_SPEC.get_or_init(|| Mutex::new(DryRunSpec::default())).lock().unwrap();
-            guard.visible = true;
-            guard.rect = rect;
-            guard.label = label.to_string();
-        }
-        if let Some(hwnd) = ensure_dry_run_hwnd() {
-            unsafe {
-                let _ = PostMessageW(hwnd, WM_APP_DRYRUN_SYNC, WPARAM(0), LPARAM(0));
-            }
-        }
-    }
-    #[cfg(not(windows))]
-    let _ = (rect, label);
-}
-
-/// Hides the Dry-Run bounding overlay without disturbing active window focus.
-pub fn hide_dry_run_preview() {
-    #[cfg(windows)]
-    {
-        {
-            let mut guard = DRY_RUN_SPEC.get_or_init(|| Mutex::new(DryRunSpec::default())).lock().unwrap();
-            guard.visible = false;
-        }
-        if let Some(raw) = DRY_RUN_HWND.get().and_then(|m| *m.lock().unwrap()) {
-            unsafe {
-                let _ = PostMessageW(HWND(raw as *mut _), WM_APP_DRYRUN_SYNC, WPARAM(0), LPARAM(0));
-            }
-        }
-    }
 }
 
 #[cfg(test)]

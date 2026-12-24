@@ -226,7 +226,7 @@ pub fn list_sessions(
                 (SELECT p.name FROM projects p WHERE p.id = s.project_id) AS project,
                 EXISTS (SELECT 1 FROM agent_checkpoints c WHERE c.session_id = s.id) AS unfinished
          FROM sessions s
-         WHERE 1=1",
+         WHERE s.id NOT IN (SELECT session_id FROM team_seats)",
     );
 
     let mut owned_params: Vec<String> = Vec::new();

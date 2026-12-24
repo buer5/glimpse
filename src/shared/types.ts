@@ -307,7 +307,6 @@ export interface UseApiConfigView {
   show_control_mode_debug: boolean;
   routing_mode: UseApiRoutingMode;
   safety_tier: ControlSafetyTier;
-  voice_feedback: boolean;
 }
 
 export type ControlRunStatus =
@@ -329,6 +328,18 @@ export interface ControlStepView {
   dry_run: boolean;
   router_tier?: string;
   outcome: string;
+}
+
+/** Something Skydive drew on the screen. Places are fractions of the monitor. */
+export interface Drawing {
+  id: number;
+  shape: "circle" | "box" | "underline" | "arrow" | "line" | "text";
+  /** Left, top, width, height. */
+  at: [number, number, number, number];
+  points: [number, number][];
+  text: string;
+  /** Only shows where a click goes. */
+  passing: boolean;
 }
 
 export interface ControlRunSnapshot {
@@ -393,7 +404,6 @@ export interface SaveUseApiInput {
   show_control_mode_debug: boolean;
   routing_mode?: UseApiRoutingMode;
   safety_tier?: ControlSafetyTier;
-  voice_feedback?: boolean;
 }
 
 export interface StateSnapshot {
@@ -565,6 +575,8 @@ export interface ConfigView {
   battery_saver: boolean;
   /** OTA update channel: `"stable"` or `"beta"` (includes GitHub Pre-releases). */
   update_channel?: "stable" | "beta";
+  /** Minutes between two looks for a newer version; 0 looks only when asked. */
+  update_check_minutes: number;
 }
 
 export interface SaveConfigInput {
@@ -609,6 +621,7 @@ export interface SaveConfigInput {
   battery_saver: boolean;
   /** OTA update channel: `"stable"` or `"beta"`. */
   update_channel?: "stable" | "beta";
+  update_check_minutes: number;
 }
 
 /** "user": chats, double-click scans, deep tasks · "auto": background scan tips and small talk. */
@@ -844,6 +857,8 @@ export interface CalendarSettings {
   feeds: CalendarFeed[];
   /** Minutes before an event starts that it is announced; negative when it is not. */
   alert_minutes: number;
+  /** Minutes between two syncs of subscriptions and accounts; 0 syncs only when asked. */
+  sync_minutes: number;
 }
 
 /** Whether a connected tool waits for the user's yes, runs at once or is not offered to the model. */
@@ -1259,14 +1274,16 @@ export interface BrowserPageClip {
   selection: string;
 }
 
-/** Agent Team: a goal the lead split into task cards for the colleagues. */
+/** Bots together: a goal the lead split into task cards for them, or a group that keeps talking. */
 export interface Team {
   id: string;
+  kind: "work" | "chat";
+  /** The name, if it is a group. */
   goal: string;
   lead_id: string;
   members: string[];
   project_id?: string | null;
-  status: "planning" | "running" | "summarizing" | "done" | "stopped" | "failed";
+  status: "planning" | "running" | "summarizing" | "done" | "stopped" | "failed" | "open" | "talking";
   note: string;
   summary: string;
   summary_session: string | null;
@@ -1314,6 +1331,8 @@ export interface TeamBoard {
   team: Team;
   tasks: TeamTask[];
   messages: TeamMessage[];
+  /** The conversation each bot follows a group in. */
+  seats: { bot_id: string; session_id: string }[];
 }
 
 /** A colleague's own conversation and its last word. */

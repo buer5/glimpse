@@ -17,7 +17,6 @@ use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Manager};
 use uuid::Uuid;
 
-const REFRESH_EVERY: std::time::Duration = std::time::Duration::from_secs(30 * 60);
 const ALERT_CHECK_EVERY: std::time::Duration = std::time::Duration::from_secs(20);
 const FETCH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 const MAX_FEED_BYTES: usize = 20 * 1024 * 1024;
@@ -829,12 +828,9 @@ fn store_refresh(conn: &Connection, id: &str, fetched: Result<Fetched, String>, 
 }
 
 /// How long until the next pass: a subscription that just failed (a dropped connection, a
-/// laptop waking up) is tried again after 1, 2, 4, 8 and 16 minutes, then on the usual round.
-fn refresh_wait(failed_passes: u32) -> std::time::Duration {
-    match failed_passes {
-        0 => REFRESH_EVERY,
-        n => std::time::Duration::from_secs(60 << (n - 1).min(5)).min(REFRESH_EVERY),
-    }
+/// laptop waking up) is tried again after 1, 2, 4, 8 and 16 minutes; `None` for the usual round.
+fn retry_wait(failed_passes: u32) -> Option<std::time::Duration> {
+    (1..=5).contains(&failed_passes).then(|| std::time::Duration::from_secs(60 << (failed_passes - 1)))
 }
 
 /// Keeps the subscriptions fresh and announces events `calendar_alert_minutes` before they start.
@@ -848,7 +844,10 @@ pub fn spawn(app: AppHandle) {
             }
             let failing = list_feeds(&feeds.state::<AppState>().db.lock().unwrap()).is_ok_and(|f| f.iter().any(|f| f.error.is_some()));
             failed_passes = if failing { failed_passes + 1 } else { 0 };
-            tokio::time::sleep(refresh_wait(failed_passes)).await;
+            match retry_wait(failed_passes) {
+                Some(soon) => tokio::time::sleep(soon).await,
+                None => crate::engine::async_tasks::wait_minutes(&feeds, |c| c.calendar_sync_minutes).await,
+            }
         }
     });
     tauri::async_runtime::spawn(async move {
@@ -905,8 +904,8 @@ mod tests {
 
     #[test]
     fn a_failing_subscription_backs_off_up_to_the_usual_round() {
-        let mins: Vec<u64> = (0..8).map(|n| refresh_wait(n).as_secs() / 60).collect();
-        assert_eq!(mins, [30, 1, 2, 4, 8, 16, 30, 30]);
+        let mins: Vec<u64> = (0..8).map(|n| retry_wait(n).map_or(0, |d| d.as_secs() / 60)).collect();
+        assert_eq!(mins, [0, 1, 2, 4, 8, 16, 0, 0]);
     }
 
     fn conn() -> Connection {

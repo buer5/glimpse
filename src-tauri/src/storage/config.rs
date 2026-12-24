@@ -148,9 +148,6 @@ pub struct UseApiConfig {
     /// Interactive safety tier (`dry_run` | `confirm_every` | `guarded_auto`).
     #[serde(default)]
     pub safety_tier: ControlSafetyTier,
-    /// Short spoken milestone feedback via local TTS during resident control mode.
-    #[serde(default = "default_true")]
-    pub voice_feedback: bool,
 }
 
 impl Default for UseApiConfig {
@@ -171,7 +168,6 @@ impl Default for UseApiConfig {
             show_control_mode_debug: false,
             routing_mode: UseApiRoutingMode::Hybrid,
             safety_tier: ControlSafetyTier::GuardedAuto,
-            voice_feedback: true,
         }
     }
 }
@@ -197,8 +193,6 @@ pub struct UseApiConfigView {
     pub routing_mode: UseApiRoutingMode,
     #[serde(default)]
     pub safety_tier: ControlSafetyTier,
-    #[serde(default = "default_true")]
-    pub voice_feedback: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -222,8 +216,6 @@ pub struct SaveUseApiInput {
     pub routing_mode: Option<UseApiRoutingMode>,
     #[serde(default)]
     pub safety_tier: Option<ControlSafetyTier>,
-    #[serde(default)]
-    pub voice_feedback: Option<bool>,
 }
 
 impl UseApiConfig {
@@ -251,7 +243,6 @@ impl UseApiConfig {
             show_control_mode_debug: self.show_control_mode_debug,
             routing_mode: self.routing_mode,
             safety_tier: self.safety_tier,
-            voice_feedback: self.voice_feedback,
         }
     }
 
@@ -277,9 +268,6 @@ impl UseApiConfig {
         }
         if let Some(st) = input.safety_tier {
             self.safety_tier = st;
-        }
-        if let Some(vf) = input.voice_feedback {
-            self.voice_feedback = vf;
         }
 
         if input.clear_cloud_api_key.unwrap_or(false) {
@@ -612,9 +600,15 @@ pub struct AppConfig {
     /// Calendar events are announced this many minutes before they start; negative turns it off.
     #[serde(default = "default_calendar_alert_minutes")]
     pub calendar_alert_minutes: i64,
+    /// Minutes between two syncs of the subscriptions and accounts; 0 syncs only when asked.
+    #[serde(default = "default_calendar_sync_minutes")]
+    pub calendar_sync_minutes: u32,
     /// OTA update channel: `"stable"` (default) or `"beta"` (includes GitHub Pre-releases).
     #[serde(default = "default_update_channel")]
     pub update_channel: String,
+    /// Minutes between two looks for a newer version; 0 looks only when asked.
+    #[serde(default = "default_update_check_minutes")]
+    pub update_check_minutes: u32,
     /// Last active 4-mode interaction routing state (`fast` / `deep` / `voice` / `control`).
     #[serde(default)]
     pub interaction_mode: InteractionMode,
@@ -1079,9 +1073,6 @@ impl DomainPermissionsMatrix {
     }
 }
 
-/// The retention choices the settings page offers; 0 keeps every conversation.
-pub const HISTORY_RETENTION_CHOICES: [u32; 5] = [3, 7, 30, 90, 0];
-
 /// Today's local date as stored in `quota_paused_on`.
 pub fn local_day() -> String {
     chrono::Local::now().format("%Y-%m-%d").to_string()
@@ -1102,6 +1093,14 @@ fn default_history_retention_days() -> u32 {
 
 fn default_calendar_alert_minutes() -> i64 {
     10
+}
+
+fn default_update_check_minutes() -> u32 {
+    60
+}
+
+fn default_calendar_sync_minutes() -> u32 {
+    15
 }
 
 pub fn normalize_update_channel(raw: &str) -> &'static str {
@@ -1187,7 +1186,9 @@ impl Default for AppConfig {
             voice: VoiceConfig::default(),
             history_retention_days: default_history_retention_days(),
             calendar_alert_minutes: default_calendar_alert_minutes(),
+            calendar_sync_minutes: default_calendar_sync_minutes(),
             update_channel: default_update_channel(),
+            update_check_minutes: default_update_check_minutes(),
             interaction_mode: InteractionMode::Fast,
             use_api: UseApiConfig::default(),
             node: NodeConfig::default(),
@@ -1255,6 +1256,9 @@ pub struct ConfigView {
     pub battery_saver: bool,
     #[serde(default = "default_update_channel")]
     pub update_channel: String,
+    /// Minutes between two looks for a newer version; 0 looks only when asked.
+    #[serde(default = "default_update_check_minutes")]
+    pub update_check_minutes: u32,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -1313,6 +1317,9 @@ pub struct SaveConfigInput {
     pub battery_saver: bool,
     #[serde(default = "default_update_channel")]
     pub update_channel: String,
+    /// Minutes between two looks for a newer version; 0 looks only when asked.
+    #[serde(default = "default_update_check_minutes")]
+    pub update_check_minutes: u32,
 }
 
 impl AppConfig {
@@ -1370,6 +1377,7 @@ impl AppConfig {
             scan_saver: self.scan_saver,
             battery_saver: self.battery_saver,
             update_channel: normalize_update_channel(&self.update_channel).to_string(),
+            update_check_minutes: self.update_check_minutes,
         }
     }
 
@@ -1402,10 +1410,12 @@ impl AppConfig {
         self.scan_saver = input.scan_saver;
         self.battery_saver = input.battery_saver;
         self.update_channel = normalize_update_channel(&input.update_channel).to_string();
-        if !HISTORY_RETENTION_CHOICES.contains(&input.history_retention_days) {
-            return Err(format!("不支持的历史保留天数：{}", input.history_retention_days));
-        }
-        self.history_retention_days = input.history_retention_days;
+        // Every ten minutes at most: GitHub answers only so many anonymous questions an hour.
+        self.update_check_minutes = match input.update_check_minutes {
+            0 => 0,
+            n => n.clamp(10, 7 * 24 * 60),
+        };
+        self.history_retention_days = input.history_retention_days.min(3650);
         let ws = input.agent_workspace.trim();
         if !std::path::Path::new(ws).is_absolute() {
             return Err("工作区要写完整路径，例如 D:\\Work\\Agent".to_string());
@@ -1618,6 +1628,7 @@ mod tests {
             scan_saver: cfg.scan_saver,
             battery_saver: cfg.battery_saver,
             update_channel: cfg.update_channel.clone(),
+            update_check_minutes: cfg.update_check_minutes,
         };
         cfg.apply_input(input).unwrap();
         let view = cfg.to_view();
@@ -1696,7 +1707,6 @@ mod tests {
             show_control_mode_debug: true,
             routing_mode: Some(UseApiRoutingMode::Hybrid),
             safety_tier: Some(ControlSafetyTier::GuardedAuto),
-            voice_feedback: Some(true),
         })
         .unwrap();
         assert_eq!(cfg.cloud_base_url, "https://api.example.com/v1");

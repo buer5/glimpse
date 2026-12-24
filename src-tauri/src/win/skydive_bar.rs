@@ -58,7 +58,7 @@ fn top_center_work_area() -> (f64, (i32, i32, i32, i32)) {
 }
 
 #[cfg(windows)]
-fn apply_topmost_tool_style(window: &WebviewWindow, no_activate: bool) {
+pub(super) fn apply_topmost_tool_style(window: &WebviewWindow, no_activate: bool) {
     use windows::Win32::Foundation::HWND;
     use windows::Win32::UI::WindowsAndMessaging::{
         GetWindowLongPtrW, SetWindowLongPtrW, SetWindowPos, GWL_EXSTYLE, HWND_TOPMOST,
@@ -89,7 +89,7 @@ fn apply_topmost_tool_style(window: &WebviewWindow, no_activate: bool) {
 }
 
 #[cfg(not(windows))]
-fn apply_topmost_tool_style(_window: &WebviewWindow, _no_activate: bool) {}
+pub(super) fn apply_topmost_tool_style(_window: &WebviewWindow, _no_activate: bool) {}
 
 fn ensure_bar_window(app: &AppHandle) -> Result<WebviewWindow, String> {
     if let Some(w) = app.get_webview_window(LABEL) {
@@ -120,7 +120,7 @@ fn ensure_bar_window(app: &AppHandle) -> Result<WebviewWindow, String> {
 }
 
 #[cfg(windows)]
-fn show_at(window: &WebviewWindow, x: i32, y: i32, w_px: i32, h_px: i32) {
+pub(super) fn show_at(window: &WebviewWindow, x: i32, y: i32, w_px: i32, h_px: i32) {
     use windows::Win32::Foundation::HWND;
     use windows::Win32::UI::WindowsAndMessaging::{
         SetWindowPos, HWND_TOPMOST, SWP_NOACTIVATE, SWP_SHOWWINDOW,
@@ -143,7 +143,7 @@ fn show_at(window: &WebviewWindow, x: i32, y: i32, w_px: i32, h_px: i32) {
 }
 
 #[cfg(not(windows))]
-fn show_at(_window: &WebviewWindow, _x: i32, _y: i32, _w_px: i32, _h_px: i32) {}
+pub(super) fn show_at(_window: &WebviewWindow, _x: i32, _y: i32, _w_px: i32, _h_px: i32) {}
 
 pub fn show_bar(app: &AppHandle) -> Result<(), String> {
     open(app)?;
@@ -172,7 +172,7 @@ pub fn end_hud(app: &AppHandle) {
     tauri::async_runtime::spawn(async move {
         tokio::time::sleep(READING).await;
         if !crate::engine::computer_use::is_busy() && HUD.swap(false, Ordering::AcqRel) && !is_visible() {
-            hide_window(&app);
+            hide_window(&app, LABEL);
         }
     });
 }
@@ -220,11 +220,11 @@ pub fn resize_bar(app: &AppHandle, logical_w: f64, logical_h: f64) -> Result<(),
 pub fn hide_bar(app: &AppHandle) {
     BAR_VISIBLE.store(false, Ordering::Release);
     HUD.store(false, Ordering::Release);
-    hide_window(app);
+    hide_window(app, LABEL);
 }
 
-fn hide_window(app: &AppHandle) {
-    if let Some(w) = app.get_webview_window(LABEL) {
+pub(super) fn hide_window(app: &AppHandle, label: &str) {
+    if let Some(w) = app.get_webview_window(label) {
         #[cfg(windows)]
         if let Ok(raw) = w.hwnd() {
             use windows::Win32::Foundation::HWND;

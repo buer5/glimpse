@@ -822,20 +822,22 @@ const REVIEWER: &str = "Critic";
 struct Relay {
     hops: u8,
     sendbacks: u8,
-    /// A team task: the task board passes work on, not `@Name` at the end of a reply.
+    /// In a team: the task board or the group passes work on, not `@Name` at the end of a reply.
     team: bool,
 }
 
-/// Runs a team task (or the lead's report) as the colleague the text calls, in a new conversation.
+/// Runs a team task, the lead's report or a turn in a group as the colleague the text calls, in a new conversation
+/// or going on in `session_id`.
 pub(crate) fn start_team_run(
     app: AppHandle,
+    session_id: Option<String>,
     text: String,
     mode: AgentMode,
     project_id: Option<&str>,
 ) -> Result<String, String> {
     launch_agent(
         app,
-        None,
+        session_id,
         text,
         mode,
         None,

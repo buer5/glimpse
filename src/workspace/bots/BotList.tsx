@@ -2,7 +2,7 @@ import { useState } from "react";
 import { BOT_STATE_LABEL, BotAvatar } from "../../shared/BotAvatar";
 import { PlusIcon } from "../../shared/icons";
 import type { Bot, Team } from "../../shared/types";
-import { MenuButton } from "../../shared/menu";
+import { ConfirmDelete, MenuButton } from "../../shared/menu";
 import { SideHeading, SideRow } from "../../shared/panels";
 import { IconButton } from "../../shared/ui";
 import { TEAM_STATUS_LABEL, teamLive, teamTitle, toneOf, type BotStatus } from "./status";
@@ -21,6 +21,7 @@ export function BotList({
   waiting,
   selection,
   onSelect,
+  onDeleteTeam,
   onPacks,
 }: {
   bots: Bot[];
@@ -30,6 +31,7 @@ export function BotList({
   waiting: number;
   selection: Selection | null;
   onSelect: (next: Selection) => void;
+  onDeleteTeam: (id: string) => void;
   onPacks: () => void;
 }) {
   const [allTeams, setAllTeams] = useState(false);
@@ -100,28 +102,30 @@ export function BotList({
                   ))}
                 </span>
               }
-              title="让几个 Bot 一起做"
+              title="让几个 Bot 一起聊、一起做"
             />
           )}
           {(allTeams ? teams : teams.slice(0, TEAMS)).map((t) => (
-            <SideRow
-              key={t.id}
-              active={selection?.kind === "team" && selection.id === t.id}
-              onClick={() => onSelect({ kind: "team", id: t.id })}
-              lead={
-                <span className="flex -space-x-2.5">
-                  {bots
-                    .filter((b) => t.members.includes(b.id))
-                    .slice(0, 3)
-                    .map((b) => (
-                      <BotAvatar key={b.id} bot={b} state={teamLive(t) ? "working" : "idle"} size={24} frozen={!teamLive(t)} />
-                    ))}
-                </span>
-              }
-              title={teamTitle(t)}
-              meta={t.status === "done" ? undefined : TEAM_STATUS_LABEL[t.status]}
-              tone={toneOf(teamLive(t) ? "waiting" : t.status === "failed" ? "blocked" : "idle")}
-            />
+            <div key={t.id} className="side-more">
+              <SideRow
+                active={selection?.kind === "team" && selection.id === t.id}
+                onClick={() => onSelect({ kind: "team", id: t.id })}
+                lead={
+                  <span className="flex -space-x-2.5">
+                    {bots
+                      .filter((b) => t.members.includes(b.id))
+                      .slice(0, 3)
+                      .map((b) => (
+                        <BotAvatar key={b.id} bot={b} state={teamLive(t) ? "working" : "idle"} size={24} frozen={!teamLive(t)} />
+                      ))}
+                  </span>
+                }
+                title={teamTitle(t)}
+                meta={t.status === "done" ? undefined : TEAM_STATUS_LABEL[t.status]}
+                tone={toneOf(teamLive(t) ? "waiting" : t.status === "failed" ? "blocked" : "idle")}
+              />
+              <ConfirmDelete size="xs" label={`删除 ${teamTitle(t)}`} onConfirm={() => onDeleteTeam(t.id)} />
+            </div>
           ))}
           {teams.length > TEAMS && !allTeams && (
             <button type="button" onClick={() => setAllTeams(true)} className="ui-link px-row py-2 text-ui">

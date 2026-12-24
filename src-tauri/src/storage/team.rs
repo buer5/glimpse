@@ -44,7 +44,14 @@ pub fn init_schema(conn: &Connection) -> Result<(), String> {
             delivered INTEGER NOT NULL DEFAULT 0,
             created_at INTEGER NOT NULL
         );
-        CREATE INDEX IF NOT EXISTS idx_team_messages_team ON team_messages(team_id, created_at);",
+        CREATE INDEX IF NOT EXISTS idx_team_messages_team ON team_messages(team_id, created_at);
+        CREATE TABLE IF NOT EXISTS team_seats (
+            team_id TEXT NOT NULL,
+            bot_id TEXT NOT NULL,
+            session_id TEXT NOT NULL,
+            heard INTEGER NOT NULL,
+            PRIMARY KEY (team_id, bot_id)
+        );",
     )
     .map_err(|e| format!("Failed to create team tables: {e}"))?;
     // Runs do not survive a restart: what was under way when the app closed stopped there.
@@ -58,19 +65,23 @@ pub fn init_schema(conn: &Connection) -> Result<(), String> {
         [],
     )
     .map_err(|e| e.to_string())?;
+    conn.execute("UPDATE teams SET status = 'open' WHERE status = 'talking'", []).map_err(|e| e.to_string())?;
     Ok(())
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Team {
     pub id: String,
+    /// `work`: a goal split into tasks. `chat`: a group that keeps talking.
+    pub kind: String,
+    /// What it is to get done; the name of a group.
     pub goal: String,
     pub lead_id: String,
-    /// The colleagues taking tasks, by id.
+    /// The colleagues taking tasks or in the group, by id.
     pub members: Vec<String>,
     /// Optional project whose folder, instructions and memory this team works in.
     pub project_id: Option<String>,
-    /// `planning` · `running` · `summarizing` · `done` · `stopped` · `failed`.
+    /// `planning` · `running` · `summarizing` · `done` · `stopped` · `failed`; a group is `open` or `talking`.
     pub status: String,
     /// Why it stopped or failed.
     pub note: String,
@@ -113,11 +124,20 @@ pub struct Message {
     pub created_at: i64,
 }
 
+/// Where a colleague follows a group: a conversation of its own, and how many of the group's messages it has heard.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Seat {
+    pub bot_id: String,
+    pub session_id: String,
+    pub heard: usize,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Board {
     pub team: Team,
     pub tasks: Vec<Task>,
     pub messages: Vec<Message>,
+    pub seats: Vec<Seat>,
 }
 
 /// A task as the lead planned it.
@@ -132,7 +152,7 @@ pub struct Planned {
     pub assignee: Option<String>,
 }
 
-const TEAM_COLUMNS: &str = "id, goal, lead_id, members, project_id, status, note, summary, summary_session, created_at, updated_at";
+const TEAM_COLUMNS: &str = "id, goal, lead_id, members, project_id, status, note, summary, summary_session, created_at, updated_at, kind";
 const TASK_COLUMNS: &str = "id, team_id, seq, subject, description, blocked_by, assignee, status, owner, session_id, result, updated_at";
 
 fn read_team(r: &rusqlite::Row) -> rusqlite::Result<Team> {
@@ -149,6 +169,7 @@ fn read_team(r: &rusqlite::Row) -> rusqlite::Result<Team> {
         summary_session: r.get(8)?,
         created_at: r.get(9)?,
         updated_at: r.get(10)?,
+        kind: r.get(11)?,
     })
 }
 
@@ -189,6 +210,51 @@ pub fn create(
     get(conn, &id)
 }
 
+/// Opens a group of the colleagues `members`.
+pub fn create_group(conn: &Connection, name: &str, members: &[String], project_id: Option<&str>, now: i64) -> Result<Team, String> {
+    let lead = members.first().ok_or("至少选一个 Bot")?;
+    let team = create(conn, name, lead, members, project_id, now)?;
+    conn.execute("UPDATE teams SET kind = 'chat', status = 'open' WHERE id = ?1", [&team.id]).map_err(|e| e.to_string())?;
+    get(conn, &team.id)
+}
+
+/// Gives a group another name or other members.
+pub fn change_group(conn: &Connection, id: &str, name: &str, members: &[String]) -> Result<(), String> {
+    let members_json = serde_json::to_string(members).map_err(|e| e.to_string())?;
+    conn.execute("UPDATE teams SET goal = ?2, members = ?3 WHERE id = ?1 AND kind = 'chat'", params![id, name.trim(), members_json])
+        .map(|_| ())
+        .map_err(|e| format!("改群聊失败：{e}"))
+}
+
+/// The seats of a group whose conversations are still there.
+pub fn seats(conn: &Connection, team_id: &str) -> Result<Vec<Seat>, String> {
+    let mut stmt = conn
+        .prepare("SELECT bot_id, session_id, heard FROM team_seats WHERE team_id = ?1 AND session_id IN (SELECT id FROM sessions)")
+        .map_err(|e| e.to_string())?;
+    let rows = stmt
+        .query_map([team_id], |r| Ok(Seat { bot_id: r.get(0)?, session_id: r.get(1)?, heard: r.get(2)? }))
+        .map_err(|e| e.to_string())?;
+    rows.collect::<Result<_, _>>().map_err(|e| format!("读取群聊失败：{e}"))
+}
+
+pub fn set_seat(conn: &Connection, team_id: &str, seat: &Seat) -> Result<(), String> {
+    conn.execute(
+        "INSERT OR REPLACE INTO team_seats(team_id, bot_id, session_id, heard) VALUES (?1, ?2, ?3, ?4)",
+        params![team_id, seat.bot_id, seat.session_id, seat.heard],
+    )
+    .map(|_| ())
+    .map_err(|e| format!("记录群聊失败：{e}"))
+}
+
+/// Removes a team with its board, its messages and its seats.
+pub fn delete(conn: &Connection, id: &str) -> Result<(), String> {
+    let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+    for (table, column) in [("team_seats", "team_id"), ("team_messages", "team_id"), ("team_tasks", "team_id"), ("teams", "id")] {
+        tx.execute(&format!("DELETE FROM {table} WHERE {column} = ?1"), [id]).map_err(|e| format!("删除 Team 失败：{e}"))?;
+    }
+    tx.commit().map_err(|e| e.to_string())
+}
+
 pub fn get(conn: &Connection, id: &str) -> Result<Team, String> {
     conn.query_row(&format!("SELECT {TEAM_COLUMNS} FROM teams WHERE id = ?1"), [id], read_team)
         .optional()
@@ -196,10 +262,10 @@ pub fn get(conn: &Connection, id: &str) -> Result<Team, String> {
         .ok_or_else(|| "找不到这个团队任务".to_string())
 }
 
-/// The latest teams, newest first.
+/// The teams something last happened in, latest first.
 pub fn list(conn: &Connection, limit: u32) -> Result<Vec<Team>, String> {
     let mut stmt = conn
-        .prepare(&format!("SELECT {TEAM_COLUMNS} FROM teams ORDER BY created_at DESC LIMIT ?1"))
+        .prepare(&format!("SELECT {TEAM_COLUMNS} FROM teams ORDER BY updated_at DESC, created_at DESC LIMIT ?1"))
         .map_err(|e| e.to_string())?;
     let rows = stmt.query_map([limit], read_team).map_err(|e| e.to_string())?;
     rows.collect::<Result<_, _>>().map_err(|e| format!("读取团队失败：{e}"))
@@ -207,18 +273,20 @@ pub fn list(conn: &Connection, limit: u32) -> Result<Vec<Team>, String> {
 
 pub fn board(conn: &Connection, id: &str) -> Result<Board, String> {
     let team = get(conn, id)?;
-    let tasks = tasks(conn, id)?;
+    Ok(Board { team, tasks: tasks(conn, id)?, messages: messages(conn, id)?, seats: seats(conn, id)? })
+}
+
+/// Everything said in a team, in order.
+pub fn messages(conn: &Connection, team_id: &str) -> Result<Vec<Message>, String> {
     let mut stmt = conn
         .prepare("SELECT id, team_id, sender, recipient, content, created_at FROM team_messages WHERE team_id = ?1 ORDER BY created_at, rowid")
         .map_err(|e| e.to_string())?;
-    let messages = stmt
-        .query_map([id], |r| {
+    let rows = stmt
+        .query_map([team_id], |r| {
             Ok(Message { id: r.get(0)?, team_id: r.get(1)?, sender: r.get(2)?, recipient: r.get(3)?, content: r.get(4)?, created_at: r.get(5)? })
         })
-        .map_err(|e| e.to_string())?
-        .collect::<Result<_, _>>()
         .map_err(|e| e.to_string())?;
-    Ok(Board { team, tasks, messages })
+    rows.collect::<Result<_, _>>().map_err(|e| format!("读取留言失败：{e}"))
 }
 
 pub fn tasks(conn: &Connection, team_id: &str) -> Result<Vec<Task>, String> {
@@ -461,6 +529,23 @@ mod tests {
         assert_eq!(take_inbox(&conn, &team.id, "b").unwrap().len(), 1);
         assert!(take_inbox(&conn, &team.id, "a").unwrap().is_empty());
         assert_eq!(board(&conn, &team.id).unwrap().messages.len(), 2);
+    }
+
+    #[test]
+    fn a_group_keeps_its_seats_until_it_is_deleted() {
+        let conn = db();
+        let group = create_group(&conn, "周末计划", &["a".into(), "b".into()], None, 1).unwrap();
+        assert_eq!((group.kind.as_str(), group.status.as_str(), group.lead_id.as_str()), ("chat", "open", "a"));
+        let sid = crate::storage::history::create_session_with_message(&conn, "t", "开发", "Glimpse Agent", "user", "user", "hi", 1).unwrap();
+        set_seat(&conn, &group.id, &Seat { bot_id: "a".into(), session_id: sid, heard: 1 }).unwrap();
+        set_seat(&conn, &group.id, &Seat { bot_id: "b".into(), session_id: "gone".into(), heard: 4 }).unwrap();
+        assert_eq!(seats(&conn, &group.id).unwrap().iter().map(|s| s.bot_id.as_str()).collect::<Vec<_>>(), ["a"]);
+        change_group(&conn, &group.id, "旅行", &["b".into()]).unwrap();
+        assert_eq!(get(&conn, &group.id).unwrap().goal, "旅行");
+        post(&conn, &group.id, "user", None, "去哪", true, 2).unwrap();
+        delete(&conn, &group.id).unwrap();
+        assert!(get(&conn, &group.id).is_err());
+        assert!(messages(&conn, &group.id).unwrap().is_empty());
     }
 
     #[test]

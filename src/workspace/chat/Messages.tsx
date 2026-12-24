@@ -14,7 +14,7 @@ import { useFollow } from "../../shared/useFollow";
 
 const PAGE = 80;
 
-function Part({ part, onUndo }: { part: TurnPart; onUndo?: (card: ToolCard) => void }) {
+export function Part({ part, onUndo }: { part: TurnPart; onUndo?: (card: ToolCard) => void }) {
   if (part.kind === "tools") return <ToolActivity cards={part.cards} onUndo={onUndo} />;
   if (part.kind === "ask") {
     return (
@@ -121,7 +121,7 @@ const Past = memo(function Past({
                 <EditIcon />
               </IconButton>
             )}
-            <div className="msg-you">{text}</div>
+            <div className="msg-you msg-in">{text}</div>
           </div>
         );
       })}

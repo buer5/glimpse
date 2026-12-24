@@ -2,26 +2,11 @@ import { useEffect, useState } from "react";
 import { formatWhen } from "../../shared/format";
 import { api } from "../../shared/ipc";
 import type { ScanDecision } from "../../shared/types";
-import { Choice } from "../../shared/menu";
-import { Group, NumberField, Panel, Row, TextField, Toggle } from "./fields";
+import { Group, inUnit, NumberField, Panel, Row, TextField, Toggle, type Preset } from "./fields";
 import type { Config } from "./stored";
 
-const CHAT_RATES = [
-  { id: "0", label: "不闲聊" },
-  { id: "1", label: "1 次" },
-  { id: "2", label: "2 次" },
-  { id: "4", label: "4 次" },
-] as const;
-
-/** Matches `HISTORY_RETENTION_CHOICES` in storage/config.rs; 0 keeps every conversation. */
-const RETENTION = [
-  { id: "3", label: "3 天" },
-  { id: "7", label: "7 天" },
-  { id: "30", label: "30 天" },
-  { id: "90", label: "90 天" },
-  { id: "0", label: "一直留着" },
-] as const;
-type Days = (typeof RETENTION)[number]["id"];
+const CHAT_RATES: readonly Preset[] = [{ value: 0, label: "不闲聊" }, ...inUnit("次", [1, 2, 4])];
+const RETENTION: readonly Preset[] = [...inUnit("天", [3, 7, 30, 90]), { value: 0, label: "一直留着" }];
 
 const DECISION: Record<ScanDecision["decision"], string> = {
   tip: "提醒了你",
@@ -63,17 +48,17 @@ function RecentLooks() {
 
 /** Shortening it deletes conversations at once, so that asks first. */
 function Retention({ config: { cfg, update } }: { config: Config }) {
-  const [asked, setAsked] = useState<Days | null>(null);
-  const now = String(cfg.history_retention_days) as Days;
-  const choose = (days: Days) => {
-    const shorter = Number(days) > 0 && (now === "0" || Number(days) < Number(now));
-    if (shorter) setAsked(days);
-    else if (days !== now) void update({ history_retention_days: Number(days) });
+  const [asked, setAsked] = useState<number | null>(null);
+  const now = cfg.history_retention_days;
+  const choose = (days: number) => {
+    const shorter = days > 0 && (now === 0 || days < now);
+    setAsked(shorter ? days : null);
+    if (!shorter && days !== now) void update({ history_retention_days: days });
   };
   return (
     <>
       <Row title="对话保留多久" desc="这么久没动过就删掉，固定的一直留着">
-        <Choice label="对话保留多久" value={asked ?? now} options={RETENTION} onChange={choose} />
+        <NumberField label="对话保留多久" min={0} max={3650} value={asked ?? now} onCommit={(n) => choose(Math.round(n))} unit="天" none="一直留着" presets={RETENTION} />
       </Row>
       {asked && (
         <div role="alertdialog" aria-label="确认缩短保留时间" className="ui-block flex items-center gap-1.5">
@@ -86,7 +71,7 @@ function Retention({ config: { cfg, update } }: { config: Config }) {
             data-tone="danger"
             onClick={() => {
               setAsked(null);
-              void update({ history_retention_days: Number(asked) });
+              void update({ history_retention_days: asked });
             }}
             className="ui-btn"
           >
@@ -111,7 +96,7 @@ export function PrivacySection({ config }: { config: Config }) {
     <>
       <Panel>
         <Row title="停下多久后看一眼屏幕" desc="键盘和鼠标都不动的时间">
-          <NumberField label="停下多久后看一眼" min={2} max={30} value={cfg.pause_trigger_secs} onCommit={(n) => void update({ pause_trigger_secs: Math.round(n) })} unit="秒" />
+          <NumberField label="停下多久后看一眼" min={2} max={30} value={cfg.pause_trigger_secs} onCommit={(n) => void update({ pause_trigger_secs: Math.round(n) })} unit="秒" presets={inUnit("秒", [3, 6, 10, 20])} />
         </Row>
         <Row title="两次提醒至少隔多久">
           <NumberField
@@ -122,10 +107,11 @@ export function PrivacySection({ config }: { config: Config }) {
             value={cfg.proactive_cooldown_secs}
             onCommit={(n) => void update({ proactive_cooldown_secs: Math.round(n) })}
             unit="秒"
+            presets={inUnit("秒", [30, 60, 180, 300])}
           />
         </Row>
         <Row title="每小时最多闲聊" desc="画面平静时随口聊一句">
-          <Choice label="每小时最多闲聊" value={String(cfg.chat_per_hour) as "0"} options={CHAT_RATES} onChange={(n) => void update({ chat_per_hour: Number(n) })} />
+          <NumberField label="每小时最多闲聊" min={0} max={6} value={cfg.chat_per_hour} onCommit={(n) => void update({ chat_per_hour: Math.round(n) })} unit="次" none="不闲聊" presets={CHAT_RATES} />
         </Row>
         <Toggle
           label="留意其他桌面"

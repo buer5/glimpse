@@ -126,7 +126,9 @@ function WorkingPill({ words, onAdd, onStop }: { words: string; onAdd: (text: st
           onClick={() => setAdding(true)}
           className="min-w-[58px] max-w-[250px] truncate text-left text-[13px] font-medium tracking-[-0.01em] text-[#f4f4f5] cursor-text"
         >
-          {words}
+          <span key={words} className="words-in">
+            {words}
+          </span>
         </button>
       )}
       <StopCircleButton title="停下（连按两次 Esc 也行）" onClick={onStop} />
@@ -202,6 +204,8 @@ export function SkydiveBarCanvas({
   // The end of a task is read off the cloud first; an own result then stays below the bar.
   const landing = ended && !resting && !listening && (status !== "asking" || !own);
   const result = own && ended && !landing && snap?.message ? snap.message : "";
+  // Whatever there is to tell stands below the bar; the cloud only says that it is over.
+  const over = status === "completed" ? "做完了" : snap?.message;
   const isGuide = tier === "dry_run";
 
   return (
@@ -210,10 +214,10 @@ export function SkydiveBarCanvas({
         <div className="relative">
           <Cloud detached={status === "running" && (snap?.history.length ?? 0) > 0}>
             {working ? (
-              <WorkingPill words={snap?.message || "看一眼屏幕"} onAdd={onAdd} onStop={onStop} />
+              <WorkingPill words={snap?.message || snap?.goal || ""} onAdd={onAdd} onStop={onStop} />
             ) : (
               <div className={`h-[34px] max-w-[300px] px-[15px] flex items-center ${PILL}`}>
-                <span className="truncate text-[13px] font-medium tracking-[-0.01em] text-[#f4f4f5]">{snap?.message}</span>
+                <span className="truncate text-[13px] font-medium tracking-[-0.01em] text-[#f4f4f5]">{over}</span>
               </div>
             )}
           </Cloud>
@@ -246,7 +250,7 @@ export function SkydiveBarCanvas({
             />
             <button
               type="button"
-              title={isGuide ? "Guide：只说打算怎么做。点一下换成直接做" : "Drive：直接动手。点一下换成只说打算怎么做"}
+              title={isGuide ? "Guide：画在屏幕上，教你自己做。点一下换成直接做" : "Drive：直接动手。点一下换成教你自己做"}
               onMouseDown={(e) => e.stopPropagation()}
               onClick={onToggleTier}
               className={`h-[18px] px-1.5 rounded-full text-[10px] font-medium shrink-0 cursor-pointer transition-colors ${

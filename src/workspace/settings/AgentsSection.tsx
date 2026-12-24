@@ -8,13 +8,21 @@ import type { ControlAuditEntry, ControlSafetyTier, CrudAction, DomainPermission
 import { IconButton } from "../../shared/ui";
 import { Choice, MenuButton } from "../../shared/menu";
 import { ACTIONS } from "./actions";
-import { Group, Note, NumberField, Panel, Row, TextField, Toggle } from "./fields";
+import { Group, inUnit, Note, NumberField, Panel, Row, TextField, Toggle, type Preset } from "./fields";
 import { useControl, usePermissions, type Config } from "./stored";
 
 const TIERS: readonly { id: ControlSafetyTier; label: string }[] = [
   { id: "guarded_auto", label: "直接做" },
   { id: "confirm_every", label: "每步先问我" },
-  { id: "dry_run", label: "只说打算怎么做" },
+  { id: "dry_run", label: "画在屏幕上教我做" },
+];
+
+const DOLLARS: readonly Preset[] = [{ value: 0, label: "不限" }, ...inUnit("美元", [0.5, 1, 5])];
+const TOKENS: readonly Preset[] = [
+  { value: 0, label: "不限" },
+  { value: 50_000, label: "5 万" },
+  { value: 200_000, label: "20 万" },
+  { value: 1_000_000, label: "100 万" },
 ];
 
 /** Working the desktop: how far it goes alone, and what it did. */
@@ -32,12 +40,11 @@ function DesktopControl() {
         <Choice label="操控桌面怎么执行" value={c.safety_tier} options={TIERS} onChange={(safety_tier) => void update({ safety_tier })} />
       </Row>
       <Row title="一次最多几步">
-        <NumberField label="一次最多几步" min={1} max={500} step={5} value={c.max_steps_per_task} onCommit={(n) => void update({ max_steps_per_task: Math.round(n) })} unit="步" />
+        <NumberField label="一次最多几步" min={1} max={500} step={5} value={c.max_steps_per_task} onCommit={(n) => void update({ max_steps_per_task: Math.round(n) })} unit="步" presets={inUnit("步", [15, 30, 60, 100])} />
       </Row>
       <Row title="一次最多花多少">
-        <NumberField label="一次最多花多少美元" min={0} max={100} step={0.1} value={c.max_cost_usd_per_task} onCommit={(n) => void update({ max_cost_usd_per_task: n })} unit="美元" none="不限" />
+        <NumberField label="一次最多花多少美元" min={0} max={100} step={0.1} value={c.max_cost_usd_per_task} onCommit={(n) => void update({ max_cost_usd_per_task: n })} unit="美元" none="不限" presets={DOLLARS} />
       </Row>
-      <Toggle label="念出进展" checked={c.voice_feedback} onChange={(voice_feedback) => void update({ voice_feedback })} />
       <Row title="最近做过的" state={log.length === 0 && "还没有操控过桌面"} />
       {log.length > 0 && (
         <div className="ui-block !pt-0 max-h-[240px] overflow-y-auto glass-scroll">
@@ -197,7 +204,7 @@ export function AgentsSection({ config: { cfg, update }, onOpenMcp }: { config: 
       <Panel>
         <Group title="一次任务的上限" value={[tokens > 0 && `${formatM(tokens)} token`, dollars > 0 && `${dollars} 美元`].filter(Boolean).join(" · ") || "不限"}>
           <Row title="Token" desc="到了会存好进度停下。单独指定某一次：在消息前加 /budget 50k">
-            <NumberField label="一次任务的 token 上限" min={0} step={10000} value={tokens} onCommit={(n) => void update({ agent_max_tokens_per_run: Math.round(n) })} none="不限" />
+            <NumberField label="一次任务的 token 上限" min={0} step={10000} value={tokens} onCommit={(n) => void update({ agent_max_tokens_per_run: Math.round(n) })} none="不限" presets={TOKENS} />
           </Row>
           <Row title="花费" desc="到了会存好进度停下。单独指定某一次：/budget $0.5">
             <NumberField
@@ -209,6 +216,7 @@ export function AgentsSection({ config: { cfg, update }, onOpenMcp }: { config: 
               onCommit={(agent_max_cost_usd_per_run) => void update({ agent_max_cost_usd_per_run })}
               unit="美元"
               none="不限"
+              presets={DOLLARS}
             />
           </Row>
         </Group>

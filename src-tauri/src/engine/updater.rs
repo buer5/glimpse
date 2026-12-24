@@ -237,14 +237,15 @@ pub async fn install(app: &AppHandle, url: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Startup + hourly background update check: pushes `glimpse://update-available` to the panel
+/// Looks for updates after the start and as often as the settings say: pushes `glimpse://update-available` to the panel
 /// and announces each newer version on the orb once.
 pub fn spawn_startup_check(app: AppHandle) {
     tauri::async_runtime::spawn(async move {
         tokio::time::sleep(std::time::Duration::from_secs(20)).await;
         let mut last_notified: Option<String> = None;
         loop {
-            if let Ok(info) = check(&app).await {
+            let wanted = tauri::Manager::state::<crate::state::AppState>(&app).runtime.lock().unwrap().config.update_check_minutes > 0;
+            if let (true, Ok(info)) = (wanted, check(&app).await) {
                 if info.newer {
                     let _ = app.emit("glimpse://update-available", &info);
                     if last_notified.as_deref() != Some(info.latest.as_str()) {
@@ -253,7 +254,7 @@ pub fn spawn_startup_check(app: AppHandle) {
                     }
                 }
             }
-            tokio::time::sleep(std::time::Duration::from_secs(3600)).await;
+            crate::engine::async_tasks::wait_minutes(&app, |c| c.update_check_minutes).await;
         }
     });
 }

@@ -17,15 +17,16 @@ use crate::storage::config::{
 };
 use crate::win::capture::{self, Frame};
 use crate::win::ui_text::{read_ui_elements, UiElementNode};
-use crate::win::{apps, computer_input, input_monitor, overlay, skydive_bar};
+use crate::win::{annotate, apps, computer_input, input_monitor, skydive_bar};
 use planner::{Planner, Question};
-use protocol::{instant, ActionPrimitive, Sight, Step};
+use protocol::{instant, ActionPrimitive, Heard, Shape, Sight, Step};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
+use std::pin::pin;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager};
-use tokio::sync::oneshot;
+use tokio::sync::{mpsc, oneshot};
 
 /// What the model is told about the `ComputerUse` tool, wherever it is offered.
 pub const TOOL_DESCRIPTION: &str = "看着屏幕、用鼠标和键盘直接操作用户电脑上的软件和窗口：打开应用、点按钮、填内容、翻页，做完回报结果。马上能用，直接交代要做的事，不用先测试或演练";
@@ -81,7 +82,7 @@ pub struct ControlRunSnapshot {
     pub voice_listening: bool,
     pub step: u32,
     pub cost_usd: f64,
-    /// What it is doing, or how it ended.
+    /// What the step it is at is for, or how it ended. Empty when it is done and there is nothing to tell.
     pub message: String,
     pub pending_approval: Option<ControlApprovalPending>,
     pub history: Vec<ControlStepView>,
@@ -164,14 +165,6 @@ pub fn set_safety_tier_live(app: &AppHandle, tier: ControlSafetyTier) {
     update(app, |c| c.snapshot.safety_tier = tier);
 }
 
-fn speak(app: &AppHandle, line: &str) {
-    if !app.state::<AppState>().runtime.lock().unwrap().config.use_api.voice_feedback {
-        return;
-    }
-    let (app, line) = (app.clone(), line.chars().take(60).collect::<String>());
-    tauri::async_runtime::spawn(async move { crate::engine::voice_live::speak_control_feedback(&app, &line).await });
-}
-
 pub fn pause_run(app: &AppHandle, reason: Option<&str>) {
     update(app, |c| {
         if c.busy {
@@ -242,8 +235,13 @@ pub fn steer_from_voice(app: &AppHandle, spoken: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// The desktop is worked with the light model, for its speed, unless another one was picked.
+fn quick_model(config: &AppConfig) -> &str {
+    if config.light_model.trim().is_empty() { &config.deep_model } else { &config.light_model }
+}
+
 /// The model that works the desktop, and its key: the channel set up for it, with the main connection's address and key
-/// where it has none of its own, or the main model while none was picked.
+/// where it has none of its own, or the light model while none was picked.
 pub fn model_channel(config: &AppConfig) -> Result<(UseApiConfig, Option<String>), String> {
     let decrypt = |key: &Option<String>| {
         key.as_deref()
@@ -262,15 +260,15 @@ pub fn model_channel(config: &AppConfig) -> Result<(UseApiConfig, Option<String>
             channel.routing_mode = UseApiRoutingMode::CloudOnly;
         }
     } else {
-        let main_model = if config.deep_model.trim().is_empty() { &config.light_model } else { &config.deep_model };
-        if main_model.trim().is_empty() || config.base_url.trim().is_empty() {
+        let model = quick_model(config);
+        if model.trim().is_empty() || config.base_url.trim().is_empty() {
             return Err("请先在「设置 → 模型与计费」里填好接口和模型".to_string());
         }
         channel.backend = UseApiBackend::Cloud;
         channel.routing_mode = UseApiRoutingMode::CloudOnly;
         channel.cloud_provider = config.provider;
         channel.cloud_base_url = config.base_url.clone();
-        channel.cloud_model = main_model.clone();
+        channel.cloud_model = model.to_string();
     }
     channel.enabled = true;
     Ok((channel, key))
@@ -352,11 +350,12 @@ impl Turn {
                 voice_listening: c.snapshot.voice_listening,
                 step: 0,
                 cost_usd: 0.0,
-                message: "看一眼屏幕".into(),
+                message: job.goal.lines().next().unwrap_or_default().into(),
                 pending_approval: None,
                 history: Vec::new(),
             };
         });
+        annotate::prepare(app);
         Ok(turn)
     }
 
@@ -375,13 +374,16 @@ impl Turn {
             c.snapshot.status = status;
             c.snapshot.message = message;
         });
+        annotate::let_go(&self.app, matches!(end, End::Done(_) | End::NeedsUser(_)));
     }
 }
 
 impl Drop for Turn {
     fn drop(&mut self) {
         input_monitor::disarm_control_kill_switch();
-        overlay::hide_dry_run_preview();
+        if !self.finished {
+            annotate::let_go(&self.app, false);
+        }
         update(&self.app, |c| {
             c.busy = false;
             c.approval = None;
@@ -423,15 +425,12 @@ pub fn start_task_with_tier(app: AppHandle, goal: String, tier: Option<ControlSa
     let turn = Turn::take(&app, &job, tier)?;
     tauri::async_runtime::spawn(async move {
         let end = work(&app, &job).await;
-        if let End::Done(line) | End::NeedsUser(line) | End::Failed(line) = &end {
-            speak(&app, line);
-        }
         turn.finish(&end);
     });
     Ok(current_snapshot())
 }
 
-/// The `ComputerUse` tool: works on `goal` with the conversation's own model and says how it went.
+/// The `ComputerUse` tool: works on `goal` over the conversation's own connection and says how it went.
 pub async fn run_for_session(app: &AppHandle, session_id: &str, goal: &str, max_steps: Option<u32>) -> Result<String, String> {
     let goal = goal.trim();
     if goal.is_empty() {
@@ -441,7 +440,7 @@ pub async fn run_for_session(app: &AppHandle, session_id: &str, goal: &str, max_
         let st = app.state::<AppState>();
         let rt = st.runtime.lock().unwrap();
         let config = &rt.config;
-        let model = if config.deep_model.trim().is_empty() { &config.light_model } else { &config.deep_model };
+        let model = quick_model(config);
         if model.trim().is_empty() || config.base_url.trim().is_empty() {
             return Err("还没有可用的模型，请在「设置 → 模型与计费」里填好接口和模型".into());
         }
@@ -452,7 +451,7 @@ pub async fn run_for_session(app: &AppHandle, session_id: &str, goal: &str, max_
             routing_mode: UseApiRoutingMode::CloudOnly,
             cloud_provider: config.provider,
             cloud_base_url: config.base_url.clone(),
-            cloud_model: model.clone(),
+            cloud_model: model.to_string(),
             ..config.use_api.clone()
         };
         let max_steps = max_steps.unwrap_or(channel.max_steps_per_task).clamp(1, channel.max_steps_per_task.max(1));
@@ -475,12 +474,16 @@ pub async fn run_for_session(app: &AppHandle, session_id: &str, goal: &str, max_
             step: current_snapshot().step,
             action: "结束".into(),
             router_tier: String::new(),
-            outcome: current_snapshot().message,
+            outcome: match &end {
+                End::Done(told) if told.is_empty() => "做完了".into(),
+                _ => current_snapshot().message,
+            },
             done: true,
             status: current_snapshot().status,
         },
     );
     match end {
+        End::Done(summary) if summary.is_empty() => Ok(format!("做完了\n\n做过的操作（${cost:.4}）：\n{did}")),
         End::Done(summary) => Ok(format!("{summary}\n\n做过的操作（${cost:.4}）：\n{did}")),
         End::NeedsUser(question) => Ok(format!("要用户来接一下：{question}\n\n做过的操作：\n{did}")),
         End::Declined(why) => Err(format!("{why}。不要换个办法再做。停下前做过：\n{did}")),
@@ -526,9 +529,9 @@ fn on_area(el: &UiElementNode, (left, top, right, bottom): (i32, i32, i32, i32))
 
 /// Waits until the screen has answered an action and come to rest, and says whether it moved at all.
 async fn settle(area: (i32, i32, i32, i32), before: &Frame, at_most: Duration) -> bool {
-    const BEAT: Duration = Duration::from_millis(70);
+    const BEAT: Duration = Duration::from_millis(50);
     /// Without an answer by now there will be none.
-    const NOTHING: Duration = Duration::from_millis(420);
+    const NOTHING: Duration = Duration::from_millis(320);
     let started = Instant::now();
     let mut last: Option<Frame> = None;
     let mut moved = false;
@@ -564,6 +567,7 @@ async fn stopped() -> End {
 /// Lets the user finish what they do with their own hands, and holds while they want it held. `true` when it waited.
 async fn give_way(app: &AppHandle) -> Result<bool, End> {
     let mut waited = false;
+    let said = COORDINATOR.lock().unwrap().snapshot.message.clone();
     loop {
         if let Some(end) = stop_wanted() {
             return Err(end);
@@ -582,13 +586,16 @@ async fn give_way(app: &AppHandle) -> Result<bool, End> {
         let _ = tokio::time::timeout(Duration::from_millis(150), input_monitor::control_interrupt_notify().notified()).await;
     }
     if waited {
-        update(app, |c| c.snapshot.status = ControlRunStatus::Running);
+        update(app, |c| {
+            c.snapshot.status = ControlRunStatus::Running;
+            c.snapshot.message = said;
+        });
     }
     Ok(waited)
 }
 
 /// Asks for a yes in the bar. Nobody there to give one counts as a no.
-async fn consent(app: &AppHandle, action: &str, reason: &str, spot: Option<(i32, i32)>) -> Result<bool, End> {
+async fn consent(app: &AppHandle, action: &str, reason: &str, seen: &Look, spot: Option<(i32, i32)>) -> Result<bool, End> {
     const PATIENCE: Duration = Duration::from_secs(120);
     let (tx, rx) = oneshot::channel();
     update(app, |c| {
@@ -596,15 +603,14 @@ async fn consent(app: &AppHandle, action: &str, reason: &str, spot: Option<(i32,
         c.snapshot.status = ControlRunStatus::WaitingApproval;
         c.snapshot.pending_approval = Some(ControlApprovalPending { action: action.into(), reason: reason.into() });
     });
-    if let Some((x, y)) = spot {
-        overlay::show_dry_run_preview([x - 22, y - 22, 44, 44], action);
+    if let Some(spot) = spot {
+        annotate::draw(app, seen.sight.area, Shape::Box, seen.sight.around(spot), &[], action);
     }
-    speak(app, &format!("{action}，可以吗？"));
     let yes = tokio::select! {
         answer = tokio::time::timeout(PATIENCE, rx) => matches!(answer, Ok(Ok(true))),
         end = stopped() => return Err(end),
     };
-    overlay::hide_dry_run_preview();
+    annotate::clear(app);
     // The click on 允许 was theirs, not a hand on the wheel.
     input_monitor::forget_hand();
     update(app, |c| {
@@ -658,11 +664,10 @@ async fn at_once(app: &AppHandle, job: &Job) -> Option<End> {
             return None;
         }
     }
-    let said = action.describe(None);
-    update(app, |c| c.snapshot.message = said.clone());
+    update(app, |c| c.snapshot.message = action.describe(None));
     let done = perform(&action, window).await.ok()?;
     note(app, job, 1, &Step { action, label: None }, "", "local_rule", (&process, &title), started, &done);
-    Some(End::Done(format!("已{said}")))
+    Some(End::Done(String::new()))
 }
 
 async fn rounds(app: &AppHandle, job: &Job) -> Result<End, End> {
@@ -674,12 +679,13 @@ async fn rounds(app: &AppHandle, job: &Job) -> Result<End, End> {
     let mut errors = 0;
 
     for round in 1..=job.max_steps {
+        let guide = current_snapshot().safety_tier == ControlSafetyTier::DryRun;
         give_way(app).await?;
         if let Some(reason) = quota::check_computer_use_budget(0, 0, (planner.cost_usd * 1_000_000.0) as u64, job.channel.max_cost_usd_per_task) {
             return Ok(End::Failed(reason));
         }
         let started = Instant::now();
-        let mut seen = look_off_thread(patience).await?;
+        let seen = look_off_thread(patience).await?;
         if seen.slow {
             patience = Duration::from_millis(250);
         }
@@ -707,102 +713,59 @@ async fn rounds(app: &AppHandle, job: &Job) -> Result<End, End> {
             sight: &seen.sight,
             jpeg_base64: &jpeg,
             stuck,
+            guide,
         };
         let asked = Instant::now();
-        let answer = tokio::select! {
-            r = planner.ask(app, job.channel.routing_mode, &question, job.session_id.as_deref()) => r,
-            end = stopped() => return Err(end),
+        // The plan is carried out while the rest of it is still being written.
+        let mut log = RoundLog { count: done_so_far.len(), ..RoundLog::default() };
+        let (answer, over) = {
+            let (tell, mut heard) = mpsc::unbounded_channel();
+            let mut asking = pin!(planner.ask(app, job.channel.routing_mode, &question, job.session_id.as_deref(), tell));
+            let mut acting = pin!(carry_out(app, job, round, &seen, started, &mut heard, &mut log));
+            let mut answer = None;
+            let over = loop {
+                tokio::select! {
+                    end = stopped() => return Err(end),
+                    a = &mut asking, if answer.is_none() => {
+                        crate::storage::logs::append(
+                            "control",
+                            &format!("第 {round} 轮：看屏 {looked_ms}ms，{} 个控件，图 {}KB，模型 {}ms", seen.sight.elements.len(), jpeg.len() * 3 / 4096, asked.elapsed().as_millis()),
+                        );
+                        answer = Some(a);
+                    }
+                    over = &mut acting => break over?,
+                }
+            };
+            if answer.is_none() {
+                // It has what it needs; the last words only bring the bill.
+                let _ = tokio::time::timeout(Duration::from_millis(800), asking).await;
+            }
+            (answer, over)
         };
-        crate::storage::logs::append(
-            "control",
-            &format!("第 {round} 轮：看屏 {looked_ms}ms，{} 个控件，图 {}KB，模型 {}ms", seen.sight.elements.len(), jpeg.len() * 3 / 4096, asked.elapsed().as_millis()),
-        );
-        let (plan, tier) = answer.map_err(End::Failed)?;
         update(app, |c| {
             c.snapshot.step = round;
             c.snapshot.cost_usd = planner.cost_usd;
-            c.snapshot.active_router_tier = tier.into();
-            if !plan.say.is_empty() {
-                c.snapshot.message = plan.say.clone();
-            }
         });
-
-        // The user may have changed the screen while the model was thinking.
-        if give_way(app).await? && capture::grab_screen(seen.sight.area, PICTURE_WIDTH).is_ok_and(|f| f.differs_from(&seen.frame)) {
-            done_so_far.push(format!("{}. （用户自己动了一下，画面变了）", done_so_far.len() + 1));
+        if let Some(end) = over {
+            return Ok(end);
+        }
+        if let (Some(Err(e)), true) = (answer, log.did.is_empty()) {
+            return Ok(End::Failed(e));
+        }
+        done_so_far.append(&mut log.did);
+        if let Some(why) = log.failed {
+            errors += 1;
+            if errors >= 5 {
+                return Ok(End::Failed(format!("试了几次都没做成：{why}")));
+            }
+        }
+        if guide {
+            until_done_by_hand(app, &seen).await?;
             continue;
         }
-
-        let live_tier = current_snapshot().safety_tier;
-        let acts = plan.steps.iter().filter(|s| !matches!(s.action, ActionPrimitive::Done { .. })).count();
-        if live_tier == ControlSafetyTier::DryRun && acts > 0 {
-            let list: Vec<String> = plan.steps.iter().filter(|s| !matches!(s.action, ActionPrimitive::Done { .. })).map(|s| s.action.describe(s.label.as_deref())).collect();
-            if let Some((x, y)) = plan.steps.iter().find_map(|s| s.action.spot()) {
-                overlay::show_dry_run_preview([x - 22, y - 22, 44, 44], &list[0]);
-                tokio::time::sleep(Duration::from_millis(2200)).await;
-            }
-            return Ok(End::Done(format!("打算：{}", list.join("，"))));
-        }
-
-        let before = capture::grab_screen(seen.sight.area, GLANCE_WIDTH).ok();
-        let mut opened = false;
-        for (i, step) in plan.steps.iter().enumerate() {
-            match &step.action {
-                ActionPrimitive::Done { summary } => {
-                    note(app, job, round, step, &plan.say, tier, (&seen.app, &seen.title), started, summary);
-                    return Ok(End::Done(summary.clone()));
-                }
-                ActionPrimitive::AskHuman { question } => return Ok(End::NeedsUser(question.clone())),
-                _ => {}
-            }
-            if i > 0 {
-                // The first action may have brought up another window.
-                let (window, app_name, title, _) = capture::window_in_front();
-                (seen.window, seen.app, seen.title) = (window, app_name, title);
-                if let Some(reason) = safety::private_window(&seen.app, &seen.title, &job.blocked_processes, &job.blocked_keywords) {
-                    return Ok(End::Private(reason));
-                }
-                if give_way(app).await? {
-                    break;
-                }
-            }
-            if (step.action.types() || step.action.spot().is_some()) && capture::out_of_reach(seen.window, step.action.spot()) {
-                return Ok(End::Failed(as_administrator(&seen.title)));
-            }
-            let said = step.action.describe(step.label.as_deref());
-            let wary = safety::needs_consent(&step.action, step.label.as_deref(), &seen.app, &seen.title, &job.workspace);
-            let ask = wary.or_else(|| (live_tier == ControlSafetyTier::ConfirmEvery).then(|| "每一步都先问你".to_string()));
-            if let Some(reason) = ask {
-                if !consent(app, &said, &reason, step.action.spot()).await? {
-                    note(app, job, round, step, &plan.say, tier, (&seen.app, &seen.title), started, "没有得到同意");
-                    return Ok(End::Declined(format!("「{said}」没有得到同意，先停在这里")));
-                }
-            }
-            update(app, |c| c.snapshot.message = said.clone());
-            let outcome = perform(&step.action, seen.window).await;
-            let line = match &outcome {
-                Ok(out) => out.clone(),
-                Err(e) => format!("没做成：{e}"),
-            };
-            note(app, job, round, step, &plan.say, tier, (&seen.app, &seen.title), started, &line);
-            done_so_far.push(format!("{}. {said} → {line}", done_so_far.len() + 1));
-            opened |= matches!(step.action, ActionPrimitive::OpenApp { .. } | ActionPrimitive::OpenUrl { .. });
-            if outcome.is_err() {
-                errors += 1;
-                if errors >= 5 {
-                    return Ok(End::Failed(format!("试了几次都没做成：{line}")));
-                }
-                break;
-            }
-            // What comes next may be clicked on something that is only now appearing.
-            let pause = if step.action.types() { 40 } else { 120 };
-            tokio::time::sleep(Duration::from_millis(pause)).await;
-        }
-        let at_most = Duration::from_millis(if opened { 2500 } else { 1100 });
-        let moved = match &before {
-            Some(b) => settle(seen.sight.area, b, at_most).await,
-            None => true,
-        };
+        let Some(before) = &log.before else { continue };
+        let at_most = Duration::from_millis(if log.opened { 2500 } else { 1100 });
+        let moved = settle(seen.sight.area, before, at_most).await;
         stuck = if moved { 0 } else { stuck + 1 };
         if !moved {
             if let Some(last) = done_so_far.last_mut() {
@@ -811,6 +774,168 @@ async fn rounds(app: &AppHandle, job: &Job) -> Result<End, End> {
         }
     }
     Ok(End::Failed(format!("做了 {} 轮还没做完", job.max_steps)))
+}
+
+/// What came of a round.
+#[derive(Default)]
+struct RoundLog {
+    /// Lines written in the rounds before.
+    count: usize,
+    did: Vec<String>,
+    failed: Option<String>,
+    /// An app or a page was opened, which takes longer to show.
+    opened: bool,
+    /// The screen before the first action that touched it.
+    before: Option<Frame>,
+}
+
+impl RoundLog {
+    fn add(&mut self, line: &str) {
+        self.did.push(format!("{}. {line}", self.count + self.did.len() + 1));
+    }
+}
+
+/// Does what is heard of a plan, action by action. `Some` when that ends the task.
+async fn carry_out(
+    app: &AppHandle,
+    job: &Job,
+    round: u32,
+    seen: &Look,
+    started: Instant,
+    heard: &mut mpsc::UnboundedReceiver<Heard>,
+    log: &mut RoundLog,
+) -> Result<Option<End>, End> {
+    let live_tier = current_snapshot().safety_tier;
+    let guide = live_tier == ControlSafetyTier::DryRun;
+    let (mut window, mut process, mut title) = (seen.window, seen.app.clone(), seen.title.clone());
+    let (mut tier, mut say) = ("", String::new());
+    let mut first = true;
+    while let Some(next) = heard.recv().await {
+        let step = match next {
+            Heard::From(connection) => {
+                tier = connection;
+                update(app, |c| c.snapshot.active_router_tier = tier.into());
+                continue;
+            }
+            Heard::Say(line) => {
+                update(app, |c| c.snapshot.message = line.clone());
+                say = line;
+                continue;
+            }
+            Heard::Do(step) => step,
+        };
+        match &step.action {
+            ActionPrimitive::Done { summary } => {
+                note(app, job, round, &step, &say, tier, (&process, &title), started, summary);
+                return Ok(Some(End::Done(summary.clone())));
+            }
+            ActionPrimitive::AskHuman { question } => return Ok(Some(End::NeedsUser(question.clone()))),
+            _ => {}
+        }
+        if first {
+            // What was drawn for the step before has been read.
+            annotate::clear(app);
+        }
+        let said = step.action.describe(step.label.as_deref());
+        if guide || step.action.draws() {
+            match &step.action {
+                ActionPrimitive::Mark { shape, area, points, text } => annotate::draw(app, seen.sight.area, *shape, *area, points, text),
+                ActionPrimitive::Unmark => annotate::clear(app),
+                // The user does it themselves: show them where.
+                other => match other.spot() {
+                    Some(spot) => annotate::draw(app, seen.sight.area, Shape::Circle, seen.sight.around(spot), &[], &said),
+                    None if say.is_empty() => update(app, |c| c.snapshot.message = said.clone()),
+                    None => {}
+                },
+            }
+            note(app, job, round, &step, &say, tier, (&process, &title), started, "画出来了");
+            log.add(&if guide { format!("指给用户看：{said}") } else { said });
+            // One drawing after the other, as a hand would.
+            tokio::time::sleep(Duration::from_millis(450)).await;
+            first = false;
+            continue;
+        }
+        if first {
+            // The user may have changed the screen while the model was thinking.
+            if give_way(app).await? && capture::grab_screen(seen.sight.area, PICTURE_WIDTH).is_ok_and(|f| f.differs_from(&seen.frame)) {
+                log.add("（用户自己动了一下，画面变了）");
+                return Ok(None);
+            }
+            first = false;
+        } else {
+            // The first action may have brought up another window.
+            let (now, app_name, now_title, _) = capture::window_in_front();
+            (window, process, title) = (now, app_name, now_title);
+            if let Some(reason) = safety::private_window(&process, &title, &job.blocked_processes, &job.blocked_keywords) {
+                return Ok(Some(End::Private(reason)));
+            }
+            if give_way(app).await? {
+                return Ok(None);
+            }
+        }
+        if (step.action.types() || step.action.spot().is_some()) && capture::out_of_reach(window, step.action.spot()) {
+            return Ok(Some(End::Failed(as_administrator(&title))));
+        }
+        let wary = safety::needs_consent(&step.action, step.label.as_deref(), &process, &title, &job.workspace);
+        let ask = wary.or_else(|| (live_tier == ControlSafetyTier::ConfirmEvery).then(|| "每一步都先问你".to_string()));
+        if let Some(reason) = ask {
+            if !consent(app, &said, &reason, seen, step.action.spot()).await? {
+                note(app, job, round, &step, &say, tier, (&process, &title), started, "没有得到同意");
+                return Ok(Some(End::Declined(format!("「{said}」没有得到同意，先停在这里"))));
+            }
+        }
+        if log.before.is_none() {
+            log.before = capture::grab_screen(seen.sight.area, GLANCE_WIDTH).ok();
+        }
+        if let Some(spot) = step.action.spot() {
+            annotate::flash(app, seen.sight.area, seen.sight.around(spot));
+        }
+        let outcome = perform(&step.action, window).await;
+        let line = match &outcome {
+            Ok(out) => out.clone(),
+            Err(e) => format!("没做成：{e}"),
+        };
+        note(app, job, round, &step, &say, tier, (&process, &title), started, &line);
+        log.add(&format!("{said} → {line}"));
+        log.opened |= matches!(step.action, ActionPrimitive::OpenApp { .. } | ActionPrimitive::OpenUrl { .. });
+        if outcome.is_err() {
+            log.failed = Some(line);
+            return Ok(None);
+        }
+        // What comes next may be clicked on something that is only now appearing.
+        let pause = if step.action.types() { 30 } else { 80 };
+        tokio::time::sleep(Duration::from_millis(pause)).await;
+    }
+    Ok(None)
+}
+
+/// Waits until the user has done the step they were shown: their hands moved, let go, and the screen is another one.
+/// Something they say to it also ends the wait.
+async fn until_done_by_hand(app: &AppHandle, seen: &Look) -> Result<(), End> {
+    /// Hands that never moved count as off for ages.
+    const LONG_AGO_MS: u64 = 3_600_000;
+    input_monitor::forget_hand();
+    let mut acted = !input_monitor::raw_input_monitor_ready();
+    let before = capture::grab_screen(seen.sight.area, GLANCE_WIDTH).ok();
+    loop {
+        tokio::select! {
+            end = stopped() => return Err(end),
+            _ = tokio::time::sleep(Duration::from_millis(200)) => {}
+        }
+        if !COORDINATOR.lock().unwrap().added.is_empty() {
+            return Ok(());
+        }
+        let idle = input_monitor::hand_idle_ms();
+        acted |= idle < LONG_AGO_MS;
+        if !acted || idle < HANDS_OFF_MS {
+            continue;
+        }
+        let Some(before) = &before else { return Ok(()) };
+        if capture::grab_screen(seen.sight.area, GLANCE_WIDTH).is_ok_and(|now| now.differs_from(before)) {
+            annotate::clear(app);
+            return Ok(());
+        }
+    }
 }
 
 async fn look_off_thread(patience: Duration) -> Result<Look, End> {
@@ -907,7 +1032,11 @@ async fn perform(action: &ActionPrimitive, window: isize) -> Result<String, Stri
                 crate::engine::browser::open_external(url)?;
                 bring_up_what_opened(&before);
             }
-            ActionPrimitive::Wait { .. } | ActionPrimitive::Done { .. } | ActionPrimitive::AskHuman { .. } => {}
+            ActionPrimitive::Wait { .. }
+            | ActionPrimitive::Mark { .. }
+            | ActionPrimitive::Unmark
+            | ActionPrimitive::Done { .. }
+            | ActionPrimitive::AskHuman { .. } => {}
         }
         Ok(DONE.to_string())
     })
@@ -955,7 +1084,8 @@ mod tests {
         let secret = |s: &str| Some(crate::win::crypto::encrypt_secret(s).unwrap());
         let main = AppConfig {
             base_url: "https://main.example/v1".into(),
-            deep_model: "main-model".into(),
+            light_model: "main-model".into(),
+            deep_model: "slow-model".into(),
             api_key_encrypted: secret("main-key"),
             ..Default::default()
         };

@@ -1876,6 +1876,26 @@ pub fn stop_team(app: AppHandle, id: String) -> Result<(), String> {
 }
 
 #[tauri::command]
+pub fn delete_team(app: AppHandle, id: String) -> Result<(), String> {
+    crate::engine::team::delete(&app, &id)
+}
+
+#[tauri::command]
+pub fn open_group(app: AppHandle, text: String, member_ids: Vec<String>, project_id: Option<String>) -> Result<String, String> {
+    crate::engine::team::group::open(&app, &text, &member_ids, project_id.as_deref())
+}
+
+#[tauri::command]
+pub fn say_in_group(app: AppHandle, id: String, text: String) -> Result<(), String> {
+    crate::engine::team::group::say(&app, &id, &text)
+}
+
+#[tauri::command]
+pub fn change_group(app: AppHandle, id: String, name: String, member_ids: Vec<String>) -> Result<(), String> {
+    crate::engine::team::group::change(&app, &id, &name, &member_ids)
+}
+
+#[tauri::command]
 pub fn steer_team(
     app: AppHandle,
     id: String,
@@ -2303,13 +2323,27 @@ pub struct CalendarSettings {
     feeds: Vec<calendar::Feed>,
     /// Minutes before an event starts that it is announced; negative when it is not.
     alert_minutes: i64,
+    sync_minutes: u32,
 }
 
 #[tauri::command]
 pub fn calendar_settings(state: State<'_, AppState>) -> Result<CalendarSettings, String> {
-    let alert_minutes = state.runtime.lock().unwrap().config.calendar_alert_minutes;
+    let (alert_minutes, sync_minutes) = {
+        let rt = state.runtime.lock().unwrap();
+        (rt.config.calendar_alert_minutes, rt.config.calendar_sync_minutes)
+    };
     let feeds = calendar::list_feeds(&state.db.lock().unwrap())?;
-    Ok(CalendarSettings { feeds, alert_minutes })
+    Ok(CalendarSettings { feeds, alert_minutes, sync_minutes })
+}
+
+#[tauri::command]
+pub fn set_calendar_sync(state: State<'_, AppState>, minutes: u32) -> Result<CalendarSettings, String> {
+    {
+        let mut rt = state.runtime.lock().unwrap();
+        rt.config.calendar_sync_minutes = if minutes == 0 { 0 } else { minutes.clamp(5, 24 * 60) };
+        save_config_to_disk(&rt.config)?;
+    }
+    calendar_settings(state)
 }
 
 #[tauri::command]
@@ -3809,8 +3843,8 @@ pub fn get_computer_use_status() -> crate::engine::computer_use::ControlRunSnaps
 }
 
 #[tauri::command]
-pub fn trigger_dry_run_overlay_preview(x: i32, y: i32, w: i32, h: i32, label: String) {
-    crate::win::overlay::show_dry_run_preview([x, y, w, h], &label);
+pub fn list_annotations() -> Vec<crate::win::annotate::Drawn> {
+    crate::win::annotate::drawn()
 }
 
 #[tauri::command]
@@ -3889,11 +3923,6 @@ pub fn list_control_audit_logs(
         session_id.as_deref(),
         limit.unwrap_or(40),
     )
-}
-
-#[tauri::command]
-pub fn clear_dry_run_overlay() {
-    crate::win::overlay::hide_dry_run_preview();
 }
 
 // ---------------------------------------------------------------------------

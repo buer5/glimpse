@@ -16,8 +16,37 @@ pub enum ActionPrimitive {
     OpenApp { name: String },
     OpenUrl { url: String },
     Wait { ms: u64 },
+    /// Draws on the screen instead of touching it: around or at `area` (left, top, width, height), or along `points`.
+    Mark { shape: Shape, area: [i32; 4], points: Vec<(i32, i32)>, text: String },
+    /// Wipes off what was drawn.
+    Unmark,
+    /// `summary` is what the user wanted to know, empty when there was nothing to tell.
     Done { summary: String },
     AskHuman { question: String },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Shape {
+    Circle,
+    Box,
+    Underline,
+    Arrow,
+    Line,
+    Text,
+}
+
+impl Shape {
+    fn read(name: Option<String>) -> Self {
+        match name.unwrap_or_default().to_lowercase().as_str() {
+            "box" | "rect" | "rectangle" => Self::Box,
+            "underline" => Self::Underline,
+            "arrow" => Self::Arrow,
+            "line" | "draw" | "path" => Self::Line,
+            "text" | "note" => Self::Text,
+            _ => Self::Circle,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -74,6 +103,30 @@ impl Sight {
                 (ex..=ex + w).contains(&x) && (ey..=ey + h).contains(&y)
             })
             .min_by_key(|e| e.bounding_box[2] as i64 * e.bounding_box[3] as i64)
+    }
+
+    /// What there is to draw around at a place: the control there, or a spot the size of a button.
+    pub fn around(&self, (x, y): (i32, i32)) -> [i32; 4] {
+        match self.control_at(x, y) {
+            Some(el) if el.bounding_box[2] <= 420 && el.bounding_box[3] <= 120 => el.bounding_box,
+            _ => [x - 20, y - 20, 40, 40],
+        }
+    }
+
+    /// The part of the screen a drawing is about: a control, a rectangle or a place in the picture, or where it runs.
+    fn drawn_at(&self, v: &Value, points: &[(i32, i32)]) -> Result<([i32; 4], Option<String>), String> {
+        if let (Some((x, y)), Some(w), Some(h)) = (place(v), number(&v["w"]), number(&v["h"])) {
+            let ((left, top), (right, bottom)) = (self.to_screen(x, y), self.to_screen(x + w, y + h));
+            return Ok(([left, top, right - left, bottom - top], None));
+        }
+        if let Some(((x, y), label)) = self.target(v)? {
+            return Ok((self.around((x, y)), label));
+        }
+        let (xs, ys) = (points.iter().map(|p| p.0), points.iter().map(|p| p.1));
+        match (xs.clone().min(), ys.clone().min(), xs.max(), ys.max()) {
+            (Some(l), Some(t), Some(r), Some(b)) => Ok(([l, t, r - l, b - t], None)),
+            _ => Err("批注缺少 el 或 x、y".into()),
+        }
     }
 
     /// Where an action lands and on what: the control it names, or the place it gives. A place on a small control is
@@ -165,6 +218,9 @@ impl ActionPrimitive {
                 format!("打开 {}", short(host.trim_start_matches("www."), 26))
             }
             Self::Wait { .. } => "等一下".into(),
+            Self::Mark { text, .. } if !text.is_empty() => format!("标注「{}」", short(text, 18)),
+            Self::Mark { .. } => on("标出"),
+            Self::Unmark => "擦掉批注".into(),
             Self::Done { .. } => "完成".into(),
             Self::AskHuman { .. } => "问你一件事".into(),
         }
@@ -177,6 +233,11 @@ impl ActionPrimitive {
             Self::Drag { from_x, from_y, .. } => Some((from_x, from_y)),
             _ => None,
         }
+    }
+
+    /// Only shows something; the desktop stays as it is.
+    pub fn draws(&self) -> bool {
+        matches!(self, Self::Mark { .. } | Self::Unmark)
     }
 
     /// Goes to whichever window has the keyboard.
@@ -199,23 +260,115 @@ fn key_name(key: &str) -> String {
     }
 }
 
+/// What the list of actions may be called.
+const LISTS: [&str; 4] = ["do", "sequence", "actions", "steps"];
+const MOST_AT_ONCE: usize = 16;
+
+/// What is heard of a plan while it is still being written.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Heard {
+    /// The connection that answers now, as in the audit log.
+    From(&'static str),
+    Say(String),
+    Do(Step),
+}
+
+/// Reads a plan as it comes in, so that its first action does not wait for the last one to be written. An answer in
+/// another shape gives nothing here and is read by `parse_plan` once it is complete.
+#[derive(Default)]
+pub struct PlanReader {
+    raw: String,
+    at: usize,
+    /// Where the JSON begins, and the action being written.
+    root: usize,
+    began: usize,
+    open: Vec<u8>,
+    quoted: bool,
+    escaped: bool,
+    /// Inside the list of actions.
+    listing: bool,
+    over: bool,
+    steps: usize,
+}
+
+impl PlanReader {
+    pub fn read(&mut self, more: &str, sight: &Sight) -> Vec<Heard> {
+        let mut out = Vec::new();
+        self.raw.push_str(more);
+        while self.at < self.raw.len() && !self.over {
+            let (i, byte) = (self.at, self.raw.as_bytes()[self.at]);
+            self.at += 1;
+            if self.quoted {
+                match byte {
+                    _ if self.escaped => self.escaped = false,
+                    b'\\' => self.escaped = true,
+                    b'"' => self.quoted = false,
+                    _ => {}
+                }
+                continue;
+            }
+            match byte {
+                b'"' if !self.open.is_empty() => self.quoted = true,
+                b'{' | b'[' => {
+                    if self.open.is_empty() {
+                        self.root = i;
+                    } else if byte == b'[' && self.open == [b'{'] {
+                        let head = serde_json::from_str::<Value>(&format!("{}]}}", &self.raw[self.root..=i])).unwrap_or_default();
+                        self.listing = LISTS.iter().any(|k| head[*k].is_array());
+                        if let Some(say) = text(&head, &["say", "thought"]).filter(|_| self.listing) {
+                            out.push(Heard::Say(say));
+                        }
+                    } else if self.open == [b'{', b'['] {
+                        self.began = i;
+                    }
+                    self.open.push(byte);
+                }
+                b'}' | b']' => {
+                    self.open.pop();
+                    if byte == b'}' && self.listing && self.open == [b'{', b'['] {
+                        self.take(self.began..i + 1, sight, &mut out);
+                    }
+                }
+                _ => {}
+            }
+        }
+        out
+    }
+
+    /// An action that cannot be read ends the reading: what follows may build on it.
+    fn take(&mut self, at: std::ops::Range<usize>, sight: &Sight, out: &mut Vec<Heard>) {
+        let mut steps = Vec::new();
+        let read = serde_json::from_str::<Value>(&self.raw[at]).map_err(|e| e.to_string()).and_then(|v| read_action(&v, sight, &mut steps));
+        self.steps += 1;
+        self.over = read.is_err() || self.steps >= MOST_AT_ONCE || steps.last().is_some_and(Step::is_last);
+        if read.is_ok() {
+            out.extend(steps.into_iter().map(Heard::Do));
+        }
+    }
+}
+
+impl Step {
+    fn is_last(&self) -> bool {
+        matches!(self.action, ActionPrimitive::Done { .. } | ActionPrimitive::AskHuman { .. })
+    }
+}
+
 /// Reads the model's answer: the first JSON value in it, holding a list of actions or a single one.
 pub fn parse_plan(raw: &str, sight: &Sight) -> Result<Plan, String> {
-    const MOST_AT_ONCE: usize = 16;
     let start = raw.find(['{', '[']).ok_or("没有给出动作")?;
     let v: Value = serde_json::Deserializer::from_str(&raw[start..])
         .into_iter::<Value>()
         .next()
         .ok_or("没有给出动作")?
         .map_err(|e| format!("JSON 不完整：{e}"))?;
-    let list: Vec<&Value> = match ["do", "sequence", "actions", "steps"].iter().find_map(|k| v[*k].as_array()).or(v.as_array()) {
+    let list: Vec<&Value> = match LISTS.iter().find_map(|k| v[*k].as_array()).or(v.as_array()) {
         Some(list) => list.iter().collect(),
         None => vec![["do", "primitive"].iter().map(|k| &v[*k]).find(|p| p.is_object()).unwrap_or(&v)],
     };
     let mut steps = Vec::new();
     for one in list.into_iter().take(MOST_AT_ONCE) {
         read_action(one, sight, &mut steps)?;
-        if matches!(steps.last(), Some(Step { action: ActionPrimitive::Done { .. } | ActionPrimitive::AskHuman { .. }, .. })) {
+        if steps.last().is_some_and(Step::is_last) {
             break;
         }
     }
@@ -307,8 +460,15 @@ fn read_action(v: &Value, sight: &Sight, out: &mut Vec<Step>) -> Result<(), Stri
             let ms = number(&v["ms"]).or_else(|| number(&v["duration_ms"])).unwrap_or(600.0);
             push(ActionPrimitive::Wait { ms: ms.clamp(50.0, 10_000.0) as u64 }, None);
         }
+        "mark" | "annotate" | "highlight" | "draw" => {
+            let points: Vec<(i32, i32)> = v["points"].as_array().into_iter().flatten().filter_map(pair).map(|(x, y)| sight.to_screen(x, y)).collect();
+            let shape = if points.len() > 1 { Shape::Line } else { Shape::read(text(v, &["shape", "kind"])) };
+            let (area, label) = sight.drawn_at(v, &points)?;
+            push(ActionPrimitive::Mark { shape, area, points, text: text(v, &["text", "label", "note"]).unwrap_or_default() }, label);
+        }
+        "unmark" | "clear" | "erase" => push(ActionPrimitive::Unmark, None),
         "done" | "finish" | "finished" => {
-            push(ActionPrimitive::Done { summary: text(v, &["summary", "text", "message"]).unwrap_or_else(|| "做好了".into()) }, None);
+            push(ActionPrimitive::Done { summary: text(v, &["summary", "text", "message"]).unwrap_or_default() }, None);
         }
         "ask" | "ask_human" => {
             push(ActionPrimitive::AskHuman { question: text(v, &["question", "text"]).unwrap_or_else(|| "接下来要你来做".into()) }, None);
@@ -410,7 +570,7 @@ mod tests {
                 ActionPrimitive::KeyCombo { keys: vec!["ctrl".into(), "a".into()] },
                 ActionPrimitive::Type { text: "你好".into() },
                 ActionPrimitive::KeyCombo { keys: vec!["enter".into()] },
-                ActionPrimitive::Done { summary: "做好了".into() },
+                ActionPrimitive::Done { summary: String::new() },
             ]
         );
     }

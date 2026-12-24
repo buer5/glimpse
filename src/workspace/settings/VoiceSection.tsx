@@ -4,7 +4,7 @@ import { api } from "../../shared/ipc";
 import type { MicCalibrationResult, VoiceConfigPayload, VoiceModelEntry } from "../../shared/types";
 import { KOKORO_SPEAKERS, TECH_LEXICON_PACKS, TTS_SPEEDS } from "../../shared/v180Preview";
 import { Choice, ConfirmDelete } from "../../shared/menu";
-import { Group, Heading, Note, Panel, Row, TextField, Toggle } from "./fields";
+import { Group, Heading, inUnit, Note, NumberField, Panel, Row, TextField, Toggle, type Preset } from "./fields";
 import { useVoice } from "./stored";
 
 const SENSITIVITY = [
@@ -14,12 +14,8 @@ const SENSITIVITY = [
 ] as const;
 type Sensitivity = (typeof SENSITIVITY)[number]["id"];
 
-const FOLLOW_UP = [
-  { id: "0", label: "不听" },
-  { id: "4", label: "4 秒" },
-  { id: "6", label: "6 秒" },
-  { id: "10", label: "10 秒" },
-] as const;
+const FOLLOW_UP: readonly Preset[] = [{ value: 0, label: "不听" }, ...inUnit("秒", [4, 6, 10])];
+const SPEEDS: readonly Preset[] = TTS_SPEEDS.map((value) => ({ value, label: `${value}×` }));
 
 const REPLY = [
   { id: "speak", label: "念出来" },
@@ -73,7 +69,7 @@ export function VoiceSection() {
 
   const reply = !c.speak_replies ? "off" : c.silent_subtitle ? "silent" : "speak";
   const speaker = c.tts_voice || SPEAKERS[0].id;
-  const speed = String(TTS_SPEEDS.find((s) => Math.abs(s - (c.tts_speed ?? 1)) < 0.03) ?? 1);
+  const speed = Number((c.tts_speed ?? 1).toFixed(2));
   const route = voice.tts_route && ROUTE[voice.tts_route.last_route];
   const rules = c.lexicon_rules ?? "";
 
@@ -143,7 +139,7 @@ export function VoiceSection() {
           onChange={(ptt_enabled) => save({ ptt_enabled })}
         />
         <Row title="答完后接着听" desc="不用再喊一次就能追问">
-          <Choice label="答完后接着听" value={String(c.follow_up_secs ?? 6) as "6"} options={FOLLOW_UP} onChange={(secs) => save({ follow_up_secs: Number(secs) })} />
+          <NumberField label="答完后接着听" min={0} max={60} value={c.follow_up_secs ?? 6} onCommit={(n) => save({ follow_up_secs: Math.round(n) })} unit="秒" none="不听" presets={FOLLOW_UP} />
         </Row>
         <Toggle
           label="说到屏幕时看一眼"
@@ -204,7 +200,7 @@ export function VoiceSection() {
                 </Row>
               )}
               <Row title="语速">
-                <Choice label="语速" value={speed} options={TTS_SPEEDS.map((s) => ({ id: String(s), label: `${s}×` }))} onChange={(s) => save({ tts_speed: Number(s) })} />
+                <NumberField label="语速" min={0.5} max={2} step={0.05} value={speed} onCommit={(tts_speed) => save({ tts_speed })} unit="×" presets={SPEEDS} />
               </Row>
               <Toggle
                 label="边想边念"

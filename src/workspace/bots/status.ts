@@ -57,20 +57,21 @@ export const TEAM_STATUS_LABEL: Record<Team["status"], string> = {
   done: "已交付",
   stopped: "已停下",
   failed: "没能完成",
+  open: "群聊",
+  talking: "正在聊",
 };
 
-export const teamLive = (t: Team) => t.status === "planning" || t.status === "running" || t.status === "summarizing";
-
-const GROUP_CHAT = "[自由群聊] 请各位参与的 Bot 围绕以下话题自由讨论并互相补充，可用 @handle 互相点名回应：\n";
-
-/** The goal a team gets when it is meant to talk something over instead of splitting it into tasks. */
-export const groupChatGoal = (topic: string) => GROUP_CHAT + topic;
+export const teamLive = (t: Team) => t.status === "planning" || t.status === "running" || t.status === "summarizing" || t.status === "talking";
 
 const BEFORE = "\n\n[这个 Team 上一次的交付]\n";
+const TALK = "\n\n[群里说过的话]\n";
 const BEFORE_CHARS = 3000;
 
 /** The goal of a team that goes on from what it delivered. */
 export const nextGoal = (text: string, before: Team) => (before.summary ? `${text}${BEFORE}${before.summary.slice(0, BEFORE_CHARS)}` : text);
 
-/** A team's goal as you wrote it. */
-export const teamTitle = (t: Team) => t.goal.replace(/^\[自由群聊\][^\n]*\n/, "").split(BEFORE)[0];
+/** The goal of a team that does what a group has talked over; `lines` are what was said, in order. */
+export const goalFromTalk = (group: Team, lines: string[]) => `照群聊“${group.goal}”里商量好的去做${TALK}${lines.join("\n\n").slice(-2 * BEFORE_CHARS)}`;
+
+/** A team's goal as you wrote it. Teams from before there were groups can still be a discussion with a heading. */
+export const teamTitle = (t: Team) => t.goal.replace(/^\[自由群聊\][^\n]*\n/, "").split(BEFORE)[0].split(TALK)[0];

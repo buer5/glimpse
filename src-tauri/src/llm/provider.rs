@@ -621,6 +621,8 @@ pub fn parse_claude_sse_line(line: &str) -> Option<(Option<String>, Option<Strea
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ThinkingLevel {
+    /// As little as the model can do with, for short decisions. Not every model takes it.
+    Minimal,
     Low,
     Medium,
     High,
@@ -629,6 +631,7 @@ pub enum ThinkingLevel {
 impl ThinkingLevel {
     fn effort(self) -> &'static str {
         match self {
+            ThinkingLevel::Minimal => "minimal",
             ThinkingLevel::Low => "low",
             ThinkingLevel::Medium => "medium",
             ThinkingLevel::High => "high",
@@ -638,6 +641,7 @@ impl ThinkingLevel {
     /// Gemini takes a token budget instead of a level.
     fn gemini_budget(self) -> u32 {
         match self {
+            ThinkingLevel::Minimal => 0,
             ThinkingLevel::Low => 1024,
             ThinkingLevel::Medium => 8192,
             ThinkingLevel::High => 24576,
@@ -839,6 +843,8 @@ where
                 });
                 if let Some(level) = thinking {
                     body["max_tokens"] = json!(16000);
+                    // Claude's levels begin at low.
+                    let level = if level == ThinkingLevel::Minimal { ThinkingLevel::Low } else { level };
                     body["output_config"] = json!({ "effort": level.effort() });
                 }
                 if let Some(t) = tools {

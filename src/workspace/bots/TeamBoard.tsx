@@ -7,8 +7,9 @@ import { ArrowUpIcon } from "../../shared/icons";
 import { api } from "../../shared/ipc";
 import { MarkdownView } from "../../shared/MarkdownView";
 import type { Bot, Project, TeamBoard as Board, TeamTask } from "../../shared/types";
-import { MoreButton } from "../../shared/menu";
+import { ConfirmDelete, MoreButton } from "../../shared/menu";
 import { Fold, PanelHead } from "../../shared/panels";
+import { GroupRoom } from "./GroupRoom";
 import { TEAM_STATUS_LABEL, nextGoal, teamLive, teamTitle } from "./status";
 
 const COLUMNS: { label: string; has: (t: TeamTask) => boolean }[] = [
@@ -90,7 +91,7 @@ function Task({
     </>
   );
   return (
-    <div className="ui-inset px-3.5 py-3">
+    <div className="msg-in ui-inset px-3.5 py-3">
       {t.session_id ? (
         <button type="button" title="看它是怎么做的" onClick={() => openSession(t.session_id!)} className="block w-full text-left cursor-pointer">
           {body}
@@ -158,8 +159,18 @@ function Next({ onSend }: { onSend: (text: string) => Promise<boolean> }) {
   );
 }
 
-/** One thing several bots do together: what came of it, who does what, and what they told each other. */
-export function TeamBoard({ teamId, bots, onStarted }: { teamId: string; bots: Bot[]; onStarted: (teamId: string) => void }) {
+/** Several bots together: a group, or one thing they do: what came of it, who does what, and what they told each other. */
+export function TeamBoard({
+  teamId,
+  bots,
+  onStarted,
+  onDeleted,
+}: {
+  teamId: string;
+  bots: Bot[];
+  onStarted: (teamId: string) => void;
+  onDeleted: () => void;
+}) {
   const { openSession, setScheduleView } = useHost();
   const [board, setBoard] = useState<Board | null>(null);
   const [projects, setProjects] = useState<Project[]>([]);
@@ -197,6 +208,7 @@ export function TeamBoard({ teamId, bots, onStarted }: { teamId: string; bots: B
   if (!board) {
     return <section className="ui-panel flex-1 p-6 text-[var(--text-muted)]">{error || "正在打开"}</section>;
   }
+  if (board.team.kind === "chat") return <GroupRoom board={board} bots={bots} onChanged={load} onStarted={onStarted} onDeleted={onDeleted} />;
   const { team, tasks, messages } = board;
   const live = teamLive(team);
   const lead = bots.find((b) => b.id === team.lead_id);
@@ -269,6 +281,11 @@ export function TeamBoard({ teamId, bots, onStarted }: { teamId: string; bots: B
             ]}
           />
         )}
+        <ConfirmDelete
+          label="删除 Team"
+          note="任务板和交付说明会删掉，各个 Bot 的对话和存下的成品还在"
+          onConfirm={() => void api.deleteTeam(team.id).then(onDeleted, (e) => setError(String(e)))}
+        />
       </PanelHead>
 
       <div className="flex-1 min-h-0 overflow-y-auto glass-scroll px-[19px] pb-6 pt-1 space-y-7">

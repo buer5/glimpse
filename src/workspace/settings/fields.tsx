@@ -1,4 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
+import { ChevronDownIcon } from "../../shared/icons";
+import { MenuButton } from "../../shared/menu";
 import { NumberInput } from "../../shared/Pickers";
 import { Switch } from "../../shared/ui";
 import { Fold, type Tone } from "../../shared/panels";
@@ -104,7 +106,17 @@ export function TextField({
   );
 }
 
-/** A number saved shortly after it stops changing. */
+/** A number that is often picked, and what it is called. */
+export interface Preset {
+  value: number;
+  label: string;
+}
+
+/** `[5, 10]` in minutes as `5 分钟`, `10 分钟`. */
+export const inUnit = (unit: string, values: readonly number[]): Preset[] => values.map((value) => ({ value, label: `${value} ${unit}` }));
+
+/** A number saved shortly after it stops changing. With `presets` the usual ones can be picked beside the box; 自定义
+ *  leads back into it. */
 export function NumberField({
   label,
   value,
@@ -114,6 +126,8 @@ export function NumberField({
   step,
   unit,
   none,
+  noneAt = 0,
+  presets,
 }: {
   label: string;
   value: number;
@@ -122,11 +136,14 @@ export function NumberField({
   max?: number;
   step?: number;
   unit?: string;
-  /** What 0 stands for. */
+  /** What `noneAt` stands for. */
   none?: string;
+  noneAt?: number;
+  presets?: readonly Preset[];
 }) {
-  const nothing = none !== undefined && value === 0;
+  const nothing = none !== undefined && value === noneAt;
   const due = useRef<{ timer: number; save: () => void } | null>(null);
+  const box = useRef<HTMLDivElement>(null);
   const settle = () => {
     if (!due.current) return;
     window.clearTimeout(due.current.timer);
@@ -135,8 +152,22 @@ export function NumberField({
     save();
   };
   useEffect(() => settle, []);
+  const usual = presets?.find((p) => p.value === value);
+  const pick = (next: number) => {
+    if (due.current) window.clearTimeout(due.current.timer);
+    due.current = null;
+    if (next !== value) onCommit(next);
+  };
+  const type = () => {
+    const input = box.current?.querySelector("input");
+    // Once the menu has closed and given the focus back.
+    window.setTimeout(() => {
+      input?.focus();
+      input?.select();
+    });
+  };
   return (
-    <div onBlur={settle}>
+    <div ref={box} onBlur={settle} className={presets && "num-pick"}>
       <NumberInput
         ariaLabel={label}
         min={min}
@@ -146,12 +177,26 @@ export function NumberField({
         placeholder={none}
         value={nothing ? "" : value}
         onChange={(text) => {
-          const next = Math.min(max ?? Infinity, Math.max(min, Number(text) || 0));
+          const typed = text === "" && none !== undefined ? noneAt : Number(text) || 0;
+          const next = Math.min(max ?? Infinity, Math.max(min, typed));
           if (due.current) window.clearTimeout(due.current.timer);
           due.current = { save: () => next !== value && onCommit(next), timer: window.setTimeout(settle, 700) };
         }}
         className="!w-[116px]"
       />
+      {presets && (
+        <MenuButton
+          label={`${label}，常用的`}
+          className="ui-trigger ui-choice shrink-0"
+          items={[
+            ...presets.map((p) => ({ label: p.label, checked: p.value === value, onPick: () => pick(p.value) })),
+            { label: "自定义", checked: !usual, apart: true, onPick: type },
+          ]}
+        >
+          {usual?.label ?? "自定义"}
+          <ChevronDownIcon className="w-3.5 h-3.5" />
+        </MenuButton>
+      )}
     </div>
   );
 }

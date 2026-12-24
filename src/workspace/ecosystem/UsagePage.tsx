@@ -1,11 +1,10 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { SOURCE_LABEL } from "../../shared/format";
 import { api } from "../../shared/ipc";
 import { Segmented } from "../../shared/ui";
 import { Choice, MoreButton } from "../../shared/menu";
 import { Page, PageActions } from "../shell/Page";
 import { SessionsDashboard } from "../token/SessionsDashboard";
-import { hudTheme } from "../token/theme";
 import { RANGES, UsageDashboard, type RangeId } from "../token/UsageDashboard";
 
 const VIEWS = [
@@ -14,17 +13,6 @@ const VIEWS = [
 ] as const;
 type View = (typeof VIEWS)[number]["id"];
 
-function useLightTheme(): boolean {
-  const read = () => !document.documentElement.classList.contains("dark");
-  const [light, setLight] = useState(read);
-  useEffect(() => {
-    const watch = new MutationObserver(() => setLight(read()));
-    watch.observe(document.documentElement, { attributes: true, attributeFilter: ["class"] });
-    return () => watch.disconnect();
-  }, []);
-  return light;
-}
-
 /** Tokens and money spent, over time and by conversation. */
 export function UsagePage() {
   const [view, setView] = useState<View>("usage");
@@ -32,7 +20,6 @@ export function UsagePage() {
   /** What the tokens were spent on; empty for everything. */
   const [source, setSource] = useState("");
   const [note, setNote] = useState("");
-  const theme = hudTheme(useLightTheme());
   return (
     <>
       <PageActions>
@@ -67,10 +54,10 @@ export function UsagePage() {
       </PageActions>
       {view === "usage" ? (
         <Page>
-          <UsageDashboard theme={theme} range={range} source={source} onSource={setSource} />
+          <UsageDashboard range={range} source={source} onSource={setSource} />
         </Page>
       ) : (
-        <SessionsDashboard theme={theme} source={source} onSource={setSource} />
+        <SessionsDashboard source={source} onSource={setSource} />
       )}
     </>
   );

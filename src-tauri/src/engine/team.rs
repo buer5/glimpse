@@ -1,7 +1,8 @@
 //! Agent Team: the lead splits a goal into task cards, idle colleagues claim them and work in
 //! parallel (each in its own conversation, inheriting the bound Project when set), message each
 //! other through the `Team` tool, accept mid-flight user steering and task retries, and the lead
-//! writes the delivery report once the board is through.
+//! writes the delivery report once the board is through. A team can also be a group that keeps
+//! talking: see `group`.
 
 use crate::engine::agent_tools::AgentMode;
 use crate::llm::provider::{stream_completion, ChatMessageInput};
@@ -20,6 +21,9 @@ const TEAM_UPDATED: &str = "glimpse://team";
 const MAX_TASKS: usize = 8;
 const TICK: Duration = Duration::from_millis(1500);
 const RESULT_CHARS: usize = 1500;
+
+#[path = "team_group.rs"]
+pub mod group;
 
 fn now() -> i64 {
     Utc::now().timestamp()
@@ -73,8 +77,12 @@ pub fn stop(app: &AppHandle, team_id: &str) -> Result<(), String> {
     let sessions: Vec<String> = {
         let conn = app.state::<AppState>().inner().db.lock().unwrap();
         let t = team::get(&conn, team_id)?;
-        if matches!(t.status.as_str(), "done" | "stopped" | "failed") {
+        if matches!(t.status.as_str(), "done" | "stopped" | "failed" | "open") {
             return Ok(());
+        }
+        if t.kind == "chat" {
+            drop(conn);
+            return group::hush(app, team_id);
         }
         team::set_status(&conn, team_id, "stopped", "你停下了这个团队", now())?;
         let mut sessions: Vec<String> = team::tasks(&conn, team_id)?
@@ -88,6 +96,27 @@ pub fn stop(app: &AppHandle, team_id: &str) -> Result<(), String> {
     for sid in sessions {
         crate::engine::agent::stop_run(app, &sid);
     }
+    changed(app, team_id);
+    Ok(())
+}
+
+/// Deletes a team, stopping it first. What its tasks left in the history and among the artifacts stays; the
+/// conversations a group was followed in go with it.
+pub fn delete(app: &AppHandle, team_id: &str) -> Result<(), String> {
+    stop(app, team_id)?;
+    let seats = team::seats(&app.state::<AppState>().inner().db.lock().unwrap(), team_id)?;
+    let sessions: Vec<String> = seats.into_iter().map(|s| s.session_id).collect();
+    for sid in &sessions {
+        crate::engine::agent::dismiss_checkpoint(app, sid)?;
+    }
+    {
+        let conn = app.state::<AppState>().inner().db.lock().unwrap();
+        team::delete(&conn, team_id)?;
+        for sid in &sessions {
+            crate::storage::history::delete_session(&conn, sid)?;
+        }
+    }
+    crate::state::sessions_deleted(app, &sessions);
     changed(app, team_id);
     Ok(())
 }
@@ -388,7 +417,7 @@ fn begin(
          需要队友（{}）配合或要告诉他们什么，用 Team 工具留言；不要在回复最后写「@称呼」转交。",
         if mates.is_empty() { "暂无".to_string() } else { mates.join("、") }
     ));
-    let session = crate::engine::agent::start_team_run(app.clone(), text, bot.mode, project_id)?;
+    let session = crate::engine::agent::start_team_run(app.clone(), None, text, bot.mode, project_id)?;
     let conn = st.db.lock().unwrap();
     team::set_task_session(&conn, &task.id, &session)?;
     bots::set_thread(&conn, &session, &bot.id)?;
@@ -466,7 +495,7 @@ async fn summarize(
         }
     }
     text.push_str("\n\n请核对这些结果，给用户写一份交付说明：目标完成到什么程度、产出在哪、还有什么没做或有风险。不要再派活。");
-    let session = crate::engine::agent::start_team_run(app.clone(), text, bots::stricter(lead.mode, AgentMode::ReadOnly), project_id)?;
+    let session = crate::engine::agent::start_team_run(app.clone(), None, text, bots::stricter(lead.mode, AgentMode::ReadOnly), project_id)?;
     {
         let conn = app.state::<AppState>().inner().db.lock().unwrap();
         bots::set_thread(&conn, &session, &lead.id)?;

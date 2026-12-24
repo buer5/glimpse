@@ -1,6 +1,27 @@
-import { useEffect, useRef, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, type ReactNode } from "react";
 import { CheckIcon, CloseIcon, CopyIcon, SearchIcon } from "./icons";
 import { useCopyFeedback } from "./useCopyFeedback";
+
+/** Marks the chosen one of a row and glides to the next. Stands first in the row, whose place in the page it takes. */
+function Glide({ on, className }: { on: string; className: string }) {
+  const mark = useRef<HTMLSpanElement>(null);
+  useLayoutEffect(() => {
+    const el = mark.current!;
+    const row = el.parentElement!;
+    const place = () => {
+      const at = row.querySelector<HTMLElement>(on);
+      el.style.opacity = at ? "1" : "0";
+      if (!at) return;
+      el.style.width = `${at.offsetWidth}px`;
+      el.style.transform = `translateX(${at.offsetLeft}px)`;
+    };
+    place();
+    const watch = new ResizeObserver(place);
+    watch.observe(row);
+    return () => watch.disconnect();
+  });
+  return <span ref={mark} aria-hidden="true" className={className} />;
+}
 
 /** One of a few choices, side by side. */
 export function Segmented<T extends string>({
@@ -19,6 +40,7 @@ export function Segmented<T extends string>({
 }) {
   return (
     <div role="group" aria-label={label} className={`ui-seg shrink-0 ${fill ? "ui-seg-fill" : ""}`}>
+      <Glide on='[data-active="true"]' className="seg-thumb" />
       {options.map((o) => (
         <button key={o.id} type="button" aria-pressed={value === o.id} data-active={value === o.id} onClick={() => onChange(o.id)}>
           {o.label}
@@ -44,7 +66,8 @@ export function Tabs<T extends string>({
 }) {
   return (
     <div className="page-tabs">
-      <div role="tablist" aria-label={label}>
+      <div role="tablist" aria-label={label} className="relative">
+        <Glide on='[aria-selected="true"]' className="tab-line" />
         {items.map((t) => (
           <button key={t.id} type="button" role="tab" data-label={t.label} aria-selected={active === t.id} onClick={() => onChange(t.id)}>
             {t.label}

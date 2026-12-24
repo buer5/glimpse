@@ -23,6 +23,7 @@ let events: OwnEvent[] = [
 let settings: CalendarSettings = {
   feeds: [{ id: "f1", name: "工作日历", host: "calendar.google.com", checked_at: Math.floor(Date.now() / 1000) - 900, error: null }],
   alert_minutes: 10,
+  sync_minutes: 15,
 };
 
 const subscribed: OwnEvent[] = [
@@ -80,6 +81,7 @@ export const previewCalendar = {
   },
   settings: () => settings,
   setAlert: (alert_minutes: number) => (settings = { ...settings, alert_minutes }),
+  setSync: (sync_minutes: number) => (settings = { ...settings, sync_minutes }),
   addFeed(url: string, name: string): CalendarSettings {
     const host = url.replace(/^\w+:\/\//, "").split("/")[0];
     const feed = { id: crypto.randomUUID(), name: name || host, host, checked_at: Math.floor(Date.now() / 1000), error: null };

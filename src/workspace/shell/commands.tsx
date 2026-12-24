@@ -42,7 +42,7 @@ export function baseCommands(act: {
     action("mode-fast", "切换为快速模式", "fast 快速 对话", <ChatIcon className={ICON} />, () => act.useMode("fast")),
     action("mode-deep", "切换为深度模式（Agents）", "deep agent 深度", <AgentIcon className={ICON} />, () => act.useMode("deep")),
     action("packs", "导入或导出技能包、Bot、项目模板", "import export template pack 模板包", <PlugIcon className={ICON} />, act.openPacks),
-    action("guide", "使用引导", "onboarding guide 引导 新手", <HomeIcon className={ICON} />, act.openGuide),
+    action("guide", "走一遍引导", "onboarding guide tour 使用引导 新手 漫游", <HomeIcon className={ICON} />, act.openGuide),
     ...SECTIONS.flatMap((s) =>
       s.pages.map((p) => ({
         id: `go:${p.id}`,

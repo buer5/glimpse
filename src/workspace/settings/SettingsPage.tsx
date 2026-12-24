@@ -16,7 +16,7 @@ import { VoiceSection } from "./VoiceSection";
 
 /** Every setting there is, saved the moment it changes; only the model connection waits for its own 保存. The first
  *  panel of a part holds what is changed most, the others fold down to a line. */
-export function SettingsPage({ request, onGo }: { request: Request<{ section: SettingsSection }> | null; onGo: (page: PageId) => void }) {
+export function SettingsPage({ request, onGo, onTour }: { request: Request<{ section: SettingsSection }> | null; onGo: (page: PageId) => void; onTour: () => void }) {
   const [section, setSection] = useState<SettingsSection>(request?.section ?? "model");
   const { cfg, error, load, update } = useConfig();
   const [unsaved, setUnsaved] = useState(false);
@@ -63,7 +63,7 @@ export function SettingsPage({ request, onGo }: { request: Request<{ section: Se
                 {section === "notify" && <NotifySection config={config} />}
                 {section === "selection" && <SelectionSection />}
                 {section === "shortcuts" && <ShortcutsSection config={config} />}
-                {section === "general" && <GeneralSection config={config} />}
+                {section === "general" && <GeneralSection config={config} onTour={onTour} />}
               </div>
             </>
           )}

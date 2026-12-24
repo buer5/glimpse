@@ -42,44 +42,46 @@ export function BotList({
           <SideRow active={selection?.kind === "inbox"} onClick={() => onSelect({ kind: "inbox" })} title="等你确认" meta={`${waiting} 件`} tone="accent" />
         </div>
       )}
-      <SideHeading
-        actions={
-          <MenuButton
-            label="新建"
-            size="sm"
-            items={[
-              { label: "新建 Bot", onPick: () => onSelect({ kind: "newBot" }) },
-              bots.length > 0 && { label: "新建 Team", onPick: () => onSelect({ kind: "team", id: "" }) },
-              { label: "导入或导出", apart: true, onPick: onPacks },
-            ]}
-          >
-            <PlusIcon />
-          </MenuButton>
-        }
-      >
-        Bots
-      </SideHeading>
-      {bots.map((b) => {
-        const st = statuses.get(b.id)!;
-        return (
-          <SideRow
-            key={b.id}
-            active={selection?.kind === "bot" && selection.id === b.id}
-            onClick={() => onSelect({ kind: "bot", id: b.id })}
-            lead={<BotAvatar bot={b} state={st.state} size={32} title={BOT_STATE_LABEL[st.state]} />}
-            title={
-              <>
-                <span className="font-semibold">{b.handle}</span>
-                <span className="ml-2 font-normal text-[var(--text-muted)]">{b.name}</span>
-              </>
-            }
-            meta={st.state === "idle" ? undefined : st.line}
-            tone={toneOf(st.state)}
-          />
-        );
-      })}
+      <div data-tour="bots" className="rounded-[var(--r-row)]">
+        <SideHeading
+          actions={
+            <MenuButton
+              label="新建"
+              size="sm"
+              items={[
+                { label: "新建 Bot", onPick: () => onSelect({ kind: "newBot" }) },
+                bots.length > 0 && { label: "新建 Team", onPick: () => onSelect({ kind: "team", id: "" }) },
+                { label: "导入或导出", apart: true, onPick: onPacks },
+              ]}
+            >
+              <PlusIcon />
+            </MenuButton>
+          }
+        >
+          Bots
+        </SideHeading>
+        {bots.map((b) => {
+          const st = statuses.get(b.id)!;
+          return (
+            <SideRow
+              key={b.id}
+              active={selection?.kind === "bot" && selection.id === b.id}
+              onClick={() => onSelect({ kind: "bot", id: b.id })}
+              lead={<BotAvatar bot={b} state={st.state} size={32} title={BOT_STATE_LABEL[st.state]} />}
+              title={
+                <>
+                  <span className="font-semibold">{b.handle}</span>
+                  <span className="ml-2 font-normal text-[var(--text-muted)]">{b.name}</span>
+                </>
+              }
+              meta={st.state === "idle" ? undefined : st.line}
+              tone={toneOf(st.state)}
+            />
+          );
+        })}
+      </div>
       {bots.length > 0 && (
-        <div className="pt-5">
+        <div data-tour="team" className="mt-5 rounded-[var(--r-row)]">
           <SideHeading
             actions={
               teams.length > 0 && (

@@ -15,7 +15,6 @@ import { MemoryPage } from "./ecosystem/MemoryPage";
 import { NodePage } from "./ecosystem/NodePage";
 import { SkillsPage } from "./ecosystem/SkillsPage";
 import { UsagePage } from "./ecosystem/UsagePage";
-import { ONBOARDING_KEY, OnboardingOverlay } from "./OnboardingOverlay";
 import { ArtifactsPage } from "./planning/ArtifactsPage";
 import { CalendarPage } from "./planning/CalendarPage";
 import { RemindersPage } from "./planning/RemindersPage";
@@ -30,6 +29,7 @@ import { PageActionsSlot } from "./shell/Page";
 import type { MenuItems } from "../shared/menu";
 import { sectionOf, type PageId } from "./shell/routes";
 import { TopBar } from "./shell/TopBar";
+import { Tour, tourDue } from "./Tour";
 import { useBrowserPanel } from "./shell/useBrowserPanel";
 import { THEMES, useTheme } from "./shell/useTheme";
 
@@ -43,14 +43,6 @@ const SCHEDULE_PAGE: Record<ScheduleView, PageId> = {
   made: "artifacts",
 };
 
-const firstRun = () => {
-  try {
-    return !window.localStorage.getItem(ONBOARDING_KEY);
-  } catch {
-    return false;
-  }
-};
-
 /** Glimpse Studio, the big window. */
 export function WorkspaceApp() {
   const [theme, setTheme] = useTheme();
@@ -61,7 +53,7 @@ export function WorkspaceApp() {
   const [settings, setSettings] = useState<Request<{ section: SettingsSection }> | null>(null);
   const [packs, setPacks] = useState(0);
   const [paletteOpen, setPaletteOpen] = useState(false);
-  const [guideOpen, setGuideOpen] = useState(firstRun);
+  const [touring, setTouring] = useState(tourDue);
   const [actions, setActions] = useState<HTMLElement | null>(null);
   const { duplex, toggle: toggleDuplex } = useDuplex();
   const open = useMemo(() => {
@@ -174,7 +166,7 @@ export function WorkspaceApp() {
         duplexActive: duplex.active,
         openPacks: open.packs,
         openSettings: open.settings,
-        openGuide: () => setGuideOpen(true),
+        openGuide: () => setTouring(true),
       }),
     [open, duplex.active, toggleDuplex]
   );
@@ -184,6 +176,8 @@ export function WorkspaceApp() {
   // What the small window handed over with 在大窗口里打开, or a notification that was clicked.
   useEffect(() => {
     const show = (key: string) => {
+      // It can wait: you came for something.
+      setTouring(false);
       const [kind, id] = key.split(":");
       if (id && kind === "team") open.team(id);
       else if (id && kind === "bot") open.bot(id);
@@ -211,10 +205,14 @@ export function WorkspaceApp() {
 
   // Settings another window asked for.
   useEffect(() => {
-    api.takeWorkspaceSettings().then((name) => name && open.settings(settingsSection(name))).catch(() => {});
+    const show = (name: string) => {
+      setTouring(false);
+      open.settings(settingsSection(name));
+    };
+    api.takeWorkspaceSettings().then((name) => name && show(name)).catch(() => {});
     const un = api.onWorkspaceSettings((name) => {
       void api.takeWorkspaceSettings();
-      open.settings(settingsSection(name));
+      show(name);
     });
     return () => {
       un.then((fn) => fn());
@@ -247,7 +245,7 @@ export function WorkspaceApp() {
     { label: duplex.active ? "结束实时语音对话" : "实时语音对话", apart: true, onPick: toggleDuplex },
     { label: "打开或收起小窗", onPick: () => void api.togglePanel().catch(() => {}) },
     { label: "导入或导出", apart: true, onPick: open.packs },
-    { label: "使用引导", onPick: () => setGuideOpen(true) },
+    { label: "走一遍引导", onPick: () => setTouring(true) },
   ];
 
   const browserPanel = browser.open && (
@@ -285,14 +283,14 @@ export function WorkspaceApp() {
     knowledge: () => <KnowledgePage />,
     node: () => <NodePage onOpenChat={() => setPage("chat")} />,
     usage: () => <UsagePage />,
-    settings: () => <SettingsPage request={settings} onGo={setPage} />,
+    settings: () => <SettingsPage request={settings} onGo={setPage} onTour={() => setTouring(true)} />,
   };
   const section = sectionOf(page);
 
   return (
     <HostProvider value={host}>
       <PageActionsSlot.Provider value={actions}>
-        <div className="h-full flex flex-col">
+        <div className="h-full flex flex-col" inert={touring}>
           <TopBar
             page={page}
             menu={menu}
@@ -321,7 +319,7 @@ export function WorkspaceApp() {
             onOpenProject={open.project}
           />
         )}
-        {guideOpen && <OnboardingOverlay onClose={() => setGuideOpen(false)} onOpenSettings={open.settings} />}
+        {touring && <Tour page={page} onGo={setPage} onSettings={open.settings} onClose={() => setTouring(false)} />}
       </PageActionsSlot.Provider>
     </HostProvider>
   );

@@ -1,5 +1,11 @@
 # Changelog
 
+## 4.0.0
+
+-   **漫游引导**（[Tour.tsx](src/workspace/Tour.tsx)）：第一次打开 4.0 时，带你在真实界面里走一遍：首页、对话、规划、Bots、Team、生态、通知、隐私、搜索、小球与快捷键；还没接模型时先带你去填。
+    -   方向键前进后退，Esc 结束；走到设置时可以当场去改。
+    -   想再看一遍，在「设置 → 通用」点「重走引导」，点左上角的 Glimpse 或按 `Ctrl+K` 也能找到。
+
 ## 4.0.0-beta.15
 
 -   **群聊里大家同时说**（[team_group.rs](src-tauri/src/engine/team_group.rs)、[GroupRoom.tsx](src/workspace/bots/GroupRoom.tsx)）：你说一句，被点到的 Bot 同时开始想、同时用工具，谁先说完谁先发出来。有人说了话，立即转给还在忙的人，他们会顺着刚说的接着做；没来得及看到的，说完后补看一遍，有新东西才再开口。你随时插话也一样立即送到每个人手里。

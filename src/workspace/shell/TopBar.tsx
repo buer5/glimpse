@@ -42,9 +42,11 @@ export function TopBar({
         ))}
       </nav>
       <div className="flex items-center gap-1.5">
-        <IconButton label="搜索，Ctrl K" onClick={onSearch}>
-          <SearchIcon />
-        </IconButton>
+        <span data-tour="search" className="flex rounded-[var(--r-control)]">
+          <IconButton label="搜索，Ctrl K" onClick={onSearch}>
+            <SearchIcon />
+          </IconButton>
+        </span>
         <IconButton label="设置，Ctrl ," active={page === "settings"} onClick={onSettings}>
           <SettingsIcon />
         </IconButton>

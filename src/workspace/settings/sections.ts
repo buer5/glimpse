@@ -8,7 +8,7 @@ export const SETTINGS_SECTIONS = [
   { id: "notify", label: "通知", keywords: "notification toast 通知 提醒 提示音 声音 完成 勿扰" },
   { id: "selection", label: "划词菜单", keywords: "selection 划词 翻译 解释" },
   { id: "shortcuts", label: "快捷键", keywords: "shortcut hotkey 快捷键 热键" },
-  { id: "general", label: "通用", keywords: "theme update beta backup 主题 深色 外观 更新 预览版 备份 开机启动 天气 城市" },
+  { id: "general", label: "通用", keywords: "theme update beta backup 主题 深色 外观 更新 预览版 备份 开机启动 天气 城市 引导" },
 ] as const;
 
 export type SettingsSection = (typeof SETTINGS_SECTIONS)[number]["id"];

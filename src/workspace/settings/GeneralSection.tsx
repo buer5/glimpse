@@ -264,7 +264,7 @@ function Updates({ config: { cfg, update } }: { config: Config }) {
   );
 }
 
-export function GeneralSection({ config }: { config: Config }) {
+export function GeneralSection({ config, onTour }: { config: Config; onTour: () => void }) {
   const { cfg, update } = config;
   const [todayFirst, setTodayFirst] = useState(false);
   useEffect(() => {
@@ -286,6 +286,11 @@ export function GeneralSection({ config }: { config: Config }) {
           }}
         />
         <Location />
+        <Row title="使用引导" desc="在真实的界面上走一遍各处在哪">
+          <button type="button" onClick={onTour} className="ui-btn">
+            重走引导
+          </button>
+        </Row>
       </Panel>
       <Panel>
         <Updates config={config} />

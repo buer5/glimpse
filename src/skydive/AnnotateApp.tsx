@@ -30,6 +30,13 @@ function useWindowSize() {
   return size;
 }
 
+/** The window is stretched over the monitor as it comes up; until then places on it are wrong. */
+async function covering() {
+  for (let i = 0; i < 20 && Math.abs(window.innerWidth - window.screen.width) > 2; i++) {
+    await new Promise((resolve) => window.setTimeout(resolve, 16));
+  }
+}
+
 /** One stroke of the pen: an ellipse that overshoots its start a little, a rounded box, a line under the words, an
  *  arrow that comes in from the side the text is on, or the points as they were given. */
 function pathOf(shape: Drawing["shape"], b: Box, points: { x: number; y: number }[], from: { x: number; y: number }): string {
@@ -122,6 +129,7 @@ function Mark({ mark: m, win, pointer }: { mark: Shown; win: { w: number; h: num
     }
     let wanted = true;
     pointer.run(async () => {
+      await covering();
       if (!wanted) return;
       const path = line.current;
       await pointer.fly(path ? path.getPointAtLength(0) : start.current);
@@ -158,11 +166,11 @@ function Mark({ mark: m, win, pointer }: { mark: Shown; win: { w: number; h: num
       )}
       {worded && (
         <div ref={words} className="mark-words" data-struck={m.struck} style={{ left: spot.x, top: spot.y }}>
-          <span key={m.text}>
+          <span key={`words ${m.text}`}>
             <em>{m.text}</em>
           </span>
-          {m.count !== null && <b key={m.count}>{m.count}</b>}
-          <i key={`${m.text} ${m.count}`} />
+          {m.count !== null && <b key={`count ${m.count}`}>{m.count}</b>}
+          <i key={`pen ${m.text} ${m.count}`} />
         </div>
       )}
     </div>
@@ -204,7 +212,7 @@ export function AnnotateApp() {
     let taps = 0;
     const px = ([x, y]: [number, number]) => ({ x: x * window.innerWidth, y: y * window.innerHeight });
     const drawn = ({ drawn: now, home }: { drawn: Drawing[]; home: [number, number] }) => {
-      pointer.home = px(home);
+      pointer.home = () => px(home);
       setMarks((cur) => [
         ...cur.filter((m) => !now.some((n) => n.id === m.id)).map((m) => ({ ...m, gone: true })),
         ...now,
@@ -217,9 +225,10 @@ export function AnnotateApp() {
       play("click");
     };
     const done = (act: SkydiveAct) => {
-      pointer.home = px(act.home);
+      pointer.home = () => px(act.home);
       if (act.kind === "home") return pointer.goHome();
       pointer.run(async () => {
+        await covering();
         if (act.at) await pointer.fly(px(act.at));
         switch (act.kind) {
           case "click":
@@ -236,7 +245,7 @@ export function AnnotateApp() {
             break;
           case "key":
             // Beside the pointer, or under the bar when it has not been out.
-            show(pointer.isOut ? { x: pointer.at.x + 8, y: pointer.at.y - 26 } : { x: pointer.home.x, y: pointer.home.y + 78 }, act.keys);
+            show(pointer.isOut ? { x: pointer.at.x + 8, y: pointer.at.y - 26 } : { x: pointer.home().x, y: pointer.home().y + 78 }, act.keys);
             play("key");
             break;
           case "type": {

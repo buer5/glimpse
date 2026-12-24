@@ -61,7 +61,8 @@ function tween(dur: number, step: (t: number) => void): { done: Promise<void>; s
 
 /** The pointer that lives in the cloud: it flies out to where something happens, and back once there is nothing more. */
 export class Pointer {
-  home: Spot = { x: 0, y: 0 };
+  /** The middle of the cloud. */
+  home: () => Spot = () => ({ x: 0, y: 0 });
   at: Spot = { x: 0, y: 0 };
   isOut = false;
   private el: HTMLElement | null = null;
@@ -93,7 +94,7 @@ export class Pointer {
     this.last = this.last.then(async () => {
       if (!this.isOut || this.waiting > 0) return;
       const from = this.at;
-      const to = { x: this.home.x - TIP, y: this.home.y - TIP };
+      const to = this.dock();
       const dur = between(180, Math.hypot(to.x - from.x, to.y - from.y) * 0.55, 320);
       let there = false;
       const way = tween(dur, (t) => {
@@ -116,8 +117,7 @@ export class Pointer {
   async fly(to: Spot) {
     if (!this.isOut) {
       this.isOut = true;
-      this.at = { x: this.home.x - TIP, y: this.home.y - TIP };
-      this.put(this.at);
+      this.put(this.dock());
       this.show();
       this.tell(true);
       void loadSounds();
@@ -140,6 +140,11 @@ export class Pointer {
   async trace(line: SVGPathElement, dur: number) {
     const long = line.getTotalLength();
     await tween(dur, (t) => this.put(line.getPointAtLength(long * out(t)))).done;
+  }
+
+  private dock(): Spot {
+    const { x, y } = this.home();
+    return { x: x - TIP, y: y - TIP };
   }
 
   private put({ x, y }: Spot) {

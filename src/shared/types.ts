@@ -307,6 +307,8 @@ export interface UseApiConfigView {
   show_control_mode_debug: boolean;
   routing_mode: UseApiRoutingMode;
   safety_tier: ControlSafetyTier;
+  /** Soft clicks as the pointer moves about. */
+  sounds: boolean;
 }
 
 export type ControlRunStatus =
@@ -333,13 +335,32 @@ export interface ControlStepView {
 /** Something Skydive drew on the screen. Places are fractions of the monitor. */
 export interface Drawing {
   id: number;
-  shape: "circle" | "box" | "underline" | "arrow" | "line" | "text";
+  shape: "circle" | "box" | "underline" | "arrow" | "line" | "text" | "note" | "strike" | "range" | "score";
   /** Left, top, width, height. */
   at: [number, number, number, number];
   points: [number, number][];
   text: string;
-  /** Only shows where a click goes. */
-  passing: boolean;
+  ink: "white" | "teal" | "blue" | "amber" | "red" | null;
+  /** The number of a score. */
+  count: number | null;
+  /** Its words are crossed out. */
+  struck: boolean;
+}
+
+/** All that is drawn now, and the middle of the cloud the pointer comes from. */
+export interface SkydiveScene {
+  drawn: Drawing[];
+  home: [number, number];
+}
+
+/** Something Skydive does to the desktop. Places are fractions of the monitor. */
+export interface SkydiveAct {
+  kind: "click" | "double" | "scroll" | "drag" | "key" | "type" | "home";
+  at: [number, number] | null;
+  to: [number, number] | null;
+  keys: string;
+  typed: number;
+  home: [number, number];
 }
 
 export interface ControlRunSnapshot {
@@ -404,6 +425,7 @@ export interface SaveUseApiInput {
   show_control_mode_debug: boolean;
   routing_mode?: UseApiRoutingMode;
   safety_tier?: ControlSafetyTier;
+  sounds?: boolean;
 }
 
 export interface StateSnapshot {

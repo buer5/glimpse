@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { emitTo, listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { smartReminderSlot } from "./lifeParser";
@@ -98,7 +98,8 @@ import type {
   PermissionDomain,
   CrudAction,
   DomainPermissionsMatrix,
-  Drawing,
+  SkydiveAct,
+  SkydiveScene,
   SyncAccountView,
   SyncedItem,
   ReminderItem,
@@ -1560,6 +1561,7 @@ export const api = {
           show_control_mode_debug: false,
           routing_mode: "hybrid",
           safety_tier: "guarded_auto",
+          sounds: false,
         }),
   saveUseApiConfig: (input: SaveUseApiInput): Promise<UseApiConfigView> =>
     isTauriRuntime()
@@ -1570,6 +1572,7 @@ export const api = {
           cloud_api_key_masked: input.cloud_api_key ? "sk-••••" : null,
           routing_mode: input.routing_mode ?? "hybrid",
           safety_tier: input.safety_tier ?? "guarded_auto",
+          sounds: input.sounds ?? false,
         }),
   testUseApiConnection: (): Promise<string> =>
     isTauriRuntime()
@@ -1600,8 +1603,12 @@ export const api = {
           pending_approval: null,
           history: [],
         }),
-  listAnnotations: (): Promise<Drawing[]> => (isTauriRuntime() ? invoke<Drawing[]>("list_annotations") : Promise.resolve([])),
-  onAnnotations: (cb: (drawn: Drawing[]) => void): Promise<UnlistenFn> => safeListen<Drawing[]>("glimpse://annotate", cb),
+  listAnnotations: (): Promise<SkydiveScene> => invoke<SkydiveScene>("list_annotations"),
+  onAnnotations: (cb: (scene: SkydiveScene) => void): Promise<UnlistenFn> => safeListen<SkydiveScene>("glimpse://annotate", cb),
+  onSkydiveAct: (cb: (act: SkydiveAct) => void): Promise<UnlistenFn> => safeListen<SkydiveAct>("glimpse://annotate-act", cb),
+  /** The pointer has left the cloud, or is back in it. */
+  tellPointerOut: (out: boolean): Promise<void> => emitTo("skydive", "glimpse://skydive-pointer", out),
+  onPointerOut: (cb: (out: boolean) => void): Promise<UnlistenFn> => safeListen<boolean>("glimpse://skydive-pointer", cb),
   onComputerUse: (cb: (snap: ControlRunSnapshot) => void): Promise<UnlistenFn> =>
     isTauriRuntime() ? safeListen<ControlRunSnapshot>("glimpse://computer-use", cb) : Promise.resolve(() => {}),
   voiceRewriteApply: (text: string): Promise<void> =>

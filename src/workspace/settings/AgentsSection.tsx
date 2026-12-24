@@ -45,6 +45,7 @@ function DesktopControl() {
       <Row title="一次最多花多少">
         <NumberField label="一次最多花多少美元" min={0} max={100} step={0.1} value={c.max_cost_usd_per_task} onCommit={(n) => void update({ max_cost_usd_per_task: n })} unit="美元" none="不限" presets={DOLLARS} />
       </Row>
+      <Toggle label="操作时的轻微音效" checked={c.sounds} onChange={(sounds) => void update({ sounds })} />
       <Row title="最近做过的" state={log.length === 0 && "还没有操控过桌面"} />
       {log.length > 0 && (
         <div className="ui-block !pt-0 max-h-[240px] overflow-y-auto glass-scroll">

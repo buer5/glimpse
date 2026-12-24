@@ -19,7 +19,7 @@ use crate::win::capture::{self, Frame};
 use crate::win::ui_text::{read_ui_elements, UiElementNode};
 use crate::win::{annotate, apps, computer_input, input_monitor, skydive_bar};
 use planner::{Planner, Question};
-use protocol::{instant, ActionPrimitive, Heard, Shape, Sight, Step};
+use protocol::{instant, ActionPrimitive, Drawing, Heard, Shape, Sight, Step};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::pin::pin;
@@ -604,13 +604,13 @@ async fn consent(app: &AppHandle, action: &str, reason: &str, seen: &Look, spot:
         c.snapshot.pending_approval = Some(ControlApprovalPending { action: action.into(), reason: reason.into() });
     });
     if let Some(spot) = spot {
-        annotate::draw(app, seen.sight.area, Shape::Box, seen.sight.around(spot), &[], action);
+        annotate::draw(app, seen.sight.area, &Drawing::at(Shape::Box, seen.sight.around(spot), action));
     }
     let yes = tokio::select! {
         answer = tokio::time::timeout(PATIENCE, rx) => matches!(answer, Ok(Ok(true))),
         end = stopped() => return Err(end),
     };
-    annotate::clear(app);
+    annotate::next_step(app);
     // The click on 允许 was theirs, not a hand on the wheel.
     input_monitor::forget_hand();
     update(app, |c| {
@@ -702,6 +702,7 @@ async fn rounds(app: &AppHandle, job: &Job) -> Result<End, End> {
             .map(|(_, _, t)| t.chars().take(50).collect())
             .take(12)
             .collect();
+        let drawn = annotate::named();
         let looked_ms = started.elapsed().as_millis();
         let question = Question {
             goal: &job.goal,
@@ -712,6 +713,7 @@ async fn rounds(app: &AppHandle, job: &Job) -> Result<End, End> {
             windows: &windows,
             sight: &seen.sight,
             jpeg_base64: &jpeg,
+            drawn: &drawn,
             stuck,
             guide,
         };
@@ -834,22 +836,29 @@ async fn carry_out(
         }
         if first {
             // What was drawn for the step before has been read.
-            annotate::clear(app);
+            annotate::next_step(app);
         }
         let said = step.action.describe(step.label.as_deref());
         if guide || step.action.draws() {
+            let mut outcome = "画出来了";
             match &step.action {
-                ActionPrimitive::Mark { shape, area, points, text } => annotate::draw(app, seen.sight.area, *shape, *area, points, text),
+                ActionPrimitive::Mark(drawing) => {
+                    if !annotate::draw(app, seen.sight.area, drawing) {
+                        outcome = "没有这个 id 的批注，新画要写位置";
+                    }
+                }
                 ActionPrimitive::Unmark => annotate::clear(app),
                 // The user does it themselves: show them where.
                 other => match other.spot() {
-                    Some(spot) => annotate::draw(app, seen.sight.area, Shape::Circle, seen.sight.around(spot), &[], &said),
+                    Some(spot) => {
+                        annotate::draw(app, seen.sight.area, &Drawing::at(Shape::Circle, seen.sight.around(spot), &said));
+                    }
                     None if say.is_empty() => update(app, |c| c.snapshot.message = said.clone()),
                     None => {}
                 },
             }
-            note(app, job, round, &step, &say, tier, (&process, &title), started, "画出来了");
-            log.add(&if guide { format!("指给用户看：{said}") } else { said });
+            note(app, job, round, &step, &say, tier, (&process, &title), started, outcome);
+            log.add(&if guide { format!("指给用户看：{said}") } else { format!("{said} → {outcome}") });
             // One drawing after the other, as a hand would.
             tokio::time::sleep(Duration::from_millis(450)).await;
             first = false;
@@ -884,11 +893,10 @@ async fn carry_out(
                 return Ok(Some(End::Declined(format!("「{said}」没有得到同意，先停在这里"))));
             }
         }
+        // The pointer sets off first, to be there when it happens.
+        annotate::act(app, seen.sight.area, &step.action);
         if log.before.is_none() {
             log.before = capture::grab_screen(seen.sight.area, GLANCE_WIDTH).ok();
-        }
-        if let Some(spot) = step.action.spot() {
-            annotate::flash(app, seen.sight.area, seen.sight.around(spot));
         }
         let outcome = perform(&step.action, window).await;
         let line = match &outcome {
@@ -932,7 +940,7 @@ async fn until_done_by_hand(app: &AppHandle, seen: &Look) -> Result<(), End> {
         }
         let Some(before) = &before else { return Ok(()) };
         if capture::grab_screen(seen.sight.area, GLANCE_WIDTH).is_ok_and(|now| now.differs_from(before)) {
-            annotate::clear(app);
+            annotate::next_step(app);
             return Ok(());
         }
     }
@@ -1033,7 +1041,7 @@ async fn perform(action: &ActionPrimitive, window: isize) -> Result<String, Stri
                 bring_up_what_opened(&before);
             }
             ActionPrimitive::Wait { .. }
-            | ActionPrimitive::Mark { .. }
+            | ActionPrimitive::Mark(_)
             | ActionPrimitive::Unmark
             | ActionPrimitive::Done { .. }
             | ActionPrimitive::AskHuman { .. } => {}

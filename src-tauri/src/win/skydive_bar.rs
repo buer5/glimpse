@@ -221,6 +221,18 @@ pub fn hide_bar(app: &AppHandle) {
     BAR_VISIBLE.store(false, Ordering::Release);
     HUD.store(false, Ordering::Release);
     hide_window(app, LABEL);
+    super::annotate::let_go(app, false);
+}
+
+/// The middle of the cloud on the screen, where the pointer lives. The cloud stands at the top of the window.
+pub(super) fn cloud(app: &AppHandle) -> Option<(i32, i32)> {
+    const MIDDLE: f64 = 42.0;
+    if !is_visible() && !HUD.load(Ordering::Acquire) {
+        return None;
+    }
+    let w = app.get_webview_window(LABEL)?;
+    let (at, size, scale) = (w.outer_position().ok()?, w.outer_size().ok()?, w.scale_factor().ok()?);
+    Some((at.x + size.width as i32 / 2, at.y + (MIDDLE * scale).round() as i32))
 }
 
 pub(super) fn hide_window(app: &AppHandle, label: &str) {

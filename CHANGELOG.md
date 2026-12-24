@@ -2,9 +2,11 @@
 
 ## 4.0.0-beta.14
 
--   **Skydive**（[computer_use/](src-tauri/src/engine/computer_use)、[AnnotateApp.tsx](src/skydive/AnnotateApp.tsx)、[annotate.rs](src-tauri/src/win/annotate.rs)）：
+-   **Skydive**（[computer_use/](src-tauri/src/engine/computer_use)、[AnnotateApp.tsx](src/skydive/AnnotateApp.tsx)、[pointer.ts](src/skydive/pointer.ts)、[annotate.rs](src-tauri/src/win/annotate.rs)）：
     -   安静做事：短条上写着当前这一步在做什么；你问的问题，答案显示在条的下方。
-    -   会在屏幕上批注：圈出、框选、划线、箭头、手绘线条和文字，像用笔画上去一样，不挡鼠标，也不会被截进画面。点击前先标出要点的位置，需要你同意时框出是哪一处。
+    -   光标住在云朵里：要做事时飞出来，移到目标点击、拖动，或者沿着笔画写字画线，做完飞回云朵。点击有涟漪，按快捷键时显示键帽。
+    -   会在屏幕上批注：圈出、框选、划线、箭头、手绘线条、醒目文字、细线引出的小字、划掉、区间尺和计分牌，有五种颜色；画过的字和分数能接着改。批注不挡鼠标，也不会被截进画面，需要你同意时会框出是哪一处。
+    -   操作时可以有轻微音效，在「设置 → Agents 与权限 → 操控桌面」里打开，默认关闭。
     -   Guide 档变成“教你做”：把下一步画在屏幕上，等你自己做完再讲下一步。
     -   更快：模型一边写计划，前面的动作一边就执行；默认用轻量档模型和最低思考强度，想换可以在设置里指定。
 -   **Team 可以是群聊**（[GroupRoom.tsx](src/workspace/bots/GroupRoom.tsx)、[team_group.rs](src-tauri/src/engine/team_group.rs)）：拉几个 Bot 进群，说一句大家依次接话；用 `@` 点名就由它回答，Bot 之间也能互相点名。随时插话、停下、改名、换成员，聊好了可以直接分工去做。

@@ -3843,8 +3843,8 @@ pub fn get_computer_use_status() -> crate::engine::computer_use::ControlRunSnaps
 }
 
 #[tauri::command]
-pub fn list_annotations() -> Vec<crate::win::annotate::Drawn> {
-    crate::win::annotate::drawn()
+pub fn list_annotations(app: AppHandle) -> crate::win::annotate::Scene {
+    crate::win::annotate::scene(&app)
 }
 
 #[tauri::command]

@@ -1,8 +1,30 @@
 /* What Skydive draws on the screen. It lies on any window, so every line has a dark edge and the words their own ground. */
 .mark {
+  --ink: #4a9eff;
   position: fixed;
   inset: 0;
   pointer-events: none;
+}
+
+.mark[data-ink="white"] {
+  --ink: #f1f5f9;
+}
+
+.mark[data-ink="teal"] {
+  --ink: #5ec2b7;
+}
+
+.mark[data-ink="amber"] {
+  --ink: #e5bd4b;
+}
+
+.mark[data-ink="red"] {
+  --ink: #f87171;
+}
+
+/* Everything waits for the pointer to get there. */
+.mark:not([data-begun="true"]) {
+  visibility: hidden;
 }
 
 .mark > svg {
@@ -22,22 +44,54 @@
 .mark-edge,
 .mark-line {
   stroke-dasharray: 1;
-  animation: mark-draw 420ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
-.mark-edge {
+.mark[data-begun="true"] :is(.mark-edge, .mark-line) {
+  animation: mark-draw 420ms cubic-bezier(0.33, 1, 0.68, 1) both;
+}
+
+.mark-edge,
+.mark-tip-edge {
   stroke: rgba(8, 15, 32, 0.4);
   stroke-width: 6px;
 }
 
 .mark-line,
 .mark-tip {
-  stroke: #4a9eff;
+  stroke: var(--ink);
   stroke-width: 3px;
+}
+
+.mark[data-begun="true"] .mark-tip {
+  animation: mark-tip 160ms ease-out 300ms both;
+}
+
+.mark[data-shape="note"] .mark-line,
+.mark[data-shape="range"] .mark-line {
+  stroke-width: 1.5px;
+}
+
+.mark[data-shape="note"] .mark-edge,
+.mark[data-shape="range"] .mark-edge {
+  stroke-width: 4px;
+}
+
+.mark-fill {
+  fill: var(--ink);
+  fill-opacity: 0.16;
+  transform-box: fill-box;
+  transform-origin: left;
+}
+
+.mark[data-begun="true"] .mark-fill {
+  animation: mark-fill 420ms cubic-bezier(0.33, 1, 0.68, 1) both;
 }
 
 .mark-words {
   position: absolute;
+  box-sizing: border-box;
+  display: flex;
+  gap: 7px;
   max-width: 320px;
   padding: 7px 14px;
   border-radius: 16px;
@@ -45,13 +99,81 @@
   box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.14);
   color: #fff;
   font: 500 14px/1.5 "Plus Jakarta Sans", "Source Han Sans SC", "Noto Sans SC", "Microsoft YaHei UI", sans-serif;
-  overflow-wrap: anywhere;
-  animation: mark-seed 240ms cubic-bezier(0.22, 1, 0.36, 1) 120ms both;
+}
+
+.mark[data-ink] .mark-words {
+  color: var(--ink);
+}
+
+.mark[data-begun="true"] .mark-words {
+  animation: mark-seed 200ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
 .mark-words > span {
-  display: block;
-  animation: mark-write 360ms cubic-bezier(0.65, 0, 0.35, 1) 200ms both;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.mark[data-begun="true"] .mark-words > span {
+  animation: mark-write 360ms cubic-bezier(0.65, 0, 0.35, 1) 80ms both;
+}
+
+.mark-words em {
+  background: linear-gradient(currentColor, currentColor) no-repeat 0 56% / 0 1.7px;
+  font-style: normal;
+  transition:
+    background-size 300ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 260ms ease;
+}
+
+.mark-words[data-struck="true"] em {
+  background-size: 100% 1.7px;
+  opacity: 0.55;
+}
+
+/* The point of the pen: a seed where the words begin, then ahead of them, then resting at their end for a while. */
+.mark-words > i {
+  position: absolute;
+  top: 50%;
+  left: 14px;
+  width: 9px;
+  height: 9px;
+  margin: -4.5px;
+  border-radius: 50%;
+  background: currentColor;
+  box-shadow: 0 0 0 1px rgba(8, 15, 32, 0.5);
+  opacity: 0;
+}
+
+.mark[data-begun="true"] .mark-words > i {
+  animation:
+    pen-run 360ms cubic-bezier(0.65, 0, 0.35, 1) 80ms both,
+    pen-rest 1500ms ease 440ms forwards;
+}
+
+/* Small words on the window itself, at the end of a thin line. */
+.mark[data-shape="note"] .mark-words {
+  padding: 2px 6px;
+  background: none;
+  box-shadow: none;
+  font-size: 13.5px;
+  text-shadow:
+    0 0 2px #080f20,
+    0 0 3px #080f20,
+    0 1px 5px rgba(8, 15, 32, 0.9);
+}
+
+.mark[data-shape="score"] .mark-words {
+  padding: 4px 12px;
+  border-radius: 10px;
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.mark-words > b {
+  font-weight: inherit;
+  font-variant-numeric: tabular-nums;
+  animation: score-up 260ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .mark[data-gone="true"] {
@@ -59,18 +181,84 @@
   transition: opacity 200ms ease;
 }
 
-/* Where a click lands: there and gone. */
-.mark[data-passing="true"] {
-  animation: mark-pass 620ms ease both;
+/* The tip is at the top left corner, which is moved about. */
+.pointer {
+  position: fixed;
+  top: 0;
+  left: 0;
+  pointer-events: none;
+  opacity: 0;
+  will-change: transform;
 }
 
-.mark[data-passing="true"] :is(.mark-edge, .mark-line) {
-  animation: none;
+.pointer[data-out] {
+  opacity: 1;
+}
+
+.pointer > svg {
+  display: block;
+  overflow: visible;
+  filter: drop-shadow(0 2.5px 3.5px rgba(0, 0, 0, 0.34));
+  transform-origin: 0 0;
+  transition: transform 120ms ease;
+}
+
+.pointer[data-pressed] > svg {
+  transform: scale(0.94);
+}
+
+.pointer path {
+  fill: #1b212a;
+  stroke: #fff;
+  stroke-width: 1.8px;
+  stroke-linejoin: round;
+}
+
+.ripple {
+  position: fixed;
+  box-sizing: border-box;
+  width: 14px;
+  height: 14px;
+  margin: -7px;
+  border: 1.5px solid rgba(255, 255, 255, 0.9);
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.1);
+  box-shadow: 0 0 0 1px rgba(8, 15, 32, 0.35);
+  pointer-events: none;
+  animation: ripple-out 360ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.keycap {
+  position: fixed;
+  padding: 5px 11px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 8px;
+  background: #14161a;
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.3);
+  color: #f8fafc;
+  font: 600 12px/1.4 "IBM Plex Mono", Consolas, "Microsoft YaHei UI", monospace;
+  white-space: nowrap;
+  pointer-events: none;
+  translate: -50% -50%;
+  animation: keycap-pass 860ms ease both;
 }
 
 @keyframes mark-draw {
   from {
     stroke-dashoffset: 1;
+  }
+}
+
+@keyframes mark-tip {
+  from {
+    opacity: 0;
+    transform: scale(0.2);
+  }
+}
+
+@keyframes mark-fill {
+  from {
+    transform: scaleX(0);
   }
 }
 
@@ -90,24 +278,74 @@
   }
 }
 
-@keyframes mark-pass {
-  0% {
-    opacity: 0;
+@keyframes pen-run {
+  from {
+    left: 14px;
+    opacity: 1;
+    transform: scale(1.5);
   }
-  12%,
-  55% {
+  to {
+    left: calc(100% - 10px);
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes pen-rest {
+  from {
+    left: calc(100% - 10px);
     opacity: 1;
   }
+  8%,
+  88% {
+    left: calc(100% + 10px);
+    opacity: 1;
+    transform: scale(0.75);
+  }
+  to {
+    left: calc(100% + 10px);
+    opacity: 0;
+    transform: scale(0.75);
+  }
+}
+
+@keyframes score-up {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+}
+
+@keyframes ripple-out {
+  from {
+    opacity: 0.9;
+    transform: scale(0.45);
+  }
+  to {
+    opacity: 0;
+    transform: scale(2.35);
+  }
+}
+
+@keyframes keycap-pass {
+  0%,
   100% {
     opacity: 0;
+  }
+  18%,
+  80% {
+    opacity: 1;
   }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .mark-edge,
-  .mark-line,
-  .mark-words,
-  .mark-words > span {
+  .mark *,
+  .mark[data-begun="true"] :is(.mark-edge, .mark-line, .mark-tip, .mark-fill, .mark-words, .mark-words > span, .mark-words > i) {
     animation: none;
+    transition: none;
+  }
+
+  .pointer > svg {
+    transition: none;
   }
 }

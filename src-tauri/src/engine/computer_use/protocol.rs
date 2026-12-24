@@ -16,8 +16,8 @@ pub enum ActionPrimitive {
     OpenApp { name: String },
     OpenUrl { url: String },
     Wait { ms: u64 },
-    /// Draws on the screen instead of touching it: around or at `area` (left, top, width, height), or along `points`.
-    Mark { shape: Shape, area: [i32; 4], points: Vec<(i32, i32)>, text: String },
+    /// Draws on the screen instead of touching it.
+    Mark(Drawing),
     /// Wipes off what was drawn.
     Unmark,
     /// `summary` is what the user wanted to know, empty when there was nothing to tell.
@@ -34,6 +34,56 @@ pub enum Shape {
     Arrow,
     Line,
     Text,
+    /// Words beside the place, with a thin line to it.
+    Note,
+    /// Crosses out what is there, or words drawn before.
+    Strike,
+    /// Marks how far something reaches from left to right.
+    Range,
+    /// A name with a number that can go up.
+    Score,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Ink {
+    White,
+    Teal,
+    Blue,
+    Amber,
+    Red,
+}
+
+impl Ink {
+    fn read(name: &str) -> Option<Self> {
+        Some(match name.to_lowercase().as_str() {
+            "white" => Self::White,
+            "teal" | "green" => Self::Teal,
+            "blue" => Self::Blue,
+            "amber" | "yellow" | "orange" => Self::Amber,
+            "red" => Self::Red,
+            _ => return None,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Drawing {
+    pub shape: Shape,
+    /// Left, top, width, height on the screen. `None` when `name` tells what is meant.
+    pub area: Option<[i32; 4]>,
+    pub points: Vec<(i32, i32)>,
+    pub text: String,
+    pub ink: Option<Ink>,
+    /// Drawing under a name again changes what is there. What has a name stays from step to step.
+    pub name: Option<String>,
+    pub count: Option<i64>,
+}
+
+impl Drawing {
+    pub fn at(shape: Shape, area: [i32; 4], text: &str) -> Self {
+        Self { shape, area: Some(area), points: Vec::new(), text: text.into(), ink: None, name: None, count: None }
+    }
 }
 
 impl Shape {
@@ -43,7 +93,11 @@ impl Shape {
             "underline" => Self::Underline,
             "arrow" => Self::Arrow,
             "line" | "draw" | "path" => Self::Line,
-            "text" | "note" => Self::Text,
+            "text" => Self::Text,
+            "note" | "leader" => Self::Note,
+            "strike" | "strikethrough" | "cross_out" => Self::Strike,
+            "range" => Self::Range,
+            "score" | "counter" => Self::Score,
             _ => Self::Circle,
         }
     }
@@ -201,7 +255,7 @@ impl ActionPrimitive {
             Self::DoubleClick { .. } => on("双击"),
             Self::Drag { .. } => "拖动".into(),
             Self::Type { text } => format!("输入「{}」", short(text, 18)),
-            Self::KeyCombo { keys } => format!("按 {}", keys.iter().map(|k| key_name(k)).collect::<Vec<_>>().join("+")),
+            Self::KeyCombo { keys } => format!("按 {}", combo(keys, "+")),
             Self::Scroll { down, right, .. } => {
                 let way = match (*down, *right) {
                     (d, _) if d > 0 => "下",
@@ -218,8 +272,9 @@ impl ActionPrimitive {
                 format!("打开 {}", short(host.trim_start_matches("www."), 26))
             }
             Self::Wait { .. } => "等一下".into(),
-            Self::Mark { text, .. } if !text.is_empty() => format!("标注「{}」", short(text, 18)),
-            Self::Mark { .. } => on("标出"),
+            Self::Mark(d) if d.shape == Shape::Strike => on("划掉"),
+            Self::Mark(d) if !d.text.is_empty() => format!("标注「{}」", short(&d.text, 18)),
+            Self::Mark(_) => on("标出"),
             Self::Unmark => "擦掉批注".into(),
             Self::Done { .. } => "完成".into(),
             Self::AskHuman { .. } => "问你一件事".into(),
@@ -237,13 +292,17 @@ impl ActionPrimitive {
 
     /// Only shows something; the desktop stays as it is.
     pub fn draws(&self) -> bool {
-        matches!(self, Self::Mark { .. } | Self::Unmark)
+        matches!(self, Self::Mark(_) | Self::Unmark)
     }
 
     /// Goes to whichever window has the keyboard.
     pub fn types(&self) -> bool {
         matches!(self, Self::Type { .. } | Self::KeyCombo { .. })
     }
+}
+
+pub fn combo(keys: &[String], between: &str) -> String {
+    keys.iter().map(|k| key_name(k)).collect::<Vec<_>>().join(between)
 }
 
 fn key_name(key: &str) -> String {
@@ -462,9 +521,24 @@ fn read_action(v: &Value, sight: &Sight, out: &mut Vec<Step>) -> Result<(), Stri
         }
         "mark" | "annotate" | "highlight" | "draw" => {
             let points: Vec<(i32, i32)> = v["points"].as_array().into_iter().flatten().filter_map(pair).map(|(x, y)| sight.to_screen(x, y)).collect();
-            let shape = if points.len() > 1 { Shape::Line } else { Shape::read(text(v, &["shape", "kind"])) };
-            let (area, label) = sight.drawn_at(v, &points)?;
-            push(ActionPrimitive::Mark { shape, area, points, text: text(v, &["text", "label", "note"]).unwrap_or_default() }, label);
+            let name = text(v, &["id", "name"]).or_else(|| v["id"].as_i64().map(|n| n.to_string()));
+            let (area, label) = match sight.drawn_at(v, &points) {
+                Ok((area, label)) => (Some(area), label),
+                Err(_) if name.is_some() => (None, None),
+                Err(e) => return Err(e),
+            };
+            push(
+                ActionPrimitive::Mark(Drawing {
+                    shape: if points.len() > 1 { Shape::Line } else { Shape::read(text(v, &["shape", "kind"])) },
+                    area,
+                    points,
+                    text: text(v, &["text", "label", "note"]).unwrap_or_default(),
+                    ink: text(v, &["color", "ink"]).and_then(|c| Ink::read(&c)),
+                    name,
+                    count: number(&v["count"]).map(|n| n as i64),
+                }),
+                label,
+            );
         }
         "unmark" | "clear" | "erase" => push(ActionPrimitive::Unmark, None),
         "done" | "finish" | "finished" => {
@@ -595,6 +669,17 @@ mod tests {
         assert_eq!(instant("打开记事本，写一首诗"), None);
         assert_eq!(instant("打开微信里的文件传输助手"), None);
         assert_eq!(instant("帮我订票"), None);
+    }
+
+    #[test]
+    fn a_drawing_with_a_name_can_be_changed_without_its_place() {
+        let drawn = actions(
+            r#"{"do":[{"action":"mark","shape":"score","x":100,"y":50,"id":"luke","text":"Luke","count":0,"color":"teal"},{"action":"mark","id":"luke","count":1}]}"#,
+        );
+        let [ActionPrimitive::Mark(first), ActionPrimitive::Mark(second)] = &drawn[..] else { panic!("{drawn:?}") };
+        assert_eq!((first.shape, first.ink, first.count, first.area.is_some()), (Shape::Score, Some(Ink::Teal), Some(0), true));
+        assert_eq!((second.name.as_deref(), second.count, second.area), (Some("luke"), Some(1), None));
+        assert!(parse_plan(r#"{"action":"mark","shape":"circle"}"#, &sight()).is_err());
     }
 
     #[test]

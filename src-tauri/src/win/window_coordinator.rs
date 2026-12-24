@@ -271,7 +271,7 @@ pub fn shutdown_cleanup(app: &AppHandle) {
     }
     crate::win::skydive_bar::hide_bar(app);
     crate::win::selection_menu::hide_popup(app, true);
-    for label in ["panel", "capsule", "skydive", "selection"] {
+    for label in ["panel", "capsule", "skydive", "annotate", "selection"] {
         if let Some(w) = app.get_webview_window(label) {
             let _ = w.hide();
             let _ = w.destroy();

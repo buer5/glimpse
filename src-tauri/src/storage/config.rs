@@ -148,6 +148,9 @@ pub struct UseApiConfig {
     /// Interactive safety tier (`dry_run` | `confirm_every` | `guarded_auto`).
     #[serde(default)]
     pub safety_tier: ControlSafetyTier,
+    /// Soft clicks as Skydive's pointer moves about.
+    #[serde(default)]
+    pub sounds: bool,
 }
 
 impl Default for UseApiConfig {
@@ -168,6 +171,7 @@ impl Default for UseApiConfig {
             show_control_mode_debug: false,
             routing_mode: UseApiRoutingMode::Hybrid,
             safety_tier: ControlSafetyTier::GuardedAuto,
+            sounds: false,
         }
     }
 }
@@ -193,6 +197,8 @@ pub struct UseApiConfigView {
     pub routing_mode: UseApiRoutingMode,
     #[serde(default)]
     pub safety_tier: ControlSafetyTier,
+    #[serde(default)]
+    pub sounds: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -216,6 +222,8 @@ pub struct SaveUseApiInput {
     pub routing_mode: Option<UseApiRoutingMode>,
     #[serde(default)]
     pub safety_tier: Option<ControlSafetyTier>,
+    #[serde(default)]
+    pub sounds: Option<bool>,
 }
 
 impl UseApiConfig {
@@ -243,6 +251,7 @@ impl UseApiConfig {
             show_control_mode_debug: self.show_control_mode_debug,
             routing_mode: self.routing_mode,
             safety_tier: self.safety_tier,
+            sounds: self.sounds,
         }
     }
 
@@ -268,6 +277,9 @@ impl UseApiConfig {
         }
         if let Some(st) = input.safety_tier {
             self.safety_tier = st;
+        }
+        if let Some(sounds) = input.sounds {
+            self.sounds = sounds;
         }
 
         if input.clear_cloud_api_key.unwrap_or(false) {
@@ -1707,6 +1719,7 @@ mod tests {
             show_control_mode_debug: true,
             routing_mode: Some(UseApiRoutingMode::Hybrid),
             safety_tier: Some(ControlSafetyTier::GuardedAuto),
+            sounds: None,
         })
         .unwrap();
         assert_eq!(cfg.cloud_base_url, "https://api.example.com/v1");

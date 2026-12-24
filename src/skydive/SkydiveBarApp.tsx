@@ -5,6 +5,7 @@ import { isTauriRuntime } from "../shared/lifePreview";
 import { CloseIcon, MicIcon } from "../shared/icons";
 import type { ControlRunSnapshot, ControlRunStatus, ControlSafetyTier } from "../shared/types";
 import { SkydiveDemo } from "./SkydiveDemo";
+import { loadSounds, play } from "./sounds";
 import { SkydiveOrbCanvas } from "./SkydiveOrbCanvas";
 
 function SendArrowIcon({ className = "w-[13px] h-[13px]" }: { className?: string }) {
@@ -167,6 +168,7 @@ export function SkydiveBarCanvas({
   err,
   tier = "guarded_auto",
   resting,
+  pointerOut,
   onGoalInputChange,
   onSubmit,
   onAdd,
@@ -185,6 +187,8 @@ export function SkydiveBarCanvas({
   tier?: ControlSafetyTier;
   /** The last task ended a moment ago and its result has moved below the bar. */
   resting: boolean;
+  /** The pointer has left the cloud and is somewhere on the screen. */
+  pointerOut: boolean;
   onGoalInputChange: (val: string) => void;
   onSubmit: () => void;
   onAdd: (text: string) => void;
@@ -212,7 +216,7 @@ export function SkydiveBarCanvas({
     <div onMouseDown={onMouseDown} className="w-max pt-2 px-2 pb-3 flex flex-col items-center select-none cursor-grab">
       {working || landing ? (
         <div className="relative">
-          <Cloud detached={status === "running" && (snap?.history.length ?? 0) > 0}>
+          <Cloud detached={pointerOut}>
             {working ? (
               <WorkingPill words={snap?.message || snap?.goal || ""} onAdd={onAdd} onStop={onStop} />
             ) : (
@@ -320,6 +324,7 @@ export function SkydiveBarApp() {
   const [recognizedText, setRecognizedText] = useState("");
   const [err, setErr] = useState("");
   const [resting, setResting] = useState(true);
+  const [pointerOut, setPointerOut] = useState(false);
   const box = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -327,12 +332,14 @@ export function SkydiveBarApp() {
     api.getUseApiConfig().then((u) => setTier(u.safety_tier)).catch(() => {});
     api.getComputerUseStatus().then(setSnap).catch(() => {});
     const un = api.onComputerUse(setSnap);
+    const unPointer = api.onPointerOut(setPointerOut);
     const unVoice = api.onSkydiveVoice((ev) => {
       if (ev.phase === "error") setErr(ev.text);
       else if (ev.text.trim()) setRecognizedText(ev.text.trim());
     });
     return () => {
       un.then((f) => f());
+      unPointer.then((f) => f());
       unVoice.then((f) => f());
     };
   }, [inTauri]);
@@ -348,6 +355,14 @@ export function SkydiveBarApp() {
     const t = window.setTimeout(() => setResting(true), snap?.source === "agent_tool" ? 3400 : 1400);
     return () => window.clearTimeout(t);
   }, [status, snap?.run_id, snap?.source]);
+
+  const listening = Boolean(snap?.voice_listening);
+  const heard = useRef(false);
+  useEffect(() => {
+    if (heard.current === listening) return;
+    heard.current = listening;
+    void loadSounds().then(() => play(listening ? "connect" : "disconnect"));
+  }, [listening]);
 
   // The window is as large as what it shows, so that it covers nothing else.
   useLayoutEffect(() => {
@@ -409,6 +424,7 @@ export function SkydiveBarApp() {
         err={err}
         tier={tier}
         resting={resting}
+        pointerOut={pointerOut}
         onGoalInputChange={setGoalInput}
         onSubmit={() => goalInput.trim() && void send(goalInput.trim())}
         onAdd={(text) => void send(text)}

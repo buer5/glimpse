@@ -1,5 +1,19 @@
 # Changelog
 
+## 4.0.3
+
+-   **Skydive 与 ComputerUse 更快**（[computer_use/](src-tauri/src/engine/computer_use)、[screen_feed.rs](src-tauri/src/win/screen_feed.rs)）：
+    -   画面由显卡持续采集（DXGI Desktop Duplication），要看时马上就有；画面真的变了、动作的结果停稳了，才把新的一张交给模型。每张不超过 190KB。
+    -   点击、按键和拖动直接发给系统，不再逐步移动光标；做完立刻接着做下一步。
+    -   可以用实时模型：操控桌面用的模型填 OpenAI 的 Realtime 系列或 Gemini 的 Live 系列时，自动保持一条持续的连接，画面和你说的话随到随发。OpenAI 优先走 WebRTC，网络不通时走 WebSocket。
+-   **点得更准**（[protocol.rs](src-tauri/src/engine/computer_use/protocol.rs)）：坐标统一按 0–1000 换算，兼顾缩放比例和多显示器；落点附近有控件时自动对准它的中心。图标又小又密，或者点了没反应时，放大那一块再看。
+-   **随时打断**（[epoch.rs](src-tauri/src/engine/computer_use/epoch.rs)）：你一开口，还没做的动作马上作废，听完再接着做；画面突然变了、前面换了窗口，也会重新看过再动手。
+-   **高亮框**（[spotlight.rs](src-tauri/src/win/spotlight.rs)）：动手前框出目标，不挡鼠标，也不会被截进画面。
+-   **执行中也能切换 Guide 和 Drive**（[SkydiveBarApp.tsx](src/skydive/SkydiveBarApp.tsx)）：点短条上的按钮，马上换成教你做，或者直接动手。
+-   **更稳妥**（[safety.rs](src-tauri/src/engine/computer_use/safety.rs)）：
+    -   发送、删除、支付、下单和危险命令，要你亲手点「允许」才会做；说话可以拒绝，不能代替点击。
+    -   出现密码管理器、锁屏或系统授权窗口时，停止采集画面并等着，你处理完再继续。
+
 ## 4.0.1
 
 -   **日历账号一键登录**（[oauth.rs](src-tauri/src/engine/sync_connectors/oauth.rs)、[CalendarSection.tsx](src/workspace/settings/CalendarSection.tsx)）：在「设置 → 日历与同步 → 同步的账号」点「用 Google 登录」或「用 Microsoft 登录」，在浏览器里同意后自动回来开始同步。

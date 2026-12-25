@@ -49,13 +49,27 @@ const HIGH_RISK_UI_KEYWORDS: &[&str] = &[
     "立即发送",
     "确认付款",
     "付款",
+    "支付",
+    "购买",
+    "下单",
+    "提交订单",
     "转账",
     "格式化",
     "delete",
     "remove",
     "send",
     "pay now",
+    "buy now",
+    "place order",
+    "submit order",
 ];
+
+/// Windows that come up for a moment and are dealt with by the user: a password manager, the lock screen, Windows asking
+/// for rights.
+pub fn is_their_turn(process: &str) -> bool {
+    let process = process.trim().to_ascii_lowercase();
+    SENSITIVE_PROCESSES.iter().any(|p| process.contains(p)) || LOCK_PROCESSES.contains(&process.as_str())
+}
 
 /// Why a window is left alone altogether, its picture included: the user's own list, password managers, payment pages.
 pub fn private_window(process: &str, title: &str, blocked_processes: &[String], blocked_keywords: &[String]) -> Option<String> {
@@ -67,7 +81,7 @@ pub fn private_window(process: &str, title: &str, blocked_processes: &[String], 
     if on_list(blocked_processes, &proc_lower) || on_list(blocked_keywords, &title_lower) {
         return Some(format!("「{title}」在你的隐私名单里，没有操作"));
     }
-    if SENSITIVE_PROCESSES.iter().any(|p| proc_lower.contains(p)) || LOCK_PROCESSES.contains(&proc_lower.as_str()) {
+    if is_their_turn(process) {
         return Some(format!("前面是密码或系统验证窗口（{process}），要你自己来"));
     }
     SENSITIVE_TITLE_KEYWORDS
@@ -130,6 +144,7 @@ mod tests {
         assert!(private("WeChat.exe", "微信"));
         assert!(private("notepad.exe", "体检报告.txt"));
         assert!(!private("notepad.exe", "周报.txt"));
+        assert!(is_their_turn("consent.exe") && is_their_turn("Bitwarden.exe") && !is_their_turn("WeChat.exe"));
     }
 
     #[test]
@@ -139,6 +154,7 @@ mod tests {
         };
         let click = ActionPrimitive::Click { x: 50, y: 50, button: "left".into() };
         assert!(asks(&click, Some("永久删除"), "explorer.exe", "Documents"));
+        assert!(asks(&click, Some("提交订单"), "chrome.exe", "购物车"));
         assert!(!asks(&click, Some("保存"), "notepad.exe", "周报.txt"));
         assert!(!asks(&click, Some("小王 昨天 你把那个文件发送给我看看，不急的，下周也行"), "chrome.exe", "收件箱"));
         let words = |s: &str| ActionPrimitive::Type { text: s.into() };

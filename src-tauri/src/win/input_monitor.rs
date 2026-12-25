@@ -107,6 +107,8 @@ static KILL_SWITCH_TRIPPED: AtomicBool = AtomicBool::new(false);
 /// When the user last used the mouse or the keyboard while the desktop is being worked, epoch ms.
 static LAST_HAND_MS: AtomicU64 = AtomicU64::new(0);
 static LAST_MOUSE_MS: AtomicU64 = AtomicU64::new(0);
+/// When a button of the real mouse was used, or Enter or Space of the real keyboard, epoch ms.
+static LAST_PRESS_MS: AtomicU64 = AtomicU64::new(0);
 static LAST_ESC_DOWN_MS: AtomicU64 = AtomicU64::new(0);
 static PHYSICAL_MOUSE_ACCUM: AtomicI32 = AtomicI32::new(0);
 static SHAKE_STATE: OnceLock<std::sync::Mutex<MouseShakeDetector>> = OnceLock::new();
@@ -183,6 +185,11 @@ pub fn hand_idle_ms() -> u64 {
     now_epoch_ms().saturating_sub(LAST_HAND_MS.load(Ordering::Acquire))
 }
 
+/// How long ago the user pressed something by hand while the desktop is being worked.
+pub fn pressed_ms_ago() -> u64 {
+    now_epoch_ms().saturating_sub(LAST_PRESS_MS.load(Ordering::Acquire))
+}
+
 /// Leaves out what the user did up to now: they answered a question about the run, not taken the mouse from it.
 pub fn forget_hand() {
     LAST_HAND_MS.store(0, Ordering::Release);
@@ -256,6 +263,8 @@ unsafe extern "system" fn input_wndproc(
                 if raw.header.dwType == RIM_TYPEKEYBOARD.0 {
                     const RI_KEY_BREAK_FLAG: u16 = 0x0001;
                     const VK_ESC: u16 = 0x1B;
+                    const VK_ENTER: u16 = 0x0D;
+                    const VK_SPACEBAR: u16 = 0x20;
                     let kbd = raw.data.keyboard;
                     let is_keydown = (kbd.Flags & RI_KEY_BREAK_FLAG) == 0;
                     if is_keydown && kbd.VKey == VK_ESC {
@@ -268,6 +277,9 @@ unsafe extern "system" fn input_wndproc(
                     if KILL_SWITCH_ARMED.load(Ordering::Acquire) {
                         // A key that was injected has no device.
                         let by_hand = is_keydown && !raw.header.hDevice.0.is_null();
+                        if by_hand && matches!(kbd.VKey, VK_ENTER | VK_SPACEBAR) {
+                            LAST_PRESS_MS.store(now_epoch_ms(), Ordering::Release);
+                        }
                         if by_hand && kbd.VKey == VK_ESC {
                             if record_escape_press(now_epoch_ms()) {
                                 KILL_SWITCH_TRIPPED.store(true, Ordering::Release);
@@ -287,6 +299,9 @@ unsafe extern "system" fn input_wndproc(
                         && !raw.header.hDevice.0.is_null()
                     {
                         let flags = mouse.Anonymous.Anonymous.usButtonFlags;
+                        if flags & (RI_MOUSE_LEFT_BUTTON_DOWN | RI_MOUSE_LEFT_BUTTON_UP) as u16 != 0 {
+                            LAST_PRESS_MS.store(now_epoch_ms(), Ordering::Release);
+                        }
                         let physical_delta = mouse.lLastX.abs() + mouse.lLastY.abs();
                         let shook = SHAKE_STATE
                             .get_or_init(|| std::sync::Mutex::new(MouseShakeDetector::default()))

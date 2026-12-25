@@ -4,7 +4,7 @@
 
 #[cfg(windows)]
 use windows::Win32::{
-    Foundation::{HWND, POINT},
+    Foundation::HWND,
     System::Threading::{AttachThreadInput, GetCurrentThreadId},
     UI::Input::KeyboardAndMouse::{
         SendInput, VkKeyScanW, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT,
@@ -17,7 +17,7 @@ use windows::Win32::{
         VK_RMENU, VK_RSHIFT, VK_RWIN, VK_SHIFT, VK_SPACE, VK_TAB, VK_UP,
     },
     UI::WindowsAndMessaging::{
-        BringWindowToTop, GetCursorPos, GetForegroundWindow, GetSystemMetrics, GetWindowThreadProcessId, IsIconic,
+        BringWindowToTop, GetForegroundWindow, GetSystemMetrics, GetWindowThreadProcessId, IsIconic,
         SetForegroundWindow, ShowWindow, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
         SM_YVIRTUALSCREEN, SW_RESTORE,
     },
@@ -103,21 +103,17 @@ pub fn release_all_modifiers() {
     }
 }
 
-/// Moves the pointer there in one short stroke, so that it can be followed by eye.
-#[cfg(windows)]
-fn glide_to(x: i32, y: i32) {
-    let mut from = POINT::default();
-    let _ = unsafe { GetCursorPos(&mut from) };
-    let (dx, dy) = ((x - from.x) as f64, (y - from.y) as f64);
-    let steps = (dx.hypot(dy) / 90.0).clamp(1.0, 12.0) as i32;
-    for i in 1..=steps {
-        let left = 1.0 - i as f64 / steps as f64;
-        let done = 1.0 - left * left * left;
-        let (ax, ay) = to_abs_virtual_coords(from.x + (dx * done).round() as i32, from.y + (dy * done).round() as i32);
+/// Moves the pointer a few pixels away from where it clicked.
+pub fn step_off(x: i32, y: i32) {
+    #[cfg(windows)]
+    {
+        const AWAY: i32 = 7;
+        let (ax, ay) = to_abs_virtual_coords(x + AWAY, y + AWAY);
         let step = [make_mouse_input(ax, ay, 0, MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK)];
         unsafe { SendInput(&step, std::mem::size_of::<INPUT>() as i32) };
-        std::thread::sleep(std::time::Duration::from_millis(8));
     }
+    #[cfg(not(windows))]
+    let _ = (x, y);
 }
 
 pub fn inject_click(x: i32, y: i32, button: &str) -> Result<(), String> {
@@ -129,15 +125,13 @@ pub fn inject_click(x: i32, y: i32, button: &str) -> Result<(), String> {
             "middle" => (MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP),
             _ => (MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP),
         };
-        glide_to(x, y);
-        // Some programs only take a press that lasts a moment.
-        for press in [down, up] {
-            let input = [make_mouse_input(ax, ay, 0, press | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK)];
-            if unsafe { SendInput(&input, std::mem::size_of::<INPUT>() as i32) } == 0 {
-                return Err("系统没有接受这次点击".to_string());
-            }
-            std::thread::sleep(std::time::Duration::from_millis(16));
+        let at = |what| make_mouse_input(ax, ay, 0, what | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK);
+        if unsafe { SendInput(&[at(MOUSEEVENTF_MOVE), at(down)], std::mem::size_of::<INPUT>() as i32) } == 0 {
+            return Err("系统没有接受这次点击".to_string());
         }
+        // Some programs only take a press that lasts a moment.
+        std::thread::sleep(std::time::Duration::from_millis(12));
+        unsafe { SendInput(&[at(up)], std::mem::size_of::<INPUT>() as i32) };
         return Ok(());
     }
     #[cfg(not(windows))]
@@ -149,7 +143,6 @@ pub fn inject_click(x: i32, y: i32, button: &str) -> Result<(), String> {
 
 pub fn inject_double_click(x: i32, y: i32) -> Result<(), String> {
     inject_click(x, y, "left")?;
-    std::thread::sleep(std::time::Duration::from_millis(45));
     inject_click(x, y, "left")
 }
 
@@ -165,7 +158,7 @@ pub fn inject_drag(from_x: i32, from_y: i32, to_x: i32, to_y: i32) -> Result<(),
         unsafe {
             let _ = SendInput(&start, std::mem::size_of::<INPUT>() as i32);
         }
-        std::thread::sleep(std::time::Duration::from_millis(35));
+        std::thread::sleep(std::time::Duration::from_millis(16));
         let steps = 8;
         for i in 1..=steps {
             let mx = fx + ((tx - fx) * i) / steps;
@@ -174,7 +167,8 @@ pub fn inject_drag(from_x: i32, from_y: i32, to_x: i32, to_y: i32) -> Result<(),
             unsafe {
                 let _ = SendInput(&mv, std::mem::size_of::<INPUT>() as i32);
             }
-            std::thread::sleep(std::time::Duration::from_millis(12));
+            // Dragging only starts for a program that sees the pointer move.
+            std::thread::sleep(std::time::Duration::from_millis(6));
         }
         let up = [make_mouse_input(tx, ty, 0, MOUSEEVENTF_LEFTUP | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK)];
         unsafe {

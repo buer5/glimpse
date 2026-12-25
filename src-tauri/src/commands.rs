@@ -3842,8 +3842,34 @@ pub fn abort_computer_use_task(app: AppHandle) {
 }
 
 #[tauri::command]
-pub fn respond_computer_use_approval(app: AppHandle, approved: bool) -> Result<(), String> {
-    crate::engine::computer_use::respond_approval(&app, approved)
+pub fn respond_computer_use_approval(app: AppHandle, approved: bool, touched: bool) -> Result<(), String> {
+    crate::engine::computer_use::respond_approval(&app, approved, touched)
+}
+
+/// The page of the Skydive bar holds the WebRTC connection of a live session; these are its side of it.
+#[tauri::command]
+pub fn live_peer_wanted() -> Option<u64> {
+    crate::engine::computer_use::transport::peer_wanted()
+}
+
+#[tauri::command]
+pub async fn live_peer_answer(id: u64, offer: String) -> Result<String, String> {
+    crate::engine::computer_use::transport::peer_answer(id, offer).await
+}
+
+#[tauri::command]
+pub fn live_peer_up(id: u64, room: usize, error: Option<String>) {
+    crate::engine::computer_use::transport::peer_up(id, error.map_or(Ok(room), Err));
+}
+
+#[tauri::command]
+pub fn live_peer_heard(id: u64, text: String) {
+    crate::engine::computer_use::transport::peer_heard(id, text);
+}
+
+#[tauri::command]
+pub fn live_peer_down(id: u64) {
+    crate::engine::computer_use::transport::peer_down(id);
 }
 
 #[tauri::command]
@@ -3871,12 +3897,12 @@ pub fn set_control_safety_tier(
     state: State<'_, AppState>,
     safety_tier: crate::storage::config::ControlSafetyTier,
 ) -> Result<(), String> {
+    crate::engine::computer_use::set_safety_tier_live(&app, safety_tier)?;
     {
         let mut rt = state.runtime.lock().unwrap();
         rt.config.use_api.safety_tier = safety_tier;
         save_config_to_disk(&rt.config)?;
     }
-    crate::engine::computer_use::set_safety_tier_live(&app, safety_tier);
     crate::state::emit_state(&app);
     Ok(())
 }

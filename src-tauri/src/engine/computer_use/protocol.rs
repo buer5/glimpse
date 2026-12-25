@@ -16,6 +16,8 @@ pub enum ActionPrimitive {
     OpenApp { name: String },
     OpenUrl { url: String },
     Wait { ms: u64 },
+    /// Looks at the surroundings of a place at full sharpness.
+    Zoom { x: i32, y: i32 },
     /// Draws on the screen instead of touching it.
     Mark(Drawing),
     /// Wipes off what was drawn.
@@ -116,30 +118,72 @@ pub struct Plan {
     pub steps: Vec<Step>,
 }
 
-/// What the model was shown: a picture `width` by `height` of the screen area `(left, top, right, bottom)`, and the
-/// controls in it, counted from 1.
+/// Places are told to and by the model in thousandths of the picture, whatever its size.
+const WHOLE: f64 = 1000.0;
+
+/// What the model was shown: a picture of the screen area `(left, top, right, bottom)` in real pixels, and the controls
+/// in it. The first `listed` were told to it, counted from 1; the others have no name and only catch clicks near them.
 pub struct Sight {
-    pub width: u32,
-    pub height: u32,
     pub area: (i32, i32, i32, i32),
     pub elements: Vec<UiElementNode>,
+    pub listed: usize,
 }
 
 impl Sight {
-    fn to_screen(&self, x: f64, y: f64) -> (i32, i32) {
+    fn to_screen(&self, x: f64, y: f64) -> Result<(i32, i32), String> {
+        if !(0.0..=WHOLE).contains(&x) || !(0.0..=WHOLE).contains(&y) {
+            return Err(format!("坐标 {x},{y} 不在 0–1000 之间"));
+        }
         let (left, top, right, bottom) = self.area;
-        let sx = left + (x / self.width as f64 * (right - left) as f64).round() as i32;
-        let sy = top + (y / self.height as f64 * (bottom - top) as f64).round() as i32;
-        (sx.clamp(left, right - 1), sy.clamp(top, bottom - 1))
+        let sx = left + (x / WHOLE * (right - left) as f64).round() as i32;
+        let sy = top + (y / WHOLE * (bottom - top) as f64).round() as i32;
+        Ok((sx.min(right - 1), sy.min(bottom - 1)))
     }
 
-    /// The middle of the part of a control that is on this screen, in the picture's pixels.
+    /// The middle of the part of a control that is in the picture, in thousandths of it.
     pub fn in_picture(&self, el: &UiElementNode) -> (i32, i32) {
         let (left, top, right, bottom) = self.area;
         let (x, y) = self.middle(el);
-        let px = (x - left) as f64 / (right - left) as f64 * self.width as f64;
-        let py = (y - top) as f64 / (bottom - top) as f64 * self.height as f64;
+        let px = (x - left) as f64 / (right - left) as f64 * WHOLE;
+        let py = (y - top) as f64 / (bottom - top) as f64 * WHOLE;
         (px.round() as i32, py.round() as i32)
+    }
+
+    /// The control a click at a place was meant for: the small one there, or the nearest one it only just missed.
+    fn caught_by(&self, x: i32, y: i32) -> Option<&UiElementNode> {
+        // About ten pixels on a small screen, twenty on a large one.
+        let reach = ((self.area.2 - self.area.0) / 125).clamp(4, 24);
+        let small = |e: &&UiElementNode| e.bounding_box[2] <= 420 && e.bounding_box[3] <= 90 && e.role != "slider";
+        match self.control_at(x, y) {
+            Some(el) if small(&el) => Some(el),
+            // In a box full of text the place itself counts.
+            Some(el) if matches!(el.role.as_str(), "input" | "slider") => None,
+            _ => {
+                let miss = |e: &UiElementNode| {
+                    let [ex, ey, w, h] = e.bounding_box;
+                    ((ex - x).max(x - ex - w).max(0)).max((ey - y).max(y - ey - h).max(0))
+                };
+                self.elements.iter().filter(small).map(|e| (miss(e), e)).filter(|(m, _)| *m <= reach).min_by_key(|(m, _)| *m).map(|(_, e)| e)
+            }
+        }
+    }
+
+    /// Whether a place has several controls around it, whose hints would pop up over each other.
+    pub fn is_crowded(&self, (x, y): (i32, i32)) -> bool {
+        const AROUND: i32 = 70;
+        let near = |e: &&UiElementNode| {
+            let (mx, my) = self.middle(e);
+            (mx - x).abs() <= AROUND && (my - y).abs() <= AROUND
+        };
+        self.elements.iter().filter(near).count() >= 3
+    }
+
+    /// A ninth of the picture around a place, moved to be inside it.
+    pub fn closer(&self, (x, y): (i32, i32)) -> (i32, i32, i32, i32) {
+        let (left, top, right, bottom) = self.area;
+        let (w, h) = ((right - left) / 3, (bottom - top) / 3);
+        let (l, t) = ((x - w / 2).clamp(left, right - w), (y - h / 2).clamp(top, bottom - h));
+        (l, t, l + w, t + h)
     }
 
     fn middle(&self, el: &UiElementNode) -> (i32, i32) {
@@ -170,7 +214,7 @@ impl Sight {
     /// The part of the screen a drawing is about: a control, a rectangle or a place in the picture, or where it runs.
     fn drawn_at(&self, v: &Value, points: &[(i32, i32)]) -> Result<([i32; 4], Option<String>), String> {
         if let (Some((x, y)), Some(w), Some(h)) = (place(v), number(&v["w"]), number(&v["h"])) {
-            let ((left, top), (right, bottom)) = (self.to_screen(x, y), self.to_screen(x + w, y + h));
+            let ((left, top), (right, bottom)) = (self.to_screen(x, y)?, self.to_screen((x + w).min(WHOLE), (y + h).min(WHOLE))?);
             return Ok(([left, top, right - left, bottom - top], None));
         }
         if let Some(((x, y), label)) = self.target(v)? {
@@ -183,29 +227,22 @@ impl Sight {
         }
     }
 
-    /// Where an action lands and on what: the control it names, or the place it gives. A place on a small control is
-    /// moved to its middle.
+    /// Where an action lands and on what: the control it names, or the place it gives. A place on or just beside a
+    /// small control is moved to its middle.
     fn target(&self, v: &Value) -> Result<Option<((i32, i32), Option<String>)>, String> {
         if let Some(n) = number(&v["el"]) {
-            let el = (n >= 1.0)
+            let el = (n >= 1.0 && n as usize <= self.listed)
                 .then(|| self.elements.get(n as usize - 1))
                 .flatten()
                 .ok_or_else(|| format!("没有编号 {n} 的控件"))?;
             return Ok(Some((self.middle(el), Some(el.name.clone()))));
         }
         let Some((x, y)) = place(v) else { return Ok(None) };
-        let (x, y) = if v["normalized_coords"] == true {
-            (x / 1000.0 * self.width as f64, y / 1000.0 * self.height as f64)
-        } else {
-            (x, y)
-        };
-        let (sx, sy) = self.to_screen(x, y);
-        Ok(Some(match self.control_at(sx, sy) {
-            Some(el) if el.bounding_box[2] <= 420 && el.bounding_box[3] <= 90 && el.role != "slider" => {
-                (self.middle(el), Some(el.name.clone()))
-            }
-            Some(el) => ((sx, sy), Some(el.name.clone())),
-            None => ((sx, sy), None),
+        let (sx, sy) = self.to_screen(x, y)?;
+        let named = |el: &UiElementNode| Some(el.name.clone()).filter(|n| !n.is_empty());
+        Ok(Some(match self.caught_by(sx, sy) {
+            Some(el) => (self.middle(el), named(el)),
+            None => ((sx, sy), self.control_at(sx, sy).and_then(named)),
         }))
     }
 }
@@ -272,6 +309,7 @@ impl ActionPrimitive {
                 format!("打开 {}", short(host.trim_start_matches("www."), 26))
             }
             Self::Wait { .. } => "等一下".into(),
+            Self::Zoom { .. } => "看仔细一点".into(),
             Self::Mark(d) if d.shape == Shape::Strike => on("划掉"),
             Self::Mark(d) if !d.text.is_empty() => format!("标注「{}」", short(&d.text, 18)),
             Self::Mark(_) => on("标出"),
@@ -288,6 +326,11 @@ impl ActionPrimitive {
             Self::Drag { from_x, from_y, .. } => Some((from_x, from_y)),
             _ => None,
         }
+    }
+
+    /// Has to hit something that is where it was seen.
+    pub fn aims(&self) -> bool {
+        matches!(self, Self::Click { .. } | Self::DoubleClick { .. } | Self::Drag { .. })
     }
 
     /// Only shows something; the desktop stays as it is.
@@ -408,7 +451,7 @@ impl PlanReader {
 
 impl Step {
     fn is_last(&self) -> bool {
-        matches!(self.action, ActionPrimitive::Done { .. } | ActionPrimitive::AskHuman { .. })
+        matches!(self.action, ActionPrimitive::Done { .. } | ActionPrimitive::AskHuman { .. } | ActionPrimitive::Zoom { .. })
     }
 }
 
@@ -498,7 +541,7 @@ fn read_action(v: &Value, sight: &Sight, out: &mut Vec<Step>) -> Result<(), Stri
                 at("from_x", "from_y").zip(at("to_x", "to_y"))
             });
             let (from, to) = ends.ok_or("拖动缺少 from、to")?;
-            let ((from_x, from_y), (to_x, to_y)) = (sight.to_screen(from.0, from.1), sight.to_screen(to.0, to.1));
+            let ((from_x, from_y), (to_x, to_y)) = (sight.to_screen(from.0, from.1)?, sight.to_screen(to.0, to.1)?);
             push(ActionPrimitive::Drag { from_x, from_y, to_x, to_y }, None);
         }
         "open" | "open_app" | "launch" => {
@@ -519,8 +562,14 @@ fn read_action(v: &Value, sight: &Sight, out: &mut Vec<Step>) -> Result<(), Stri
             let ms = number(&v["ms"]).or_else(|| number(&v["duration_ms"])).unwrap_or(600.0);
             push(ActionPrimitive::Wait { ms: ms.clamp(50.0, 10_000.0) as u64 }, None);
         }
+        "zoom" | "look_closer" => {
+            let (x, y) = place(v).ok_or("放大缺少 x、y")?;
+            let (x, y) = sight.to_screen(x, y)?;
+            push(ActionPrimitive::Zoom { x, y }, None);
+        }
         "mark" | "annotate" | "highlight" | "draw" => {
-            let points: Vec<(i32, i32)> = v["points"].as_array().into_iter().flatten().filter_map(pair).map(|(x, y)| sight.to_screen(x, y)).collect();
+            let points: Vec<(i32, i32)> =
+                v["points"].as_array().into_iter().flatten().filter_map(pair).map(|(x, y)| sight.to_screen(x, y)).collect::<Result<_, _>>()?;
             let name = text(v, &["id", "name"]).or_else(|| v["id"].as_i64().map(|n| n.to_string()));
             let (area, label) = match sight.drawn_at(v, &points) {
                 Ok((area, label)) => (Some(area), label),
@@ -606,13 +655,16 @@ mod tests {
         UiElementNode { role: role.into(), name: name.into(), bounding_box }
     }
 
-    /// A 2560x1440 screen to the left of the main one, shown at half its size.
+    /// A 2560x1440 screen to the left of the main one.
     fn sight() -> Sight {
         Sight {
-            width: 1280,
-            height: 720,
             area: (-2560, 0, 0, 1440),
-            elements: vec![el("button", "保存", [-2000, 200, 80, 32]), el("document", "正文", [-2560, 100, 2560, 1300])],
+            elements: vec![
+                el("button", "保存", [-2000, 200, 80, 32]),
+                el("document", "正文", [-2560, 100, 2560, 1300]),
+                el("button", "", [-1000, 1000, 24, 24]),
+            ],
+            listed: 2,
         }
     }
 
@@ -626,13 +678,39 @@ mod tests {
         assert_eq!(plan.say, "存一下");
         assert_eq!(plan.steps[0].action, ActionPrimitive::Click { x: -1960, y: 216, button: "left".into() });
         assert_eq!(plan.steps[0].label.as_deref(), Some("保存"));
-        // Two pixels off the middle of the button in the picture still lands on its middle.
-        assert_eq!(actions(r#"{"action":"click","x":302,"y":110}"#), [ActionPrimitive::Click { x: -1960, y: 216, button: "left".into() }]);
-        // In the body of a page the place itself counts.
-        assert_eq!(actions(r#"{"action":"click","x":640,"y":360}"#), [ActionPrimitive::Click { x: -1280, y: 720, button: "left".into() }]);
-        assert_eq!(actions(r#"{"action":"click","x":500,"y":500,"normalized_coords":true}"#), [ActionPrimitive::Click { x: -1280, y: 720, button: "left".into() }]);
-        assert!(parse_plan(r#"{"action":"click","el":9}"#, &sight()).is_err());
-        assert_eq!(sight().in_picture(&sight().elements[0]), (300, 108));
+        // In the body of a page the place itself counts, in thousandths of the picture.
+        assert_eq!(actions(r#"{"action":"click","x":500,"y":500}"#), [ActionPrimitive::Click { x: -1280, y: 720, button: "left".into() }]);
+        assert_eq!(actions(r#"{"action":"click","x":1000,"y":1000}"#), [ActionPrimitive::Click { x: -1, y: 1439, button: "left".into() }]);
+        for wrong in [r#"{"action":"click","el":9}"#, r#"{"action":"click","el":3}"#, r#"{"action":"click","x":1280,"y":300}"#] {
+            assert!(parse_plan(wrong, &sight()).is_err());
+        }
+        assert_eq!(sight().in_picture(&sight().elements[0]), (234, 150));
+    }
+
+    #[test]
+    fn a_click_that_only_just_misses_a_control_is_pulled_onto_it() {
+        let lands = |x: f64, y: f64| match &parse_plan(&format!(r#"{{"action":"click","x":{x},"y":{y}}}"#), &sight()).unwrap().steps[0].action {
+            ActionPrimitive::Click { x, y, .. } => (*x, *y),
+            other => panic!("{other:?}"),
+        };
+        // On the button, and twelve pixels to the right of it.
+        assert_eq!(lands(225.0, 145.0), (-1960, 216));
+        assert_eq!(lands(254.7, 150.0), (-1960, 216));
+        // An icon without a name is not told to the model, but found all the same.
+        assert_eq!(lands(608.0, 690.0), (-988, 1012));
+        // Too far away to have been meant.
+        assert_eq!(lands(270.0, 150.0), (-1869, 216));
+        // In a text the caret goes where it was put.
+        let page = Sight { elements: vec![el("input", "", [0, 0, 900, 600]), el("button", "粘贴", [100, 100, 60, 30])], area: (0, 0, 1000, 1000), listed: 1 };
+        assert_eq!(page.target(&serde_json::json!({ "x": 95, "y": 110 })).unwrap().unwrap().0, (95, 110));
+    }
+
+    #[test]
+    fn a_closer_look_stays_on_the_screen() {
+        assert_eq!(sight().closer((-2550, 10)), (-2560, 0, -1707, 480));
+        assert_eq!(actions(r#"{"do":[{"action":"zoom","x":500,"y":500},{"action":"click","el":1}]}"#), [ActionPrimitive::Zoom { x: -1280, y: 720 }]);
+        let row = |n: i32| Sight { area: (0, 0, 1000, 1000), elements: (0..n).map(|i| el("button", "图标", [i * 30, 0, 24, 24])).collect(), listed: 0 };
+        assert!(row(4).is_crowded((42, 12)) && !row(2).is_crowded((12, 12)));
     }
 
     #[test]

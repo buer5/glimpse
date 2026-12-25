@@ -9,6 +9,8 @@ pub mod drop_target;
 pub mod input_monitor;
 pub mod overlay;
 pub mod power;
+pub mod screen_feed;
+pub mod spotlight;
 pub mod selection_menu;
 pub mod skydive_bar;
 pub mod sound;

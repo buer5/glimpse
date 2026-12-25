@@ -77,7 +77,7 @@ pub fn hamming_distance(a: u64, b: u64) -> u32 {
     (a ^ b).count_ones()
 }
 
-/// One look at a monitor, scaled down, as BGRA rows from the top.
+/// A picture of the screen as BGRA rows from the top.
 pub struct Frame {
     pub width: u32,
     pub height: u32,
@@ -85,33 +85,49 @@ pub struct Frame {
 }
 
 impl Frame {
-    /// Whether enough of the picture is different to matter: a caret that blinks does not count.
-    pub fn differs_from(&self, before: &Frame) -> bool {
-        const NOTICEABLE: u8 = 14;
-        const PIXELS: usize = 40;
-        if (self.width, self.height) != (before.width, before.height) {
-            return true;
-        }
-        self.bgra
-            .chunks_exact(4)
-            .zip(before.bgra.chunks_exact(4))
-            .filter(|(a, b)| (0..3).any(|c| a[c].abs_diff(b[c]) > NOTICEABLE))
-            .nth(PIXELS)
-            .is_some()
+    pub fn new(width: u32, height: u32, bgra: Vec<u8>) -> Self {
+        Self { width, height, bgra }
     }
 
-    pub fn jpeg_base64(&self) -> Result<String, String> {
-        let rgb: Vec<u8> = self.bgra.chunks_exact(4).flat_map(|p| [p[2], p[1], p[0]]).collect();
-        let mut out = Vec::with_capacity(96 * 1024);
-        JpegEncoder::new_with_quality(&mut out, 74)
-            .encode(&rgb, self.width, self.height, image::ExtendedColorType::Rgb8)
-            .map_err(|e| format!("压缩截图失败：{e}"))?;
-        Ok(B64.encode(out))
+    pub fn bgra(&self) -> &[u8] {
+        &self.bgra
+    }
+
+    /// The same picture, no wider than `max_width`.
+    pub fn shrunk(self, max_width: u32) -> Self {
+        if self.width <= max_width {
+            return self;
+        }
+        let height = (self.height as u64 * max_width as u64 / self.width as u64).max(1) as u32;
+        let whole = image::RgbaImage::from_raw(self.width, self.height, self.bgra).expect("four bytes for every pixel");
+        Self::new(max_width, height, image::imageops::thumbnail(&whole, max_width, height).into_raw())
+    }
+
+    /// As a JPEG of at most `limit` bytes: first at a lower quality, then smaller.
+    pub fn jpeg(&self, limit: usize) -> Result<Vec<u8>, String> {
+        const QUALITIES: [u8; 4] = [76, 62, 48, 36];
+        let whole = RgbImage::from_raw(self.width, self.height, self.bgra.chunks_exact(4).flat_map(|p| [p[2], p[1], p[0]]).collect())
+            .expect("three bytes for every pixel");
+        let mut out = Vec::with_capacity(limit);
+        let mut at = whole;
+        loop {
+            for quality in QUALITIES {
+                out.clear();
+                JpegEncoder::new_with_quality(&mut out, quality).encode_image(&at).map_err(|e| format!("压缩截图失败：{e}"))?;
+                if out.len() <= limit {
+                    return Ok(out);
+                }
+            }
+            if at.width() < 320 {
+                return Err("截图压不到要求的大小".into());
+            }
+            at = image::imageops::thumbnail(&at, at.width() * 3 / 4, at.height() * 3 / 4);
+        }
     }
 }
 
-/// Reads the part `(left, top, right, bottom)` of the screen, at most `max_width` wide. It goes through GDI:
-/// a desktop duplication that was only just opened hands out a black first frame.
+/// Copies the part `(left, top, right, bottom)` of the screen through GDI, at most `max_width` wide: for a single
+/// picture, and where `screen_feed` has no duplication.
 #[cfg(windows)]
 pub fn grab_screen(rect: (i32, i32, i32, i32), max_width: i32) -> Result<Frame, String> {
     let (w, h) = ((rect.2 - rect.0).max(1), (rect.3 - rect.1).max(1));
@@ -183,6 +199,34 @@ pub fn window_in_front() -> (isize, String, String, (i32, i32, i32, i32)) {
 #[cfg(not(windows))]
 pub fn window_in_front() -> (isize, String, String, (i32, i32, i32, i32)) {
     (0, String::new(), String::new(), (0, 0, 1920, 1080))
+}
+
+/// The window that has the keyboard, ours included.
+pub fn front_handle() -> isize {
+    #[cfg(windows)]
+    unsafe {
+        GetForegroundWindow().0 as isize
+    }
+    #[cfg(not(windows))]
+    0
+}
+
+/// Whether the screen shows something that is no window of the user's: the lock screen, or Windows asking for
+/// administrator rights.
+pub fn desk_is_taken() -> bool {
+    #[cfg(windows)]
+    unsafe {
+        use windows::Win32::System::StationsAndDesktops::{CloseDesktop, OpenInputDesktop, DESKTOP_CONTROL_FLAGS, DESKTOP_READOBJECTS};
+        match OpenInputDesktop(DESKTOP_CONTROL_FLAGS(0), false, DESKTOP_READOBJECTS) {
+            Ok(desk) => {
+                let _ = CloseDesktop(desk);
+                false
+            }
+            Err(_) => true,
+        }
+    }
+    #[cfg(not(windows))]
+    false
 }
 
 pub fn taskbar_window() -> isize {
@@ -905,16 +949,19 @@ mod tests {
     }
 
     #[test]
-    fn a_frame_differs_by_what_can_be_seen() {
-        let blank = |v: u8| Frame { width: 64, height: 32, bgra: vec![v; 64 * 32 * 4] };
-        assert!(!blank(30).differs_from(&blank(30)));
-        assert!(!blank(30).differs_from(&blank(36)));
-        assert!(blank(30).differs_from(&blank(90)));
-        // A caret is a few pixels.
-        let mut caret = blank(30);
-        caret.bgra[..16 * 4].fill(255);
-        assert!(!caret.differs_from(&blank(30)));
-        assert!(blank(30).jpeg_base64().unwrap().starts_with("/9j/"));
+    fn a_picture_is_made_to_fit() {
+        // Noise is the hardest there is.
+        let mut seed = 7u32;
+        let mut noise = || {
+            seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            (seed >> 16) as u8
+        };
+        let frame = Frame::new(1920, 1080, (0..1920 * 1080 * 4).map(|_| noise()).collect()).shrunk(1280);
+        assert_eq!((frame.width, frame.height), (1280, 720));
+        for limit in [190 * 1024, 60 * 1024] {
+            let jpeg = frame.jpeg(limit).unwrap();
+            assert!(jpeg.len() <= limit && jpeg.starts_with(&[0xff, 0xd8]));
+        }
     }
 
     /// What reaches the model has to show the screen: a black picture is how this once went wrong.
@@ -925,9 +972,9 @@ mod tests {
         let started = std::time::Instant::now();
         let frame = grab_screen(area, 1280).unwrap();
         let grabbed = started.elapsed();
-        let jpeg = frame.jpeg_base64().unwrap();
+        let jpeg = frame.jpeg(190 * 1024).unwrap();
         let shades: std::collections::HashSet<[u8; 3]> = frame.bgra.chunks_exact(4).map(|p| [p[0], p[1], p[2]]).collect();
-        println!("{}x{} 截屏 {grabbed:?} 连压缩 {:?} {} 字节 {} 种颜色", frame.width, frame.height, started.elapsed(), jpeg.len() * 3 / 4, shades.len());
+        println!("{}x{} 截屏 {grabbed:?} 连压缩 {:?} {} 字节 {} 种颜色", frame.width, frame.height, started.elapsed(), jpeg.len(), shades.len());
         assert!(shades.len() > 50);
     }
 }

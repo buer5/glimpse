@@ -306,7 +306,7 @@ function ControlEndpoint({ control: c, update }: ControlProps) {
       </Row>
       {cloud && (
         <>
-          <TextRow title={local ? "云端模型" : "模型"} value={draft.cloud_model} placeholder="还没填" onChange={(cloud_model) => set({ cloud_model })} />
+          <TextRow title={local ? "云端模型" : "模型"} desc="填实时模型（Realtime、Live）时保持连接，反应最快" value={draft.cloud_model} placeholder="还没填" onChange={(cloud_model) => set({ cloud_model })} />
           <Row title="接口类型">
             <Choice label="操控模型的接口类型" value={draft.cloud_provider as ProviderKind} options={PROVIDERS} onChange={(cloud_provider) => set({ cloud_provider })} />
           </Row>

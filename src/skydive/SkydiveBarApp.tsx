@@ -4,6 +4,7 @@ import { api } from "../shared/ipc";
 import { isTauriRuntime } from "../shared/lifePreview";
 import { CloseIcon, MicIcon } from "../shared/icons";
 import type { ControlRunSnapshot, ControlRunStatus, ControlSafetyTier } from "../shared/types";
+import { serveLivePeer } from "./livePeer";
 import { SkydiveDemo } from "./SkydiveDemo";
 import { loadSounds, play } from "./sounds";
 import { SkydiveOrbCanvas } from "./SkydiveOrbCanvas";
@@ -88,8 +89,38 @@ function Cloud({ detached, children }: { detached: boolean; children: ReactNode 
   );
 }
 
+/** Switches between showing how and doing it, also while it works. */
+function TierButton({ tier, onClick }: { tier: ControlSafetyTier; onClick: () => void }) {
+  const isGuide = tier === "dry_run";
+  return (
+    <button
+      type="button"
+      title={isGuide ? "Guide：画在屏幕上，教你自己做。点一下换成直接做" : "Drive：直接动手。点一下换成教你自己做"}
+      onMouseDown={(e) => e.stopPropagation()}
+      onClick={onClick}
+      className={`h-[18px] px-1.5 rounded-full text-[10px] font-medium shrink-0 cursor-pointer transition-colors ${
+        isGuide ? "bg-[#2563EB]/25 text-[#93C5FD]" : "bg-white/10 text-[#D1D1D1] hover:text-white"
+      }`}
+    >
+      {isGuide ? "Guide" : "Drive"}
+    </button>
+  );
+}
+
 /** What it is doing now, and the way to stop it. A click on the words turns them into a box to add something. */
-function WorkingPill({ words, onAdd, onStop }: { words: string; onAdd: (text: string) => void; onStop: () => void }) {
+function WorkingPill({
+  words,
+  tier,
+  onAdd,
+  onToggleTier,
+  onStop,
+}: {
+  words: string;
+  tier: ControlSafetyTier;
+  onAdd: (text: string) => void;
+  onToggleTier: () => void;
+  onStop: () => void;
+}) {
   const [adding, setAdding] = useState(false);
   const [text, setText] = useState("");
   const send = () => {
@@ -132,6 +163,7 @@ function WorkingPill({ words, onAdd, onStop }: { words: string; onAdd: (text: st
           </span>
         </button>
       )}
+      {!adding && <TierButton tier={tier} onClick={onToggleTier} />}
       <StopCircleButton title="停下（连按两次 Esc 也行）" onClick={onStop} />
     </div>
   );
@@ -196,7 +228,7 @@ export function SkydiveBarCanvas({
   onToggleTier: () => void;
   onStop: () => void;
   onClose: () => void;
-  onApproval: (approved: boolean) => void;
+  onApproval: (approved: boolean, touched: boolean) => void;
   onDismiss: () => void;
   onMouseDown?: (e: React.MouseEvent) => void;
 }) {
@@ -210,7 +242,6 @@ export function SkydiveBarCanvas({
   const result = own && ended && !landing && snap?.message ? snap.message : "";
   // Whatever there is to tell stands below the bar; the cloud only says that it is over.
   const over = status === "completed" ? "做完了" : snap?.message;
-  const isGuide = tier === "dry_run";
 
   return (
     <div onMouseDown={onMouseDown} className="w-max pt-2 px-2 pb-3 flex flex-col items-center select-none cursor-grab">
@@ -218,7 +249,13 @@ export function SkydiveBarCanvas({
         <div className="relative">
           <Cloud detached={pointerOut}>
             {working ? (
-              <WorkingPill words={snap?.message || snap?.goal || ""} onAdd={onAdd} onStop={onStop} />
+              <WorkingPill
+                words={snap?.message || snap?.goal || ""}
+                tier={snap?.safety_tier ?? tier}
+                onAdd={onAdd}
+                onToggleTier={onToggleTier}
+                onStop={onStop}
+              />
             ) : (
               <div className={`h-[34px] max-w-[300px] px-[15px] flex items-center ${PILL}`}>
                 <span className="truncate text-[13px] font-medium tracking-[-0.01em] text-[#f4f4f5]">{over}</span>
@@ -252,17 +289,7 @@ export function SkydiveBarCanvas({
               placeholder={status === "asking" ? "回答它" : "Control computer"}
               className="flex-1 min-w-0 bg-transparent text-[13px] text-[#e4e4e7] placeholder:text-white/50 focus:outline-none"
             />
-            <button
-              type="button"
-              title={isGuide ? "Guide：画在屏幕上，教你自己做。点一下换成直接做" : "Drive：直接动手。点一下换成教你自己做"}
-              onMouseDown={(e) => e.stopPropagation()}
-              onClick={onToggleTier}
-              className={`h-[18px] px-1.5 rounded-full text-[10px] font-medium shrink-0 cursor-pointer transition-colors ${
-                isGuide ? "bg-[#2563EB]/25 text-[#93C5FD]" : "bg-white/10 text-[#D1D1D1] hover:text-white"
-              }`}
-            >
-              {isGuide ? "Guide" : "Drive"}
-            </button>
+            <TierButton tier={tier} onClick={onToggleTier} />
             {goalInput.trim() ? (
               <SendButton />
             ) : (
@@ -295,7 +322,7 @@ export function SkydiveBarCanvas({
                 key={String(yes)}
                 type="button"
                 onMouseDown={(e) => e.stopPropagation()}
-                onClick={() => onApproval(yes)}
+                onClick={(e) => onApproval(yes, ["touch", "pen"].includes((e.nativeEvent as PointerEvent).pointerType))}
                 className={`h-6 px-2.5 rounded-full text-[11.5px] cursor-pointer ${
                   yes ? "bg-[#f4f4f5] hover:bg-white font-medium text-[#1c1c1e]" : "bg-[#4A4A4E] hover:bg-[#5A5A5E] text-[#ECECEE]"
                 }`}
@@ -320,6 +347,8 @@ export function SkydiveBarApp() {
   const inTauri = isTauriRuntime();
   const [snap, setSnap] = useState<ControlRunSnapshot | null>(null);
   const [tier, setTier] = useState<ControlSafetyTier>("guarded_auto");
+  /** How it drives when it does: some want to be asked at every step. */
+  const drive = useRef<ControlSafetyTier>("guarded_auto");
   const [goalInput, setGoalInput] = useState("");
   const [recognizedText, setRecognizedText] = useState("");
   const [err, setErr] = useState("");
@@ -343,6 +372,8 @@ export function SkydiveBarApp() {
       unVoice.then((f) => f());
     };
   }, [inTauri]);
+
+  useEffect(() => (inTauri ? serveLivePeer() : undefined), [inTauri]);
 
   const status = snap?.status ?? "idle";
   useEffect(() => {
@@ -400,9 +431,13 @@ export function SkydiveBarApp() {
   };
 
   const toggleTier = () => {
-    const next: ControlSafetyTier = tier === "dry_run" ? "guarded_auto" : "dry_run";
-    setTier(next);
-    void api.setControlSafetyTier(next);
+    const now = WORKING.has(status) ? (snap?.safety_tier ?? tier) : tier;
+    if (now !== "dry_run") drive.current = now;
+    const next = now === "dry_run" ? drive.current : "dry_run";
+    api
+      .setControlSafetyTier(next)
+      .then(() => setTier(next))
+      .catch((e) => setErr(String(e)));
   };
 
   const stop = async () => {
@@ -432,7 +467,7 @@ export function SkydiveBarApp() {
         onToggleTier={toggleTier}
         onStop={() => void stop()}
         onClose={() => void api.closeSkydiveMode()}
-        onApproval={(ok) => void api.respondComputerUseApproval(ok).catch((e) => setErr(String(e)))}
+        onApproval={(ok, touched) => void api.respondComputerUseApproval(ok, touched).catch((e) => setErr(String(e)))}
         onDismiss={() => {
           // Closing its question drops it, so what is typed next is a task of its own.
           if (!err && status === "asking") void api.abortComputerUseTask();

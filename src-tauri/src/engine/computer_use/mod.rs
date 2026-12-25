@@ -5,6 +5,8 @@
 //! they let go.
 
 pub mod audit;
+mod epoch;
+mod live;
 mod planner;
 pub mod protocol;
 pub mod safety;
@@ -15,15 +17,16 @@ use crate::state::AppState;
 use crate::storage::config::{
     AppConfig, ControlSafetyTier, UseApiBackend, UseApiConfig, UseApiRoutingMode,
 };
-use crate::win::capture::{self, Frame};
+use crate::win::capture;
+use crate::win::screen_feed::{Area, Feed, Shot};
 use crate::win::ui_text::{read_ui_elements, UiElementNode};
-use crate::win::{annotate, apps, computer_input, input_monitor, skydive_bar};
+use crate::win::{annotate, apps, computer_input, input_monitor, skydive_bar, spotlight};
 use planner::{Planner, Question};
 use protocol::{instant, ActionPrimitive, Drawing, Heard, Shape, Sight, Step};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::pin::pin;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager};
 use tokio::sync::{mpsc, oneshot};
@@ -34,9 +37,6 @@ pub const GOAL_DESCRIPTION: &str = "要做的整件事：在哪个应用里、�
 
 /// The user has let go once their hands were off this long.
 const HANDS_OFF_MS: u64 = 1200;
-/// How wide the picture for the model is, and the small one that tells whether something moved.
-const PICTURE_WIDTH: i32 = 1280;
-const GLANCE_WIDTH: i32 = 400;
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -109,6 +109,8 @@ struct Coordinator {
     approval: Option<oneshot::Sender<bool>>,
     /// What the user added since the task last looked.
     added: Vec<String>,
+    /// The user is talking: until when to wait for their words.
+    hearing: Option<Instant>,
 }
 
 static COORDINATOR: Mutex<Coordinator> = Mutex::new(Coordinator {
@@ -131,6 +133,7 @@ static COORDINATOR: Mutex<Coordinator> = Mutex::new(Coordinator {
     aborted: false,
     approval: None,
     added: Vec::new(),
+    hearing: None,
 });
 
 /// Changes the shared state and shows both windows the result.
@@ -161,24 +164,66 @@ pub fn set_voice_listening_flag(app: &AppHandle, active: bool) {
     update(app, |c| c.snapshot.voice_listening = active);
 }
 
-pub fn set_safety_tier_live(app: &AppHandle, tier: ControlSafetyTier) {
-    update(app, |c| c.snapshot.safety_tier = tier);
+/// Switches between showing (Guide) and doing (Drive), also in the middle of a task: the next step is done the new way.
+pub fn set_safety_tier_live(app: &AppHandle, tier: ControlSafetyTier) -> Result<(), String> {
+    if is_busy() && tier != ControlSafetyTier::DryRun && !input_monitor::raw_input_monitor_ready() {
+        return Err("急停监听没有就绪，不能直接动手".into());
+    }
+    let turned = update(app, |c| std::mem::replace(&mut c.snapshot.safety_tier, tier) != tier && c.busy);
+    if turned {
+        epoch::next();
+    }
+    Ok(())
 }
 
 pub fn pause_run(app: &AppHandle, reason: Option<&str>) {
-    update(app, |c| {
+    let busy = update(app, |c| {
+        c.hearing = None;
         if c.busy {
             c.paused = true;
             c.snapshot.status = ControlRunStatus::PausedTakeover;
             c.snapshot.message = reason.unwrap_or("已暂停").to_string();
         }
+        c.busy
     });
+    if busy {
+        epoch::next();
+    }
+}
+
+/// The user starts to talk while Skydive works: what it had planned is dropped, and it waits for what they say.
+pub fn barge_in(app: &AppHandle) {
+    /// Longer than it takes to write down a sentence.
+    const WORDS: Duration = Duration::from_secs(8);
+    if !skydive_bar::is_visible() || !is_busy() {
+        return;
+    }
+    // What is said while a yes is wanted may well be the answer.
+    let first = update(app, |c| c.approval.is_none() && c.hearing.replace(Instant::now() + WORDS).is_none());
+    if first {
+        epoch::next();
+    }
+}
+
+/// What the microphone hears while Skydive listens, 16 kHz.
+pub fn hear(samples: &[f32]) {
+    if skydive_bar::is_visible() {
+        live::hear(samples);
+    }
+}
+
+/// They are done, and nothing came of it.
+pub fn heard_nothing(app: &AppHandle) {
+    if COORDINATOR.lock().unwrap().hearing.is_some() {
+        update(app, |c| c.hearing = None);
+        wake();
+    }
 }
 
 pub fn resume_run(app: &AppHandle) {
     input_monitor::forget_hand();
     update(app, |c| {
-        c.paused = false;
+        (c.paused, c.hearing) = (false, None);
         if c.busy && c.snapshot.status == ControlRunStatus::PausedTakeover {
             c.snapshot.status = ControlRunStatus::Running;
         }
@@ -210,7 +255,14 @@ pub fn abort_run(app: &AppHandle) {
     wake();
 }
 
-pub fn respond_approval(app: &AppHandle, approved: bool) -> Result<(), String> {
+/// A yes to a risky action has to come from a hand on the mouse, the keyboard or the screen. `touched` tells that the
+/// button was pressed with a finger or a pen, which are no mouse to Windows.
+pub fn respond_approval(app: &AppHandle, approved: bool, touched: bool) -> Result<(), String> {
+    const JUST_NOW_MS: u64 = 1500;
+    let by_hand = touched || !input_monitor::raw_input_monitor_ready() || input_monitor::pressed_ms_ago() <= JUST_NOW_MS;
+    if approved && !by_hand {
+        return Err("这一步要你亲手点「允许」".into());
+    }
     let tx = update(app, |c| {
         c.snapshot.pending_approval = None;
         c.approval.take()
@@ -229,9 +281,12 @@ pub fn steer_from_voice(app: &AppHandle, spoken: &str) -> Result<(), String> {
         pause_run(app, None);
     } else if is(&["继续", "恢复", "resume", "continue"]) {
         resume_run(app);
+    } else if let (true, Some(yes)) = (current_snapshot().pending_approval.is_some(), crate::engine::voice_text::parse_approval_voice(clean)) {
+        respond_approval(app, yes, false)?;
     } else if !clean.is_empty() {
         start_task_with_tier(app.clone(), clean.to_string(), None)?;
     }
+    heard_nothing(app);
     Ok(())
 }
 
@@ -340,6 +395,7 @@ impl Turn {
         update(app, |c| {
             (c.paused, c.aborted, c.approval) = (false, false, None);
             c.added.clear();
+            c.hearing = None;
             c.snapshot = ControlRunSnapshot {
                 run_id: job.run_id.clone(),
                 source: job.source().into(),
@@ -405,6 +461,7 @@ pub fn start_task_with_tier(app: AppHandle, goal: String, tier: Option<ControlSa
     }
     if is_busy() {
         update(&app, |c| c.added.push(goal));
+        epoch::next();
         resume_run(&app);
         return Ok(current_snapshot());
     }
@@ -496,55 +553,33 @@ pub async fn run_for_session(app: &AppHandle, session_id: &str, goal: &str, max_
 /// One look at the screen.
 struct Look {
     sight: Sight,
-    frame: Frame,
+    shot: Arc<Shot>,
     window: isize,
     app: String,
     title: String,
-    /// The controls took as long as they were given.
-    slow: bool,
 }
 
-fn look(patience: Duration) -> Result<Look, String> {
-    const MOST_CONTROLS: usize = 80;
-    let (window, app, title, area) = capture::window_in_front();
-    // The controls are read while the picture is taken; the taskbar is where the other windows are.
+/// The controls on the screen that can be told to the model, and after them the ones without a name.
+fn controls(window: isize, part: Area, patience: Duration) -> (Vec<UiElementNode>, usize) {
+    const MOST: usize = 160;
+    const MOST_LISTED: usize = 80;
+    // The taskbar is where the other windows are.
     let taskbar = std::thread::spawn(|| read_ui_elements(capture::taskbar_window(), 24, Duration::from_millis(300)));
-    let started = Instant::now();
-    let controls = std::thread::spawn(move || {
-        let found = read_ui_elements(window, MOST_CONTROLS, patience);
-        (found, started.elapsed())
-    });
-    let frame = capture::grab_screen(area, PICTURE_WIDTH)?;
-    let (mut elements, took) = controls.join().unwrap_or_default();
-    elements.extend(taskbar.join().unwrap_or_default());
-    elements.retain(|e| on_area(e, area));
-    let slow = took >= patience;
-    Ok(Look { sight: Sight { width: frame.width, height: frame.height, area, elements }, frame, window, app, title, slow })
+    let (mut listed, mut nameless): (Vec<_>, Vec<_>) = read_ui_elements(window, MOST, patience)
+        .into_iter()
+        .filter(|e| on_area(e, part))
+        // A box to type in is worth telling without a name; any other control without one says nothing.
+        .partition(|e| !e.name.is_empty() || matches!(e.role.as_str(), "input" | "document"));
+    listed.truncate(MOST_LISTED);
+    listed.extend(taskbar.join().unwrap_or_default().into_iter().filter(|e| on_area(e, part) && !e.name.is_empty()));
+    let count = listed.len();
+    listed.append(&mut nameless);
+    (listed, count)
 }
 
-fn on_area(el: &UiElementNode, (left, top, right, bottom): (i32, i32, i32, i32)) -> bool {
+fn on_area(el: &UiElementNode, (left, top, right, bottom): Area) -> bool {
     let [x, y, w, h] = el.bounding_box;
     x < right && y < bottom && x + w > left && y + h > top
-}
-
-/// Waits until the screen has answered an action and come to rest, and says whether it moved at all.
-async fn settle(area: (i32, i32, i32, i32), before: &Frame, at_most: Duration) -> bool {
-    const BEAT: Duration = Duration::from_millis(50);
-    /// Without an answer by now there will be none.
-    const NOTHING: Duration = Duration::from_millis(320);
-    let started = Instant::now();
-    let mut last: Option<Frame> = None;
-    let mut moved = false;
-    loop {
-        tokio::time::sleep(BEAT).await;
-        let Ok(now) = capture::grab_screen(area, GLANCE_WIDTH) else { return true };
-        moved |= now.differs_from(before);
-        let still = last.as_ref().is_some_and(|l| !now.differs_from(l));
-        if (moved && still) || started.elapsed() >= at_most || (!moved && started.elapsed() >= NOTHING) {
-            return moved;
-        }
-        last = Some(now);
-    }
 }
 
 fn stop_wanted() -> Option<End> {
@@ -572,14 +607,17 @@ async fn give_way(app: &AppHandle) -> Result<bool, End> {
         if let Some(end) = stop_wanted() {
             return Err(end);
         }
-        let held = COORDINATOR.lock().unwrap().paused;
-        if !held && input_monitor::hand_idle_ms() >= HANDS_OFF_MS {
+        let (held, hearing) = {
+            let c = COORDINATOR.lock().unwrap();
+            (c.paused, c.hearing.is_some_and(|until| Instant::now() < until))
+        };
+        if !held && !hearing && input_monitor::hand_idle_ms() >= HANDS_OFF_MS {
             break;
         }
         if !waited && !held {
             update(app, |c| {
                 c.snapshot.status = ControlRunStatus::PausedTakeover;
-                c.snapshot.message = "你在用鼠标，停手就继续".into();
+                c.snapshot.message = if hearing { "在听你说" } else { "你在用鼠标，停手就继续" }.into();
             });
         }
         waited = true;
@@ -587,6 +625,7 @@ async fn give_way(app: &AppHandle) -> Result<bool, End> {
     }
     if waited {
         update(app, |c| {
+            c.hearing = None;
             c.snapshot.status = ControlRunStatus::Running;
             c.snapshot.message = said;
         });
@@ -594,8 +633,41 @@ async fn give_way(app: &AppHandle) -> Result<bool, End> {
     Ok(waited)
 }
 
-/// Asks for a yes in the bar. Nobody there to give one counts as a no.
-async fn consent(app: &AppHandle, action: &str, reason: &str, seen: &Look, spot: Option<(i32, i32)>) -> Result<bool, End> {
+/// Why the screen is not to be looked at just now, and whether that passes by itself once the user is done there.
+fn closed(job: &Job, process: &str, title: &str) -> Option<(String, bool)> {
+    if capture::desk_is_taken() {
+        return Some(("屏幕锁着，或者 Windows 在等你授权".into(), true));
+    }
+    let why = safety::private_window(process, title, &job.blocked_processes, &job.blocked_keywords)?;
+    Some((why, safety::is_their_turn(process)))
+}
+
+/// Holds, with the screen dark, while the user enters a password or answers Windows.
+async fn until_open(app: &AppHandle, job: &Job) -> Result<(), End> {
+    const PATIENCE: Duration = Duration::from_secs(180);
+    let started = Instant::now();
+    loop {
+        let (_, process, title, _) = capture::window_in_front();
+        let Some((why, passes)) = closed(job, &process, &title) else { break };
+        if !passes || started.elapsed() > PATIENCE {
+            return Err(End::Private(why));
+        }
+        update(app, |c| {
+            c.snapshot.status = ControlRunStatus::PausedTakeover;
+            c.snapshot.message = "先停一下看屏，等你处理完密码或授权".into();
+        });
+        tokio::select! {
+            end = stopped() => return Err(end),
+            _ = tokio::time::sleep(Duration::from_millis(200)) => {}
+        }
+    }
+    input_monitor::forget_hand();
+    update(app, |c| c.snapshot.status = ControlRunStatus::Running);
+    Ok(())
+}
+
+/// Asks for a yes in the bar. Nobody there to give one counts as a no; `None` when the user said something else instead.
+async fn consent(app: &AppHandle, turn: u64, action: &str, reason: &str, seen: &Look, spot: Option<(i32, i32)>) -> Result<Option<bool>, End> {
     const PATIENCE: Duration = Duration::from_secs(120);
     let (tx, rx) = oneshot::channel();
     update(app, |c| {
@@ -604,10 +676,11 @@ async fn consent(app: &AppHandle, action: &str, reason: &str, seen: &Look, spot:
         c.snapshot.pending_approval = Some(ControlApprovalPending { action: action.into(), reason: reason.into() });
     });
     if let Some(spot) = spot {
-        annotate::draw(app, seen.sight.area, &Drawing::at(Shape::Box, seen.sight.around(spot), action));
+        annotate::draw(app, seen.shot.area, &Drawing::at(Shape::Box, seen.sight.around(spot), action));
     }
     let yes = tokio::select! {
-        answer = tokio::time::timeout(PATIENCE, rx) => matches!(answer, Ok(Ok(true))),
+        answer = tokio::time::timeout(PATIENCE, rx) => Some(matches!(answer, Ok(Ok(true)))),
+        _ = epoch::over(turn) => None,
         end = stopped() => return Err(end),
     };
     annotate::next_step(app);
@@ -665,35 +738,81 @@ async fn at_once(app: &AppHandle, job: &Job) -> Option<End> {
         }
     }
     update(app, |c| c.snapshot.message = action.describe(None));
-    let done = perform(&action, window).await.ok()?;
+    let done = perform(&action, window, false).await.ok()?;
     note(app, job, 1, &Step { action, label: None }, "", "local_rule", (&process, &title), started, &done);
     Some(End::Done(String::new()))
 }
 
 async fn rounds(app: &AppHandle, job: &Job) -> Result<End, End> {
+    /// Numbers the pictures, across all tasks.
+    static PICTURES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
     let mut planner = Planner::new(&job.channel, job.api_key.as_deref());
+    let (processes, keywords) = (job.blocked_processes.clone(), job.blocked_keywords.clone());
+    let feed = Feed::open(capture::window_in_front().3, move |process, title| {
+        capture::desk_is_taken() || safety::private_window(process, title, &processes, &keywords).is_some()
+    });
     let mut patience = Duration::from_millis(700);
     let mut done_so_far: Vec<String> = Vec::new();
     let mut added: Vec<String> = Vec::new();
+    let mut closer: Option<Area> = None;
+    let mut last_shown: Option<(u64, Arc<Shot>)> = None;
+    let mut leapt = false;
     let mut stuck = 0;
     let mut errors = 0;
 
     for round in 1..=job.max_steps {
-        let guide = current_snapshot().safety_tier == ControlSafetyTier::DryRun;
         give_way(app).await?;
+        // Everything from here on belongs to this turn. What the user says later ends it.
+        let turn = epoch::now();
+        let guide = current_snapshot().safety_tier == ControlSafetyTier::DryRun;
         if let Some(reason) = quota::check_computer_use_budget(0, 0, (planner.cost_usd * 1_000_000.0) as u64, job.channel.max_cost_usd_per_task) {
             return Ok(End::Failed(reason));
         }
+        let (mut window, mut process, mut title, mut area) = capture::window_in_front();
+        // A window that is the user's own business is not even shown to the model.
+        if let Some((reason, passes)) = closed(job, &process, &title) {
+            if !passes || round == 1 {
+                return Ok(End::Private(reason));
+            }
+            until_open(app, job).await?;
+            (window, process, title, area) = capture::window_in_front();
+        }
+        if round == 1 {
+            planner.warm_up(app, job.channel.routing_mode);
+        }
         let started = Instant::now();
-        let seen = look_off_thread(patience).await?;
-        if seen.slow {
+        // Also where a monitor was turned off, or shows another size than a moment ago.
+        feed.follow(area);
+        let part = closer.take().filter(|p| p.0 >= area.0 && p.1 >= area.1 && p.2 <= area.2 && p.3 <= area.3);
+        let reading = tauri::async_runtime::spawn_blocking(move || {
+            let started = Instant::now();
+            (controls(window, part.unwrap_or(area), patience), started.elapsed() >= patience)
+        });
+        let Ok(shot) = feed.picture().await else {
+            if feed.hidden() {
+                until_open(app, job).await?;
+                continue;
+            }
+            return Ok(End::Failed("读不到屏幕".into()));
+        };
+        let room = planner.room();
+        let near = match part {
+            Some(part) => Some(feed.close_up(part).await.map_err(End::Failed)?),
+            None => None,
+        };
+        let jpeg = near.as_ref().unwrap_or(&shot.frame).jpeg(room).map_err(End::Failed)?;
+        // A screen that stood still is not sent to a live session again.
+        let picture = match &last_shown {
+            Some((id, before)) if near.is_none() && Arc::ptr_eq(before, &shot) => *id,
+            _ => PICTURES.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+        };
+        last_shown = near.is_none().then(|| (picture, shot.clone()));
+        planner.show(&jpeg, picture);
+        let ((elements, listed), slow) = reading.await.map_err(|e| End::Failed(format!("看屏幕时出错：{e}")))?;
+        if slow {
             patience = Duration::from_millis(250);
         }
-        // A window that is the user's own business is not even shown to the model.
-        if let Some(reason) = safety::private_window(&seen.app, &seen.title, &job.blocked_processes, &job.blocked_keywords) {
-            return Ok(End::Private(reason));
-        }
-        let jpeg = seen.frame.jpeg_base64().map_err(End::Failed)?;
+        let seen = Look { sight: Sight { area: part.unwrap_or(area), elements, listed }, shot, window, app: process, title };
         let mut new = std::mem::take(&mut COORDINATOR.lock().unwrap().added);
         added.append(&mut new);
         let windows: Vec<String> = capture::open_windows()
@@ -712,33 +831,38 @@ async fn rounds(app: &AppHandle, job: &Job) -> Result<End, End> {
             title: &seen.title,
             windows: &windows,
             sight: &seen.sight,
-            jpeg_base64: &jpeg,
+            jpeg: &jpeg,
+            picture,
+            enlarged: part.is_some(),
             drawn: &drawn,
             stuck,
             guide,
         };
         let asked = Instant::now();
         // The plan is carried out while the rest of it is still being written.
-        let mut log = RoundLog { count: done_so_far.len(), ..RoundLog::default() };
+        let mut log = RoundLog { count: done_so_far.len(), leapt, ..RoundLog::default() };
         let (answer, over) = {
             let (tell, mut heard) = mpsc::unbounded_channel();
-            let mut asking = pin!(planner.ask(app, job.channel.routing_mode, &question, job.session_id.as_deref(), tell));
-            let mut acting = pin!(carry_out(app, job, round, &seen, started, &mut heard, &mut log));
+            let mut asking = Some(Box::pin(planner.ask(app, job.channel.routing_mode, &question, job.session_id.as_deref(), tell)));
+            let mut acting = pin!(carry_out(app, job, &feed, turn, round, &seen, started, &mut heard, &mut log));
             let mut answer = None;
             let over = loop {
                 tokio::select! {
                     end = stopped() => return Err(end),
-                    a = &mut asking, if answer.is_none() => {
+                    // Nobody waits for a plan whose turn is over: the action under way is finished, the rest is dropped.
+                    _ = epoch::over(turn), if asking.is_some() => asking = None,
+                    a = async { asking.as_mut().expect("still asking").await }, if asking.is_some() => {
                         crate::storage::logs::append(
                             "control",
-                            &format!("第 {round} 轮：看屏 {looked_ms}ms，{} 个控件，图 {}KB，模型 {}ms", seen.sight.elements.len(), jpeg.len() * 3 / 4096, asked.elapsed().as_millis()),
+                            &format!("第 {round} 轮：看屏 {looked_ms}ms，{listed} 个控件，图 {}KB，模型 {}ms", jpeg.len() / 1024, asked.elapsed().as_millis()),
                         );
                         answer = Some(a);
+                        asking = None;
                     }
                     over = &mut acting => break over?,
                 }
             };
-            if answer.is_none() {
+            if let (Some(asking), Some(_)) = (asking, &over) {
                 // It has what it needs; the last words only bring the bill.
                 let _ = tokio::time::timeout(Duration::from_millis(800), asking).await;
             }
@@ -755,6 +879,8 @@ async fn rounds(app: &AppHandle, job: &Job) -> Result<End, End> {
             return Ok(End::Failed(e));
         }
         done_so_far.append(&mut log.did);
+        leapt = log.stale;
+        closer = log.closer;
         if let Some(why) = log.failed {
             errors += 1;
             if errors >= 5 {
@@ -762,17 +888,19 @@ async fn rounds(app: &AppHandle, job: &Job) -> Result<End, End> {
             }
         }
         if guide {
-            until_done_by_hand(app, &seen).await?;
+            until_done_by_hand(app, &feed, turn, &seen).await?;
             continue;
         }
-        let Some(before) = &log.before else { continue };
-        let at_most = Duration::from_millis(if log.opened { 2500 } else { 1100 });
-        let moved = settle(seen.sight.area, before, at_most).await;
+        let Some((first, last)) = log.acted else { continue };
+        let at_most = Duration::from_millis(if log.opened { 2500 } else { 900 });
+        let moved = feed.settled(first, last, at_most).await;
         stuck = if moved { 0 } else { stuck + 1 };
         if !moved {
             if let Some(last) = done_so_far.last_mut() {
                 last.push_str("（画面没有变化）");
             }
+            // It may have missed something small.
+            closer = closer.or(log.missed);
         }
     }
     Ok(End::Failed(format!("做了 {} 轮还没做完", job.max_steps)))
@@ -787,8 +915,15 @@ struct RoundLog {
     failed: Option<String>,
     /// An app or a page was opened, which takes longer to show.
     opened: bool,
-    /// The screen before the first action that touched it.
-    before: Option<Frame>,
+    /// When the first and the last action that touched the screen were about to happen.
+    acted: Option<(Instant, Instant)>,
+    /// The part of the screen to look at more closely.
+    closer: Option<Area>,
+    /// Where a click went that hit nothing known.
+    missed: Option<Area>,
+    /// The round before was given up because the screen had changed. A screen that never rests is worked all the same.
+    leapt: bool,
+    stale: bool,
 }
 
 impl RoundLog {
@@ -798,9 +933,12 @@ impl RoundLog {
 }
 
 /// Does what is heard of a plan, action by action. `Some` when that ends the task.
+#[allow(clippy::too_many_arguments)]
 async fn carry_out(
     app: &AppHandle,
     job: &Job,
+    feed: &Feed,
+    turn: u64,
     round: u32,
     seen: &Look,
     started: Instant,
@@ -809,10 +947,14 @@ async fn carry_out(
 ) -> Result<Option<End>, End> {
     let live_tier = current_snapshot().safety_tier;
     let guide = live_tier == ControlSafetyTier::DryRun;
-    let (mut window, mut process, mut title) = (seen.window, seen.app.clone(), seen.title.clone());
+    let (mut process, mut title) = (seen.app.clone(), seen.title.clone());
     let (mut tier, mut say) = ("", String::new());
     let mut first = true;
     while let Some(next) = heard.recv().await {
+        if epoch::now() != turn {
+            log.add("（用户插话了，后面的动作没有做）");
+            return Ok(None);
+        }
         let step = match next {
             Heard::From(connection) => {
                 tier = connection;
@@ -832,6 +974,10 @@ async fn carry_out(
                 return Ok(Some(End::Done(summary.clone())));
             }
             ActionPrimitive::AskHuman { question } => return Ok(Some(End::NeedsUser(question.clone()))),
+            ActionPrimitive::Zoom { x, y } => {
+                log.closer = Some(seen.sight.closer((*x, *y)));
+                return Ok(None);
+            }
             _ => {}
         }
         if first {
@@ -843,7 +989,7 @@ async fn carry_out(
             let mut outcome = "画出来了";
             match &step.action {
                 ActionPrimitive::Mark(drawing) => {
-                    if !annotate::draw(app, seen.sight.area, drawing) {
+                    if !annotate::draw(app, seen.shot.area, drawing) {
                         outcome = "没有这个 id 的批注，新画要写位置";
                     }
                 }
@@ -851,7 +997,7 @@ async fn carry_out(
                 // The user does it themselves: show them where.
                 other => match other.spot() {
                     Some(spot) => {
-                        annotate::draw(app, seen.sight.area, &Drawing::at(Shape::Circle, seen.sight.around(spot), &said));
+                        annotate::draw(app, seen.shot.area, &Drawing::at(Shape::Circle, seen.sight.around(spot), &said));
                     }
                     None if say.is_empty() => update(app, |c| c.snapshot.message = said.clone()),
                     None => {}
@@ -864,41 +1010,61 @@ async fn carry_out(
             first = false;
             continue;
         }
-        if first {
-            // The user may have changed the screen while the model was thinking.
-            if give_way(app).await? && capture::grab_screen(seen.sight.area, PICTURE_WIDTH).is_ok_and(|f| f.differs_from(&seen.frame)) {
-                log.add("（用户自己动了一下，画面变了）");
-                return Ok(None);
-            }
-            first = false;
-        } else {
-            // The first action may have brought up another window.
-            let (now, app_name, now_title, _) = capture::window_in_front();
-            (window, process, title) = (now, app_name, now_title);
-            if let Some(reason) = safety::private_window(&process, &title, &job.blocked_processes, &job.blocked_keywords) {
-                return Ok(Some(End::Private(reason)));
-            }
-            if give_way(app).await? {
-                return Ok(None);
-            }
+        let waited = give_way(app).await?;
+        // Another window may have come up since: through the action before, or while the model was thinking.
+        let window;
+        (window, process, title, _) = capture::window_in_front();
+        if let Some((reason, passes)) = closed(job, &process, &title) {
+            return Ok((!passes).then_some(End::Private(reason)));
         }
+        let now = feed.latest();
+        let is_new = |changed: fn(&Shot, &Shot) -> bool| now.as_ref().is_some_and(|now| changed(now, &seen.shot));
+        // The user changed the screen while the model was thinking, or it changed by itself: the places it was told
+        // about are not there any more.
+        if waited && (!first || is_new(Shot::differs_from)) {
+            log.add("（用户自己动了一下，画面变了）");
+            return Ok(None);
+        }
+        let elsewhere = window != seen.window && (step.action.aims() || (first && step.action.types()));
+        if elsewhere || (step.action.aims() && !log.leapt && is_new(Shot::leapt_from)) {
+            log.stale = true;
+            log.add("（画面突然变了，后面的动作没有做）");
+            return Ok(None);
+        }
+        first = false;
         if (step.action.types() || step.action.spot().is_some()) && capture::out_of_reach(window, step.action.spot()) {
             return Ok(Some(End::Failed(as_administrator(&title))));
         }
         let wary = safety::needs_consent(&step.action, step.label.as_deref(), &process, &title, &job.workspace);
         let ask = wary.or_else(|| (live_tier == ControlSafetyTier::ConfirmEvery).then(|| "每一步都先问你".to_string()));
         if let Some(reason) = ask {
-            if !consent(app, &said, &reason, seen, step.action.spot()).await? {
-                note(app, job, round, &step, &say, tier, (&process, &title), started, "没有得到同意");
-                return Ok(Some(End::Declined(format!("「{said}」没有得到同意，先停在这里"))));
+            match consent(app, turn, &said, &reason, seen, step.action.spot()).await? {
+                Some(true) if capture::window_in_front().0 != window => {
+                    log.add(&format!("{said} → 没有做，前面换了一个窗口"));
+                    return Ok(None);
+                }
+                Some(true) => {}
+                Some(false) => {
+                    note(app, job, round, &step, &say, tier, (&process, &title), started, "没有得到同意");
+                    return Ok(Some(End::Declined(format!("「{said}」没有得到同意，先停在这里"))));
+                }
+                None => {
+                    log.add(&format!("{said} → 没有做，用户说了别的"));
+                    return Ok(None);
+                }
             }
         }
         // The pointer sets off first, to be there when it happens.
-        annotate::act(app, seen.sight.area, &step.action);
-        if log.before.is_none() {
-            log.before = capture::grab_screen(seen.sight.area, GLANCE_WIDTH).ok();
+        annotate::act(app, seen.shot.area, &step.action);
+        let spot = step.action.spot().filter(|_| step.action.aims());
+        if let Some(spot) = spot {
+            spotlight::show(seen.sight.around(spot));
+            log.missed = step.label.is_none().then(|| seen.sight.closer(spot));
         }
-        let outcome = perform(&step.action, window).await;
+        let at = Instant::now();
+        log.acted = Some((log.acted.map_or(at, |(first, _)| first), at));
+        let crowded = spot.is_some_and(|s| seen.sight.is_crowded(s));
+        let outcome = perform(&step.action, window, crowded).await;
         let line = match &outcome {
             Ok(out) => out.clone(),
             Err(e) => format!("没做成：{e}"),
@@ -910,47 +1076,39 @@ async fn carry_out(
             log.failed = Some(line);
             return Ok(None);
         }
-        // What comes next may be clicked on something that is only now appearing.
-        let pause = if step.action.types() { 30 } else { 80 };
-        tokio::time::sleep(Duration::from_millis(pause)).await;
+        // Keys are taken in order. A click may bring up what the next action is about.
+        if !step.action.types() {
+            tokio::time::sleep(Duration::from_millis(40)).await;
+        }
     }
     Ok(None)
 }
 
 /// Waits until the user has done the step they were shown: their hands moved, let go, and the screen is another one.
 /// Something they say to it also ends the wait.
-async fn until_done_by_hand(app: &AppHandle, seen: &Look) -> Result<(), End> {
+async fn until_done_by_hand(app: &AppHandle, feed: &Feed, turn: u64, seen: &Look) -> Result<(), End> {
     /// Hands that never moved count as off for ages.
     const LONG_AGO_MS: u64 = 3_600_000;
     input_monitor::forget_hand();
     let mut acted = !input_monitor::raw_input_monitor_ready();
-    let before = capture::grab_screen(seen.sight.area, GLANCE_WIDTH).ok();
-    loop {
+    let before = feed.latest().unwrap_or_else(|| seen.shot.clone());
+    while epoch::now() == turn {
         tokio::select! {
             end = stopped() => return Err(end),
-            _ = tokio::time::sleep(Duration::from_millis(200)) => {}
-        }
-        if !COORDINATOR.lock().unwrap().added.is_empty() {
-            return Ok(());
+            _ = tokio::time::sleep(Duration::from_millis(100)) => {}
         }
         let idle = input_monitor::hand_idle_ms();
         acted |= idle < LONG_AGO_MS;
         if !acted || idle < HANDS_OFF_MS {
             continue;
         }
-        let Some(before) = &before else { return Ok(()) };
-        if capture::grab_screen(seen.sight.area, GLANCE_WIDTH).is_ok_and(|now| now.differs_from(before)) {
+        // Dark means that they are at something private; the next round waits for that to be over.
+        if feed.hidden() || feed.latest().is_some_and(|now| now.differs_from(&before)) {
             annotate::next_step(app);
-            return Ok(());
+            break;
         }
     }
-}
-
-async fn look_off_thread(patience: Duration) -> Result<Look, End> {
-    tauri::async_runtime::spawn_blocking(move || look(patience))
-        .await
-        .map_err(|e| End::Failed(format!("看屏幕时出错：{e}")))?
-        .map_err(End::Failed)
+    Ok(())
 }
 
 /// Writes an action down: for the bar, for the conversation and for the audit log.
@@ -1009,8 +1167,9 @@ fn note(app: &AppHandle, job: &Job, round: u32, step: &Step, say: &str, tier: &s
     );
 }
 
-/// Does one action. `window` is the one the user works in: the keys have to end up there, not in our own bar.
-async fn perform(action: &ActionPrimitive, window: isize) -> Result<String, String> {
+/// Does one action. `window` is the one the user works in: the keys have to end up there, not in our own bar. After a
+/// click between other controls the pointer steps aside, or their hints would lie over what is to be seen next.
+async fn perform(action: &ActionPrimitive, window: isize, crowded: bool) -> Result<String, String> {
     const DONE: &str = "好了";
     if let ActionPrimitive::Wait { ms } = action {
         tokio::time::sleep(Duration::from_millis(*ms)).await;
@@ -1024,7 +1183,12 @@ async fn perform(action: &ActionPrimitive, window: isize) -> Result<String, Stri
         }
         let _aside = action.spot().map(|(x, y)| capture::step_aside(x, y));
         match &action {
-            ActionPrimitive::Click { x, y, button } => computer_input::inject_click(*x, *y, button)?,
+            ActionPrimitive::Click { x, y, button } => {
+                computer_input::inject_click(*x, *y, button)?;
+                if crowded && button != "right" {
+                    computer_input::step_off(*x, *y);
+                }
+            }
             ActionPrimitive::DoubleClick { x, y } => computer_input::inject_double_click(*x, *y)?,
             ActionPrimitive::Drag { from_x, from_y, to_x, to_y } => computer_input::inject_drag(*from_x, *from_y, *to_x, *to_y)?,
             ActionPrimitive::Type { text } => computer_input::inject_type(text)?,
@@ -1041,6 +1205,7 @@ async fn perform(action: &ActionPrimitive, window: isize) -> Result<String, Stri
                 bring_up_what_opened(&before);
             }
             ActionPrimitive::Wait { .. }
+            | ActionPrimitive::Zoom { .. }
             | ActionPrimitive::Mark(_)
             | ActionPrimitive::Unmark
             | ActionPrimitive::Done { .. }
@@ -1134,13 +1299,19 @@ mod tests {
     }
 
     /// How long a look takes here and what it brings.
-    #[test]
+    #[tokio::test]
     #[ignore = "needs a desktop"]
-    fn a_look_is_quick() {
+    async fn a_look_is_quick() {
+        let (window, app, _, area) = capture::window_in_front();
+        let feed = Feed::open(area, |_, _| false);
         for _ in 0..3 {
             let started = Instant::now();
-            let seen = look(Duration::from_millis(700)).unwrap();
-            println!("{:?} 控件 {} 窗口 {} {}x{}", started.elapsed(), seen.sight.elements.len(), seen.app, seen.sight.width, seen.sight.height);
+            let shot = feed.picture().await.unwrap();
+            let jpeg = shot.frame.jpeg(190 * 1024).unwrap();
+            let pictured = started.elapsed();
+            let (elements, listed) = controls(window, area, Duration::from_millis(700));
+            println!("画面 {pictured:?} {}KB，连控件 {:?}，{listed} 个有名字、共 {} 个，窗口 {app}", jpeg.len() / 1024, started.elapsed(), elements.len());
+            tokio::time::sleep(Duration::from_millis(200)).await;
         }
     }
 }

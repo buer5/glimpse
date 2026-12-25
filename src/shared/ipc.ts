@@ -339,6 +339,13 @@ let previewNotify: NotifyConfig = {
   min_secs: 0,
 };
 
+/** What the page of the Skydive bar is to do with its WebRTC connection. */
+export interface LivePeerNews {
+  id: number;
+  kind: "open" | "say" | "picture" | "sound" | "close";
+  data: string;
+}
+
 export const api = {
   getState: () =>
     isTauriRuntime() ? invoke<StateSnapshot>("get_state") : Promise.resolve(getPreviewState()),
@@ -1600,8 +1607,15 @@ export const api = {
     isTauriRuntime() ? invoke<void>("resume_computer_use_task") : Promise.resolve(),
   abortComputerUseTask: (): Promise<void> =>
     isTauriRuntime() ? invoke<void>("abort_computer_use_task") : Promise.resolve(),
-  respondComputerUseApproval: (approved: boolean): Promise<void> =>
-    isTauriRuntime() ? invoke<void>("respond_computer_use_approval", { approved }) : Promise.resolve(),
+  /** `touched`: with a finger or a pen, which Windows does not count as a mouse. */
+  respondComputerUseApproval: (approved: boolean, touched: boolean): Promise<void> =>
+    isTauriRuntime() ? invoke<void>("respond_computer_use_approval", { approved, touched }) : Promise.resolve(),
+  onLivePeer: (cb: (news: LivePeerNews) => void): Promise<UnlistenFn> => safeListen<LivePeerNews>("glimpse://live-peer", cb),
+  livePeerWanted: (): Promise<number | null> => invoke<number | null>("live_peer_wanted"),
+  livePeerAnswer: (id: number, offer: string): Promise<string> => invoke<string>("live_peer_answer", { id, offer }),
+  livePeerUp: (id: number, room: number, error?: string): Promise<void> => invoke<void>("live_peer_up", { id, room, error: error ?? null }),
+  livePeerHeard: (id: number, text: string): Promise<void> => invoke<void>("live_peer_heard", { id, text }),
+  livePeerDown: (id: number): Promise<void> => invoke<void>("live_peer_down", { id }),
   getComputerUseStatus: (): Promise<ControlRunSnapshot> =>
     isTauriRuntime()
       ? invoke<ControlRunSnapshot>("get_computer_use_status")

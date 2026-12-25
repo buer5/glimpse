@@ -18,8 +18,8 @@ pub struct UiElementNode {
     pub bounding_box: [i32; 4],
 }
 
-/// The controls of a window that can be clicked or typed into, with where they are on the screen, on a COM thread
-/// of its own that gets `timeout`.
+/// The controls of a window that can be clicked or typed into, with or without a name, and where they are on the screen,
+/// on a COM thread of its own that gets `timeout`.
 pub fn read_ui_elements(hwnd: isize, max_elements: usize, timeout: Duration) -> Vec<UiElementNode> {
     if hwnd == 0 || max_elements == 0 {
         return Vec::new();
@@ -86,8 +86,7 @@ fn read_elements_blocking(hwnd: isize, max_elements: usize) -> Vec<UiElementNode
             let (w, h) = (r.right - r.left, r.bottom - r.top);
             let name = el.CachedName().map(|s| s.to_string()).unwrap_or_default();
             let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
-            // A box to type in is worth knowing without a name; any other control without one says nothing.
-            if w <= 4 || h <= 4 || el.CachedIsPassword()?.as_bool() || (name.is_empty() && !matches!(*role, "input" | "document")) {
+            if w <= 4 || h <= 4 || el.CachedIsPassword()?.as_bool() {
                 continue;
             }
             out.push(UiElementNode { name: name.chars().take(60).collect(), role: role.to_string(), bounding_box: [r.left, r.top, w, h] });

@@ -629,7 +629,7 @@ pub enum ThinkingLevel {
 }
 
 impl ThinkingLevel {
-    fn effort(self) -> &'static str {
+    pub fn effort(self) -> &'static str {
         match self {
             ThinkingLevel::Minimal => "minimal",
             ThinkingLevel::Low => "low",

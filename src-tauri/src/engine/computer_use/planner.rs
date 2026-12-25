@@ -1,14 +1,18 @@
 //! Asks the model what to do next, on the connection the task was given.
 
+use super::live::{setup, Live, Trouble};
 use super::protocol::{parse_plan, Heard, PlanReader, Sight};
-use crate::llm::provider::{stream_completion_thinking, ChatMessageInput, ImageInput, ThinkingLevel};
+use super::transport::{dial, Address, Dialect};
+use crate::llm::provider::{stream_completion_thinking, ChatMessageInput, ImageInput, StreamUsage, ThinkingLevel};
 use crate::llm::vision_fallback::{is_vision_unsupported_error, looks_like_vision_refusal};
 use crate::state::AppState;
 use crate::storage::config::{ProviderKind, UseApiConfig, UseApiRoutingMode};
 use crate::storage::ledger;
+use base64::{engine::general_purpose::STANDARD as B64, Engine};
 use std::collections::HashMap;
 use std::sync::Mutex;
 use std::time::Duration;
+use tauri::async_runtime::JoinHandle;
 use tauri::{AppHandle, Manager};
 use tokio::sync::mpsc::UnboundedSender;
 
@@ -21,12 +25,13 @@ say 显示在屏幕上给用户看：一句话讲清眼下这一步在做什么�
 {"action":"open","name":"应用名"}  打开应用
 {"action":"url","url":"https://…"}  用默认浏览器打开网页，搜索也直接打开搜索结果的网址
 {"action":"focus","title":"窗口标题里的字"}  切到已经打开的窗口
-{"action":"click","el":12}  点控件。列表里没有的才用 "x"、"y"，是截图里的像素。可加 "double":true、"button":"right"
+{"action":"click","el":12}  点控件。列表里没有的才用 "x"、"y"。可加 "double":true、"button":"right"
 {"action":"type","el":12,"text":"…","clear":true,"enter":true}  输入文字；el、clear（先清空）、enter（最后回车）都可省略
 {"action":"key","keys":["ctrl","s"]}
 {"action":"scroll","direction":"down","amount":5}  可加 el
 {"action":"drag","from":[x,y],"to":[x,y]}
 {"action":"wait","ms":800}
+{"action":"zoom","x":500,"y":500}  图标太小太密、看不清时，下一张画面放大这附近。放在最后
 {"action":"mark","shape":"circle","el":12,"text":"点这里"}  在屏幕上批注，不碰任何东西。没有控件编号时用 "x"、"y"、"w"、"h"。text 是旁边的字，color 是 white、teal、blue、amber、red，都可省略。shape：
   circle 圈出、box 框出、underline 下划线、arrow 箭头指向；strike 划掉
   text 醒目的一句话；note 细线引出的小字说明，适合一处一条的点评
@@ -36,6 +41,8 @@ say 显示在屏幕上给用户看：一句话讲清眼下这一步在做什么�
 {"action":"unmark"}  擦掉所有批注
 {"action":"done"}  做完了。用户在问问题或要你找东西时加 "summary":"答案"，其他时候不加
 {"action":"ask","question":"…"}
+
+坐标一律是 0–1000：左上角 0,0，右下角 1000,1000，横竖各按画面的宽和高算，跟截图有多少像素无关。
 
 规则：
 1. 要快。不用看结果就能接着做的动作一次全写进 do，做完不必再看就把 done 也放进去。能用 open、url、快捷键的就不去点。
@@ -58,14 +65,29 @@ struct Endpoint {
     model: String,
 }
 
+impl Endpoint {
+    /// Where to open a session, for a model that is talked to live.
+    fn live(&self) -> Option<Address> {
+        let dialect = Dialect::of(self.provider, &self.base_url, &self.model)?;
+        // The time limit is for opening it. What is open stays.
+        let client = crate::engine::agent_tools::proxied_client(Duration::from_secs(12));
+        Some(Address { client, dialect, base_url: self.base_url.clone(), key: self.key.clone(), model: self.model.clone() })
+    }
+}
+
 /// The endpoints of a channel. They are kept for the whole task, so that only the first question opens a connection.
 pub struct Planner {
     cloud: Option<Endpoint>,
     local: Option<Endpoint>,
     /// The model turned a picture down: from then on it works from the controls alone.
     blind: bool,
+    live: Option<Live>,
+    opening: Option<JoinHandle<Result<Live, String>>>,
     pub cost_usd: f64,
 }
+
+/// A picture for the model is at most this large.
+const PICTURE_BYTES: usize = 190 * 1024;
 
 /// The least thinking each model turned out to take, `None` for one that takes no level at all. Choosing the next click
 /// needs little of it, and it is most of the wait.
@@ -81,6 +103,68 @@ fn think_otherwise(model: &str, level: ThinkingLevel) {
     THINKS.lock().unwrap().get_or_insert_default().insert(model.to_string(), next);
 }
 
+fn about_thinking(error: &str) -> bool {
+    ["reasoning", "think", "effort", "minimal"].iter().any(|w| error.contains(w))
+}
+
+/// Opens a session with as little thinking as the model takes.
+async fn open(app: AppHandle, to: Address) -> Result<Live, String> {
+    loop {
+        let thinking = least_thinking(&to.model);
+        let session = setup(&to, SYSTEM, thinking);
+        let started = async { Live::start(&to, dial(&app, &to, session.clone()).await?, session).await }.await;
+        match (started, thinking) {
+            (Err(e), Some(level)) if about_thinking(&e) => think_otherwise(&to.model, level),
+            (started, _) => {
+                if let Ok(live) = &started {
+                    crate::storage::logs::append("control", &format!("实时会话接通了：{}", live.name()));
+                }
+                return started;
+            }
+        }
+    }
+}
+
+/// Passes on what of an answer was not heard while it was written. `Err` when it cannot be read.
+fn finish(reply: &str, sight: &Sight, heard: Progress, out: &UnboundedSender<Heard>) -> Result<(), String> {
+    match parse_plan(reply, sight) {
+        Ok(plan) => {
+            if !heard.said && !plan.say.is_empty() {
+                let _ = out.send(Heard::Say(plan.say));
+            }
+            for step in plan.steps.into_iter().skip(heard.steps) {
+                let _ = out.send(Heard::Do(step));
+            }
+            Ok(())
+        }
+        Err(_) if heard.steps > 0 => Ok(()),
+        Err(e) => Err(e),
+    }
+}
+
+/// What of an answer was passed on already.
+#[derive(Clone, Copy, Default)]
+struct Progress {
+    said: bool,
+    steps: usize,
+}
+
+impl Progress {
+    fn pass_on(&mut self, heard: Vec<Heard>, out: &UnboundedSender<Heard>) {
+        for heard in heard {
+            match &heard {
+                Heard::Do(_) => self.steps += 1,
+                _ => self.said = true,
+            }
+            let _ = out.send(heard);
+        }
+    }
+}
+
+fn unreadable(e: &str) -> (String, String) {
+    (format!("\n你刚才的回答用不了（{e}）。只输出规定的 JSON 对象。"), format!("模型没有按格式回答：{e}"))
+}
+
 /// What the model is told in one round.
 pub struct Question<'a> {
     pub goal: &'a str,
@@ -90,7 +174,11 @@ pub struct Question<'a> {
     pub title: &'a str,
     pub windows: &'a [String],
     pub sight: &'a Sight,
-    pub jpeg_base64: &'a str,
+    pub jpeg: &'a [u8],
+    /// Tells one picture from another.
+    pub picture: u64,
+    /// The picture is a part of the screen, enlarged.
+    pub enlarged: bool,
     /// What is drawn on the screen under a name. It is not in the picture.
     pub drawn: &'a [String],
     /// Rounds in a row that changed nothing on the screen.
@@ -120,12 +208,15 @@ impl Question<'_> {
         if !self.windows.is_empty() {
             out.push_str(&format!("打开的窗口：{}\n", self.windows.join(" | ")));
         }
-        out.push_str(&format!("截图大小：{}x{}\n", self.sight.width, self.sight.height));
-        if self.sight.elements.is_empty() {
-            out.push_str("这个窗口读不到控件，按截图里的位置点。");
+        if self.enlarged {
+            out.push_str("这张画面是屏幕的一小块，放大了。坐标以这张画面为准，做完会回到整个屏幕。\n");
+        }
+        let listed = &self.sight.elements[..self.sight.listed];
+        if listed.is_empty() {
+            out.push_str("读不到控件，按画面里的位置点。");
         } else {
-            out.push_str("控件（编号 类型 名称 @在截图里的位置）：\n");
-            for (i, el) in self.sight.elements.iter().enumerate() {
+            out.push_str("控件（编号 类型 名称 @x,y）：\n");
+            for (i, el) in listed.iter().enumerate() {
                 let (x, y) = self.sight.in_picture(el);
                 out.push_str(&format!("{} {} {} @{x},{y}\n", i + 1, el.role, el.name));
             }
@@ -163,8 +254,91 @@ impl Planner {
             local: endpoint(ProviderKind::OpenAiCompatible, &channel.local_base_url, "", &channel.local_model, patience),
             cloud,
             blind: false,
+            live: None,
+            opening: None,
             cost_usd: 0.0,
         }
+    }
+
+    /// Opens the session of a live model while the first look is still being taken.
+    pub fn warm_up(&mut self, app: &AppHandle, mode: UseApiRoutingMode) {
+        if order(mode, self.local.is_some(), self.cloud.is_some(), 0).first() == Some(&"cloud_model") {
+            if let Some(to) = self.cloud.as_ref().and_then(Endpoint::live) {
+                self.opening = Some(tauri::async_runtime::spawn(open(app.clone(), to)));
+            }
+        }
+    }
+
+    /// How large a picture may be.
+    pub fn room(&self) -> usize {
+        /// What fits through every connection, for as long as there is none.
+        const ANYWHERE: usize = 116 * 1024;
+        match (&self.live, &self.opening) {
+            (Some(live), _) => live.room().min(PICTURE_BYTES),
+            (None, Some(_)) => ANYWHERE,
+            (None, None) => PICTURE_BYTES,
+        }
+    }
+
+    /// Shows a picture to a session that is open, ahead of the question about it.
+    pub fn show(&mut self, jpeg: &[u8], picture: u64) {
+        if let Some(live) = self.live.as_mut().filter(|l| l.is_up()) {
+            live.show(jpeg, picture);
+        }
+    }
+
+    async fn session(&mut self, app: &AppHandle, to: &Address) -> Result<&mut Live, String> {
+        self.live.take_if(|l| !l.is_up());
+        if self.live.is_none() {
+            let opened = match &mut self.opening {
+                Some(opening) => opening.await.map_err(|e| e.to_string()),
+                None => Ok(open(app.clone(), to.clone()).await),
+            };
+            self.opening = None;
+            self.live = Some(opened??);
+        }
+        Ok(self.live.as_mut().expect("opened above"))
+    }
+
+    fn bill(&mut self, app: &AppHandle, session_id: Option<&str>, usage: &StreamUsage) {
+        let st = app.state::<AppState>();
+        let conn = st.db.lock().unwrap();
+        let origin = ledger::Origin { source: ledger::source::COMPUTER_USE, session_id };
+        let _ = ledger::record(&conn, chrono::Utc::now().timestamp(), origin, usage);
+        self.cost_usd += ledger::estimate_cost_micros(&conn, usage) as f64 / 1_000_000.0;
+    }
+
+    async fn ask_live(&mut self, app: &AppHandle, to: &Address, q: &Question<'_>, session_id: Option<&str>, out: &UnboundedSender<Heard>) -> Result<(), String> {
+        let mut text = q.text();
+        let mut error = String::new();
+        // Once more for a connection that broke, and for an answer that cannot be read.
+        for _ in 0..3 {
+            let live = self.session(app, to).await?;
+            live.show(q.jpeg, q.picture);
+            let mut reader = PlanReader::default();
+            let mut heard = Progress::default();
+            let answer = live.ask(&text, |more| heard.pass_on(reader.read(more, q.sight), out), || super::barge_in(app)).await;
+            match answer {
+                Ok(answer) => {
+                    if let Some(usage) = answer.usage {
+                        let provider = self.cloud.as_ref().map(|c| format!("{:?}", c.provider)).unwrap_or_default();
+                        self.bill(app, session_id, &StreamUsage { model: to.model.clone(), provider, ..usage });
+                    }
+                    let Err(e) = finish(&answer.plan, q.sight, heard, out) else { return Ok(()) };
+                    let (again, told) = unreadable(&e);
+                    text.push_str(&again);
+                    error = told;
+                }
+                // Part of it is being done already; the next look tells how to go on.
+                Err(_) if heard.steps > 0 => return Ok(()),
+                Err(Trouble::Lost(e)) => {
+                    self.live = None;
+                    error = e;
+                }
+                Err(Trouble::Refused(e)) => return Err(e),
+            }
+        }
+        Err(error)
     }
 
     /// Asks for the next plan and passes each part of it on as soon as it is written. `Ok` once all of it was.
@@ -195,35 +369,30 @@ impl Planner {
         session_id: Option<&str>,
         out: &UnboundedSender<Heard>,
     ) -> Result<(), String> {
+        if let Some(to) = self.cloud.as_ref().filter(|_| tier == "cloud_model").and_then(Endpoint::live) {
+            return self.ask_live(app, &to, q, session_id, out).await;
+        }
         let mut text = q.text();
         let mut error = String::new();
         let mut asked_again = false;
         // One more try for an answer that cannot be read, and for each thing the model turns out not to take.
         for _ in 0..5 {
             let to = (if tier == "local_model" { &self.local } else { &self.cloud }).as_ref().ok_or("没有这个连接")?;
-            let picture = (!self.blind).then(|| ImageInput { mime_type: "image/jpeg".into(), base64_data: q.jpeg_base64.to_string() });
+            let picture = (!self.blind).then(|| ImageInput { mime_type: "image/jpeg".into(), base64_data: B64.encode(q.jpeg) });
             let shown = picture.is_some();
             let messages = [ChatMessageInput { role: "user".into(), content: text.clone(), image: picture }];
             let thinking = least_thinking(&to.model);
             let mut reader = PlanReader::default();
-            let (mut said, mut steps) = (false, 0);
+            let mut heard = Progress::default();
             let answer = stream_completion_thinking(
                 &to.client, to.provider, &to.base_url, &to.key, &to.model, SYSTEM, &messages, thinking,
-                |more| {
-                    for heard in reader.read(more, q.sight) {
-                        match &heard {
-                            Heard::Do(_) => steps += 1,
-                            _ => said = true,
-                        }
-                        let _ = out.send(heard);
-                    }
-                },
+                |more| heard.pass_on(reader.read(more, q.sight), out),
             )
             .await;
             let (reply, usage) = match answer {
                 Ok(r) => r,
                 // Part of it is being done already; the next look tells how to go on.
-                Err(_) if steps > 0 => return Ok(()),
+                Err(_) if heard.steps > 0 => return Ok(()),
                 Err(e) if shown && is_vision_unsupported_error(&e) => {
                     self.blind = true;
                     error = "这个模型看不了截图，换一个能看图的模型".into();
@@ -233,7 +402,7 @@ impl Planner {
                     continue;
                 }
                 Err(e) => match thinking {
-                    Some(level) if ["reasoning", "think", "effort", "minimal"].iter().any(|w| e.contains(w)) => {
+                    Some(level) if about_thinking(&e) => {
                         think_otherwise(&to.model, level);
                         error = e;
                         continue;
@@ -241,32 +410,18 @@ impl Planner {
                     _ => return Err(e),
                 },
             };
-            {
-                let st = app.state::<AppState>();
-                let conn = st.db.lock().unwrap();
-                let origin = ledger::Origin { source: ledger::source::COMPUTER_USE, session_id };
-                let _ = ledger::record(&conn, chrono::Utc::now().timestamp(), origin, &usage);
-                self.cost_usd += ledger::estimate_cost_micros(&conn, &usage) as f64 / 1_000_000.0;
-            }
-            match parse_plan(&reply, q.sight) {
-                Ok(plan) => {
-                    if !said && !plan.say.is_empty() {
-                        let _ = out.send(Heard::Say(plan.say));
-                    }
-                    for step in plan.steps.into_iter().skip(steps) {
-                        let _ = out.send(Heard::Do(step));
-                    }
-                    return Ok(());
-                }
-                Err(_) if steps > 0 => return Ok(()),
+            self.bill(app, session_id, &usage);
+            match finish(&reply, q.sight, heard, out) {
+                Ok(()) => return Ok(()),
                 Err(_) if shown && looks_like_vision_refusal(&reply) => {
                     self.blind = true;
                     error = "这个模型看不了截图，换一个能看图的模型".into();
                 }
                 Err(e) if !asked_again => {
                     asked_again = true;
-                    text.push_str(&format!("\n你刚才的回答用不了（{e}）。只输出规定的 JSON 对象。"));
-                    error = format!("模型没有按格式回答：{e}");
+                    let (again, told) = unreadable(&e);
+                    text.push_str(&again);
+                    error = told;
                 }
                 Err(_) => break,
             }
@@ -293,9 +448,8 @@ mod tests {
     #[test]
     fn a_question_tells_what_was_done_and_where_things_are() {
         let sight = Sight {
-            width: 1280,
-            height: 720,
             area: (0, 0, 2560, 1440),
+            listed: 1,
             elements: vec![UiElementNode { role: "button".into(), name: "保存".into(), bounding_box: [100, 200, 80, 40] }],
         };
         let text = Question {
@@ -307,12 +461,14 @@ mod tests {
             title: "无标题",
             windows: &["无标题".into(), "微信".into()],
             sight: &sight,
-            jpeg_base64: "",
+            jpeg: &[],
+            picture: 1,
+            enlarged: false,
             stuck: 0,
             guide: false,
         }
         .text();
-        for part in ["目标：存成 a.txt", "用户补充：放在桌面", "1. 打开记事本", "无标题 | 微信", "截图大小：1280x720", "1 button 保存 @70,110"] {
+        for part in ["目标：存成 a.txt", "用户补充：放在桌面", "1. 打开记事本", "无标题 | 微信", "1 button 保存 @55,153"] {
             assert!(text.contains(part), "{part}\n{text}");
         }
     }

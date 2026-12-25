@@ -714,6 +714,9 @@ fn mic_thread(app: AppHandle, rx: Receiver<Cmd>, stop: Arc<AtomicBool>, mut read
             }
             let offset = s.audio.len();
             s.audio.extend_from_slice(&frame_samples);
+            if s.target == Target::Assistant && !echo_only {
+                crate::engine::computer_use::hear(&frame_samples);
+            }
             let guarded = s.chime_played && s.started.elapsed() < CHIME_GUARD;
             let vad_speaking = if echo_only {
                 false
@@ -760,6 +763,9 @@ fn mic_thread(app: AppHandle, rx: Receiver<Cmd>, stop: Arc<AtomicBool>, mut read
                         offset.saturating_sub(RATE * 3 / 10)
                     });
                     s.speech_started = Instant::now();
+                    if s.target == Target::Assistant {
+                        crate::engine::computer_use::barge_in(&app);
+                    }
                 }
             }
 
@@ -776,6 +782,7 @@ fn mic_thread(app: AppHandle, rx: Receiver<Cmd>, stop: Arc<AtomicBool>, mut read
             if done_talking && s.last_voice.duration_since(s.speech_started) < MIN_SPEECH {
                 s.speech_from = None;
                 done_talking = false;
+                crate::engine::computer_use::heard_nothing(&app);
             }
             let too_long = s.started.elapsed() >= max;
             let nothing_said = s.speech_from.is_none() && !s.hold && s.started.elapsed() >= s.no_speech_timeout;
@@ -1063,6 +1070,9 @@ fn abandon(app: &AppHandle, target: Target, why: Option<&str>) {
     SESSION_ACTIVE.store(false, Ordering::Relaxed);
     latest_partial_store().lock().unwrap().clear();
     set_visual(app, None);
+    if target == Target::Assistant {
+        crate::engine::computer_use::heard_nothing(app);
+    }
     match why {
         Some(msg) => emit(app, event("error", target, msg)),
         None => emit(app, event("idle", target, "")),
@@ -1492,9 +1502,11 @@ fn asr_thread(app: AppHandle, rx: Receiver<Job>, busy: Arc<AtomicBool>) {
                             crate::engine::voice::log_voice("ignored short noise hallucination");
                             set_visual(&app, None);
                             emit(&app, event("idle", target, ""));
+                            crate::engine::computer_use::heard_nothing(&app);
                         } else if text.is_empty() {
                             set_visual(&app, None);
                             emit(&app, event("error", target, "没听清，再说一次"));
+                            crate::engine::computer_use::heard_nothing(&app);
                         } else {
                             deliver(&app, target, text);
                         }
@@ -1502,10 +1514,12 @@ fn asr_thread(app: AppHandle, rx: Receiver<Job>, busy: Arc<AtomicBool>) {
                     Ok(_) => {
                         set_visual(&app, None);
                         emit(&app, event("error", target, "没听清，再说一次"));
+                        crate::engine::computer_use::heard_nothing(&app);
                     }
                     Err(e) => {
                         set_visual(&app, None);
                         emit(&app, event("error", target, e));
+                        crate::engine::computer_use::heard_nothing(&app);
                     }
                 }
             }

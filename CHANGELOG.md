@@ -1,5 +1,14 @@
 # Changelog
 
+## 4.0.1
+
+-   **日历账号一键登录**（[oauth.rs](src-tauri/src/engine/sync_connectors/oauth.rs)、[CalendarSection.tsx](src/workspace/settings/CalendarSection.tsx)）：在「设置 → 日历与同步 → 同步的账号」点「用 Google 登录」或「用 Microsoft 登录」，在浏览器里同意后自动回来开始同步。
+    -   等待时可以取消；Google 的权限没有勾全时会直接说明；同一个账号再登录一次，沿用原来选好的日历。
+    -   浏览器的回应来得慢时也能收到。
+    -   iCloud 需要 Apple 的 App 专用密码，页面上直接带你去生成。
+    -   仍然可以用自己注册的应用。
+-   **新版微信默认不扫屏**（[config.rs](src-tauri/src/storage/config.rs)）：默认名单加入 `Weixin.exe`；原来名单里有 `WeChat.exe` 的，升级时一并补上。
+
 ## 4.0.0
 
 -   **漫游引导**（[Tour.tsx](src/workspace/Tour.tsx)）：第一次打开 4.0 时，带你在真实界面里走一遍：首页、对话、规划、Bots、Team、生态、通知、隐私、搜索、小球与快捷键；还没接模型时先带你去填。

@@ -3947,10 +3947,20 @@ pub fn list_sync_accounts(
 }
 
 #[tauri::command]
+pub fn one_click_sign_ins() -> Vec<crate::storage::sync_accounts::SyncProvider> {
+    crate::engine::sync_connectors::oauth::one_click_providers()
+}
+
+#[tauri::command]
+pub fn cancel_oauth_connect() {
+    crate::engine::sync_connectors::oauth::cancel_sign_in();
+}
+
+#[tauri::command]
 pub async fn start_oauth_connect(
     app: AppHandle,
     provider: String,
-    client_id: String,
+    client_id: Option<String>,
     client_secret: Option<String>,
     label: Option<String>,
 ) -> Result<crate::storage::sync_accounts::SyncAccountView, String> {

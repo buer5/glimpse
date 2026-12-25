@@ -1232,6 +1232,7 @@ impl Default for AppConfig {
             theme: "system".to_string(),
             blacklist_processes: vec![
                 "WeChat.exe".to_string(),
+                "Weixin.exe".to_string(),
                 "QQ.exe".to_string(),
                 "Telegram.exe".to_string(),
                 "1Password.exe".to_string(),
@@ -1564,7 +1565,7 @@ pub fn config_path() -> PathBuf {
 }
 
 /// The newest step of `migrate`.
-const CONFIG_VERSION: u32 = 2;
+const CONFIG_VERSION: u32 = 3;
 
 /// One-time changes to a config written by an older version; `true` when something changed.
 fn migrate(cfg: &mut AppConfig) -> bool {
@@ -1577,8 +1578,13 @@ fn migrate(cfg: &mut AppConfig) -> bool {
     }
     // 4.0.0-beta.12: early betas wrote "only show what it would do" into every config, so Skydive never did anything.
     // It can still be picked in the settings.
-    if cfg.use_api.safety_tier == ControlSafetyTier::DryRun {
+    if cfg.config_version < 2 && cfg.use_api.safety_tier == ControlSafetyTier::DryRun {
         cfg.use_api.safety_tier = ControlSafetyTier::GuardedAuto;
+    }
+    // 4.0.1: WeChat 4 runs as Weixin.exe. Whoever keeps WeChat off the screen reading means that one too.
+    let listed = |name: &str| cfg.blacklist_processes.iter().any(|p| p.eq_ignore_ascii_case(name));
+    if listed("WeChat.exe") && !listed("Weixin.exe") {
+        cfg.blacklist_processes.push("Weixin.exe".into());
     }
     cfg.config_version = CONFIG_VERSION;
     true
@@ -1650,6 +1656,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn wechat_is_kept_out_under_both_its_names() {
+        let list = |names: &[&str]| {
+            let mut cfg = AppConfig { config_version: 2, blacklist_processes: names.iter().map(|n| n.to_string()).collect(), ..AppConfig::default() };
+            assert!(migrate(&mut cfg));
+            cfg.blacklist_processes
+        };
+        assert_eq!(list(&["wechat.exe", "QQ.exe"]), ["wechat.exe", "QQ.exe", "Weixin.exe"]);
+        assert_eq!(list(&["WeChat.exe", "weixin.exe"]).len(), 2);
+        assert_eq!(list(&["QQ.exe"]), ["QQ.exe"]);
+        assert!(AppConfig::default().blacklist_processes.contains(&"Weixin.exe".to_string()));
+    }
+
+    #[test]
     fn an_older_config_has_today_switched_off_once() {
         // A file from before the field reads it as 0.
         let mut old = AppConfig { today_on_open: true, config_version: 0, ..AppConfig::default() };
@@ -1668,6 +1687,10 @@ mod tests {
         assert_eq!(newer.use_api.safety_tier, ControlSafetyTier::GuardedAuto);
         newer.use_api.safety_tier = ControlSafetyTier::DryRun;
         assert!(!migrate(&mut newer));
+        // Picked again after that step, it stays.
+        newer.config_version = 2;
+        assert!(migrate(&mut newer));
+        assert_eq!(newer.use_api.safety_tier, ControlSafetyTier::DryRun);
         let mut fresh = AppConfig::default();
         assert!(!fresh.today_on_open);
         assert!(!migrate(&mut fresh));

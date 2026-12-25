@@ -101,6 +101,7 @@ import type {
   SkydiveAct,
   SkydiveScene,
   SyncAccountView,
+  SyncProvider,
   SyncedItem,
   ReminderItem,
   ReminderRepeat,
@@ -1642,16 +1643,20 @@ export const api = {
     isTauriRuntime() ? safeListen<void>("glimpse://calendar-updated", () => cb()) : Promise.resolve(() => {}),
   listSyncAccounts: (): Promise<SyncAccountView[]> =>
     isTauriRuntime() ? invoke<SyncAccountView[]>("list_sync_accounts") : Promise.resolve([]),
+  /** Who can be signed in to without a client ID of your own. */
+  oneClickSignIns: (): Promise<SyncProvider[]> =>
+    isTauriRuntime() ? invoke<SyncProvider[]>("one_click_sign_ins") : Promise.resolve(["google", "outlook"]),
+  cancelOAuthConnect: (): Promise<void> => (isTauriRuntime() ? invoke<void>("cancel_oauth_connect") : Promise.resolve()),
   startOAuthConnect: (
     provider: "google" | "outlook",
-    clientId: string,
+    clientId?: string,
     clientSecret?: string,
     label?: string,
   ): Promise<SyncAccountView> =>
     isTauriRuntime()
       ? invoke<SyncAccountView>("start_oauth_connect", {
           provider,
-          clientId,
+          clientId: clientId ?? null,
           clientSecret: clientSecret ?? null,
           label: label ?? null,
         })

@@ -810,6 +810,8 @@ fn main() {
             commands::voice_rewrite_apply,
             commands::list_sync_accounts,
             commands::start_oauth_connect,
+            commands::one_click_sign_ins,
+            commands::cancel_oauth_connect,
             commands::connect_icloud_account,
             commands::disconnect_sync_account,
             commands::update_sync_selections,

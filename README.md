@@ -112,6 +112,14 @@ pnpm tauri build               # installer in src-tauri/target/release/bundle/ns
 cd src-tauri; cargo test       # back-end tests
 ```
 
+One-click sign-in for Google and Microsoft calendars needs your own app registrations at build time, in the environment or in `.env.local` (not committed). Without them the settings ask for a client ID.
+
+```ini
+GLIMPSE_GOOGLE_CLIENT_ID=      # OAuth client, type "Desktop app"
+GLIMPSE_GOOGLE_CLIENT_SECRET=
+GLIMPSE_MICROSOFT_CLIENT_ID=   # "Mobile and desktop applications", redirect URI http://localhost
+```
+
 See [CHANGELOG.md](CHANGELOG.md) for what changed in each version.
 
 ## License

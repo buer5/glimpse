@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { formatWhen } from "../../shared/format";
 import { RefreshIcon } from "../../shared/icons";
 import { api } from "../../shared/ipc";
@@ -18,73 +18,143 @@ const PROVIDERS: readonly { id: SyncProvider; label: string }[] = [
 
 const STATUS: Record<string, string> = { ok: "已同步", offline: "没连上，会自动重试", error: "同步出错", syncing: "正在同步" };
 
-/** Signs in to a calendar account. The password or token stays on this computer, encrypted. */
-function Connect({ onConnected, onCancel }: { onConnected: () => Promise<void>; onCancel?: () => void }) {
-  const [provider, setProvider] = useState<SyncProvider>("google");
-  const [form, setForm] = useState({ id: "", secret: "", url: "", label: "" });
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
-  const set = (patch: Partial<typeof form>) => setForm((f) => ({ ...f, ...patch }));
-  const icloud = provider === "icloud";
+/** The page where Apple makes the password that stands in for a sign-in. */
+const APPLE_PASSWORDS = "https://account.apple.com/account/manage";
+const SIGN_INS: readonly { id: SyncProvider; label: string }[] = [
+  { id: "google", label: "用 Google 登录" },
+  { id: "outlook", label: "用 Microsoft 登录" },
+  { id: "icloud", label: "接入 iCloud" },
+];
 
-  const connect = async (e: FormEvent) => {
-    e.preventDefault();
-    setBusy(true);
+/** Signs in to a calendar account: one click and the browser, or a form where there is something to fill in. */
+function Connect({ onConnected, onCancel }: { onConnected: () => Promise<void>; onCancel?: () => void }) {
+  const [oneClick, setOneClick] = useState<SyncProvider[] | null>(null);
+  const [asking, setAsking] = useState<SyncProvider | null>(null);
+  const [waiting, setWaiting] = useState(false);
+  const [error, setError] = useState("");
+  const [form, setForm] = useState({ id: "", secret: "", url: "", label: "" });
+  // A sign-in you gave up on must not speak up later.
+  const turn = useRef(0);
+  useEffect(() => {
+    api.oneClickSignIns().then(setOneClick).catch(() => setOneClick([]));
+    return () => {
+      if (turn.current > 0) void api.cancelOAuthConnect();
+    };
+  }, []);
+  const run = async (op: () => Promise<SyncAccountView>) => {
+    const mine = ++turn.current;
+    setWaiting(true);
     setError("");
-    const [id, secret, url, label] = [form.id, form.secret, form.url, form.label].map((s) => s.trim());
     try {
-      if (icloud) await api.connectIcloudAccount(id, secret, url || undefined, label || undefined);
-      else await api.startOAuthConnect(provider, id, secret || undefined, label || undefined);
-      await onConnected();
+      await op();
+      if (mine === turn.current) await onConnected();
     } catch (err) {
-      setError(String(err));
-      setBusy(false);
+      if (mine === turn.current) setError(String(err));
+    } finally {
+      if (mine === turn.current) setWaiting(false);
     }
+  };
+  const stop = () => {
+    turn.current += 1;
+    setWaiting(false);
+    void api.cancelOAuthConnect();
+  };
+  const ask = (provider: SyncProvider | null) => {
+    setAsking(provider);
+    setForm({ id: "", secret: "", url: "", label: "" });
+    setError("");
+  };
+  const pick = (provider: SyncProvider) => {
+    if (provider === "icloud" || !oneClick?.includes(provider)) ask(provider);
+    else void run(() => api.startOAuthConnect(provider));
+  };
+
+  if (!asking)
+    return (
+      <div className="ui-block space-y-3">
+        <div className="grid grid-cols-3 gap-2">
+          {SIGN_INS.map((p) => (
+            <button key={p.id} type="button" disabled={waiting || !oneClick} onClick={() => pick(p.id)} className="ui-btn">
+              {p.label}
+            </button>
+          ))}
+        </div>
+        <div className="flex items-center gap-1.5">
+          <span role="status" className={`flex-1 text-ui ${error ? "text-[var(--danger)]" : "text-[var(--text-muted)]"}`}>
+            {error || (waiting ? "在浏览器里登录，完成后会自动回来" : "登录信息加密后只存在本机")}
+          </span>
+          {waiting ? (
+            <button type="button" onClick={stop} className="ui-btn">
+              取消登录
+            </button>
+          ) : (
+            <>
+              {oneClick && oneClick.length > 0 && (
+                <button type="button" onClick={() => ask("google")} className="ui-link text-ui">
+                  用自己注册的应用
+                </button>
+              )}
+              {onCancel && (
+                <button type="button" onClick={onCancel} className="ui-btn">
+                  取消
+                </button>
+              )}
+            </>
+          )}
+        </div>
+      </div>
+    );
+
+  const icloud = asking === "icloud";
+  const connect = (e: FormEvent) => {
+    e.preventDefault();
+    const [id, secret, url, label] = [form.id, form.secret, form.url, form.label].map((v) => v.trim());
+    void run(() => (icloud ? api.connectIcloudAccount(id, secret, url || undefined, label || undefined) : api.startOAuthConnect(asking, id, secret || undefined, label || undefined)));
   };
   const input = (key: keyof typeof form, label: string, hint = "", secret = false) => (
     <Field label={label}>
-      <input aria-label={label} type={secret ? "password" : "text"} spellCheck={false} value={form[key]} placeholder={hint} onChange={(e) => set({ [key]: e.target.value })} className="ui-input" />
+      <input aria-label={label} type={secret ? "password" : "text"} spellCheck={false} value={form[key]} placeholder={hint} onChange={(e) => setForm((f) => ({ ...f, [key]: e.target.value }))} className="ui-input" />
     </Field>
   );
   return (
-    <form onSubmit={(e) => void connect(e)} className="ui-block space-y-4">
-      <Segmented
-        fill
-        label="哪家的日历"
-        value={provider}
-        options={PROVIDERS}
-        onChange={(p) => {
-          setProvider(p);
-          set({ id: "", secret: "" });
-          setError("");
-        }}
-      />
+    <form onSubmit={connect} className="ui-block space-y-4">
+      {!icloud && <Segmented fill label="哪家的应用" value={asking} options={PROVIDERS.filter((p) => p.id !== "icloud")} onChange={ask} />}
       <div className="grid grid-cols-2 gap-3">
         {icloud ? (
           <>
             {input("id", "Apple ID", "name@icloud.com")}
-            {input("secret", "App 专用密码", "在 Apple 账户网站生成", true)}
+            {input("secret", "App 专用密码", "xxxx-xxxx-xxxx-xxxx", true)}
             {input("url", "CalDAV 地址", "留空就用 iCloud")}
           </>
         ) : (
           <>
-            {input("id", "Client ID", provider === "google" ? "Google Cloud 里桌面应用的 OAuth 客户端" : "Microsoft Entra 里注册的应用")}
-            {provider === "google" && input("secret", "Client Secret", "没有就留空", true)}
+            {input("id", "Client ID", asking === "google" ? "Google Cloud 里桌面应用的 OAuth 客户端" : "Microsoft Entra 里注册的应用")}
+            {asking === "google" && input("secret", "Client Secret", "没有就留空", true)}
           </>
         )}
         {input("label", "叫什么", "可以不填")}
       </div>
       <div className="flex items-center gap-1.5">
-        <span className={`flex-1 text-ui ${error ? "text-[var(--danger)]" : "text-[var(--text-muted)]"}`}>
-          {error || (icloud ? "密码加密后只存在本机" : busy ? "在浏览器里登录，完成后会自动回来" : "会打开浏览器登录，令牌加密后只存在本机")}
+        <span role="status" className={`flex-1 text-ui ${error ? "text-[var(--danger)]" : "text-[var(--text-muted)]"}`}>
+          {error || (waiting && !icloud ? "在浏览器里登录，完成后会自动回来" : "")}
+          {icloud && !error && (
+            <button type="button" onClick={() => void api.browserOpenExternal(APPLE_PASSWORDS)} className="ui-link">
+              去 Apple 生成专用密码
+            </button>
+          )}
         </span>
-        {onCancel && (
-          <button type="button" onClick={onCancel} className="ui-btn">
-            取消
-          </button>
-        )}
-        <button type="submit" disabled={busy || !form.id.trim() || (icloud && !form.secret.trim())} className="ui-btn-primary">
-          {busy ? "正在连接" : icloud ? "连接" : "去浏览器登录"}
+        <button
+          type="button"
+          onClick={() => {
+            if (waiting) stop();
+            else ask(null);
+          }}
+          className="ui-btn"
+        >
+          {waiting ? "取消登录" : "返回"}
+        </button>
+        <button type="submit" disabled={waiting || !form.id.trim() || (icloud && !form.secret.trim())} className="ui-btn-primary">
+          {waiting ? "正在连接" : icloud ? "连接" : "去浏览器登录"}
         </button>
       </div>
     </form>

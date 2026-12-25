@@ -5,7 +5,7 @@ use crate::engine::agent_tools::proxied_client;
 use crate::engine::model_manager::sha256_bytes;
 use crate::state::AppState;
 use crate::storage::sync_accounts::{
-    get_account, update_credentials, upsert_account, SyncAccountRecord, SyncAccountView,
+    get_account, list_account_views, update_credentials, upsert_account, SyncAccountRecord, SyncAccountView,
     SyncCredentials, SyncProvider,
 };
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -16,6 +16,7 @@ use serde::Deserialize;
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::TcpListener;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Manager};
 
@@ -27,6 +28,36 @@ const GOOGLE_SCOPES: &str = "https://www.googleapis.com/auth/calendar.events htt
 const OUTLOOK_AUTH_URL: &str = "https://login.microsoftonline.com/common/oauth2/v2.0/authorize";
 const OUTLOOK_TOKEN_URL: &str = "https://login.microsoftonline.com/common/oauth2/v2.0/token";
 const OUTLOOK_SCOPES: &str = "offline_access User.Read Calendars.ReadWrite Tasks.ReadWrite";
+
+/// The sign-in under way; a newer one or a cancel ends it.
+static SIGN_IN: AtomicU64 = AtomicU64::new(0);
+
+/// Glimpse's own registration and its secret, when this build has one. Desktop apps are public clients:
+/// PKCE protects the sign-in, not the secret.
+fn built_in(provider: SyncProvider) -> Option<(&'static str, Option<&'static str>)> {
+    let (id, secret) = match provider {
+        SyncProvider::Google => (option_env!("GLIMPSE_GOOGLE_CLIENT_ID"), option_env!("GLIMPSE_GOOGLE_CLIENT_SECRET")),
+        SyncProvider::Outlook => (option_env!("GLIMPSE_MICROSOFT_CLIENT_ID"), None),
+        SyncProvider::Icloud => (None, None),
+    };
+    id.filter(|id| !id.is_empty()).map(|id| (id, secret))
+}
+
+/// Who can be signed in to with nothing to fill in.
+pub fn one_click_providers() -> Vec<SyncProvider> {
+    [SyncProvider::Google, SyncProvider::Outlook].into_iter().filter(|p| built_in(*p).is_some()).collect()
+}
+
+pub fn cancel_sign_in() {
+    SIGN_IN.fetch_add(1, Ordering::Relaxed);
+}
+
+/// Google lets each permission be ticked or left out on its page.
+fn missing_scopes(provider: SyncProvider, granted: Option<&str>) -> bool {
+    let Some(granted) = granted.filter(|_| provider == SyncProvider::Google) else { return false };
+    let granted: Vec<&str> = granted.split_whitespace().collect();
+    GOOGLE_SCOPES.split(' ').filter(|s| !s.ends_with("userinfo.email")).any(|s| !granted.contains(&s))
+}
 
 pub fn pkce_pair() -> (String, String) {
     let raw = format!(
@@ -82,6 +113,8 @@ struct TokenResponse {
     refresh_token: Option<String>,
     #[serde(default)]
     expires_in: Option<i64>,
+    #[serde(default)]
+    scope: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -130,30 +163,37 @@ fn parse_callback_request(req_text: &str) -> HashMap<String, String> {
 fn wait_for_loopback_code(
     listener: TcpListener,
     expected_state: &str,
+    turn: u64,
     timeout: Duration,
 ) -> Result<String, String> {
     listener.set_nonblocking(true).map_err(|e| e.to_string())?;
     let deadline = Instant::now() + timeout;
     loop {
         if Instant::now() >= deadline {
-            return Err("浏览器授权超时，请重新发起连接".into());
+            return Err("等了很久没有收到登录结果，请再登录一次".into());
+        }
+        if SIGN_IN.load(Ordering::Relaxed) != turn {
+            return Err("已取消登录".into());
         }
         match listener.accept() {
             Ok((mut stream, _)) => {
+                // It takes over the listener's non-blocking mode, and browsers open connections before they have something to ask.
+                let _ = stream.set_nonblocking(false);
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
                 let mut buf = [0u8; 8192];
                 let n = stream.read(&mut buf).unwrap_or(0);
                 let req = String::from_utf8_lossy(&buf[..n]);
                 let params = parse_callback_request(&req);
 
-                let (title, msg, result) = if let Some(err) = params.get("error") {
+                let ours = params.get("state").map(String::as_str) == Some(expected_state);
+                let (title, msg, result) = if let Some(err) = params.get("error").filter(|_| ours) {
                     let desc = params.get("error_description").map(String::as_str).unwrap_or(err);
-                    ("授权未完成", format!("授权失败：{desc}"), Err(format!("OAuth 授权失败：{desc}")))
-                } else if params.get("state").map(String::as_str) != Some(expected_state) {
-                    ("授权校验失败", "State 校验不匹配，请重试。".to_string(), Err("OAuth state 校验失败".into()))
-                } else if let Some(code) = params.get("code") {
-                    ("授权已收到", "可以关闭此标签页并回到 Glimpse。".to_string(), Ok(code.clone()))
+                    let why = if err == "access_denied" { "你在浏览器里取消了登录".to_string() } else { format!("登录没有完成：{desc}") };
+                    ("登录没有完成", "可以关闭这个页面，回到 Glimpse 再试。", Err(why))
+                } else if let Some(code) = params.get("code").filter(|_| ours) {
+                    ("已经登录", "可以关闭这个页面，回到 Glimpse。", Ok(code.clone()))
                 } else {
-                    // Ignore favicon/preflight hits without code
+                    // A favicon, an empty connection or a page of an earlier sign-in.
                     let resp = "HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n";
                     let _ = stream.write_all(resp.as_bytes());
                     continue;
@@ -248,29 +288,39 @@ async fn fetch_account_email(provider: SyncProvider, access_token: &str) -> Opti
 }
 
 /// Runs OAuth 2.0 PKCE + `http://127.0.0.1:<port>` loopback callback, stores DPAPI-encrypted
-/// credentials, and triggers initial collection discovery & sync.
+/// credentials, and triggers initial collection discovery & sync. Without a `client_id` it signs in as Glimpse.
 pub async fn connect_oauth_pkce(
     app: &AppHandle,
     provider: SyncProvider,
-    client_id: String,
+    client_id: Option<String>,
     client_secret: Option<String>,
     label: Option<String>,
 ) -> Result<SyncAccountView, String> {
-    let cid = client_id.trim().to_string();
-    if cid.is_empty() {
-        return Err("请先填写 OAuth Client ID（桌面应用客户端 ID）".into());
-    }
+    let own = client_id.map(|id| id.trim().to_string()).filter(|id| !id.is_empty());
+    let as_glimpse = own.is_none();
+    let (cid, client_secret) = match own {
+        Some(id) => (id, client_secret),
+        None => built_in(provider)
+            .map(|(id, secret)| (id.to_string(), secret.map(str::to_string)))
+            .ok_or("请先填写 OAuth Client ID（桌面应用客户端 ID）")?,
+    };
+    let turn = SIGN_IN.fetch_add(1, Ordering::Relaxed) + 1;
     let listener = TcpListener::bind("127.0.0.1:0")
         .map_err(|e| format!("无法绑定本机回环回调端口：{e}"))?;
     let port = listener.local_addr().map_err(|e| e.to_string())?.port();
-    let redirect_uri = format!("http://127.0.0.1:{port}/callback");
+    // Microsoft lets the port vary only for `localhost`, and compares the path.
+    let redirect_uri = if as_glimpse && provider == SyncProvider::Outlook {
+        format!("http://localhost:{port}")
+    } else {
+        format!("http://127.0.0.1:{port}/callback")
+    };
     let state_token = uuid::Uuid::new_v4().simple().to_string();
     let (verifier, challenge) = pkce_pair();
     let auth_url = build_authorize_url(provider, &cid, &redirect_uri, &challenge, &state_token)?;
 
     open_system_browser(&auth_url)?;
     let code = tokio::task::spawn_blocking(move || {
-        wait_for_loopback_code(listener, &state_token, Duration::from_secs(180))
+        wait_for_loopback_code(listener, &state_token, turn, Duration::from_secs(300))
     })
     .await
     .map_err(|e| e.to_string())??;
@@ -284,6 +334,10 @@ pub async fn connect_oauth_pkce(
         &verifier,
     )
     .await?;
+
+    if missing_scopes(provider, tok.scope.as_deref()) {
+        return Err("日历和待办的权限没有全部勾上，请再登录一次并都勾选".into());
+    }
 
     let email = fetch_account_email(provider, &tok.access_token).await;
     let chosen_label = label
@@ -309,7 +363,9 @@ pub async fn connect_oauth_pkce(
     let account = {
         let st = app.state::<AppState>();
         let conn = st.db.lock().unwrap();
-        upsert_account(&conn, None, provider, &chosen_label, &creds)?
+        // Signed in again, it is the same account, with the calendars chosen for it.
+        let known = list_account_views(&conn)?.into_iter().find(|a| a.provider == provider && a.label == chosen_label);
+        upsert_account(&conn, known.as_ref().map(|a| a.id.as_str()), provider, &chosen_label, &creds)?
     };
 
     crate::engine::sync_connectors::sync_account(app, &account.id).await
@@ -419,6 +475,43 @@ mod tests {
         .unwrap();
         assert!(auth.contains("code_challenge_method=S256"));
         assert!(auth.contains("127.0.0.1%3A43210%2Fcallback"));
+    }
+
+    #[test]
+    fn a_late_answer_is_heard_and_a_cancel_ends_the_wait() {
+        let wait = |turn: u64| {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let at = listener.local_addr().unwrap();
+            (at, std::thread::spawn(move || wait_for_loopback_code(listener, "s1", turn, Duration::from_secs(20))))
+        };
+        let turn = SIGN_IN.fetch_add(1, Ordering::Relaxed) + 1;
+        let ask = |at, line: &str| {
+            let mut s = std::net::TcpStream::connect(at).unwrap();
+            std::thread::sleep(Duration::from_millis(300));
+            s.write_all(format!("GET {line} HTTP/1.1\r\nHost: localhost\r\n\r\n").as_bytes()).unwrap();
+            let mut page = String::new();
+            let _ = s.read_to_string(&mut page);
+            page
+        };
+        let (at, code) = wait(turn);
+        assert!(ask(at, "/favicon.ico").starts_with("HTTP/1.1 204"));
+        assert!(ask(at, "/?code=old&state=s0").starts_with("HTTP/1.1 204"));
+        assert!(ask(at, "/?code=abc&state=s1").contains("已经登录"));
+        assert_eq!(code.join().unwrap().unwrap(), "abc");
+        let (at, denied) = wait(turn);
+        ask(at, "/?error=access_denied&state=s1");
+        assert!(denied.join().unwrap().unwrap_err().contains("取消"));
+        let (_, stopped) = wait(turn);
+        cancel_sign_in();
+        assert_eq!(stopped.join().unwrap().unwrap_err(), "已取消登录");
+    }
+
+    #[test]
+    fn every_google_permission_is_needed() {
+        assert!(!missing_scopes(SyncProvider::Google, Some(GOOGLE_SCOPES)));
+        assert!(missing_scopes(SyncProvider::Google, Some("https://www.googleapis.com/auth/tasks openid")));
+        assert!(!missing_scopes(SyncProvider::Google, None));
+        assert!(!missing_scopes(SyncProvider::Outlook, Some("Calendars.ReadWrite")));
     }
 
     #[test]

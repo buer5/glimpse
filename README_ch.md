@@ -113,6 +113,14 @@ pnpm tauri build               # 安装包在 src-tauri/target/release/bundle/ns
 cd src-tauri; cargo test       # 后端测试
 ```
 
+Google 和 Microsoft 日历的一键登录要在构建时提供你注册的应用，写在环境变量或 `.env.local`（不提交）里；没有时，设置里会改为填写 Client ID。
+
+```ini
+GLIMPSE_GOOGLE_CLIENT_ID=      # OAuth 客户端，类型选「桌面应用」
+GLIMPSE_GOOGLE_CLIENT_SECRET=
+GLIMPSE_MICROSOFT_CLIENT_ID=   # 平台选「移动和桌面应用程序」，重定向 URI 填 http://localhost
+```
+
 每个版本的变化见 [CHANGELOG.md](CHANGELOG.md)。
 
 ## 许可

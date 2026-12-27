@@ -14,6 +14,7 @@ pub mod memory;
 pub mod migrations;
 pub mod profiles;
 pub mod projects;
+pub mod room;
 pub mod search;
 pub mod skills;
 pub mod sync_accounts;

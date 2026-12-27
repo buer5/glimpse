@@ -1,6 +1,6 @@
 [package]
 name = "glimpse"
-version = "4.0.3"
+version = "4.0.4"
 description = "Glimpse — Windows Low-Distraction Proactive Visual AI Companion"
 authors = ["buer5"]
 edition = "2021"
@@ -32,6 +32,7 @@ symphonia = { version = "0.5", default-features = false, features = ["mp3"] }
 flate2 = "1.1.11"
 encoding_rs = "0.8.44"
 tokio-tungstenite = { version = "0.29", default-features = false, features = ["handshake"] }
+sha2 = "0.10"
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.58", features = [

@@ -52,7 +52,7 @@ Built with Tauri 2 (Rust) and React. It works with any OpenAI-compatible API, Ge
 -   **MCP connectors**: paste a launch command or a Claude / Cursor style JSON config under 生态 → MCP in the big window to add an MCP server; its tools work in chat, Agents and voice. Read-only tools run directly, tools that change data ask first, and each tool can be set to ask, allow or off. With more than 15 tools connected, the model looks up the ones it needs instead of receiving them all.
 -   **Memory**: habits, preferences and ongoing projects, used in later conversations.
 -   **Sessions**: each conversation remembers whether it is a chat or an Agents session. Hover over your message to edit and resend it.
--   **Updates**: Settings → 通用 → 检查更新, or `/update`; one click installs the new version.
+-   **Updates**: Settings → 通用 → 检查更新, or `/update`; one click installs the new version once its SHA-256 matches the release.
 -   **Token ledger**: every call is recorded locally by use and by kind (new input, cache writes, cache reads, reasoning, output) in 15-minute buckets; `/cost` shows today's split, cache hit rate and cost from the prices you set per model, and saved model setups switch in one click.
 -   **Commands**: type `/` for the list: `/today`, `/goal`, `/plan`, `/detail`, `/btw`, `/rewind`, `/diff`, `/remind`, `/cost`, `/context`, `/compact`, `/export` and more.
 

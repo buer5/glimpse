@@ -559,8 +559,9 @@ struct Look {
     title: String,
 }
 
-/// The controls on the screen that can be told to the model, and after them the ones without a name.
-fn controls(window: isize, part: Area, patience: Duration) -> (Vec<UiElementNode>, usize) {
+/// The controls on the screen that can be told to the model, and after them the ones without a name; how many can be told,
+/// and how many of those are in the window itself.
+fn controls(window: isize, part: Area, patience: Duration) -> (Vec<UiElementNode>, usize, usize) {
     const MOST: usize = 160;
     const MOST_LISTED: usize = 80;
     // The taskbar is where the other windows are.
@@ -571,10 +572,11 @@ fn controls(window: isize, part: Area, patience: Duration) -> (Vec<UiElementNode
         // A box to type in is worth telling without a name; any other control without one says nothing.
         .partition(|e| !e.name.is_empty() || matches!(e.role.as_str(), "input" | "document"));
     listed.truncate(MOST_LISTED);
+    let of_window = listed.len();
     listed.extend(taskbar.join().unwrap_or_default().into_iter().filter(|e| on_area(e, part) && !e.name.is_empty()));
     let count = listed.len();
     listed.append(&mut nameless);
-    (listed, count)
+    (listed, count, of_window)
 }
 
 fn on_area(el: &UiElementNode, (left, top, right, bottom): Area) -> bool {
@@ -744,6 +746,8 @@ async fn at_once(app: &AppHandle, job: &Job) -> Option<End> {
 }
 
 async fn rounds(app: &AppHandle, job: &Job) -> Result<End, End> {
+    /// With fewer the window is mostly a picture itself.
+    const ENOUGH_CONTROLS: usize = 8;
     /// Numbers the pictures, across all tasks.
     static PICTURES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
     let mut planner = Planner::new(&job.channel, job.api_key.as_deref());
@@ -757,6 +761,7 @@ async fn rounds(app: &AppHandle, job: &Job) -> Result<End, End> {
     let mut closer: Option<Area> = None;
     let mut last_shown: Option<(u64, Arc<Shot>)> = None;
     let mut leapt = false;
+    let mut must_see = false;
     let mut stuck = 0;
     let mut errors = 0;
 
@@ -765,7 +770,7 @@ async fn rounds(app: &AppHandle, job: &Job) -> Result<End, End> {
         // Everything from here on belongs to this turn. What the user says later ends it.
         let turn = epoch::now();
         let guide = current_snapshot().safety_tier == ControlSafetyTier::DryRun;
-        if let Some(reason) = quota::check_computer_use_budget(0, 0, (planner.cost_usd * 1_000_000.0) as u64, job.channel.max_cost_usd_per_task) {
+        if let Some(reason) = quota::check_computer_use_budget(0, 0, planner.against_limit, job.channel.max_cost_usd_per_task) {
             return Ok(End::Failed(reason));
         }
         let (mut window, mut process, mut title, mut area) = capture::window_in_front();
@@ -808,7 +813,7 @@ async fn rounds(app: &AppHandle, job: &Job) -> Result<End, End> {
         };
         last_shown = near.is_none().then(|| (picture, shot.clone()));
         planner.show(&jpeg, picture);
-        let ((elements, listed), slow) = reading.await.map_err(|e| End::Failed(format!("看屏幕时出错：{e}")))?;
+        let ((elements, listed, of_window), slow) = reading.await.map_err(|e| End::Failed(format!("看屏幕时出错：{e}")))?;
         if slow {
             patience = Duration::from_millis(250);
         }
@@ -834,6 +839,7 @@ async fn rounds(app: &AppHandle, job: &Job) -> Result<End, End> {
             jpeg: &jpeg,
             picture,
             enlarged: part.is_some(),
+            can_do_without: !guide && !must_see && stuck == 0 && part.is_none() && of_window >= ENOUGH_CONTROLS,
             drawn: &drawn,
             stuck,
             guide,
@@ -881,6 +887,7 @@ async fn rounds(app: &AppHandle, job: &Job) -> Result<End, End> {
         done_so_far.append(&mut log.did);
         leapt = log.stale;
         closer = log.closer;
+        must_see = log.must_see;
         if let Some(why) = log.failed {
             errors += 1;
             if errors >= 5 {
@@ -917,6 +924,8 @@ struct RoundLog {
     opened: bool,
     /// When the first and the last action that touched the screen were about to happen.
     acted: Option<(Instant, Instant)>,
+    /// The model could not go on without a picture.
+    must_see: bool,
     /// The part of the screen to look at more closely.
     closer: Option<Area>,
     /// Where a click went that hit nothing known.
@@ -974,6 +983,10 @@ async fn carry_out(
                 return Ok(Some(End::Done(summary.clone())));
             }
             ActionPrimitive::AskHuman { question } => return Ok(Some(End::NeedsUser(question.clone()))),
+            ActionPrimitive::Look => {
+                log.must_see = true;
+                return Ok(None);
+            }
             ActionPrimitive::Zoom { x, y } => {
                 log.closer = Some(seen.sight.closer((*x, *y)));
                 return Ok(None);
@@ -1206,6 +1219,7 @@ async fn perform(action: &ActionPrimitive, window: isize, crowded: bool) -> Resu
             }
             ActionPrimitive::Wait { .. }
             | ActionPrimitive::Zoom { .. }
+            | ActionPrimitive::Look
             | ActionPrimitive::Mark(_)
             | ActionPrimitive::Unmark
             | ActionPrimitive::Done { .. }
@@ -1309,7 +1323,7 @@ mod tests {
             let shot = feed.picture().await.unwrap();
             let jpeg = shot.frame.jpeg(190 * 1024).unwrap();
             let pictured = started.elapsed();
-            let (elements, listed) = controls(window, area, Duration::from_millis(700));
+            let (elements, listed, _) = controls(window, area, Duration::from_millis(700));
             println!("画面 {pictured:?} {}KB，连控件 {:?}，{listed} 个有名字、共 {} 个，窗口 {app}", jpeg.len() / 1024, started.elapsed(), elements.len());
             tokio::time::sleep(Duration::from_millis(200)).await;
         }

@@ -18,6 +18,8 @@ pub enum ActionPrimitive {
     Wait { ms: u64 },
     /// Looks at the surroundings of a place at full sharpness.
     Zoom { x: i32, y: i32 },
+    /// Wants to see the screen, after a question that came without a picture.
+    Look,
     /// Draws on the screen instead of touching it.
     Mark(Drawing),
     /// Wipes off what was drawn.
@@ -310,6 +312,7 @@ impl ActionPrimitive {
             }
             Self::Wait { .. } => "等一下".into(),
             Self::Zoom { .. } => "看仔细一点".into(),
+            Self::Look => "看一眼画面".into(),
             Self::Mark(d) if d.shape == Shape::Strike => on("划掉"),
             Self::Mark(d) if !d.text.is_empty() => format!("标注「{}」", short(&d.text, 18)),
             Self::Mark(_) => on("标出"),
@@ -567,6 +570,7 @@ fn read_action(v: &Value, sight: &Sight, out: &mut Vec<Step>) -> Result<(), Stri
             let (x, y) = sight.to_screen(x, y)?;
             push(ActionPrimitive::Zoom { x, y }, None);
         }
+        "look" => push(ActionPrimitive::Look, None),
         "mark" | "annotate" | "highlight" | "draw" => {
             let points: Vec<(i32, i32)> =
                 v["points"].as_array().into_iter().flatten().filter_map(pair).map(|(x, y)| sight.to_screen(x, y)).collect::<Result<_, _>>()?;

@@ -1617,7 +1617,7 @@ dependencies = [
 
 [[package]]
 name = "glimpse"
-version = "4.0.3"
+version = "4.0.4"
 dependencies = [
  "auto-launch",
  "base64 0.22.1",
@@ -1634,6 +1634,7 @@ dependencies = [
  "rusqlite",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "symphonia",
  "tauri",
  "tauri-build",

@@ -2,7 +2,7 @@
 //! for the same thing; these catch the tips that still only restate what the window already
 //! shows, or repeat one given a moment ago.
 
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 
 /// Share of a hook's words that, all found in the window, make it a restatement.
 const RESTATE_COVERAGE: f32 = 0.75;
@@ -137,9 +137,108 @@ impl RecentTips {
     }
 }
 
+/// Windows the model had nothing to say about. They are asked about less and less often, and one that is read as text
+/// only once something new stands in it.
+#[derive(Debug, Default)]
+pub struct QuietWindows {
+    seen: HashMap<(String, String), Quiet>,
+}
+
+#[derive(Debug)]
+struct Quiet {
+    times: u32,
+    asked: i64,
+    /// Its words then, and how often they spoke of trouble. Empty when it was looked at as a picture.
+    words: HashSet<String>,
+    trouble: usize,
+}
+
+const TROUBLE: &[&str] = &[
+    "error", "failed", "failure", "exception", "panic", "denied", "timeout", "timed out", "fatal", "错误", "失败", "报错", "异常", "超时", "拒绝", "中断",
+];
+
+fn trouble_in(text: &str) -> usize {
+    let text = text.to_lowercase();
+    TROUBLE.iter().map(|w| text.matches(w).count()).sum()
+}
+
+/// Counters, times and spinners in a title do not make it another window.
+fn window_key(app: &str, title: &str) -> (String, String) {
+    (app.to_lowercase(), title.chars().filter(|c| c.is_alphabetic()).flat_map(char::to_lowercase).collect())
+}
+
+impl QuietWindows {
+    /// It was quiet the last times, so it can wait a little longer.
+    pub fn rests(&self, app: &str, title: &str, now: i64) -> bool {
+        const FIRST_REST_SECS: i64 = 5 * 60;
+        const LONGEST_REST_SECS: i64 = 30 * 60;
+        self.seen.get(&window_key(app, title)).is_some_and(|q| {
+            q.times >= 2 && now - q.asked < (FIRST_REST_SECS << (q.times - 2).min(8)).min(LONGEST_REST_SECS)
+        })
+    }
+
+    /// Hardly a word in it is new since it was quiet, and there is no new trouble.
+    pub fn says_nothing_new(&self, app: &str, title: &str, text: &str) -> bool {
+        const NEW_SHARE: f32 = 0.1;
+        let Some(q) = self.seen.get(&window_key(app, title)).filter(|q| !q.words.is_empty()) else { return false };
+        let words = words(text);
+        let new = words.difference(&q.words).count();
+        trouble_in(text) <= q.trouble && (new as f32) < words.len() as f32 * NEW_SHARE
+    }
+
+    pub fn was_quiet(&mut self, app: &str, title: &str, text: Option<&str>, now: i64) {
+        const FORGET_AFTER_SECS: i64 = 2 * 3600;
+        self.seen.retain(|_, q| now - q.asked < FORGET_AFTER_SECS);
+        let q = self.seen.entry(window_key(app, title)).or_insert(Quiet { times: 0, asked: now, words: HashSet::new(), trouble: 0 });
+        q.times += 1;
+        q.asked = now;
+        q.words = text.map(words).unwrap_or_default();
+        q.trouble = text.map_or(0, trouble_in);
+    }
+
+    /// There was something to say, so it is worth looking again soon.
+    pub fn spoke(&mut self, app: &str, title: &str) {
+        self.seen.remove(&window_key(app, title));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_window_that_stays_quiet_is_asked_about_less_often() {
+        let mut quiet = QuietWindows::default();
+        let (app, title) = ("WindowsTerminal.exe", "build (3)");
+        quiet.was_quiet(app, title, None, 0);
+        assert!(!quiet.rests(app, title, 10));
+        quiet.was_quiet(app, title, None, 140);
+        // The number in the title goes up, and it is still the same window.
+        assert!(quiet.rests(app, "build (4)", 400) && !quiet.rests(app, title, 441));
+        assert!(!quiet.rests(app, "other project", 400));
+        for i in 1..20 {
+            quiet.was_quiet(app, title, None, 140 + i);
+        }
+        assert!(quiet.rests(app, title, 1900) && !quiet.rests(app, title, 159 + 1800));
+        quiet.spoke(app, title);
+        assert!(!quiet.rests(app, title, 200));
+    }
+
+    #[test]
+    fn text_is_asked_about_again_once_something_new_stands_in_it() {
+        let mut quiet = QuietWindows::default();
+        let before: String = (0..60).map(|i| format!("compiling crate{i:03} ")).collect();
+        assert!(!quiet.says_nothing_new("t", "b", &before));
+        quiet.was_quiet("t", "b", Some(&before), 0);
+        assert!(quiet.says_nothing_new("t", "b", &format!("{before} compiling crate061")));
+        assert!(!quiet.says_nothing_new("t", "b", &format!("{before} error: mismatched types")));
+        let more: String = (100..120).map(|i| format!("linking part{i} ")).collect();
+        assert!(!quiet.says_nothing_new("t", "b", &format!("{before} {more}")));
+        // Trouble that was there already is not news.
+        quiet.was_quiet("t", "b", Some(&format!("{before} error: mismatched types")), 9);
+        assert!(quiet.says_nothing_new("t", "b", &format!("{before} error: mismatched types")));
+        assert!(!quiet.says_nothing_new("t", "b", &format!("{before} error: mismatched types error: again")));
+    }
 
     const QUOTA_PAGE: &str = "某 AI 助手 - 对话\n额度不足，请升级套餐以继续使用\n升级套餐\n新对话\n[输入框·发消息] ";
 

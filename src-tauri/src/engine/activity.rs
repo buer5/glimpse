@@ -6,15 +6,29 @@ use crate::state::AppState;
 use crate::storage::config::AppMode;
 use crate::win::capture::{check_privacy_blacklist, get_foreground_context, is_lock_screen};
 use crate::win::input_monitor::get_system_idle_ms;
-use std::time::Duration;
+use crate::storage::room;
+use std::time::{Duration, Instant};
 use tauri::{AppHandle, Manager};
 
 const SAMPLE_EVERY: Duration = Duration::from_secs(15);
+/// While the drive stays full.
+const TELL_AGAIN: Duration = Duration::from_secs(3 * 3600);
 
 pub fn spawn(app: AppHandle) {
     tauri::async_runtime::spawn(async move {
+        let mut told: Option<Instant> = None;
         loop {
             tokio::time::sleep(SAMPLE_EVERY).await;
+            if room::is_low() {
+                if told.is_none_or(|t| t.elapsed() >= TELL_AGAIN) {
+                    told = Some(Instant::now());
+                    let line = format!("{}，先不记扫屏和知识库了，腾点空间吧", room::describe());
+                    crate::storage::logs::append("app", &line);
+                    crate::state::show_hook_phrase(&app, line, 20);
+                }
+                continue;
+            }
+            told = None;
             if get_system_idle_ms() >= crate::engine::state_machine::AFK_THRESHOLD_MS {
                 continue;
             }

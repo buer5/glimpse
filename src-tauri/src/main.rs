@@ -335,7 +335,10 @@ fn main() {
         engine::updater::cleanup_downloads();
     });
     let silent_startup = std::env::args().any(|a| a == "--silent");
-    let app_state = AppState::new(silent_startup).expect("Failed to initialize Glimpse AppState");
+    let app_state = AppState::new(silent_startup).unwrap_or_else(|e| {
+        storage::logs::append("app", &format!("启动失败：{e}"));
+        win::say_and_quit(&format!("Glimpse 打不开自己的数据，没有启动。{}。\n\n{e}", storage::room::describe()))
+    });
     // Mark any Agent runs that were mid-flight when Glimpse last exited as resumable checkpoints.
     if let Err(e) = engine::agent::mark_interrupted_checkpoints(&app_state.db.lock().unwrap()) {
         storage::logs::append("app", &format!("agent checkpoints: {e}"));

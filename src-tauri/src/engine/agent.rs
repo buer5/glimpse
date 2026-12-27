@@ -144,7 +144,7 @@ impl RunBudget {
         }
         if self.max_cost_micros > 0 && self.cost_micros >= self.max_cost_micros {
             return Some(format!(
-                "已达到单次花费预算上限（已用 ${:.4} / 上限 ${:.4}）",
+                "已达到单次花费预算上限（已用约 ${:.4} / 上限 ${:.4}）",
                 self.cost_micros as f64 / 1_000_000.0,
                 self.max_cost_micros as f64 / 1_000_000.0
             ));
@@ -1686,7 +1686,7 @@ async fn run_loop(
 
         {
             let conn = st.db.lock().unwrap();
-            let step_cost = crate::storage::ledger::estimate_cost_micros(&conn, &usage);
+            let step_cost = crate::storage::ledger::cost_for_limit(&conn, &usage);
             budget.tokens_used = budget.tokens_used.saturating_add(usage.input_tokens + usage.output_tokens);
             budget.cost_micros = budget.cost_micros.saturating_add(step_cost);
             let _ = record_usage(&conn, &usage, false, crate::storage::ledger::Origin { source: crate::storage::ledger::source::AGENT, session_id: Some(session_id) });

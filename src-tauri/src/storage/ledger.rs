@@ -262,6 +262,21 @@ pub fn estimate_cost_micros(conn: &Connection, usage: &StreamUsage) -> u64 {
         .unwrap_or(0)
 }
 
+/// What a call counts against a limit in dollars. A model without a price counts as a dear one, or the limit would
+/// never be reached; the ledger itself keeps showing such a call as unpriced.
+pub fn cost_for_limit(conn: &Connection, usage: &StreamUsage) -> u64 {
+    let kinds = Kinds::of(usage);
+    let known = effective_pricing(conn).ok().and_then(|table| price_for(&table, &usage.model));
+    let guess = || Pricing {
+        model: String::new(),
+        input_micros: 3_000_000,
+        cache_write_micros: 3_000_000,
+        cache_read_micros: 300_000,
+        output_micros: 15_000_000,
+    };
+    known.unwrap_or_else(guess).cost_micros(&kinds)
+}
+
 /// Writes one call into the ledger.
 pub fn record(conn: &Connection, ts: i64, origin: Origin<'_>, usage: &StreamUsage) -> Result<(), String> {
     let kinds = Kinds::of(usage);

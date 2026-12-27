@@ -3,6 +3,7 @@
 use crate::state::show_hook_phrase;
 use serde::Serialize;
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use tauri::{AppHandle, Emitter};
 
 const RELEASES_API: &str = "https://api.github.com/repos/buer5/glimpse/releases/latest";
@@ -207,6 +208,32 @@ pub async fn check(app: &AppHandle) -> Result<UpdateInfo, String> {
     })
 }
 
+/// The SHA-256 GitHub worked out for an installer when it was uploaded.
+async fn published_sha256(url: &str) -> Result<String, String> {
+    let releases: Value = client(20)
+        .get(RELEASES_LIST_API)
+        .header("User-Agent", "Glimpse-updater")
+        .header("Accept", "application/vnd.github+json")
+        .send()
+        .await
+        .and_then(|r| r.error_for_status())
+        .map_err(|e| format!("连不上 GitHub：{e}"))?
+        .json()
+        .await
+        .map_err(|e| format!("读取版本列表失败：{e}"))?;
+    sha256_of(&releases, url).ok_or_else(|| "发布页上没有这个安装包的校验值，没有安装".to_string())
+}
+
+fn sha256_of(releases: &Value, url: &str) -> Option<String> {
+    let mut assets = releases.as_array()?.iter().filter_map(|r| r["assets"].as_array()).flatten();
+    let digest = assets.find(|a| a["browser_download_url"] == url)?["digest"].as_str()?;
+    Some(digest.strip_prefix("sha256:")?.to_lowercase())
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
 /// Downloads the installer into `~/.glimpse/updates`, starts it and quits, so the installer can
 /// replace the running program.
 pub async fn install(app: &AppHandle, url: &str) -> Result<(), String> {
@@ -214,6 +241,7 @@ pub async fn install(app: &AppHandle, url: &str) -> Result<(), String> {
         return Err("安装包地址不在 Glimpse 的发布页里".into());
     }
     let name = url.rsplit('/').next().unwrap_or("Glimpse-setup.exe").to_string();
+    let wanted = published_sha256(url).await?;
     let bytes = client(600)
         .get(url)
         .header("User-Agent", "Glimpse-updater")
@@ -224,9 +252,8 @@ pub async fn install(app: &AppHandle, url: &str) -> Result<(), String> {
         .bytes()
         .await
         .map_err(|e| format!("下载安装包失败：{e}"))?;
-    // An NSIS installer starts with the PE header "MZ"; anything else is an error page.
-    if bytes.len() < 1_000_000 || !bytes.starts_with(b"MZ") {
-        return Err("下载到的文件不是完整的安装包，稍后再试".into());
+    if hex(&Sha256::digest(&bytes)) != wanted {
+        return Err("下载到的安装包和发布页上的不一样，没有安装。稍后再试".into());
     }
     let dir = crate::storage::config::app_data_dir().join("updates");
     std::fs::create_dir_all(&dir).map_err(|e| format!("创建下载目录失败：{e}"))?;
@@ -272,7 +299,18 @@ pub fn cleanup_downloads() {
 
 #[cfg(test)]
 mod tests {
-    use super::parse_version;
+    use super::*;
+
+    #[test]
+    fn an_installer_is_checked_against_what_was_published() {
+        let url = "https://github.com/buer5/glimpse/releases/download/v1/Glimpse_1_x64-setup.exe";
+        let releases = serde_json::json!([
+            { "assets": [] },
+            { "assets": [{ "browser_download_url": "https://other", "digest": "sha256:00" }, { "browser_download_url": url, "digest": "sha256:BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD" }] },
+        ]);
+        assert_eq!(sha256_of(&releases, url).unwrap(), hex(&Sha256::digest(b"abc")));
+        assert!(sha256_of(&releases, "https://nowhere").is_none());
+    }
 
     #[test]
     fn versions_compare_numerically() {

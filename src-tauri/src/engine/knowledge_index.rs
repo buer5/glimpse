@@ -68,6 +68,9 @@ pub fn spawn(app: AppHandle) {
 }
 
 fn pass(app: &AppHandle) -> Result<(), String> {
+    if crate::storage::room::is_low() {
+        return Err(format!("{}，这次不更新知识库", crate::storage::room::describe()));
+    }
     let conn = knowledge::open()?;
     let report = |progress: Option<Progress>| {
         *PROGRESS.lock().unwrap() = progress;

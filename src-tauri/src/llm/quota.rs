@@ -44,7 +44,7 @@ pub fn check_computer_use_budget(
         let cap_micros = (max_cost_usd * 1_000_000.0).round() as u64;
         if cost_micros >= cap_micros {
             return Some(format!(
-                "操控任务已达费用上限（${:.4}/${max_cost_usd:.2}）",
+                "操控任务已达费用上限（约 ${:.4}/${max_cost_usd:.2}）",
                 cost_micros as f64 / 1_000_000.0
             ));
         }

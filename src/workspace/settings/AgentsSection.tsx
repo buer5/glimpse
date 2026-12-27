@@ -25,6 +25,8 @@ const TOKENS: readonly Preset[] = [
   { value: 1_000_000, label: "100 万" },
 ];
 
+const UNPRICED = "没设单价的模型，按每百万 token 输入 3 美元、输出 15 美元粗算";
+
 /** Working the desktop: how far it goes alone, and what it did. */
 function DesktopControl() {
   const { control: c, error, update } = useControl();
@@ -42,7 +44,7 @@ function DesktopControl() {
       <Row title="一次最多几步">
         <NumberField label="一次最多几步" min={1} max={500} step={5} value={c.max_steps_per_task} onCommit={(n) => void update({ max_steps_per_task: Math.round(n) })} unit="步" presets={inUnit("步", [15, 30, 60, 100])} />
       </Row>
-      <Row title="一次最多花多少">
+      <Row title="一次最多花多少" desc={UNPRICED}>
         <NumberField label="一次最多花多少美元" min={0} max={100} step={0.1} value={c.max_cost_usd_per_task} onCommit={(n) => void update({ max_cost_usd_per_task: n })} unit="美元" none="不限" presets={DOLLARS} />
       </Row>
       <Toggle label="操作时的轻微音效" checked={c.sounds} onChange={(sounds) => void update({ sounds })} />
@@ -207,7 +209,7 @@ export function AgentsSection({ config: { cfg, update }, onOpenMcp }: { config: 
           <Row title="Token" desc="到了会存好进度停下。单独指定某一次：在消息前加 /budget 50k">
             <NumberField label="一次任务的 token 上限" min={0} step={10000} value={tokens} onCommit={(n) => void update({ agent_max_tokens_per_run: Math.round(n) })} none="不限" presets={TOKENS} />
           </Row>
-          <Row title="花费" desc="到了会存好进度停下。单独指定某一次：/budget $0.5">
+          <Row title="花费" desc={`到了会存好进度停下。单独指定某一次：/budget $0.5。${UNPRICED}`}>
             <NumberField
               label="一次任务的花费上限，美元"
               min={0}

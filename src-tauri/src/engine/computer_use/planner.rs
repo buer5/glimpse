@@ -9,9 +9,9 @@ use crate::state::AppState;
 use crate::storage::config::{ProviderKind, UseApiConfig, UseApiRoutingMode};
 use crate::storage::ledger;
 use base64::{engine::general_purpose::STANDARD as B64, Engine};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Mutex;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tauri::async_runtime::JoinHandle;
 use tauri::{AppHandle, Manager};
 use tokio::sync::mpsc::UnboundedSender;
@@ -84,6 +84,8 @@ pub struct Planner {
     live: Option<Live>,
     opening: Option<JoinHandle<Result<Live, String>>>,
     pub cost_usd: f64,
+    /// The same in micro-dollars, with a guess for a model without a price.
+    pub against_limit: u64,
 }
 
 /// A picture for the model is at most this large.
@@ -102,6 +104,26 @@ fn think_otherwise(model: &str, level: ThinkingLevel) {
     let next = (level == ThinkingLevel::Minimal).then_some(ThinkingLevel::Low);
     THINKS.lock().unwrap().get_or_insert_default().insert(model.to_string(), next);
 }
+
+/// How long each model took to begin its last answer, with a picture and without one.
+static PACE: Mutex<BTreeMap<String, Pace>> = Mutex::new(BTreeMap::new());
+
+#[derive(Clone, Copy, Default)]
+struct Pace {
+    seeing: Option<Duration>,
+    reading: Option<Duration>,
+}
+
+impl Pace {
+    /// Pictures are what keeps this model: it takes long with one, and as far as is known clearly less without.
+    fn slowed_by_pictures(self) -> bool {
+        const LONG: Duration = Duration::from_secs(5);
+        self.seeing.is_some_and(|s| s >= LONG && self.reading.is_none_or(|r| r < s.mul_f32(0.6)))
+    }
+}
+
+/// Stands in for the picture.
+const UNSEEN: &str = "\n这次没有给截图，按上面的窗口和控件来做。要看见画面才能定的（图片、颜色、清单里没有的位置、屏幕上写了什么），不要猜，只回 {\"say\":\"看一眼画面\",\"do\":[{\"action\":\"look\"}]}。\n";
 
 fn about_thinking(error: &str) -> bool {
     ["reasoning", "think", "effort", "minimal"].iter().any(|w| error.contains(w))
@@ -179,6 +201,8 @@ pub struct Question<'a> {
     pub picture: u64,
     /// The picture is a part of the screen, enlarged.
     pub enlarged: bool,
+    /// The list of controls may well be enough to go by.
+    pub can_do_without: bool,
     /// What is drawn on the screen under a name. It is not in the picture.
     pub drawn: &'a [String],
     /// Rounds in a row that changed nothing on the screen.
@@ -257,6 +281,7 @@ impl Planner {
             live: None,
             opening: None,
             cost_usd: 0.0,
+            against_limit: 0,
         }
     }
 
@@ -306,6 +331,7 @@ impl Planner {
         let origin = ledger::Origin { source: ledger::source::COMPUTER_USE, session_id };
         let _ = ledger::record(&conn, chrono::Utc::now().timestamp(), origin, usage);
         self.cost_usd += ledger::estimate_cost_micros(&conn, usage) as f64 / 1_000_000.0;
+        self.against_limit += ledger::cost_for_limit(&conn, usage);
     }
 
     async fn ask_live(&mut self, app: &AppHandle, to: &Address, q: &Question<'_>, session_id: Option<&str>, out: &UnboundedSender<Heard>) -> Result<(), String> {
@@ -378,17 +404,31 @@ impl Planner {
         // One more try for an answer that cannot be read, and for each thing the model turns out not to take.
         for _ in 0..5 {
             let to = (if tier == "local_model" { &self.local } else { &self.cloud }).as_ref().ok_or("没有这个连接")?;
-            let picture = (!self.blind).then(|| ImageInput { mime_type: "image/jpeg".into(), base64_data: B64.encode(q.jpeg) });
+            let unseen = !self.blind && q.can_do_without && PACE.lock().unwrap().get(&to.model).is_some_and(|p| p.slowed_by_pictures());
+            let picture = (!self.blind && !unseen).then(|| ImageInput { mime_type: "image/jpeg".into(), base64_data: B64.encode(q.jpeg) });
             let shown = picture.is_some();
-            let messages = [ChatMessageInput { role: "user".into(), content: text.clone(), image: picture }];
+            let content = if unseen { format!("{text}{UNSEEN}") } else { text.clone() };
+            let messages = [ChatMessageInput { role: "user".into(), content, image: picture }];
+            let asked = Instant::now();
+            let mut began = None;
             let thinking = least_thinking(&to.model);
             let mut reader = PlanReader::default();
             let mut heard = Progress::default();
             let answer = stream_completion_thinking(
                 &to.client, to.provider, &to.base_url, &to.key, &to.model, SYSTEM, &messages, thinking,
-                |more| heard.pass_on(reader.read(more, q.sight), out),
+                |more| {
+                    began.get_or_insert_with(|| asked.elapsed());
+                    heard.pass_on(reader.read(more, q.sight), out);
+                },
             )
             .await;
+            if let Some(began) = began {
+                let mut paces = PACE.lock().unwrap();
+                let pace = paces.entry(to.model.clone()).or_default();
+                *(if shown { &mut pace.seeing } else { &mut pace.reading }) = Some(began);
+                let with = if shown { "带图" } else { "不带图" };
+                crate::storage::logs::append("control", &format!("模型 {}ms 开始回答，{}ms 说完，{with}", began.as_millis(), asked.elapsed().as_millis()));
+            }
             let (reply, usage) = match answer {
                 Ok(r) => r,
                 // Part of it is being done already; the next look tells how to go on.
@@ -436,6 +476,16 @@ mod tests {
     use crate::win::ui_text::UiElementNode;
 
     #[test]
+    fn pictures_are_left_out_only_when_they_are_what_takes_long() {
+        let secs = |s| Some(Duration::from_secs(s));
+        assert!(!Pace::default().slowed_by_pictures());
+        assert!(!Pace { seeing: secs(3), reading: None }.slowed_by_pictures());
+        assert!(Pace { seeing: secs(12), reading: None }.slowed_by_pictures());
+        assert!(Pace { seeing: secs(12), reading: secs(2) }.slowed_by_pictures());
+        assert!(!Pace { seeing: secs(12), reading: secs(10) }.slowed_by_pictures());
+    }
+
+    #[test]
     fn a_local_model_that_gets_nowhere_gives_way() {
         use UseApiRoutingMode::*;
         assert_eq!(order(Hybrid, true, true, 0), ["local_model", "cloud_model"]);
@@ -464,6 +514,7 @@ mod tests {
             jpeg: &[],
             picture: 1,
             enlarged: false,
+            can_do_without: false,
             stuck: 0,
             guide: false,
         }

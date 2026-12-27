@@ -19,3 +19,16 @@ pub mod tts;
 pub mod stealth;
 pub mod ui_text;
 pub mod window_coordinator;
+
+/// Tells the user in a plain Windows box why Glimpse cannot start, and ends.
+pub fn say_and_quit(why: &str) -> ! {
+    #[cfg(windows)]
+    unsafe {
+        use windows::core::{w, HSTRING};
+        use windows::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR, MB_OK};
+        MessageBoxW(None, &HSTRING::from(why), w!("Glimpse"), MB_OK | MB_ICONERROR);
+    }
+    #[cfg(not(windows))]
+    eprintln!("{why}");
+    std::process::exit(1)
+}

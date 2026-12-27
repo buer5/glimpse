@@ -1,5 +1,13 @@
 # Changelog
 
+## 4.0.4
+
+-   **操控桌面少等模型**（[planner.rs](src-tauri/src/engine/computer_use/planner.rs)）：记下每个模型带图和不带图时各要多久才开口。带图明显慢、窗口里的控件又够清楚时，先按控件清单做，需要看画面时模型会自己要。两种耗时都写进 `control.log`。
+-   **扫屏更省**（[scan_guard.rs](src-tauri/src/engine/scan_guard.rs)）：同一个窗口连续两次没什么可说，就隔久一点再看，最长半小时；读文字的窗口（终端、代码、文档）没出现新内容或新报错时，不问模型。
+-   **花费上限一直有效**（[ledger.rs](src-tauri/src/storage/ledger.rs)）：没设单价的模型，按每百万 token 输入 3 美元、输出 15 美元粗算进上限。用量统计里仍显示为没有单价。
+-   **磁盘快满时先保住要紧的**（[room.rs](src-tauri/src/storage/room.rs)）：数据所在的盘不到 300 MB 时提醒你，并暂停扫屏记录、使用时长和知识库更新，把空间留给对话和设置；打不开数据时，启动会说明原因。
+-   **更新包先校验再安装**（[updater.rs](src-tauri/src/engine/updater.rs)）：下载的安装包要和发布页上的 SHA-256 一致才会运行。
+
 ## 4.0.3
 
 -   **Skydive 与 ComputerUse 更快**（[computer_use/](src-tauri/src/engine/computer_use)、[screen_feed.rs](src-tauri/src/win/screen_feed.rs)）：

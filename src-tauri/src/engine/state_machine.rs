@@ -3,7 +3,7 @@ use crate::storage::activity::decision;
 use crate::engine::async_tasks::spawn_desktop_memory_digest;
 use crate::engine::context_window::{ActivityTrail, ContextWindow};
 use crate::engine::desktop_watch::{DesktopWatch, DesktopWindow};
-use crate::engine::scan_guard::{has_concrete_help, restates_screen, RecentTips};
+use crate::engine::scan_guard::{has_concrete_help, restates_screen, QuietWindows, RecentTips};
 use crate::llm::prompts::{
     build_elsewhere_scan_prompt, build_proactive_eval_prompt, build_small_talk_prompt, extract_chat_line,
     extract_hook_and_body, extract_issue, extract_reminder, ISSUE_CATEGORY, PRIVACY_SENTINEL, SILENT_SENTINEL,
@@ -360,6 +360,9 @@ fn record_scan_usage(st: &AppState, usage: &StreamUsage) {
 
 /// Notes what a background scan concluded, for `/scans`.
 fn note_decision(st: &AppState, app_name: &str, title: &str, decision: &str, note: Option<&str>) {
+    if crate::storage::room::is_low() {
+        return;
+    }
     use crate::storage::activity::log_decision;
     if let Err(e) = log_decision(&st.db.lock().unwrap(), Utc::now().timestamp(), app_name, title, decision, note) {
         crate::storage::logs::append("app", &format!("scan decisions: {e}"));
@@ -368,6 +371,9 @@ fn note_decision(st: &AppState, app_name: &str, title: &str, decision: &str, not
 
 /// Records a concise structured summary into the local 50-row / 24h ring buffer (privacy-cleared scans only).
 fn note_scan_summary(st: &AppState, app_name: &str, title: &str, scene: &str, summary: &str, did_speak: bool, dhash: u64) {
+    if crate::storage::room::is_low() {
+        return;
+    }
     if let Err(e) = crate::storage::activity::record_scan_summary(
         &st.db.lock().unwrap(),
         Utc::now().timestamp(),
@@ -434,6 +440,7 @@ pub struct ProactiveTracker {
     pub issue_handoffs: std::collections::HashMap<String, i64>,
     /// Tips shown lately, so the same point is not made again and again.
     pub recent_tips: RecentTips,
+    pub quiet: QuietWindows,
 }
 
 impl ProactiveTracker {
@@ -694,7 +701,8 @@ fn spawn_proactive_eval(
     let is_return = matches!(trigger, TriggerKind::ReturnFollowUp(_));
     let (prev_eval_ts, chat_recent) = {
         let tr = tracker.lock().unwrap();
-        if tr.should_skip_by_dhash(frame.dhash, is_return) {
+        let rests = !is_return && tr.quiet.rests(&frame.app_name, &frame.window_title, Utc::now().timestamp());
+        if rests || tr.should_skip_by_dhash(frame.dhash, is_return) {
             frame.burn();
             return;
         }
@@ -771,6 +779,15 @@ fn spawn_proactive_eval(
         } else {
             None
         };
+        let nothing_new = !is_return
+            && window_text
+                .as_deref()
+                .is_some_and(|t| tracker.lock().unwrap().quiet.says_nothing_new(&frame.app_name, &frame.window_title, t));
+        if nothing_new {
+            frame.burn();
+            back_to_idle(&app_clone);
+            return;
+        }
         let screen_note = window_text
             .as_deref()
             .map(|t| format!("\n\n[这次没有截图，下面是通过系统无障碍接口读到的窗口文字，请把它当作画面来分析]\n{t}"))
@@ -843,11 +860,13 @@ fn spawn_proactive_eval(
                                 let mut tr = tracker.lock().unwrap();
                                 tr.record_chat(Utc::now().timestamp(), cfg.chat_per_hour, line.clone());
                                 tr.record_tip_shown(frame_dhash, line);
+                                tr.quiet.was_quiet(&frame_app, &frame_title, window_text.as_deref(), Utc::now().timestamp());
                                 return;
                             }
                         }
                     }
                     note_decision(&st, &frame_app, &frame_title, decision::SILENT, None);
+                    tracker.lock().unwrap().quiet.was_quiet(&frame_app, &frame_title, window_text.as_deref(), Utc::now().timestamp());
                     note_scan_summary(&st, &frame_app, &frame_title, &frame_scene, &silent_summary, false, frame_dhash);
                     let mut rt = st.runtime.lock().unwrap();
                     rt.visual_state =
@@ -895,6 +914,7 @@ fn spawn_proactive_eval(
                 note_decision(&st, &frame_app, &frame_title, decision::TIP, Some(&hook));
                 note_scan_summary(&st, &frame_app, &frame_title, &frame_scene, &hook, true, frame_dhash);
                 let mut tr = tracker.lock().unwrap();
+                tr.quiet.spoke(&frame_app, &frame_title);
                 tr.recent_tips.record(&hook, Utc::now().timestamp());
                 tr.record_tip_shown(frame_dhash, hook);
             }

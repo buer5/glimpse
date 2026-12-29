@@ -20,7 +20,7 @@ pub struct ModelProfile {
 }
 
 impl ModelProfile {
-    fn matches(&self, cfg: &AppConfig) -> bool {
+    pub fn matches(&self, cfg: &AppConfig) -> bool {
         self.provider == cfg.provider
             && self.base_url == cfg.base_url
             && self.light_model == cfg.light_model
@@ -42,6 +42,8 @@ pub struct ProfileView {
     pub has_key: bool,
     /// The setup in use is exactly this one.
     pub active: bool,
+    /// Asked when the main connection is out (`llm::backup`).
+    pub backup: bool,
 }
 
 pub fn list(cfg: &AppConfig) -> Vec<ProfileView> {
@@ -56,6 +58,7 @@ pub fn list(cfg: &AppConfig) -> Vec<ProfileView> {
             deep_model: p.deep_model.clone(),
             has_key: p.api_key_encrypted.as_deref().is_some_and(|k| !k.is_empty()),
             active: p.matches(cfg),
+            backup: p.id == cfg.backup_profile,
         })
         .collect()
 }
@@ -101,6 +104,9 @@ pub fn switch(cfg: &mut AppConfig, id: &str) -> Result<(), String> {
 
 pub fn delete(cfg: &mut AppConfig, id: &str) {
     cfg.profiles.retain(|p| p.id != id);
+    if cfg.backup_profile == id {
+        cfg.backup_profile.clear();
+    }
 }
 
 #[cfg(test)]

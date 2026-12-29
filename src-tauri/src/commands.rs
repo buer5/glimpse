@@ -3052,6 +3052,15 @@ pub fn switch_model_profile(app: AppHandle, state: State<'_, AppState>, id: Stri
     Ok(profiles)
 }
 
+/// The saved setup that answers while the main connection is out; `None` for none.
+#[tauri::command]
+pub fn set_backup_profile(state: State<'_, AppState>, id: Option<String>) -> Result<Vec<crate::storage::profiles::ProfileView>, String> {
+    let mut rt = state.runtime.lock().unwrap();
+    rt.config.backup_profile = id.unwrap_or_default();
+    save_config_to_disk(&rt.config)?;
+    Ok(crate::storage::profiles::list(&rt.config))
+}
+
 #[tauri::command]
 pub fn delete_model_profile(state: State<'_, AppState>, id: String) -> Result<Vec<crate::storage::profiles::ProfileView>, String> {
     let mut rt = state.runtime.lock().unwrap();
@@ -3891,6 +3900,50 @@ pub fn start_computer_use_task_with_tier(
     crate::engine::computer_use::start_task_with_tier(app, goal, safety_tier)
 }
 
+/// Opens the bar, which has to be made off the main thread.
+#[tauri::command]
+pub async fn start_recording(app: AppHandle) -> Result<(), String> {
+    crate::engine::computer_use::lesson::start(&app)
+}
+
+#[tauri::command]
+pub async fn stop_recording(app: AppHandle) -> Result<crate::engine::computer_use::lesson::LessonView, String> {
+    crate::engine::computer_use::lesson::stop(&app)
+}
+
+#[tauri::command]
+pub fn recording_state() -> crate::engine::computer_use::lesson::RecordingView {
+    crate::engine::computer_use::lesson::view()
+}
+
+#[tauri::command]
+pub fn list_lessons(state: State<'_, AppState>) -> Result<Vec<crate::engine::computer_use::lesson::LessonView>, String> {
+    let all = crate::storage::lessons::list(&state.db.lock().unwrap())?;
+    Ok(all.into_iter().map(Into::into).collect())
+}
+
+#[tauri::command]
+pub fn save_lesson(state: State<'_, AppState>, id: String, name: String, steps: Vec<crate::storage::lessons::LessonStep>) -> Result<(), String> {
+    crate::storage::lessons::change(&state.db.lock().unwrap(), &id, &name, &steps)
+}
+
+#[tauri::command]
+pub fn delete_lesson(state: State<'_, AppState>, id: String) -> Result<(), String> {
+    crate::storage::lessons::delete(&state.db.lock().unwrap(), &id)
+}
+
+/// Does a recording again, with the bar there to show and stop it.
+#[tauri::command]
+pub async fn run_lesson(app: AppHandle, name: String) -> Result<(), String> {
+    if crate::engine::computer_use::is_busy() {
+        return Err("等手上的操作做完再来".into());
+    }
+    crate::win::skydive_bar::show_bar(&app)?;
+    // A question left open would take the name for its answer.
+    crate::engine::computer_use::abort_run(&app);
+    crate::engine::computer_use::start_task_with_tier(app, name, None).map(|_| ())
+}
+
 #[tauri::command]
 pub fn set_control_safety_tier(
     app: AppHandle,
@@ -3923,6 +3976,9 @@ pub fn resize_skydive_bar(app: AppHandle, width: f64, height: f64) -> Result<(),
 #[tauri::command]
 pub fn close_skydive_mode(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
     crate::engine::computer_use::abort_run(&app);
+    if crate::engine::computer_use::lesson::is_recording() {
+        let _ = crate::engine::computer_use::lesson::stop(&app);
+    }
     if crate::engine::voice_live::is_duplex_active() {
         crate::engine::voice_live::set_duplex_mode(&app, false);
     }

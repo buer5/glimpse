@@ -6,6 +6,7 @@
 
 pub mod audit;
 mod epoch;
+pub mod lesson;
 mod live;
 mod planner;
 pub mod protocol;
@@ -33,7 +34,7 @@ use tokio::sync::{mpsc, oneshot};
 
 /// What the model is told about the `ComputerUse` tool, wherever it is offered.
 pub const TOOL_DESCRIPTION: &str = "看着屏幕、用鼠标和键盘直接操作用户电脑上的软件和窗口：打开应用、点按钮、填内容、翻页，做完回报结果。马上能用，直接交代要做的事，不用先测试或演练";
-pub const GOAL_DESCRIPTION: &str = "要做的整件事：在哪个应用里、做什么、做到什么算完成。一次说全，不要拆成一步一次调用";
+pub const GOAL_DESCRIPTION: &str = "要做的整件事：在哪个应用里、做什么、做到什么算完成。一次说全，不要拆成一步一次调用。用户录过的操作，写「运行 录制的名字」就照着做";
 
 /// The user has let go once their hands were off this long.
 const HANDS_OFF_MS: u64 = 1200;
@@ -330,6 +331,7 @@ pub fn model_channel(config: &AppConfig) -> Result<(UseApiConfig, Option<String>
 }
 
 /// Who asked for a task and what it may use.
+#[derive(Clone)]
 struct Job {
     run_id: String,
     goal: String,
@@ -358,6 +360,11 @@ impl Job {
         }
     }
 
+    /// Another goal on the way, under the same name.
+    fn with(&self, goal: String, max_steps: u32) -> Self {
+        Self { goal, max_steps, ..self.clone() }
+    }
+
     fn source(&self) -> &'static str {
         if self.session_id.is_some() { "agent_tool" } else { "control_mode" }
     }
@@ -383,6 +390,9 @@ struct Turn {
 
 impl Turn {
     fn take(app: &AppHandle, job: &Job, tier: ControlSafetyTier) -> Result<Self, String> {
+        if lesson::is_recording() {
+            return Err("正在录你的操作，停下录制再来".to_string());
+        }
         {
             let mut c = COORDINATOR.lock().unwrap();
             if c.busy {
@@ -669,7 +679,7 @@ async fn until_open(app: &AppHandle, job: &Job) -> Result<(), End> {
 }
 
 /// Asks for a yes in the bar. Nobody there to give one counts as a no; `None` when the user said something else instead.
-async fn consent(app: &AppHandle, turn: u64, action: &str, reason: &str, seen: &Look, spot: Option<(i32, i32)>) -> Result<Option<bool>, End> {
+async fn consent(app: &AppHandle, turn: u64, action: &str, reason: &str, place: Option<(Area, [i32; 4])>) -> Result<Option<bool>, End> {
     const PATIENCE: Duration = Duration::from_secs(120);
     let (tx, rx) = oneshot::channel();
     update(app, |c| {
@@ -677,8 +687,8 @@ async fn consent(app: &AppHandle, turn: u64, action: &str, reason: &str, seen: &
         c.snapshot.status = ControlRunStatus::WaitingApproval;
         c.snapshot.pending_approval = Some(ControlApprovalPending { action: action.into(), reason: reason.into() });
     });
-    if let Some(spot) = spot {
-        annotate::draw(app, seen.shot.area, &Drawing::at(Shape::Box, seen.sight.around(spot), action));
+    if let Some((area, around)) = place {
+        annotate::draw(app, area, &Drawing::at(Shape::Box, around, action));
     }
     let yes = tokio::select! {
         answer = tokio::time::timeout(PATIENCE, rx) => Some(matches!(answer, Ok(Ok(true)))),
@@ -710,6 +720,9 @@ fn clear_the_view(app: &AppHandle) {
 
 async fn work(app: &AppHandle, job: &Job) -> End {
     clear_the_view(app);
+    if let Some(shown) = lesson::asked_for(app, &job.goal) {
+        return lesson::replay(app, job, &shown).await;
+    }
     if let Some(end) = at_once(app, job).await {
         return end;
     }
@@ -1051,7 +1064,8 @@ async fn carry_out(
         let wary = safety::needs_consent(&step.action, step.label.as_deref(), &process, &title, &job.workspace);
         let ask = wary.or_else(|| (live_tier == ControlSafetyTier::ConfirmEvery).then(|| "每一步都先问你".to_string()));
         if let Some(reason) = ask {
-            match consent(app, turn, &said, &reason, seen, step.action.spot()).await? {
+            let place = step.action.spot().map(|spot| (seen.shot.area, seen.sight.around(spot)));
+            match consent(app, turn, &said, &reason, place).await? {
                 Some(true) if capture::window_in_front().0 != window => {
                     log.add(&format!("{said} → 没有做，前面换了一个窗口"));
                     return Ok(None);

@@ -583,6 +583,9 @@ pub struct AppConfig {
     /// Saved model setups (`storage::profiles`).
     #[serde(default)]
     pub profiles: Vec<crate::storage::profiles::ModelProfile>,
+    /// The saved setup that answers while the main connection is out (`llm::backup`); empty for none.
+    #[serde(default)]
+    pub backup_profile: String,
     /// Thinking depth for chat and agent replies; `None` leaves the model's default.
     #[serde(default)]
     pub thinking_level: Option<crate::llm::provider::ThinkingLevel>,
@@ -1259,6 +1262,7 @@ impl Default for AppConfig {
             scan_saver: true,
             battery_saver: true,
             profiles: Vec::new(),
+            backup_profile: String::new(),
             agent_workspace: default_agent_workspace(),
             agent_worktree_isolation: true,
             agent_max_tokens_per_run: 0,
@@ -1616,7 +1620,9 @@ pub fn save_config_to_disk(cfg: &AppConfig) -> Result<(), String> {
     }
     let json = serde_json::to_string_pretty(cfg)
         .map_err(|e| format!("Failed to serialize config: {e}"))?;
-    fs::write(&path, json).map_err(|e| format!("Failed to write config: {e}"))
+    fs::write(&path, json).map_err(|e| format!("Failed to write config: {e}"))?;
+    crate::llm::backup::follow(cfg);
+    Ok(())
 }
 
 pub fn get_domain_permissions() -> DomainPermissionsMatrix {

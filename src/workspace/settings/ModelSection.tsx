@@ -123,37 +123,55 @@ function Profiles({ dirty, onSwitched }: { dirty: boolean; onSwitched: () => voi
       })
       .catch((e) => setError(String(e)));
   const active = profiles.find((p) => p.active);
+  const others = profiles.filter((p) => !p.active);
+  const backup = others.find((p) => p.backup);
   return (
-    <Row title="配置" desc="把接口、模型和密钥存成一套，随时换" state={error} tone="danger">
-      {naming ? (
-        <div className="w-[260px]">
-          <InlineEdit
-            label="配置的名字"
-            value={active?.name ?? ""}
-            onSave={(name) => run(api.saveModelProfile(name), () => setNaming(false))}
-            onCancel={() => setNaming(false)}
-          />
-        </div>
-      ) : (
+    <>
+      <Row title="配置" desc="把接口、模型和密钥存成一套，随时换" state={error} tone="danger">
+        {naming ? (
+          <div className="w-[260px]">
+            <InlineEdit
+              label="配置的名字"
+              value={active?.name ?? ""}
+              onSave={(name) => run(api.saveModelProfile(name), () => setNaming(false))}
+              onCancel={() => setNaming(false)}
+            />
+          </div>
+        ) : (
+          <MenuButton
+            label="切换配置"
+            className="ui-trigger ui-choice shrink-0"
+            items={[
+              ...profiles.map((p) => ({ label: p.name, hint: p.deep_model, checked: p.active, onPick: () => !p.active && run(api.switchModelProfile(p.id), onSwitched) })),
+              { label: "把现在的存成一套", hint: dirty ? "先保存修改" : undefined, apart: profiles.length > 0, disabled: dirty, onPick: () => setNaming(true) },
+              active && {
+                label: "删除这一套",
+                tone: "danger",
+                ask: { note: "正在用的接口和模型不变。", confirm: `删除「${active.name}」` },
+                onPick: () => run(api.deleteModelProfile(active.id)),
+              },
+            ]}
+          >
+            {active?.name ?? "还没存"}
+            <ChevronDownIcon className="w-3.5 h-3.5" />
+          </MenuButton>
+        )}
+      </Row>
+      <Row title="备用" desc="接口限流、余额用完或连不上时，自动换这一套接着回答，两分钟后再试原来的">
         <MenuButton
-          label="切换配置"
+          label="备用配置"
           className="ui-trigger ui-choice shrink-0"
           items={[
-            ...profiles.map((p) => ({ label: p.name, hint: p.deep_model, checked: p.active, onPick: () => !p.active && run(api.switchModelProfile(p.id), onSwitched) })),
-            { label: "把现在的存成一套", hint: dirty ? "先保存修改" : undefined, apart: profiles.length > 0, disabled: dirty, onPick: () => setNaming(true) },
-            active && {
-              label: "删除这一套",
-              tone: "danger",
-              ask: { note: "正在用的接口和模型不变。", confirm: `删除「${active.name}」` },
-              onPick: () => run(api.deleteModelProfile(active.id)),
-            },
+            { label: "不用备用", checked: !backup, onPick: () => backup && run(api.setBackupProfile(null)) },
+            ...others.map((p) => ({ label: p.name, hint: p.deep_model, checked: p === backup, onPick: () => p !== backup && run(api.setBackupProfile(p.id)) })),
+            others.length === 0 && { label: "先在上面存两套配置", apart: true, disabled: true, onPick: () => {} },
           ]}
         >
-          {active?.name ?? "还没存"}
+          {backup?.name ?? "没有"}
           <ChevronDownIcon className="w-3.5 h-3.5" />
         </MenuButton>
-      )}
-    </Row>
+      </Row>
+    </>
   );
 }
 

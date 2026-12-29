@@ -18,6 +18,7 @@ export const SECTIONS = [
     label: "生态",
     pages: [
       { id: "skills", label: "技能包", keywords: "skill 技能 流程 模板" },
+      { id: "lessons", label: "录制", keywords: "recording 录制 回放 操作 重复 自动化 skydive" },
       { id: "mcp", label: "MCP", keywords: "mcp tool 工具 服务 安装 日志 试跑 调试" },
       { id: "memory", label: "记忆本", keywords: "memory 记忆 偏好" },
       { id: "knowledge", label: "知识库", keywords: "knowledge 检索 索引 文档 来源" },

@@ -9,6 +9,37 @@ use std::time::Duration;
 const MAX_NODES: usize = 1500;
 const MAX_DEPTH: usize = 40;
 
+#[cfg(windows)]
+use windows::Win32::UI::Accessibility::*;
+
+/// The kinds of controls that can be clicked or typed into, and what they are called here.
+#[cfg(windows)]
+const ROLES: [(UIA_CONTROLTYPE_ID, &str); 13] = [
+    (UIA_ButtonControlTypeId, "button"),
+    (UIA_EditControlTypeId, "input"),
+    (UIA_HyperlinkControlTypeId, "link"),
+    (UIA_ComboBoxControlTypeId, "select"),
+    (UIA_CheckBoxControlTypeId, "checkbox"),
+    (UIA_RadioButtonControlTypeId, "radio"),
+    (UIA_TabItemControlTypeId, "tab"),
+    (UIA_MenuItemControlTypeId, "menuitem"),
+    (UIA_ListItemControlTypeId, "listitem"),
+    (UIA_TreeItemControlTypeId, "treeitem"),
+    (UIA_SplitButtonControlTypeId, "button"),
+    (UIA_SliderControlTypeId, "slider"),
+    (UIA_DocumentControlTypeId, "document"),
+];
+
+#[cfg(windows)]
+pub fn role_of(kind: UIA_CONTROLTYPE_ID) -> Option<&'static str> {
+    ROLES.iter().find(|(id, _)| *id == kind).map(|(_, role)| *role)
+}
+
+/// A control's name as it is listed: on one line and not endless.
+pub fn one_line(name: &str) -> String {
+    name.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(60).collect()
+}
+
 /// Interactive UI element exported for coordinate-accurate control mode actions.
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct UiElementNode {
@@ -43,23 +74,7 @@ fn read_elements_blocking(hwnd: isize, max_elements: usize) -> Vec<UiElementNode
     use windows::core::VARIANT;
     use windows::Win32::Foundation::HWND;
     use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED};
-    use windows::Win32::UI::Accessibility::*;
 
-    const ROLES: [(UIA_CONTROLTYPE_ID, &str); 13] = [
-        (UIA_ButtonControlTypeId, "button"),
-        (UIA_EditControlTypeId, "input"),
-        (UIA_HyperlinkControlTypeId, "link"),
-        (UIA_ComboBoxControlTypeId, "select"),
-        (UIA_CheckBoxControlTypeId, "checkbox"),
-        (UIA_RadioButtonControlTypeId, "radio"),
-        (UIA_TabItemControlTypeId, "tab"),
-        (UIA_MenuItemControlTypeId, "menuitem"),
-        (UIA_ListItemControlTypeId, "listitem"),
-        (UIA_TreeItemControlTypeId, "treeitem"),
-        (UIA_SplitButtonControlTypeId, "button"),
-        (UIA_SliderControlTypeId, "slider"),
-        (UIA_DocumentControlTypeId, "document"),
-    ];
     unsafe fn read(hwnd: HWND, max_elements: usize) -> windows::core::Result<Vec<UiElementNode>> {
         let uia: IUIAutomation = CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER)?;
         let cache = uia.CreateCacheRequest()?;
@@ -81,15 +96,14 @@ fn read_elements_blocking(hwnd: isize, max_elements: usize) -> Vec<UiElementNode
             }
             let el = found.GetElement(i)?;
             let kind = el.CachedControlType()?;
-            let Some((_, role)) = ROLES.iter().find(|(id, _)| *id == kind) else { continue };
+            let Some(role) = role_of(kind) else { continue };
             let r = el.CachedBoundingRectangle()?;
             let (w, h) = (r.right - r.left, r.bottom - r.top);
             let name = el.CachedName().map(|s| s.to_string()).unwrap_or_default();
-            let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
             if w <= 4 || h <= 4 || el.CachedIsPassword()?.as_bool() {
                 continue;
             }
-            out.push(UiElementNode { name: name.chars().take(60).collect(), role: role.to_string(), bounding_box: [r.left, r.top, w, h] });
+            out.push(UiElementNode { name: one_line(&name), role: role.to_string(), bounding_box: [r.left, r.top, w, h] });
         }
         Ok(out)
     }

@@ -20,7 +20,7 @@ use windows::Win32::{
     UI::WindowsAndMessaging::{
         EnumWindows, FindWindowW, GetAncestor, GetForegroundWindow, GetWindow, GetWindowLongPtrW, GetWindowRect,
         GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsIconic,
-        IsWindowVisible, ShowWindow, WindowFromPoint, GA_ROOT, GWL_EXSTYLE, GW_HWNDNEXT, SW_HIDE, SW_SHOWNA, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+        IsWindowVisible, ShowWindow, WindowFromPoint, GA_ROOT, GA_ROOTOWNER, GWL_EXSTYLE, GW_HWNDNEXT, SW_HIDE, SW_SHOWNA, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
         WS_EX_TOPMOST,
     },
 };
@@ -310,6 +310,98 @@ impl Drop for Aside {
     }
 }
 
+/// A window as a recording names it.
+pub struct Place {
+    pub app: String,
+    pub path: String,
+    pub title: String,
+    pub rect: (i32, i32, i32, i32),
+    pub ours: bool,
+    /// The taskbar.
+    pub shell: bool,
+}
+
+pub fn place_at(x: i32, y: i32) -> Option<Place> {
+    #[cfg(windows)]
+    unsafe {
+        place_of(WindowFromPoint(windows::Win32::Foundation::POINT { x, y }))
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (x, y);
+        None
+    }
+}
+
+/// The window that has the keyboard, ours included.
+pub fn place_in_front() -> Option<Place> {
+    #[cfg(windows)]
+    unsafe {
+        place_of(GetForegroundWindow())
+    }
+    #[cfg(not(windows))]
+    None
+}
+
+#[cfg(windows)]
+unsafe fn place_of(hwnd: HWND) -> Option<Place> {
+    let root = GetAncestor(hwnd, GA_ROOT);
+    if root.0.is_null() {
+        return None;
+    }
+    let mut pid = 0u32;
+    GetWindowThreadProcessId(root, Some(&mut pid));
+    // A menu has no title of its own.
+    let title = [root, GetAncestor(root, GA_ROOTOWNER)].into_iter().map(|w| get_window_title(w)).find(|t| !t.is_empty()).unwrap_or_default();
+    let mut class = [0u16; 32];
+    let len = windows::Win32::UI::WindowsAndMessaging::GetClassNameW(root, &mut class) as usize;
+    Some(Place {
+        app: get_process_basename(root),
+        path: get_process_path(root),
+        title,
+        rect: get_window_bounds(root),
+        ours: pid == GetCurrentProcessId(),
+        shell: String::from_utf16_lossy(&class[..len]).ends_with("TrayWnd"),
+    })
+}
+
+pub fn bounds(window: isize) -> (i32, i32, i32, i32) {
+    #[cfg(windows)]
+    {
+        get_window_bounds(HWND(window as *mut _))
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = window;
+        (0, 0, 0, 0)
+    }
+}
+
+/// Every window of a program that is there to be seen, its menus and other small ones included, the front one first.
+pub fn windows_of(app: &str) -> Vec<isize> {
+    #[cfg(windows)]
+    {
+        unsafe extern "system" fn each(hwnd: HWND, out: LPARAM) -> BOOL {
+            let mut cloaked = 0u32;
+            let _ = DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, &mut cloaked as *mut u32 as *mut _, 4);
+            if IsWindowVisible(hwnd).as_bool() && !IsIconic(hwnd).as_bool() && cloaked == 0 {
+                (*(out.0 as *mut Vec<HWND>)).push(hwnd);
+            }
+            BOOL(1)
+        }
+        let mut all: Vec<HWND> = Vec::new();
+        unsafe {
+            let _ = EnumWindows(Some(each), LPARAM(&mut all as *mut _ as isize));
+        }
+        all.into_iter().filter(|h| get_process_basename(*h).eq_ignore_ascii_case(app)).map(|h| h.0 as isize).collect()
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = app;
+        Vec::new()
+    }
+}
+
 /// The windows that can be switched to, the front one first: `(handle, process, title)`.
 #[cfg(windows)]
 pub fn open_windows() -> Vec<(isize, String, String)> {
@@ -459,14 +551,21 @@ pub(crate) fn get_window_title(hwnd: HWND) -> String {
 
 #[cfg(windows)]
 pub(crate) fn get_process_basename(hwnd: HWND) -> String {
+    let full = get_process_path(hwnd);
+    std::path::Path::new(&full).file_name().map_or("unknown.exe".into(), |n| n.to_string_lossy().to_string())
+}
+
+/// The file a window's program was started from; empty when Windows does not tell.
+#[cfg(windows)]
+fn get_process_path(hwnd: HWND) -> String {
     unsafe {
         let mut pid = 0u32;
         GetWindowThreadProcessId(hwnd, Some(&mut pid));
         if pid == 0 {
-            return "unknown.exe".to_string();
+            return String::new();
         }
         let Ok(handle) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
-            return "unknown.exe".to_string();
+            return String::new();
         };
         let mut buf = vec![0u16; 512];
         let mut size = buf.len() as u32;
@@ -477,14 +576,10 @@ pub(crate) fn get_process_basename(hwnd: HWND) -> String {
             &mut size,
         );
         let _ = windows::Win32::Foundation::CloseHandle(handle);
-        if ok.is_err() || size == 0 {
-            return "unknown.exe".to_string();
+        if ok.is_err() {
+            return String::new();
         }
-        let full = String::from_utf16_lossy(&buf[..size as usize]);
-        std::path::Path::new(&full)
-            .file_name()
-            .map(|n| n.to_string_lossy().to_string())
-            .unwrap_or(full)
+        String::from_utf16_lossy(&buf[..size as usize])
     }
 }
 

@@ -814,6 +814,34 @@ export interface ModelProfileView {
   has_key: boolean;
   /** The setup in use is exactly this one. */
   active: boolean;
+  /** Asked when the main connection is out. */
+  backup: boolean;
+}
+
+/** One step of a recording. `kind` and what goes with it is handed back as it came, but for the text. */
+export interface LessonStep {
+  says: string;
+  kind: "click" | "double_click" | "drag" | "scroll" | "type" | "keys" | "yours";
+  app: string;
+  title: string;
+  /** What is typed; empty when the user fills it in each time. */
+  text?: string;
+  [rest: string]: unknown;
+}
+
+/** Something the user showed once and can have done again. */
+export interface Lesson {
+  id: string;
+  name: string;
+  steps: LessonStep[];
+  created_at: number;
+  ran_at: number | null;
+}
+
+export interface RecordingView {
+  on: boolean;
+  steps: number;
+  last: string;
 }
 
 export interface CaptureAttachedEvent {

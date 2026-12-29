@@ -228,7 +228,8 @@ where
         on_delta,
     )
     .await?;
-    if reply.used_window_text {
+    // An answer of the backup tells nothing about this model.
+    if reply.used_window_text && reply.usage.model == model {
         st.mark_text_only_model(model);
     }
     Ok((reply.text, reply.usage))

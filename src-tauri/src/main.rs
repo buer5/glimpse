@@ -426,6 +426,8 @@ fn main() {
             setup_tray(app)?;
 
             let app_handle = app.handle().clone();
+            llm::backup::attach(app_handle.clone());
+            llm::backup::follow(&app.state::<AppState>().runtime.lock().unwrap().config);
             let (exclude, autostart, orb_anchor, orb_edge_pos, hit_rects, alt_passthrough) = {
                 let st = app.state::<AppState>();
                 let rt = st.runtime.lock().unwrap();
@@ -685,6 +687,14 @@ fn main() {
             commands::save_model_profile,
             commands::switch_model_profile,
             commands::delete_model_profile,
+            commands::set_backup_profile,
+            commands::start_recording,
+            commands::stop_recording,
+            commands::recording_state,
+            commands::list_lessons,
+            commands::save_lesson,
+            commands::delete_lesson,
+            commands::run_lesson,
             commands::steer_agent,
             commands::list_agent_checkpoints,
             commands::resume_agent_checkpoint,

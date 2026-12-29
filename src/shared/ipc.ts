@@ -126,7 +126,10 @@ import type {
   LedgerSessionDetail,
   ScreenScanSummary,
   ModelPricing,
+  Lesson,
+  LessonStep,
   ModelProfileView,
+  RecordingView,
   VisualState,
   FileChange,
   Place,
@@ -210,12 +213,31 @@ function emitPreviewDownload(ev: VoiceDownloadEvent) {
 let previewPricing: ModelPricing[] = [
   { model: "gpt-4o-mini", input_micros: 150_000, cache_write_micros: 0, cache_read_micros: 75_000, output_micros: 600_000 },
 ];
+let previewLessons: Lesson[] = [
+  {
+    id: "l1",
+    name: "导出周报",
+    created_at: 1798300000,
+    ran_at: 1798350000,
+    steps: [
+      { kind: "click", app: "msedge.exe", title: "项目看板", says: "点击「本周」" },
+      { kind: "click", app: "msedge.exe", title: "项目看板", says: "点击「导出」" },
+      { kind: "type", app: "msedge.exe", title: "项目看板", says: "输入「周报」", text: "周报", replace: true },
+      { kind: "type", app: "msedge.exe", title: "项目看板", says: "你自己来：填这里的内容", text: "" },
+      { kind: "keys", app: "msedge.exe", title: "项目看板", says: "按 回车" },
+      { kind: "double_click", app: "explorer.exe", title: "下载", says: "双击「周报.xlsx」" },
+      { kind: "yours", app: "excel.exe", title: "周报.xlsx", says: "你自己来：密码或隐私内容" },
+    ],
+  },
+  { id: "l2", name: "每天打卡", created_at: 1798200000, ran_at: null, steps: [{ kind: "click", app: "msedge.exe", title: "考勤", says: "点击「签到」" }] },
+];
 let previewProfiles: ModelProfileView[] = [
-  { id: "p1", name: "日常省钱", provider: "OpenAiCompatible", base_url: "https://api.openai.com/v1", light_model: "gpt-4o-mini", deep_model: "gpt-4o", has_key: true, active: true },
+  { id: "p1", name: "日常省钱", provider: "OpenAiCompatible", base_url: "https://api.openai.com/v1", light_model: "gpt-4o-mini", deep_model: "gpt-4o", has_key: true, active: true, backup: false },
+  { id: "p2", name: "公司中转", provider: "OpenAiCompatible", base_url: "https://relay.example/v1", light_model: "gpt-4o-mini", deep_model: "gpt-4o", has_key: true, active: false, backup: false },
 ];
 function savePreviewProfile(name: string): ModelProfileView[] {
   const kept = previewProfiles.filter((p) => p.name !== name).map((p) => ({ ...p, active: false }));
-  previewProfiles = [...kept, { id: crypto.randomUUID(), name, provider: "OpenAiCompatible", base_url: "https://api.openai.com/v1", light_model: "gpt-4o-mini", deep_model: "gpt-4o", has_key: true, active: true }];
+  previewProfiles = [...kept, { id: crypto.randomUUID(), name, provider: "OpenAiCompatible", base_url: "https://api.openai.com/v1", light_model: "gpt-4o-mini", deep_model: "gpt-4o", has_key: true, active: true, backup: false }];
   return previewProfiles;
 }
 function safeListen<T>(event: string, cb: (payload: T) => void): Promise<UnlistenFn> {
@@ -1158,6 +1180,10 @@ export const api = {
     isTauriRuntime()
       ? invoke<ModelProfileView[]>("switch_model_profile", { id })
       : Promise.resolve((previewProfiles = previewProfiles.map((p) => ({ ...p, active: p.id === id })))),
+  setBackupProfile: (id: string | null) =>
+    isTauriRuntime()
+      ? invoke<ModelProfileView[]>("set_backup_profile", { id })
+      : Promise.resolve((previewProfiles = previewProfiles.map((p) => ({ ...p, backup: p.id === id })))),
   deleteModelProfile: (id: string) =>
     isTauriRuntime()
       ? invoke<ModelProfileView[]>("delete_model_profile", { id })
@@ -1638,6 +1664,22 @@ export const api = {
   onSkydiveAct: (cb: (act: SkydiveAct) => void): Promise<UnlistenFn> => safeListen<SkydiveAct>("glimpse://annotate-act", cb),
   /** The pointer has left the cloud, or is back in it. */
   tellPointerOut: (out: boolean): Promise<void> => emitTo("skydive", "glimpse://skydive-pointer", out),
+  startRecording: (): Promise<void> => (isTauriRuntime() ? invoke<void>("start_recording") : Promise.resolve()),
+  stopRecording: (): Promise<Lesson> => invoke<Lesson>("stop_recording"),
+  recordingState: (): Promise<RecordingView> =>
+    isTauriRuntime() ? invoke<RecordingView>("recording_state") : Promise.resolve({ on: false, steps: 0, last: "" }),
+  onRecording: (cb: (view: RecordingView) => void): Promise<UnlistenFn> =>
+    isTauriRuntime() ? safeListen<RecordingView>("glimpse://recording", cb) : Promise.resolve(() => {}),
+  listLessons: (): Promise<Lesson[]> => (isTauriRuntime() ? invoke<Lesson[]>("list_lessons") : Promise.resolve([...previewLessons])),
+  saveLesson: async (id: string, name: string, steps: LessonStep[]): Promise<void> => {
+    if (isTauriRuntime()) return invoke<void>("save_lesson", { id, name, steps });
+    previewLessons = previewLessons.map((l) => (l.id === id ? { ...l, name, steps } : l));
+  },
+  deleteLesson: async (id: string): Promise<void> => {
+    if (isTauriRuntime()) return invoke<void>("delete_lesson", { id });
+    previewLessons = previewLessons.filter((l) => l.id !== id);
+  },
+  runLesson: (name: string): Promise<void> => (isTauriRuntime() ? invoke<void>("run_lesson", { name }) : Promise.resolve()),
   onPointerOut: (cb: (out: boolean) => void): Promise<UnlistenFn> => safeListen<boolean>("glimpse://skydive-pointer", cb),
   onComputerUse: (cb: (snap: ControlRunSnapshot) => void): Promise<UnlistenFn> =>
     isTauriRuntime() ? safeListen<ControlRunSnapshot>("glimpse://computer-use", cb) : Promise.resolve(() => {}),

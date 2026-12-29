@@ -12,6 +12,7 @@ import { HomeView } from "./HomeView";
 import { KnowledgePage } from "./ecosystem/KnowledgePage";
 import { McpPage } from "./ecosystem/mcp/McpPage";
 import { MemoryPage } from "./ecosystem/MemoryPage";
+import { LessonsPage } from "./ecosystem/LessonsPage";
 import { NodePage } from "./ecosystem/NodePage";
 import { SkillsPage } from "./ecosystem/SkillsPage";
 import { UsagePage } from "./ecosystem/UsagePage";
@@ -278,6 +279,7 @@ export function WorkspaceApp() {
     projects: () => <ProjectsPage request={project} onAsk={(id, text) => send(text, id)} onStartTeam={(id) => open.team("", id)} />,
     bots: () => <BotsPage view={bots} onView={setBots} browser={browserPanel} onToggleBrowser={browser.toggle} />,
     skills: () => <SkillsPage packRequest={packs} />,
+    lessons: () => <LessonsPage />,
     mcp: () => <McpPage />,
     memory: () => <MemoryPage />,
     knowledge: () => <KnowledgePage />,

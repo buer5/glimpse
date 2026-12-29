@@ -748,6 +748,66 @@ pub async fn stream_completion_native<F>(
 where
     F: FnMut(&str),
 {
+    use crate::llm::backup;
+    let Some(spare) = backup::instead_of(base_url, model) else {
+        return request(client, provider, base_url, api_key, model, system_prompt, messages, thinking, tools, 2, on_delta).await.map_err(|f| f.why);
+    };
+    let heard = std::sync::atomic::AtomicBool::new(false);
+    let mut on_delta = |text: &str| {
+        heard.store(true, std::sync::atomic::Ordering::Relaxed);
+        on_delta(text);
+    };
+    let mut why = String::new();
+    if !backup::main_rests() {
+        match request(client, provider, base_url, api_key, model, system_prompt, messages, thinking, tools, 1, &mut on_delta).await {
+            Ok(resp) => return Ok(resp),
+            // Half an answer cannot be taken back.
+            Err(f) if !f.passing || heard.load(std::sync::atomic::Ordering::Relaxed) => return Err(f.why),
+            Err(f) => {
+                backup::took_over(&spare, &f.why);
+                why = f.why;
+            }
+        }
+    }
+    request(client, spare.provider, &spare.base_url, &spare.api_key, &spare.model, system_prompt, messages, thinking, tools, 1, &mut on_delta)
+        .await
+        .map_err(|f| match why.is_empty() {
+            true => format!("备用「{}」：{}", spare.name, f.why),
+            false => format!("{why}；备用「{}」也没有成功：{}", spare.name, f.why),
+        })
+}
+
+/// Why a request came to nothing.
+struct Failure {
+    why: String,
+    /// It says nothing about the request itself: the same one may work elsewhere.
+    passing: bool,
+}
+
+impl Failure {
+    fn passing(why: String) -> Self {
+        Self { why, passing: true }
+    }
+}
+
+/// One connection is asked, and asked again up to `retries` times while it is limited or not there.
+#[allow(clippy::too_many_arguments)]
+async fn request<F>(
+    client: &Client,
+    provider: ProviderKind,
+    base_url: &str,
+    api_key: &str,
+    model: &str,
+    system_prompt: &crate::llm::prompts::LayeredPrompt,
+    messages: &[NativeMessage],
+    thinking: Option<ThinkingLevel>,
+    tools: Option<&Value>,
+    retries: u8,
+    mut on_delta: F,
+) -> Result<StreamResponse, Failure>
+where
+    F: FnMut(&str),
+{
     let mut tools = tools.filter(|t| t.as_array().is_some_and(|a| !a.is_empty()));
     let rendered_system = system_prompt.render();
     let mut attempt: u8 = 0;
@@ -868,7 +928,7 @@ where
                     tools = None;
                     continue;
                 }
-                if matches!(resp.status().as_u16(), 429 | 502 | 503 | 504) && attempt < 2 {
+                if matches!(resp.status().as_u16(), 429 | 502 | 503 | 504 | 529) && attempt < retries {
                     attempt += 1;
                     let wait_ms = if attempt == 1 { 800 } else { 2000 };
                     tokio::time::sleep(std::time::Duration::from_millis(wait_ms)).await;
@@ -877,13 +937,13 @@ where
                 break resp;
             }
             Err(e) => {
-                if attempt < 2 {
+                if attempt < retries {
                     attempt += 1;
                     let wait_ms = if attempt == 1 { 800 } else { 2000 };
                     tokio::time::sleep(std::time::Duration::from_millis(wait_ms)).await;
                     continue;
                 }
-                return Err(e);
+                return Err(Failure::passing(e));
             }
         }
     };
@@ -892,7 +952,7 @@ where
         let status = resp.status();
         let err_body = resp.text().await.unwrap_or_default();
         let snippet: String = err_body.chars().take(240).collect();
-        return Err(format!("模型接口返回 {status}: {snippet}"));
+        return Err(Failure { why: format!("模型接口返回 {status}: {snippet}"), passing: crate::llm::backup::is_passing(status.as_u16()) });
     }
 
     let mut full_text = String::new();
@@ -905,9 +965,9 @@ where
     loop {
         let next = tokio::time::timeout(STREAM_STALL, byte_stream.next())
             .await
-            .map_err(|_| format!("模型 {} 秒没有任何输出，这次请求先停下", STREAM_STALL.as_secs()))?;
+            .map_err(|_| Failure::passing(format!("模型 {} 秒没有任何输出，这次请求先停下", STREAM_STALL.as_secs())))?;
         let Some(chunk_res) = next else { break };
-        let chunk = chunk_res.map_err(|e| format!("流式读取中断: {e}"))?;
+        let chunk = chunk_res.map_err(|e| Failure::passing(format!("流式读取中断: {e}")))?;
         buffer.extend_from_slice(&chunk);
 
         while let Some(pos) = buffer.iter().position(|&b| b == b'\n') {
@@ -917,7 +977,7 @@ where
                 continue;
             }
             if let Some(err) = sse_error(&line) {
-                return Err(format!("模型接口在输出途中报错：{err}"));
+                return Err(Failure::passing(format!("模型接口在输出途中报错：{err}")));
             }
 
             match provider {

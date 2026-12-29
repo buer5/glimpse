@@ -19,13 +19,13 @@ use windows::{
                 GetRawInputData, RegisterRawInputDevices, HRAWINPUT, RAWINPUT, RAWINPUTDEVICE,
                 RAWINPUTHEADER, RIDEV_INPUTSINK, RID_INPUT, RIM_TYPEKEYBOARD, RIM_TYPEMOUSE,
             },
-            Input::KeyboardAndMouse::{GetDoubleClickTime, GetLastInputInfo, LASTINPUTINFO},
+            Input::KeyboardAndMouse::{GetAsyncKeyState, GetDoubleClickTime, GetLastInputInfo, LASTINPUTINFO},
             WindowsAndMessaging::{
                 CreateWindowExW, DefWindowProcW, DispatchMessageW, GetCursorPos,
                 GetForegroundWindow, GetMessageW, RegisterClassW, TranslateMessage,
                 EVENT_OBJECT_NAMECHANGE, EVENT_SYSTEM_FOREGROUND, HWND_MESSAGE, MSG,
                 RI_MOUSE_HWHEEL, RI_MOUSE_LEFT_BUTTON_DOWN, RI_MOUSE_LEFT_BUTTON_UP,
-                RI_MOUSE_WHEEL, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_INPUT,
+                RI_MOUSE_RIGHT_BUTTON_DOWN, RI_MOUSE_RIGHT_BUTTON_UP, RI_MOUSE_WHEEL, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_INPUT,
                 WNDCLASSW,
             },
         },
@@ -47,6 +47,33 @@ pub enum SelectionGesture {
     WheelLarge { delta: i32 },
     EscapePressed,
     ForegroundChanged,
+}
+
+/// What the hands do, told while a recording is on (`recorder`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Hand {
+    Down { x: i32, y: i32, right: bool },
+    Up { x: i32, y: i32, right: bool },
+    /// In the units of Windows, 120 to a notch, down and right positive.
+    Wheel { x: i32, y: i32, right: i32, down: i32 },
+    /// `held`: Ctrl, Alt, Shift, Win.
+    Key { vk: u16, down: bool, held: [bool; 4] },
+}
+
+static HANDS_WATCHED: AtomicBool = AtomicBool::new(false);
+static HANDS_TX: std::sync::Mutex<Option<super::recorder::Hands>> = std::sync::Mutex::new(None);
+
+/// Tells `tx` what the hands do, until it is `None` again.
+pub fn watch_hands(tx: Option<super::recorder::Hands>) {
+    HANDS_WATCHED.store(tx.is_some(), Ordering::Release);
+    *HANDS_TX.lock().unwrap() = tx;
+}
+
+#[cfg(windows)]
+fn tell_hand(hand: Hand) {
+    if let Some(tx) = &*HANDS_TX.lock().unwrap() {
+        let _ = tx.send((Instant::now(), hand));
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -267,6 +294,11 @@ unsafe extern "system" fn input_wndproc(
                     const VK_SPACEBAR: u16 = 0x20;
                     let kbd = raw.data.keyboard;
                     let is_keydown = (kbd.Flags & RI_KEY_BREAK_FLAG) == 0;
+                    if HANDS_WATCHED.load(Ordering::Acquire) {
+                        let held = |keys: &[i32]| keys.iter().any(|k| GetAsyncKeyState(*k) < 0);
+                        let held = [held(&[0x11]), held(&[0x12]), held(&[0x10]), held(&[0x5B, 0x5C])];
+                        tell_hand(Hand::Key { vk: kbd.VKey, down: is_keydown, held });
+                    }
                     if is_keydown && kbd.VKey == VK_ESC {
                         if let Some(stx) = SELECTION_TX.get() {
                             let _ = stx.send(SelectionGesture::EscapePressed);
@@ -317,6 +349,21 @@ unsafe extern "system" fn input_wndproc(
                         }
                     }
                     let flags = mouse.Anonymous.Anonymous.usButtonFlags;
+                    if flags != 0 && HANDS_WATCHED.load(Ordering::Acquire) {
+                        let mut pt = POINT::default();
+                        let _ = GetCursorPos(&mut pt);
+                        let (x, y) = (pt.x, pt.y);
+                        let turned = mouse.Anonymous.Anonymous.usButtonData as i16 as i32;
+                        let told = [
+                            (RI_MOUSE_LEFT_BUTTON_DOWN, Hand::Down { x, y, right: false }),
+                            (RI_MOUSE_LEFT_BUTTON_UP, Hand::Up { x, y, right: false }),
+                            (RI_MOUSE_RIGHT_BUTTON_DOWN, Hand::Down { x, y, right: true }),
+                            (RI_MOUSE_RIGHT_BUTTON_UP, Hand::Up { x, y, right: true }),
+                            (RI_MOUSE_WHEEL, Hand::Wheel { x, y, right: 0, down: -turned }),
+                            (RI_MOUSE_HWHEEL, Hand::Wheel { x, y, right: turned, down: 0 }),
+                        ];
+                        told.into_iter().filter(|(flag, _)| flags & *flag as u16 != 0).for_each(|(_, hand)| tell_hand(hand));
+                    }
                     if (flags & (RI_MOUSE_LEFT_BUTTON_DOWN as u16)) != 0 {
                         let mut pt = POINT::default();
                         let _ = GetCursorPos(&mut pt);

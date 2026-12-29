@@ -123,21 +123,31 @@ fn installed() -> Vec<App> {
 
 /// Starts it the way a double click in the Start menu does.
 pub fn start(app: &App) -> Result<(), String> {
+    run(&format!("shell:AppsFolder\\{}", app.id), &app.name)
+}
+
+/// Starts a program by its file, for one that is not in the Start menu.
+pub fn start_file(path: &str) -> Result<(), String> {
+    run(path, path)
+}
+
+fn run(target: &str, name: &str) -> Result<(), String> {
     #[cfg(windows)]
     {
         use windows::core::{w, HSTRING};
         use windows::Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL};
-        let target = HSTRING::from(format!("shell:AppsFolder\\{}", app.id));
+        let target = HSTRING::from(target);
         let res = unsafe { ShellExecuteW(None, w!("open"), &target, None, None, SW_SHOWNORMAL) };
         // Up to 32 it is an error code instead of a handle.
         if res.0 as usize <= 32 {
-            return Err(format!("打不开{}（{}）", app.name, res.0 as usize));
+            return Err(format!("打不开{name}（{}）", res.0 as usize));
         }
         Ok(())
     }
     #[cfg(not(windows))]
     {
-        Err(format!("打不开{}：只支持 Windows", app.name))
+        let _ = target;
+        Err(format!("打不开{name}：只支持 Windows"))
     }
 }
 

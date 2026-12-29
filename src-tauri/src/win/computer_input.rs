@@ -264,7 +264,7 @@ fn parse_vk(name: &str) -> Option<(VIRTUAL_KEY, bool)> {
         "down" | "arrowdown" => Some((VK_DOWN, true)),
         "left" | "arrowleft" => Some((VK_LEFT, true)),
         "right" | "arrowright" => Some((VK_RIGHT, true)),
-        s if s.starts_with('f') && s.len() <= 3 => {
+        s if s.starts_with('f') && (2..=3).contains(&s.len()) => {
             if let Ok(n) = s[1..].parse::<u16>() {
                 if (1..=24).contains(&n) {
                     return Some((VIRTUAL_KEY(0x70 + n - 1), false));
@@ -283,6 +283,11 @@ fn parse_vk(name: &str) -> Option<(VIRTUAL_KEY, bool)> {
         }
         _ => None,
     }
+}
+
+#[cfg(test)]
+pub fn knows_key(name: &str) -> bool {
+    parse_vk(name).is_some()
 }
 
 pub fn inject_key_combo(keys: &[String]) -> Result<(), String> {

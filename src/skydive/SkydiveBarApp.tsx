@@ -3,7 +3,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { api } from "../shared/ipc";
 import { isTauriRuntime } from "../shared/lifePreview";
 import { CloseIcon, MicIcon } from "../shared/icons";
-import type { ControlRunSnapshot, ControlRunStatus, ControlSafetyTier } from "../shared/types";
+import type { ControlRunSnapshot, ControlRunStatus, ControlSafetyTier, Lesson, RecordingView } from "../shared/types";
 import { serveLivePeer } from "./livePeer";
 import { SkydiveDemo } from "./SkydiveDemo";
 import { loadSounds, play } from "./sounds";
@@ -13,6 +13,15 @@ function SendArrowIcon({ className = "w-[13px] h-[13px]" }: { className?: string
   return (
     <svg viewBox="0 0 16 16" className={className} fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round">
       <path d="M8 12.5V3.5M4 7.5 8 3.5l4 4" />
+    </svg>
+  );
+}
+
+function RecordIcon() {
+  return (
+    <svg viewBox="0 0 16 16" className="w-[14px] h-[14px]" fill="none" stroke="currentColor" strokeWidth="1.4" aria-hidden="true">
+      <circle cx="8" cy="8" r="5.75" />
+      <circle cx="8" cy="8" r="2.5" fill="currentColor" stroke="none" />
     </svg>
   );
 }
@@ -64,11 +73,11 @@ function CloseButton({ onClick }: { onClick: () => void }) {
   );
 }
 
-function SendButton() {
+function SendButton({ title = "发送" }: { title?: string }) {
   return (
     <button
       type="submit"
-      title="发送"
+      title={title}
       onMouseDown={(e) => e.stopPropagation()}
       className="w-[21px] h-[21px] rounded-full bg-[#f4f4f5] hover:bg-white text-[#1c1c1e] flex items-center justify-center cursor-pointer shrink-0 transition-transform active:scale-90"
     >
@@ -169,6 +178,59 @@ function WorkingPill({
   );
 }
 
+/** A round button without a ground of its own, for the end of the bar. */
+function BareButton({ title, onClick, children }: { title: string; onClick: () => void; children: ReactNode }) {
+  return (
+    <button
+      type="button"
+      title={title}
+      onMouseDown={(e) => e.stopPropagation()}
+      onClick={onClick}
+      className="w-6 h-6 rounded-full text-[#f4f4f5]/85 hover:text-white flex items-center justify-center cursor-pointer shrink-0 transition-colors"
+    >
+      {children}
+    </button>
+  );
+}
+
+/** What was taken down so far, and the way to end it. */
+function RecordingPill({ recording, onStop }: { recording: RecordingView; onStop: () => void }) {
+  return (
+    <div className={`h-[34px] max-w-[320px] pl-[15px] pr-[6px] flex items-center gap-2 ${PILL}`}>
+      <span className="shrink-0 text-[13px] font-medium tracking-[-0.01em] text-[#f4f4f5]">
+        {recording.steps > 0 ? `录了 ${recording.steps} 步` : "做一遍给我看"}
+      </span>
+      {recording.last && <span className="min-w-0 truncate text-[12px] text-white/60">{recording.last}</span>}
+      <StopCircleButton title="录完了" onClick={onStop} />
+    </div>
+  );
+}
+
+/** A recording that was just made gets its name. */
+function NamePill({ lesson, onName }: { lesson: Lesson; onName: (name: string) => void }) {
+  const [name, setName] = useState("");
+  return (
+    <form
+      onSubmit={(e) => {
+        e.preventDefault();
+        onName(name.trim() || lesson.name);
+      }}
+      className={`w-[264px] h-[34px] pl-[15px] pr-[6px] flex items-center gap-1.5 ${PILL}`}
+    >
+      <input
+        autoFocus
+        aria-label="录制的名字"
+        value={name}
+        maxLength={40}
+        onChange={(e) => setName(e.target.value)}
+        placeholder={`${lesson.steps.length} 步录好了，起个名字`}
+        className="flex-1 min-w-0 bg-transparent text-[13px] text-[#e4e4e7] placeholder:text-white/50 focus:outline-none"
+      />
+      <SendButton title="存下" />
+    </form>
+  );
+}
+
 /** Words below the bar: what was heard, how it ended, what it asks. */
 function Bubble({ text, bad, onDismiss }: { text: string; bad?: boolean; onDismiss?: () => void }) {
   return (
@@ -211,6 +273,13 @@ export function SkydiveBarCanvas({
   onApproval,
   onDismiss,
   onMouseDown,
+  recording,
+  named,
+  lessons = [],
+  onRecord,
+  onRecorded,
+  onName,
+  onLesson,
 }: {
   snap: ControlRunSnapshot | null;
   goalInput: string;
@@ -231,7 +300,16 @@ export function SkydiveBarCanvas({
   onApproval: (approved: boolean, touched: boolean) => void;
   onDismiss: () => void;
   onMouseDown?: (e: React.MouseEvent) => void;
+  recording?: RecordingView;
+  /** Was just recorded and waits for its name. */
+  named?: Lesson | null;
+  lessons?: Lesson[];
+  onRecord?: () => void;
+  onRecorded?: () => void;
+  onName?: (name: string) => void;
+  onLesson?: (name: string) => void;
 }) {
+  const [focused, setFocused] = useState(false);
   const status = snap?.status ?? "idle";
   const working = WORKING.has(status);
   const ended = ENDED.has(status);
@@ -242,6 +320,9 @@ export function SkydiveBarCanvas({
   const result = own && ended && !landing && snap?.message ? snap.message : "";
   // Whatever there is to tell stands below the bar; the cloud only says that it is over.
   const over = status === "completed" ? "做完了" : snap?.message;
+  const typed = goalInput.trim().toLowerCase();
+  const offered = focused && status !== "asking" ? lessons.filter((l) => l.name.toLowerCase().includes(typed)).slice(0, 5) : [];
+  const idle = !working && !landing && !listening && !recording?.on && !named;
 
   return (
     <div onMouseDown={onMouseDown} className="w-max pt-2 px-2 pb-3 flex flex-col items-center select-none cursor-grab">
@@ -273,6 +354,10 @@ export function SkydiveBarCanvas({
             </div>
           </Cloud>
         </div>
+      ) : recording?.on ? (
+        <RecordingPill recording={recording} onStop={() => onRecorded?.()} />
+      ) : named ? (
+        <NamePill lesson={named} onName={(name) => onName?.(name)} />
       ) : (
         <div className="relative">
           <form
@@ -286,6 +371,8 @@ export function SkydiveBarCanvas({
               aria-label="Control computer"
               value={goalInput}
               onChange={(e) => onGoalInputChange(e.target.value)}
+              onFocus={() => setFocused(true)}
+              onBlur={() => setFocused(false)}
               placeholder={status === "asking" ? "回答它" : "Control computer"}
               className="flex-1 min-w-0 bg-transparent text-[13px] text-[#e4e4e7] placeholder:text-white/50 focus:outline-none"
             />
@@ -293,15 +380,16 @@ export function SkydiveBarCanvas({
             {goalInput.trim() ? (
               <SendButton />
             ) : (
-              <button
-                type="button"
-                title="用说的"
-                onMouseDown={(e) => e.stopPropagation()}
-                onClick={onToggleVoice}
-                className="w-6 h-6 rounded-full text-[#f4f4f5]/85 hover:text-white flex items-center justify-center cursor-pointer shrink-0 transition-colors"
-              >
-                <MicIcon className="w-[14px] h-[14px]" />
-              </button>
+              <span className="flex items-center -mr-0.5">
+                {status !== "asking" && (
+                  <BareButton title="录一遍操作，以后照着做" onClick={() => onRecord?.()}>
+                    <RecordIcon />
+                  </BareButton>
+                )}
+                <BareButton title="用说的" onClick={onToggleVoice}>
+                  <MicIcon className="w-[14px] h-[14px]" />
+                </BareButton>
+              </span>
             )}
           </form>
           <CloseButton onClick={onClose} />
@@ -339,6 +427,27 @@ export function SkydiveBarCanvas({
       ) : (
         recognizedText && !landing && <Bubble text={recognizedText} />
       )}
+      {idle && offered.length > 0 && (
+        <ul aria-label="录好的操作" className="mt-1.5 w-[248px] p-1 rounded-[16px] bg-[#2e2e32] border border-white/[0.1] shadow-[0_6px_18px_rgba(0,0,0,0.4)]">
+          {offered.map((l) => (
+            <li key={l.id}>
+              <button
+                type="button"
+                // The box would lose the keyboard, and with it this list, before the click.
+                onMouseDown={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                }}
+                onClick={() => onLesson?.(l.name)}
+                className="w-full h-[30px] px-2.5 rounded-[12px] flex items-center gap-2 text-left cursor-pointer hover:bg-white/[0.08]"
+              >
+                <span className="min-w-0 flex-1 truncate text-[12.5px] text-[#f4f4f5]">{l.name}</span>
+                <span className="shrink-0 text-[11.5px] tabular-nums text-white/50">{l.steps.length} 步</span>
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
     </div>
   );
 }
@@ -354,6 +463,9 @@ export function SkydiveBarApp() {
   const [err, setErr] = useState("");
   const [resting, setResting] = useState(true);
   const [pointerOut, setPointerOut] = useState(false);
+  const [recording, setRecording] = useState<RecordingView>({ on: false, steps: 0, last: "" });
+  const [named, setNamed] = useState<Lesson | null>(null);
+  const [lessons, setLessons] = useState<Lesson[]>([]);
   const box = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -362,6 +474,15 @@ export function SkydiveBarApp() {
     api.getComputerUseStatus().then(setSnap).catch(() => {});
     const un = api.onComputerUse(setSnap);
     const unPointer = api.onPointerOut(setPointerOut);
+    const load = () => void api.listLessons().then(setLessons).catch(() => {});
+    api.recordingState().then(setRecording).catch(() => {});
+    load();
+    const unRecording = api.onRecording((view) => {
+      setRecording(view);
+      if (view.on) setNamed(null);
+    });
+    // Recordings are named and deleted in the big window too.
+    window.addEventListener("focus", load);
     const unVoice = api.onSkydiveVoice((ev) => {
       if (ev.phase === "error") setErr(ev.text);
       else if (ev.text.trim()) setRecognizedText(ev.text.trim());
@@ -369,6 +490,8 @@ export function SkydiveBarApp() {
     return () => {
       un.then((f) => f());
       unPointer.then((f) => f());
+      unRecording.then((f) => f());
+      window.removeEventListener("focus", load);
       unVoice.then((f) => f());
     };
   }, [inTauri]);
@@ -445,6 +568,22 @@ export function SkydiveBarApp() {
     else if (snap?.voice_listening) await api.toggleControlVoice(false).catch(() => {});
   };
 
+  const attempt = async (work: () => Promise<void>) => {
+    setErr("");
+    try {
+      await work();
+    } catch (e) {
+      setErr(String(e));
+    }
+  };
+  const nameIt = (lesson: Lesson, name: string) =>
+    attempt(async () => {
+      if (name !== lesson.name) await api.saveLesson(lesson.id, name, lesson.steps);
+      setNamed(null);
+      setLessons(await api.listLessons());
+      setRecognizedText(`存好了，在这里打「${name}」就照着做`);
+    });
+
   const startDrag = (e: React.MouseEvent) => {
     if ((e.target as HTMLElement).closest("button, input")) return;
     void getCurrentWindow().startDragging();
@@ -475,6 +614,19 @@ export function SkydiveBarApp() {
           setSnap((prev) => (prev ? { ...prev, message: "" } : prev));
         }}
         onMouseDown={startDrag}
+        recording={recording}
+        named={named}
+        lessons={lessons}
+        onRecord={() => {
+          setRecognizedText("");
+          void attempt(api.startRecording);
+        }}
+        onRecorded={() => void attempt(async () => setNamed(await api.stopRecording()))}
+        onName={(name) => named && void nameIt(named, name)}
+        onLesson={(name) => {
+          setGoalInput("");
+          void attempt(() => api.runLesson(name));
+        }}
       />
     </div>
   );

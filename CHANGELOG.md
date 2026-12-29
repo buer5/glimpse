@@ -1,5 +1,16 @@
 # Changelog
 
+## 未发布
+
+-   **群里的私聊**（[team_group.rs](src-tauri/src/engine/team_group.rs)、[GroupRoom.tsx](src/workspace/bots/GroupRoom.tsx)）：群聊上方点一个 Bot，就只跟它说；Bot 之间也能私下商量。
+    -   每个 Bot 只读得到群里的话和自己参与的私聊，发给模型的内容里就没有别人的私聊；搜索过去的对话、自动整理记忆和「照商量好的分工去做」也不会带上私聊。
+    -   你能看到所有私聊；有没读过的，那个 Bot 旁边会有一个蓝点。
+-   **谁该说话先想好**：没有点名时，先由轻量模型看这句话跟谁有关，只让相关的 Bot 回答；问大家意见时仍然一起说。`@所有人` 叫上全部。
+-   **回复更像在聊天**：短句直接算说完，不再被催着多跑一次；没有新东西就不发；不带自己的名字开头。
+-   **想清楚再说**（[bots.rs](src-tauri/src/storage/bots.rs)、[agent.rs](src-tauri/src/engine/agent.rs)）：单独对话、任务板、群聊各有一套说明，开口前先弄清要什么、依据在哪。深度档的 Bot 干活时想得更深，群聊里保持快。四个内置 Bot 的分工说明重写了，你改过的不动。
+-   **Team 交接更完整**（[team.rs](src-tauri/src/engine/team.rs)）：任务卡写全背景和完成标准，小目标可以只有一张卡；交给后面队友的结果从 1500 字放宽到 4000 字，截断了会注明；总管汇总前先核对产出。拆任务的用量现在会记账。
+-   **修复**：对话压缩后 Bot 忘了自己的身份和权限说明；Bot 正在收尾时你补充的话会丢。
+
 ## 4.1.0
 
 -   **录一遍，以后照着做**（[recorder.rs](src-tauri/src/win/recorder.rs)、[lesson.rs](src-tauri/src/engine/computer_use/lesson.rs)）：在 Skydive 条上点录制，把一件事做一遍，起个名字；以后在条上打这个名字，或让 Agent、例行任务「运行 名字」，就照着做。

@@ -5,9 +5,9 @@
 //! talking: see `group`.
 
 use crate::engine::agent_tools::AgentMode;
-use crate::llm::provider::{stream_completion, ChatMessageInput};
+use crate::llm::provider::{stream_completion_thinking, ChatMessageInput, StreamUsage, ThinkingLevel};
 use crate::state::AppState;
-use crate::storage::bots::{self, Bot};
+use crate::storage::bots::{self, At, Bot};
 use crate::storage::history::get_session_messages;
 use crate::storage::projects;
 use crate::storage::team::{self, Planned, Task};
@@ -20,7 +20,8 @@ use tauri::{AppHandle, Emitter, Manager};
 const TEAM_UPDATED: &str = "glimpse://team";
 const MAX_TASKS: usize = 8;
 const TICK: Duration = Duration::from_millis(1500);
-const RESULT_CHARS: usize = 1500;
+const RESULT_CHARS: usize = 4000;
+const CUT: &str = "\n…（后面还有，完整的在这张卡的对话里）";
 /// How much of a result a teammate at work gets to read.
 const TOLD_CHARS: usize = 600;
 
@@ -324,6 +325,12 @@ async fn run_board(app: &AppHandle, team_id: &str) -> Result<(), String> {
     summarize(app, team_id, &goal, &lead, &members, project_id.as_deref()).await
 }
 
+/// Books what a call outside any conversation used.
+fn count(app: &AppHandle, usage: &StreamUsage) {
+    use crate::storage::ledger::{source, Origin};
+    let _ = crate::llm::quota::record_usage(&app.state::<AppState>().inner().db.lock().unwrap(), usage, false, Origin { source: source::AGENT, session_id: None });
+}
+
 /// The lead's plan for `goal`, asked for as JSON.
 async fn plan(app: &AppHandle, goal: &str, lead: &Bot, members: &[Bot], project_brief: Option<&str>) -> Result<Vec<Planned>, String> {
     let st = app.state::<AppState>();
@@ -335,9 +342,13 @@ async fn plan(app: &AppHandle, goal: &str, lead: &Bot, members: &[Bot], project_
         .collect::<Vec<_>>()
         .join("\n");
     let system = format!(
-        "你是团队总管 @{}。把用户的目标拆成 2 到 {MAX_TASKS} 张任务卡，交给下面的队员并行去做。\n\
-         要求：每张卡是一个能独立完成、能交出结果的工作；能并行的不要串起来，必须等前面结果的才写 blocked_by；\
-         不同的卡尽量不改同一个文件；调研、实现、审查分开；只读的队员不要派写文件的活。\n\
+        "你是团队总管 @{}。把用户的目标拆成 1 到 {MAX_TASKS} 张任务卡，交给下面的队员并行去做。\n\
+         先在心里想清楚，不写出来：用户最后要拿到什么、怎么算做成；哪些事情还不知道、要先查；哪些可以同时做；最容易出错的是哪一步、谁来把关。\n\
+         要求：\n\
+         - 卡的数量由目标决定：一个人一次能做完的就一张，不为了凑人数拆开。\n\
+         - 每张卡能独立完成、能交出结果。队员只看得到自己这张卡、团队目标和前置任务的结果，所以 description 要写全：背景和已知的事实、要做什么、交出什么、做到什么算完。\n\
+         - 能并行的不要串起来，必须等前面结果的才写 blocked_by；不同的卡不改同一个文件。\n\
+         - 按各人负责的事指定 assignee；只读的队员不派写文件的活；改了东西的，后面要有一张卡来验证或审查。\n\
          队员：\n{roster}\n\n\
          只输出 JSON，不要别的文字：{{\"tasks\":[{{\"subject\":\"简短标题\",\"description\":\"要做什么、交付什么、做完的标准\",\"blocked_by\":[前置任务的序号，从 1 开始],\"assignee\":\"指定的队员称呼，可省略\"}}]}}",
         lead.handle
@@ -346,9 +357,23 @@ async fn plan(app: &AppHandle, goal: &str, lead: &Bot, members: &[Bot], project_
         Some(pb) => format!("{pb}\n\n目标：{goal}"),
         None => format!("目标：{goal}"),
     };
-    let msg = ChatMessageInput { role: "user".into(), content: user_content, image: None };
-    let (reply, _) = stream_completion(&st.http_client, cfg.provider, &cfg.base_url, &api_key, &model, &system, &[msg], |_| {}).await?;
-    let mut tasks = parse_plan(&reply)?;
+    let say = |role: &str, content: String| ChatMessageInput { role: role.into(), content, image: None };
+    let mut talk = vec![say("user", user_content)];
+    let mut again = true;
+    let mut tasks = loop {
+        let (reply, usage) =
+            stream_completion_thinking(&st.http_client, cfg.provider, &cfg.base_url, &api_key, &model, &system, &talk, Some(ThinkingLevel::Medium), |_| {}).await?;
+        count(app, &usage);
+        match parse_plan(&reply) {
+            Ok(tasks) => break tasks,
+            // Told what was wrong with it, it gets one more try.
+            Err(e) if std::mem::take(&mut again) && !reply.trim().is_empty() => {
+                talk.push(say("assistant", reply));
+                talk.push(say("user", format!("{e}。按要求的格式重新输出一遍，只要 JSON。")));
+            }
+            Err(e) => return Err(e),
+        }
+    };
     for t in &mut tasks {
         t.assignee = t
             .assignee
@@ -405,7 +430,7 @@ fn begin(
         }
         members.iter().find(|b| b.id == id).map_or("总管".to_string(), |b| format!("@{}", b.handle))
     };
-    let mates: Vec<String> = members.iter().filter(|b| b.id != bot.id).map(|b| format!("@{}", b.handle)).collect();
+    let mates: Vec<String> = members.iter().filter(|b| b.id != bot.id).map(|b| format!("@{}（{}）", b.handle, b.name)).collect();
     let mut text = format!(
         "@{} 【团队任务 #{}】{}\n{}\n\n团队目标：{goal}",
         bot.handle, task.seq, task.subject, task.description
@@ -419,12 +444,10 @@ fn begin(
             text.push_str(&format!("\n- {}：{}", handle_of(&m.sender), m.content));
         }
     }
-    text.push_str(&format!(
-        "\n\n这是团队任务：只做这张卡，做完在回复里写清结果（做了什么、产出在哪、还有什么问题）。\
-         需要队友（{}）配合或要告诉他们什么，用 Team 工具留言；不要在回复最后写「@称呼」转交。",
-        if mates.is_empty() { "暂无".to_string() } else { mates.join("、") }
-    ));
-    let session = crate::engine::agent::start_team_run(app.clone(), None, text, bot.mode, project_id)?;
+    if !mates.is_empty() {
+        text.push_str(&format!("\n\n同时在做别的卡的队友：{}", mates.join("、")));
+    }
+    let session = crate::engine::agent::start_team_run(app.clone(), None, text, bot.mode, project_id, At::Board)?;
     let conn = st.db.lock().unwrap();
     team::set_task_session(&conn, &task.id, &session)?;
     bots::set_thread(&conn, &session, &bot.id)?;
@@ -449,6 +472,14 @@ fn last_reply(app: &AppHandle, session_id: &str) -> Result<Option<String>, Strin
     Ok(reply)
 }
 
+/// `text` in at most `most` characters, saying so when some of it is missing.
+fn cut(text: &str, most: usize) -> String {
+    match text.char_indices().nth(most) {
+        Some((end, _)) => format!("{}{CUT}", &text[..end]),
+        None => text.to_string(),
+    }
+}
+
 /// Records the tasks whose runs have ended and tells the colleagues still at work; true when any did.
 fn settle_finished(app: &AppHandle, team_id: &str, members: &[Bot]) -> Result<bool, String> {
     let tasks = team::tasks(&app.state::<AppState>().inner().db.lock().unwrap(), team_id)?;
@@ -459,7 +490,7 @@ fn settle_finished(app: &AppHandle, team_id: &str, members: &[Bot]) -> Result<bo
             continue;
         }
         let (status, result) = match last_reply(app, sid)? {
-            Some(reply) => ("completed", reply.chars().take(RESULT_CHARS).collect::<String>()),
+            Some(reply) => ("completed", cut(&reply, RESULT_CHARS)),
             None => ("failed", "没有交出结果就结束了".to_string()),
         };
         team::finish_task(&app.state::<AppState>().inner().db.lock().unwrap(), &t.id, status, &result, now())?;
@@ -516,8 +547,11 @@ async fn summarize(
             text.push_str(&format!("\n- {}：{}", handle_of(&m.sender), m.content));
         }
     }
-    text.push_str("\n\n请核对这些结果，给用户写一份交付说明：目标完成到什么程度、产出在哪、还有什么没做或有风险。不要再派活。");
-    let session = crate::engine::agent::start_team_run(app.clone(), None, text, bots::stricter(lead.mode, AgentMode::ReadOnly), project_id)?;
+    text.push_str(
+        "\n\n任务都结束了，现在由你给用户写交付说明，不再派活，也不用留言。先核对：几张卡的说法有没有对不上的，要紧的产出（文件、数字、结论）自己打开看一眼，不照抄队员的说法。\
+         再写：第一句说目标做到了什么程度；然后是产出在哪；最后是没做完的、没验证的和有风险的，没有就不写。按用户的目标来组织，不按卡片逐张汇报。",
+    );
+    let session = crate::engine::agent::start_team_run(app.clone(), None, text, bots::stricter(lead.mode, AgentMode::ReadOnly), project_id, At::Board)?;
     {
         let conn = app.state::<AppState>().inner().db.lock().unwrap();
         bots::set_thread(&conn, &session, &lead.id)?;
@@ -541,15 +575,19 @@ async fn summarize(
 }
 
 /// The `Team` tool, for a colleague working on a team task: `board` shows the task board and its
-/// messages, `message` writes to a teammate (`to`: a handle, or `all`).
+/// messages, `message` writes to a teammate (`to`: a handle, or `all`). In a group it is `group::tool`.
 pub fn tool(app: &AppHandle, session_id: Option<&str>, call: &crate::engine::assistant::Call) -> Result<String, String> {
     let st = app.state::<AppState>();
     let conn = st.db.lock().unwrap();
+    if let Some((id, me)) = session_id.map(|sid| team::seat_of_session(&conn, sid)).transpose()?.flatten() {
+        drop(conn);
+        return group::tool(app, &id, &me, call);
+    }
     let task = session_id
         .map(|sid| team::task_of_session(&conn, sid))
         .transpose()?
         .flatten()
-        .ok_or("Team 只能在团队任务里用")?;
+        .ok_or("Team 只能在团队任务和群聊里用")?;
     let t = team::get(&conn, &task.team_id)?;
     let all = bots::list(&conn)?;
     let me = task.owner.clone().unwrap_or_default();
@@ -632,6 +670,7 @@ mod tests {
         let plan = parse_plan(reply).unwrap();
         assert_eq!(plan.len(), 2);
         assert_eq!((plan[1].blocked_by.clone(), plan[1].assignee.as_deref()), (vec![1], Some("@Builder")));
+        assert_eq!((cut("交付", 2), cut("交付物", 2)), ("交付".to_string(), format!("交付{CUT}")));
         assert!(parse_plan("没法拆").is_err());
         assert!(parse_plan("{\"tasks\":[]}").is_err());
     }

@@ -116,12 +116,25 @@ pub struct Task {
 pub struct Message {
     pub id: String,
     pub team_id: String,
-    /// A colleague's id.
+    /// A colleague's id, or `user`.
     pub sender: String,
-    /// A colleague's id; `None` is everyone.
+    /// A colleague's id, or `user`; `None` is everyone. In a group, what has one is between those two.
     pub recipient: Option<String>,
     pub content: String,
     pub created_at: i64,
+}
+
+impl Message {
+    /// Whether `who` gets to see this: what everyone does, and what it wrote or was sent.
+    pub fn seen_by(&self, who: &str) -> bool {
+        self.recipient.as_deref().is_none_or(|r| r == who || self.sender == who)
+    }
+
+    /// The other one of a private talk `who` is in; `None` for what everyone sees.
+    pub fn private_with(&self, who: &str) -> Option<&str> {
+        let to = self.recipient.as_deref()?;
+        Some(if to == who { &self.sender } else { to })
+    }
 }
 
 /// Where a colleague follows a group: a conversation of its own, and how many of the group's messages it has heard.
@@ -130,6 +143,8 @@ pub struct Seat {
     pub bot_id: String,
     pub session_id: String,
     pub heard: usize,
+    /// Whom alone it is answering right now; not stored.
+    pub to: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -232,7 +247,7 @@ pub fn seats(conn: &Connection, team_id: &str) -> Result<Vec<Seat>, String> {
         .prepare("SELECT bot_id, session_id, heard FROM team_seats WHERE team_id = ?1 AND session_id IN (SELECT id FROM sessions)")
         .map_err(|e| e.to_string())?;
     let rows = stmt
-        .query_map([team_id], |r| Ok(Seat { bot_id: r.get(0)?, session_id: r.get(1)?, heard: r.get(2)? }))
+        .query_map([team_id], |r| Ok(Seat { bot_id: r.get(0)?, session_id: r.get(1)?, heard: r.get(2)?, to: None }))
         .map_err(|e| e.to_string())?;
     rows.collect::<Result<_, _>>().map_err(|e| format!("读取群聊失败：{e}"))
 }
@@ -244,6 +259,24 @@ pub fn set_seat(conn: &Connection, team_id: &str, seat: &Seat) -> Result<(), Str
     )
     .map(|_| ())
     .map_err(|e| format!("记录群聊失败：{e}"))
+}
+
+/// The group a colleague follows in this conversation, and which colleague that is.
+pub fn seat_of_session(conn: &Connection, session_id: &str) -> Result<Option<(String, String)>, String> {
+    conn.query_row("SELECT team_id, bot_id FROM team_seats WHERE session_id = ?1", [session_id], |r| Ok((r.get(0)?, r.get(1)?)))
+        .optional()
+        .map_err(|e| e.to_string())
+}
+
+/// Whether the colleague who follows a group in this conversation has talked to someone there in private.
+pub fn knows_private(conn: &Connection, session_id: &str) -> Result<bool, String> {
+    conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM team_seats s JOIN team_messages m ON m.team_id = s.team_id
+                       WHERE s.session_id = ?1 AND m.recipient IS NOT NULL AND s.bot_id IN (m.sender, m.recipient))",
+        [session_id],
+        |r| r.get(0),
+    )
+    .map_err(|e| e.to_string())
 }
 
 /// Removes a team with its board, its messages and its seats.
@@ -532,13 +565,34 @@ mod tests {
     }
 
     #[test]
+    fn a_private_word_is_seen_by_two() {
+        let m = |sender: &str, recipient: Option<&str>| Message {
+            id: String::new(),
+            team_id: String::new(),
+            sender: sender.into(),
+            recipient: recipient.map(str::to_string),
+            content: String::new(),
+            created_at: 0,
+        };
+        let private = m("user", Some("a"));
+        assert!(private.seen_by("a") && private.seen_by("user") && !private.seen_by("b"));
+        assert_eq!((private.private_with("a"), private.private_with("user")), (Some("user"), Some("a")));
+        assert!(m("a", None).seen_by("b") && m("a", None).private_with("b").is_none());
+    }
+
+    #[test]
     fn a_group_keeps_its_seats_until_it_is_deleted() {
         let conn = db();
         let group = create_group(&conn, "周末计划", &["a".into(), "b".into()], None, 1).unwrap();
         assert_eq!((group.kind.as_str(), group.status.as_str(), group.lead_id.as_str()), ("chat", "open", "a"));
         let sid = crate::storage::history::create_session_with_message(&conn, "t", "开发", "Glimpse Agent", "user", "user", "hi", 1).unwrap();
-        set_seat(&conn, &group.id, &Seat { bot_id: "a".into(), session_id: sid, heard: 1 }).unwrap();
-        set_seat(&conn, &group.id, &Seat { bot_id: "b".into(), session_id: "gone".into(), heard: 4 }).unwrap();
+        set_seat(&conn, &group.id, &Seat { bot_id: "a".into(), session_id: sid.clone(), heard: 1, to: None }).unwrap();
+        assert_eq!(seat_of_session(&conn, &sid).unwrap(), Some((group.id.clone(), "a".to_string())));
+        post(&conn, &group.id, "user", Some("b"), "只跟你说", true, 2).unwrap();
+        assert!(!knows_private(&conn, &sid).unwrap());
+        post(&conn, &group.id, "a", Some("user"), "悄悄话", true, 2).unwrap();
+        assert!(knows_private(&conn, &sid).unwrap());
+        set_seat(&conn, &group.id, &Seat { bot_id: "b".into(), session_id: "gone".into(), heard: 4, to: None }).unwrap();
         assert_eq!(seats(&conn, &group.id).unwrap().iter().map(|s| s.bot_id.as_str()).collect::<Vec<_>>(), ["a"]);
         change_group(&conn, &group.id, "旅行", &["b".into()]).unwrap();
         assert_eq!(get(&conn, &group.id).unwrap().goal, "旅行");

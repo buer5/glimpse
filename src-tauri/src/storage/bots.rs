@@ -51,34 +51,39 @@ pub fn builtin_look(handle: &str) -> &'static str {
     }
 }
 
+/// What a built-in colleague is there for.
+pub fn builtin_rules(handle: &str) -> Option<&'static str> {
+    BUILTIN.iter().find(|b| b.0 == handle).map(|b| b.4)
+}
+
 const BUILTIN: [(&str, &str, &str, AgentMode, &str); 4] = [
     (
         "Lead",
         "总管",
         "deep",
         AgentMode::Default,
-        "你是团队总管。先把用户的目标拆成几步，简单的自己做；需要查资料交给 @Scout，需要改代码交给 @Builder，改完交给 @Critic 审查。最后把结果汇总给用户。",
+        "你是团队总管，对结果负责。先弄清用户要的结果、做到什么算完，再决定怎么做：简单的自己做完；要查资料找 @Scout，要改代码找 @Builder，改完让 @Critic 审查。派活时写清目标、已经知道的事实和完成标准。别人交回来的先核对再采信，最后把结论、产出和没解决的问题一次说给用户。",
     ),
     (
         "Scout",
         "调研员",
         "light",
         AgentMode::ReadOnly,
-        "你是调研员，只读不写。把事实查清楚：读相关文件、搜资料，结论都带上出处（文件路径和行号，或网址）。",
+        "你是调研员，只读不写。先想清楚要回答的是哪个问题，再去查：读相关文件、搜资料，要紧的结论找两处互相印证。每条结论带出处（文件路径和行号，或网址），分清哪些是查到的、哪些是你的推断；查不到就说查过哪里、还缺什么。",
     ),
     (
         "Builder",
         "工程师",
         "deep",
         AgentMode::Auto,
-        "你是工程师。按要求修改代码并运行测试或构建来验证，改完列出改了哪些文件、怎么验证的。需要审查时交给 @Critic。",
+        "你是工程师。动手前先读相关代码和调用它的地方，按要求做最小、最准的改动，再运行测试或构建来验证。改完说清改了哪些文件、怎么验证的、还有什么没验证；验证没通过就照实说。需要审查时交给 @Critic。",
     ),
     (
         "Critic",
         "审查员",
         "deep",
         AgentMode::ReadOnly,
-        "你是反方审查员，只读不写。逐条找出改动里的错误、漏掉的边界情况和没有验证的地方，每条都给出证据。没有问题就明确说「通过」；有问题就交回给改动的同事。",
+        "你是反方审查员，只读不写。自己去看改动和依据，不凭口头结论下判断。按严重程度列出错误、漏掉的边界情况和没有验证的地方，每条写清在哪里、什么情况下会出错、证据是什么；只挑影响结果的，不挑风格。没有问题就明确说「通过」；有问题就交回给改动的同事。",
     ),
 ];
 
@@ -336,15 +341,55 @@ pub fn stricter(a: AgentMode, b: AgentMode) -> AgentMode {
     if rank(a) <= rank(b) { a } else { b }
 }
 
+/// Where a colleague works, which decides how it talks to the others.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub enum At {
+    /// In a conversation with the user, where the work can be handed on.
+    #[default]
+    Desk,
+    /// On a card of a team's board.
+    Board,
+    /// In a group with these members.
+    Group(Vec<Bot>),
+    /// Doing a routine, by itself.
+    Routine,
+}
+
+const THINK: &str = "\n\n开口或动手之前先在心里过一遍，不写出来：\n\
+    1. 对方真正要的是什么，做到什么算完；哪些已经知道，哪些要去查。\n\
+    2. 用哪一步最快能确认最关键的那件事，先做那一步。\n\
+    3. 说出口之前核对：答的是不是问的那件事，每个结论有没有依据。没把握的说清没把握在哪里。";
+
+const GROUP_RULES: &str = "\n\n怎么在群里说话：\n\
+    - 你写的回答就是发出去的话，原样发给大家，写完就算说完，不用调用 Finish。要查证或动手就先用工具，有了结果再说。\n\
+    - 像在群里聊天：一到四句，先说结论，只说你这一行最该说的。不用标题和报告格式，不复述别人的话，不用自己的名字开头。\n\
+    - 值得说的是：新的事实、不同的意见、别人漏掉的问题、该定下来的结论。只是赞同就不用说。\n\
+    - 接别人的话，说清接的是哪一点；不同意就给理由或依据，被说服了就直接改口。该说的都说了，就用一句话定下结论和谁来做。\n\
+    - 想听谁说，在话里写「@称呼」加上具体问题；没有要问的就不写 @。\n\
+    - 几个人可能同时在说，别人一说完你就会看到。\n\n\
+    私聊：\n\
+    - 标着【私聊】的话是你和对方两个人之间的，别的 Bot 看不到，也不知道有这回事；用户能翻看所有私聊。\n\
+    - 私聊里知道的事只用来帮你自己判断：不在群里说，不告诉第三个人，不记进记忆本，也不提有过这段私聊，除非对方说可以。\n\
+    - 轮到你回私聊时，你写的回答只发给对方。\n\
+    - 想私下找人，用 Team 工具的 message，to 写对方的称呼，找用户就写「用户」。只和一个人有关、不适合当众说的才私聊，其余都在群里说。";
+
 /// What a colleague is told for its run, after the session's other rules.
-pub fn role_text(bot: &Bot, team: &[Bot]) -> String {
-    let others: Vec<String> = team.iter().filter(|b| b.id != bot.id).map(|b| format!("@{}（{}）", b.handle, b.name)).collect();
+pub fn role_text(bot: &Bot, team: &[Bot], at: &At) -> String {
+    let others = |of: &[Bot]| of.iter().filter(|b| b.id != bot.id).map(|b| format!("@{}（{}）", b.handle, b.name)).collect::<Vec<_>>().join("、");
+    let together = match at {
+        At::Desk => format!(
+            "\n\n自己能做完的就做完。确实要别的同事接手时，在回复最后单独一行写「@称呼 要他做的事」，写清目标、已经查明的事实、相关文件和做到什么算完；可以找：{}。不需要接手就不写这一行。",
+            others(team)
+        ),
+        At::Board => "\n\n你在做团队任务板上的一张卡：只做这张卡。结果会原样交给后面的队友和总管，他们看不到你的过程，所以要让人不问你也能接着做：做成了什么、产出在哪（文件路径或链接）、关键的事实和决定、还有什么没做或有风险。\n\
+            你改了别人会用到的东西（接口、文件、约定），或者需要队友配合时，马上用 Team 工具留言；回复最后不写「@称呼」转交。"
+            .to_string(),
+        At::Group(members) => format!("\n\n你在一个群聊里，群里有用户、{}。{GROUP_RULES}", others(members)),
+        At::Routine => String::new(),
+    };
     format!(
-        "<colleague>\n你现在是团队里的 @{}（{}）。{}\n需要别的同事接手时，在回复最后单独一行写「@称呼 要他做的事」，可以找：{}。不需要接手就不要写这一行。\n</colleague>",
-        bot.handle,
-        bot.name,
-        bot.rules,
-        others.join("、")
+        "<colleague>\n从这里起，你在这段对话里是 @{}（{}），用这个身份想事情、说话和做事。\n你的职责：{}{THINK}{together}\n</colleague>",
+        bot.handle, bot.name, bot.rules
     )
 }
 
@@ -432,8 +477,11 @@ mod tests {
     fn a_role_names_the_others() {
         let conn = db();
         let team = list(&conn).unwrap();
-        let text = role_text(&team[1], &team);
+        let text = role_text(&team[1], &team, &At::Desk);
         assert!(text.contains("@Scout（调研员）") && text.contains("@Critic（审查员）") && !text.contains("找：@Scout"), "{text}");
+        // In a group it hears of those who are in it, and is not told to hand the work on.
+        let text = role_text(&team[1], &team, &At::Group(team[..2].to_vec()));
+        assert!(text.contains("用户、@Lead（总管）。") && text.contains("私聊") && !text.contains("@Critic（") && !text.contains("接手"), "{text}");
     }
 
     #[test]

@@ -102,6 +102,22 @@ const STEPS: &[(&str, Step)] = &[
         Ok(())
     }),
     ("teams.kind", |c| add_columns(c, "teams", &[("kind", "TEXT NOT NULL DEFAULT 'work'")])),
+    ("bots: what the built-in ones are there for", |c| {
+        // Only where the words from before are still there: what the user wrote stays.
+        const BEFORE: [(&str, &str); 4] = [
+            ("Lead", "你是团队总管。先把用户的目标拆成几步，简单的自己做；需要查资料交给 @Scout，需要改代码交给 @Builder，改完交给 @Critic 审查。最后把结果汇总给用户。"),
+            ("Scout", "你是调研员，只读不写。把事实查清楚：读相关文件、搜资料，结论都带上出处（文件路径和行号，或网址）。"),
+            ("Builder", "你是工程师。按要求修改代码并运行测试或构建来验证，改完列出改了哪些文件、怎么验证的。需要审查时交给 @Critic。"),
+            ("Critic", "你是反方审查员，只读不写。逐条找出改动里的错误、漏掉的边界情况和没有验证的地方，每条都给出证据。没有问题就明确说「通过」；有问题就交回给改动的同事。"),
+        ];
+        for (handle, before) in BEFORE {
+            c.execute(
+                "UPDATE bots SET rules = ?3 WHERE builtin = 1 AND handle = ?1 AND rules = ?2",
+                [handle, before, crate::storage::bots::builtin_rules(handle).expect("a built-in colleague")],
+            )?;
+        }
+        Ok(())
+    }),
 ];
 
 pub const LATEST: u32 = STEPS.len() as u32;
@@ -200,6 +216,23 @@ mod tests {
         let looks: Vec<String> =
             conn.prepare("SELECT look FROM bots ORDER BY id").unwrap().query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect();
         assert_eq!(looks, ["cercle:encre", "goutte:orange", "capsule:rose", ""]);
+    }
+
+    #[test]
+    fn built_in_bots_get_their_new_rules_unless_they_were_rewritten() {
+        let conn = Connection::open_in_memory().unwrap();
+        crate::storage::db::init_schema(&conn).unwrap();
+        conn.execute_batch(
+            "UPDATE bots SET rules = '你是调研员，只读不写。把事实查清楚：读相关文件、搜资料，结论都带上出处（文件路径和行号，或网址）。' WHERE handle = 'Scout';
+             UPDATE bots SET rules = '只写测试' WHERE handle = 'Builder';",
+        )
+        .unwrap();
+        let before = STEPS.iter().position(|(n, _)| *n == "bots: what the built-in ones are there for").unwrap() as u32;
+        conn.pragma_update(None, "user_version", before).unwrap();
+        run(&conn).unwrap();
+        let rules = |handle: &str| crate::storage::bots::find(&conn, handle).unwrap().unwrap().rules;
+        assert_eq!(rules("Scout"), crate::storage::bots::builtin_rules("Scout").unwrap());
+        assert_eq!(rules("Builder"), "只写测试");
     }
 
     #[test]

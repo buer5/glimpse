@@ -374,6 +374,10 @@ pub fn spawn_auto_memory_extract(app: AppHandle, session_id: String) {
     };
     let content = {
         let conn = st.db.lock().unwrap();
+        // The memory book is read by everyone.
+        if crate::storage::team::knows_private(&conn, &session_id).unwrap_or(true) {
+            return;
+        }
         let Ok(msgs) = get_session_messages(&conn, &session_id) else {
             return;
         };

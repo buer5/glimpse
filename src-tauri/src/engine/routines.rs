@@ -689,7 +689,7 @@ async fn attempt(app: &AppHandle, routine: &Routine, asked: bool, files: &[PathB
         // A routine a colleague owns runs in that colleague's role.
         if let Some(bot_id) = &routine.bot_id {
             if let Ok(bot) = crate::storage::bots::get(&conn, bot_id) {
-                system = format!("{system}\n{}", crate::storage::bots::role_text(&bot, &crate::storage::bots::list(&conn)?));
+                system = format!("{system}\n{}", crate::storage::bots::role_text(&bot, &[], &crate::storage::bots::At::Routine));
             }
         }
         let mut attachments = files_text(files);

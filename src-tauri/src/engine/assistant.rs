@@ -337,7 +337,7 @@ fn validate(tool: &'static str, obj: &Value) -> Result<Call, String> {
                     }
                 }
                 ("Team", "message") => {
-                    need("to", "队友称呼，或 all")?;
+                    need("to", "对方的称呼")?;
                     need("content", "留言内容")?;
                 }
                 ("ComputerUse", _) => need("goal", "要在桌面上做什么")?,
@@ -2217,11 +2217,11 @@ pub fn schema(surface: Surface) -> Vec<Value> {
         ),
         f(
             "Team",
-            "团队任务专用：board 看任务板（各任务的进度和结果）和给你的留言 · message 给队友留言（to 写队友称呼或 all）。不在团队任务里就别用",
+            "只在团队任务和群聊里用。团队任务：board 看任务板（各任务的进度和结果）和给你的留言 · message 给队友留言（to 写队友称呼或 all）。群聊：message 私聊群里的一个人，别的 Bot 看不到（to 写称呼，找用户写「用户」）· board 看群里有谁和你看得到的最近几句",
             json!({
                 "action": e("操作", &["board", "message"]),
-                "to": s("队友称呼，如 Builder；all 表示所有队友"),
-                "content": s("留言内容：要对方做什么，或你这边的变化（改了哪个接口、哪个文件）")
+                "to": s("对方的称呼，如 Builder；团队任务里可以写 all，表示所有队友"),
+                "content": s("要说的话：要对方做什么、想知道什么，或你这边的变化（改了哪个接口、哪个文件）")
             }),
             &["action"],
         ),

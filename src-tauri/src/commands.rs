@@ -1898,8 +1898,8 @@ pub fn open_group(app: AppHandle, text: String, member_ids: Vec<String>, project
 }
 
 #[tauri::command]
-pub fn say_in_group(app: AppHandle, id: String, text: String) -> Result<(), String> {
-    crate::engine::team::group::say(&app, &id, &text)
+pub fn say_in_group(app: AppHandle, id: String, text: String, to: Option<String>) -> Result<(), String> {
+    crate::engine::team::group::say(&app, &id, &text, to.as_deref())
 }
 
 #[tauri::command]
@@ -2025,7 +2025,9 @@ pub fn list_teams(state: State<'_, AppState>) -> Result<Vec<crate::storage::team
 
 #[tauri::command]
 pub fn team_board(state: State<'_, AppState>, id: String) -> Result<crate::storage::team::Board, String> {
-    crate::storage::team::board(&state.db.lock().unwrap(), &id)
+    let mut board = crate::storage::team::board(&state.db.lock().unwrap(), &id)?;
+    crate::engine::team::group::tell_private(&mut board.seats);
+    Ok(board)
 }
 
 #[tauri::command]

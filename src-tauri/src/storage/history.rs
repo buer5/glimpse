@@ -303,7 +303,8 @@ pub struct ConversationHit {
     pub snippet: String,
 }
 
-/// Searches what was said in conversations other than `except`, newest first among equals.
+/// Searches what was said in conversations other than `except`, newest first among equals. What a colleague heard in a
+/// group stays out: some of it was said to that one alone.
 pub fn search_conversations(
     conn: &Connection,
     query: &Query,
@@ -315,7 +316,8 @@ pub fn search_conversations(
     let mut stmt = conn
         .prepare(
             "SELECT s.id, s.title, m.role, m.content, m.created_at FROM messages m JOIN sessions s ON s.id = m.session_id
-             WHERE m.role IN ('user', 'assistant') AND s.id IS NOT ?1 ORDER BY m.created_at DESC, m.rowid DESC",
+             WHERE m.role IN ('user', 'assistant') AND s.id IS NOT ?1
+               AND s.id NOT IN (SELECT session_id FROM team_seats) ORDER BY m.created_at DESC, m.rowid DESC",
         )
         .map_err(err)?;
     let mut rows = stmt.query(params![except]).map_err(err)?;

@@ -16,10 +16,11 @@ use crate::llm::prompts::{
 };
 use crate::llm::provider::{
     estimate_tokens, native_calls_as_blocks_vec, stream_completion, stream_completion_native, ChatMessageInput,
-    NativeMessage, NativeToolResult,
+    NativeMessage, NativeToolResult, ThinkingLevel,
 };
 use crate::llm::quota::record_usage;
 use crate::state::{emit_state, AppState, Answer, Approval, WAITING_HINT};
+use crate::storage::bots::{At, Bot};
 use crate::storage::history::{
     append_message, create_session_with_message, get_session_messages, MessageItem, ORIGIN_USER,
 };
@@ -44,6 +45,7 @@ pub(crate) const COMPACT_AT_TOKENS: usize = 48_000;
 /// past that, what it said is taken as its answer.
 const MAX_NUDGES: usize = 3;
 const NUDGE: &str = "[系统提示] 上一条回复里没有 tool 代码块，所以什么都没有执行。说要做的事，要在同一条回复里写出 tool 代码块才会执行，例如：\n```tool\n{\"tool\": \"List\", \"path\": \".\"}\n```\n现在直接输出下一步的 tool 代码块；全部做完了，就调用 Finish 结束本轮，summary 写给用户的最终汇报。";
+const TALK_NUDGE: &str = "[系统提示] 你说了要去查或去做，但没有调用工具，所以什么都没有发生。现在就调用工具，有了结果再说；不需要去做，就把要说的话完整地再写一遍。";
 const FINISH_WITH_OTHERS: &str = "Finish 和其他工具写在了同一条回复里。上面的工具已经执行，请先看结果；确认全部完成后，再单独调用 Finish。";
 /// Files above this size mentioned with `@` are left for the agent to open in parts.
 const MENTION_MAX_BYTES: u64 = 5 * 1024 * 1024;
@@ -819,22 +821,34 @@ const MAX_SENDBACKS: u8 = 2;
 const REVIEWER: &str = "Critic";
 
 /// Where a run stands in a chain of hand-offs that started with the user's message.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Default)]
 struct Relay {
     hops: u8,
     sendbacks: u8,
-    /// In a team: the task board or the group passes work on, not `@Name` at the end of a reply.
-    team: bool,
+    /// Only at the desk does `@Name` at the end of a reply pass work on; elsewhere the board or the group does.
+    at: At,
+}
+
+/// How hard a colleague thinks. One level for a whole conversation: another one would leave the provider's cache of it
+/// behind. A quick word in a group is worth more than a perfect one.
+fn thinking_of(bot: Option<&Bot>, at: &At, chosen: Option<ThinkingLevel>) -> ThinkingLevel {
+    let own = match bot {
+        Some(b) if b.tier != "light" && !matches!(at, At::Group(_)) => ThinkingLevel::Medium,
+        _ => ThinkingLevel::Low,
+    };
+    // Someone who asked for more gets it from the colleagues that do the work.
+    if own == ThinkingLevel::Medium && chosen == Some(ThinkingLevel::High) { ThinkingLevel::High } else { own }
 }
 
 /// Runs a team task, the lead's report or a turn in a group as the colleague the text calls, in a new conversation
-/// or going on in `session_id`.
+/// or going on in `session_id`. `at` is where among them.
 pub(crate) fn start_team_run(
     app: AppHandle,
     session_id: Option<String>,
     text: String,
     mode: AgentMode,
     project_id: Option<&str>,
+    at: At,
 ) -> Result<String, String> {
     launch_agent(
         app,
@@ -843,7 +857,7 @@ pub(crate) fn start_team_run(
         mode,
         None,
         true,
-        Relay { team: true, ..Relay::default() },
+        Relay { at, ..Relay::default() },
         project_id,
         RunBudget::default(),
         None,
@@ -913,7 +927,7 @@ fn launch_agent(
         // so the system prompt and earlier turns stay identical (cacheable) across runs.
         let mut update = agent_session_update(run_mode, goal.as_deref());
         if let Some(bot) = &bot {
-            update = format!("{update}\n{}", crate::storage::bots::role_text(bot, &crate::storage::bots::list(&conn)?));
+            update = format!("{update}\n{}", crate::storage::bots::role_text(bot, &crate::storage::bots::list(&conn)?, &relay.at));
             if let Ok(bot_skills) = crate::storage::skills::list_for_bot(&conn, &bot.id) {
                 let block = crate::storage::skills::format_prompt_block(&bot_skills, &format!("bot:@{}", bot.handle));
                 if !block.is_empty() {
@@ -921,7 +935,8 @@ fn launch_agent(
                 }
             }
         }
-        let last_update = get_session_messages(&conn, &sid)?.into_iter().rev().find(|m| m.role == "context");
+        // One from before a summary is no longer part of the conversation.
+        let last_update = get_session_messages(&conn, &sid)?.into_iter().rev().take_while(|m| m.role != "summary").find(|m| m.role == "context");
         if last_update.is_none_or(|m| m.content != update) {
             append_message(&conn, &sid, "context", &update)?;
         }
@@ -937,6 +952,8 @@ fn launch_agent(
         Some(_) => cfg.deep_model.clone(),
         None => model,
     };
+
+    let thinking = thinking_of(bot.as_ref(), &relay.at, cfg.thinking_level);
 
     let run_id = Uuid::new_v4().to_string();
 
@@ -1055,6 +1072,12 @@ fn launch_agent(
             project_instructions: project_instructions.as_deref(),
             worktree_note: worktree_note.as_deref(),
             worktree_branch: worktree_lease.as_ref().map(|l| l.branch.as_str()),
+            thinking,
+            manner: match (&relay.at, &from) {
+                (At::Group(_), _) => Manner::Talk,
+                (At::Desk, Some(_)) => Manner::Desk,
+                _ => Manner::Work,
+            },
         };
         let goal_clone = goal.clone();
         let outcome = run_loop(&ctx, history, &memories, goal.as_deref(), budget).await;
@@ -1127,7 +1150,7 @@ fn launch_agent(
         crate::engine::async_tasks::spawn_auto_memory_extract(app_clone.clone(), sid.clone());
         let finished = error.is_none();
         emit(&app_clone, AgentEvent::Done { session_id: sid.clone(), error: error.clone(), stopped: false });
-        if relay.team {
+        if relay.at != At::Desk {
             // The team or the group says when it is through.
             return;
         }
@@ -1164,7 +1187,7 @@ fn relay_on(app: &AppHandle, session_id: &str, from: &str, mode: AgentMode, goal
             return false;
         }
     };
-    let relay = Relay { hops: relay.hops + 1, sendbacks: relay.sendbacks + u8::from(from.eq_ignore_ascii_case(REVIEWER)), team: false };
+    let relay = Relay { hops: relay.hops + 1, sendbacks: relay.sendbacks + u8::from(from.eq_ignore_ascii_case(REVIEWER)), at: At::Desk };
     if relay.hops > MAX_HOPS || relay.sendbacks > MAX_SENDBACKS {
         let why = if relay.sendbacks > MAX_SENDBACKS { format!("@{REVIEWER} 已经打回 {MAX_SENDBACKS} 次") } else { format!("已经接力 {MAX_HOPS} 次") };
         let note = format!("{why}，先停在这里：请看看上面各位的意见，再决定下一步。");
@@ -1204,6 +1227,19 @@ struct RunCtx<'a> {
     project_instructions: Option<&'a str>,
     worktree_note: Option<&'a str>,
     worktree_branch: Option<&'a str>,
+    thinking: ThinkingLevel,
+    manner: Manner,
+}
+
+/// What a reply without a tool call means.
+#[derive(Clone, Copy, PartialEq)]
+enum Manner {
+    /// Work is going on: something short is an announcement, not the end.
+    Work,
+    /// A colleague with the user: what it says first may be all there is to say.
+    Desk,
+    /// A word in a group: it is said, however short.
+    Talk,
 }
 
 enum RunExit {
@@ -1589,9 +1625,21 @@ async fn run_loop(
         if compacting {
             let flat = flatten_for_compact(&convo);
             let summary = compact(app, ctx.cfg, ctx.model, ctx.api_key, &flat, COMPACT_PROMPT).await?;
-            append_message(&st.db.lock().unwrap(), session_id, "summary", &summary)?;
+            // Its role and what it may do are not for the summary to tell.
+            let standing = {
+                let conn = st.db.lock().unwrap();
+                let standing = get_session_messages(&conn, session_id)?.into_iter().rev().find(|m| m.role == "context").map(|m| m.content);
+                append_message(&conn, session_id, "summary", &summary)?;
+                if let Some(text) = &standing {
+                    append_message(&conn, session_id, "context", text)?;
+                }
+                standing
+            };
             emit(app, AgentEvent::Compacted { session_id: session_id.to_string(), summary: summary.clone() });
             convo = vec![NativeMessage::plain("user", summary_turn(&summary))];
+            if let Some(text) = standing {
+                push_user_native(&mut convo, &text);
+            }
             guard.forget_reads();
         }
         let step_id = format!("{}-{step}", ctx.run_id);
@@ -1610,7 +1658,7 @@ async fn run_loop(
                 ctx.model,
                 &system,
                 &convo,
-                Some(crate::llm::provider::ThinkingLevel::Low),
+                Some(ctx.thinking),
                 Some(&tools),
                 |d| {
                     if first_token.load(std::sync::atomic::Ordering::Relaxed) == 0 {
@@ -1711,11 +1759,24 @@ async fn run_loop(
         let answered = goal.is_none()
             && !open_steps
             && usage.finish_reason.as_deref() != Some("length")
-            && reads_as_final(&prose);
-        if calls.is_empty() && (nudges == MAX_NUDGES || answered) {
+            && match ctx.manner {
+                Manner::Talk => is_said(&prose),
+                Manner::Desk if step == budget.start_step => is_said(&prose),
+                _ => reads_as_final(&prose),
+            };
+        let most_nudges = if ctx.manner == Manner::Talk { 1 } else { MAX_NUDGES };
+        if calls.is_empty() && (nudges >= most_nudges || answered) {
             let prose = prose.trim();
             if !prose.is_empty() {
                 append_message(&st.db.lock().unwrap(), session_id, "assistant", prose)?;
+            }
+            if steering_pending(ctx) {
+                // Something came in while it was saying this: it is answered before the run ends.
+                if !prose.is_empty() {
+                    convo.push(NativeMessage::plain("assistant", prose));
+                }
+                nudges = 0;
+                continue;
             }
             let why = if answered { "reply reads as the final answer".to_string() } else { format!("no tool call after {MAX_NUDGES} reminders") };
             crate::storage::logs::agent_log(session_id, &format!("step {step}: {why}, ending"));
@@ -1723,14 +1784,15 @@ async fn run_loop(
         }
         if calls.is_empty() {
             nudges += 1;
+            let nudge = if ctx.manner == Manner::Talk { TALK_NUDGE } else { NUDGE };
             match convo.last_mut() {
                 Some(NativeMessage::Plain(last)) if last.role == "user" => {
-                    if !last.content.ends_with(NUDGE) {
+                    if !last.content.ends_with(nudge) {
                         last.content.push_str("\n\n");
-                        last.content.push_str(NUDGE);
+                        last.content.push_str(nudge);
                     }
                 }
-                _ => convo.push(NativeMessage::plain("user", NUDGE)),
+                _ => convo.push(NativeMessage::plain("user", nudge)),
             }
             continue;
         }
@@ -1954,6 +2016,18 @@ fn reads_as_final(prose: &str) -> bool {
     }
     let tail: String = prose.chars().rev().take(80).collect::<Vec<_>>().into_iter().rev().collect::<String>().to_lowercase();
     !NEXT_STEP.iter().any(|w| tail.contains(w))
+}
+
+/// Whether something said without a tool call stands on its own, however short: it does not end on a promise to go and
+/// look or do.
+fn is_said(prose: &str) -> bool {
+    const PROMISES: &[&str] = &[
+        "我来查", "我来看", "我来读", "我去查", "我去看", "我先查", "我先看", "我先读", "我查一下", "我看一下", "让我", "稍等", "等我一下", "马上去",
+        "let me", "i'll check", "i'll look", "one moment",
+    ];
+    let prose = prose.trim();
+    let tail: String = prose.chars().rev().take(30).collect::<Vec<_>>().into_iter().rev().collect::<String>().to_lowercase();
+    !prose.is_empty() && !prose.ends_with(['：', ':', '…']) && !PROMISES.iter().any(|w| tail.contains(w))
 }
 
 const EMPTY_REPLY_RETRIES: usize = 2;
@@ -2755,6 +2829,22 @@ mod tests {
         assert!(!reads_as_final("我已经看过了目录结构，入口在 src/main.rs，配置在 config.toml。接下来我读一下 main.rs 看看启动流程。"));
         assert!(!reads_as_final("找到了三个相关文件，分别处理登录、注册和找回密码的逻辑，下面是它们的关系："));
         assert!(!reads_as_final("好的，完成了。"));
+        assert!(is_said("好的，完成了。") && is_said("略过") && is_said("同意，这块我来做，@Critic 你盯一下边界。"));
+        assert!(!is_said("这个我不确定，我先查一下。") && !is_said("看到的情况如下：") && !is_said(" "));
+    }
+
+    #[test]
+    fn colleagues_think_harder_at_work_than_in_a_group() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        crate::storage::db::init_schema(&conn).unwrap();
+        let of = |handle: &str| crate::storage::bots::find(&conn, handle).unwrap().unwrap();
+        let (lead, scout) = (of("Lead"), of("Scout"));
+        let high = Some(ThinkingLevel::High);
+        assert_eq!(thinking_of(Some(&lead), &At::Desk, None), ThinkingLevel::Medium);
+        assert_eq!(thinking_of(Some(&lead), &At::Board, high), ThinkingLevel::High);
+        assert_eq!(thinking_of(Some(&lead), &At::Group(Vec::new()), high), ThinkingLevel::Low);
+        assert_eq!(thinking_of(Some(&scout), &At::Board, high), ThinkingLevel::Low);
+        assert_eq!(thinking_of(None, &At::Desk, high), ThinkingLevel::Low);
     }
 
     #[test]

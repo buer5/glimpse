@@ -334,7 +334,7 @@ const previewBoard: TeamBoard = {
   ],
   seats: [],
 };
-const previewSaid = (id: string, sender: string, content: string, ago: number) => ({ id, team_id: "group-1", sender, recipient: null, content, created_at: previewNow - ago });
+const previewSaid = (id: string, sender: string, content: string, ago: number, recipient: string | null = null) => ({ id, team_id: "group-1", sender, recipient, content, created_at: previewNow - ago });
 let previewGroup: TeamBoard = {
   team: { ...previewBoard.team, id: "group-1", kind: "chat", goal: "周末做个什么小项目", members: ["b1", "b2", "b3"], status: "open", updated_at: previewNow - 30 },
   tasks: [],
@@ -343,6 +343,9 @@ let previewGroup: TeamBoard = {
     previewSaid("g2", "b1", "先定范围：一个页面、一份数据、能发给朋友用。我倾向做**读书笔记的随机回顾**，@Scout 你看看有没有现成的可以借鉴？", 340),
     previewSaid("g3", "b2", "有两个思路接近的：Readwise 的每日回顾，和 Anki 的到期复习。前者只要随机抽，两天够。", 280),
     previewSaid("g4", "b3", "那就用现有的 SQLite，加一个 `daily_pick` 查询和一页卡片。半天出原型。", 210),
+    previewSaid("g5", "user", "Lead 的主意你私下怎么看？直说就行。", 160, "b2"),
+    previewSaid("g6", "b2", "方向可以，但两天有点紧：导入笔记这一步没算进去。我建议先只支持粘贴。", 130, "user"),
+    previewSaid("g7", "b3", "导入那块你查到有现成的解析库吗？有的话我就不自己写了。", 90, "b2"),
   ],
   seats: [],
 };
@@ -938,9 +941,10 @@ export const api = {
     isTauriRuntime()
       ? invoke<string>("open_group", { text, memberIds, projectId: projectId ?? null })
       : Promise.resolve(previewGroup.team.id),
-  sayInGroup: async (id: string, text: string): Promise<void> => {
-    if (isTauriRuntime()) return invoke<void>("say_in_group", { id, text });
-    previewGroup = { ...previewGroup, messages: [...previewGroup.messages, previewSaid(crypto.randomUUID(), "user", text, 0)] };
+  /** Says something in a group, or to the bot `to` there alone. */
+  sayInGroup: async (id: string, text: string, to: string | null): Promise<void> => {
+    if (isTauriRuntime()) return invoke<void>("say_in_group", { id, text, to });
+    previewGroup = { ...previewGroup, messages: [...previewGroup.messages, previewSaid(crypto.randomUUID(), "user", text, 0, to)] };
   },
   changeGroup: async (id: string, name: string, memberIds: string[]): Promise<void> => {
     if (isTauriRuntime()) return invoke<void>("change_group", { id, name, memberIds });

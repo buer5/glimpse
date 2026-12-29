@@ -129,7 +129,7 @@ export function Tour({ page, onGo, onSettings, onClose }: { page: PageId; onGo: 
     { title: "对话", text: "「+」里可以带上图片、屏幕画面，或者用 @ 点名一个 Bot；右边选怎么回答。", go: () => onGo("chat"), at: ".composer" },
     { title: "规划", text: "日程、待办、提醒、例行任务和做好的成品。在对话里说一句，也会记到这里。", go: () => onGo("calendar"), at: ".page-tabs [role=tablist]" },
     { title: "Bots", text: "每个 Bot 有自己的对话和分工。派了活它就自己去做，你随时可以看着、插话或接手。", go: () => onGo("bots"), at: '[data-tour="bots"]' },
-    { title: "Team", text: "拉几个 Bot 群聊，大家同时想、同时说；或者给一个目标，让他们分工做完再交给你。", go: () => onGo("bots"), at: '[data-tour="team"]' },
+    { title: "Team", text: "拉几个 Bot 群聊，大家同时想、同时说，也能跟其中一个私聊；或者给一个目标，让他们分工做完再交给你。", go: () => onGo("bots"), at: '[data-tour="team"]' },
     { title: "生态", text: "给它装技能包、接上 MCP 工具，管它记住的事和知识库，也能看用量花在了哪里。", go: () => onGo("skills"), at: ".page-tabs [role=tablist]" },
     { title: "做完了叫你", text: "对话、Agent、Bots、Team 各自选怎么通知、什么时候通知。点一下通知就到对应的地方。", go: () => onSettings("notify"), at: '[role="region"] .ui-panel', now: "现在就设" },
     { title: "看屏幕由你定", text: "你停下来时它会看一眼屏幕，好在需要时帮上忙。哪些程序不看由你定，也可以整个关掉。", go: () => onSettings("privacy"), at: '[role="region"] .ui-panel', now: "现在就设" },

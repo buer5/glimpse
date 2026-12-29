@@ -1371,7 +1371,7 @@ export interface TeamMessage {
   id: string;
   team_id: string;
   sender: string;
-  /** `null` is everyone. */
+  /** `null` is everyone. In a group, what has one is between those two. */
   recipient: string | null;
   content: string;
   created_at: number;
@@ -1382,7 +1382,12 @@ export interface TeamBoard {
   tasks: TeamTask[];
   messages: TeamMessage[];
   /** The conversation each bot follows a group in. */
-  seats: { bot_id: string; session_id: string }[];
+  seats: {
+    bot_id: string;
+    session_id: string;
+    /** Whom alone it is answering right now. */
+    to: string | null;
+  }[];
 }
 
 /** A colleague's own conversation and its last word. */

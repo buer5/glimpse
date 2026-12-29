@@ -146,7 +146,7 @@ pub fn team_done(app: &AppHandle, team_id: &str, took: Option<Duration>) {
             let Ok(board) = crate::storage::team::board(&conn, &id) else { return };
             let team = board.team;
             let group = team.kind == "chat";
-            let body = match board.messages.last().filter(|_| group) {
+            let body = match board.messages.iter().rev().find(|m| group && m.seen_by("user")) {
                 Some(m) => {
                     let who = crate::storage::bots::get(&conn, &m.sender).map(|b| format!("{}：", b.handle)).unwrap_or_default();
                     format!("{who}{}", gist(&m.content))

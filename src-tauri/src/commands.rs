@@ -1898,8 +1898,8 @@ pub fn open_group(app: AppHandle, text: String, member_ids: Vec<String>, project
 }
 
 #[tauri::command]
-pub fn say_in_group(app: AppHandle, id: String, text: String, to: Option<String>) -> Result<(), String> {
-    crate::engine::team::group::say(&app, &id, &text, to.as_deref())
+pub fn say_in_group(app: AppHandle, id: String, text: String, to: Vec<String>) -> Result<(), String> {
+    crate::engine::team::group::say(&app, &id, &text, &to)
 }
 
 #[tauri::command]
@@ -4213,6 +4213,24 @@ pub fn save_notify_config(
 ) -> Result<crate::storage::config::NotifyConfig, String> {
     let mut rt = state.runtime.lock().unwrap();
     rt.config.notify = config.clone();
+    save_config_to_disk(&rt.config)?;
+    Ok(config)
+}
+
+#[tauri::command]
+pub fn get_bots_talk(state: State<'_, AppState>) -> crate::storage::config::BotsTalkConfig {
+    state.runtime.lock().unwrap().config.bots_talk.clone()
+}
+
+#[tauri::command]
+pub fn save_bots_talk(
+    state: State<'_, AppState>,
+    mut config: crate::storage::config::BotsTalkConfig,
+) -> Result<crate::storage::config::BotsTalkConfig, String> {
+    config.every_minutes = config.every_minutes.clamp(15, 1440);
+    config.per_day = config.per_day.clamp(1, 50);
+    let mut rt = state.runtime.lock().unwrap();
+    rt.config.bots_talk = config.clone();
     save_config_to_disk(&rt.config)?;
     Ok(config)
 }

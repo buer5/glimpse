@@ -301,6 +301,25 @@ pub fn set_thread(conn: &Connection, session_id: &str, bot_id: &str) -> Result<(
         .map_err(|e| e.to_string())
 }
 
+/// Who speaks in a conversation: the colleague it belongs to, or the one called last.
+pub fn speaker(conn: &Connection, session_id: &str) -> Result<Option<Bot>, String> {
+    let own: Option<String> = conn
+        .query_row("SELECT bot_id FROM sessions WHERE id = ?1", [session_id], |r| r.get(0))
+        .optional()
+        .map_err(|e| e.to_string())?
+        .flatten();
+    let mut stmt = conn
+        .prepare("SELECT content FROM messages WHERE session_id = ?1 AND role = 'user' ORDER BY created_at DESC, rowid DESC")
+        .map_err(|e| e.to_string())?;
+    let texts: Vec<String> = stmt.query_map([session_id], |r| r.get(0)).and_then(Iterator::collect).map_err(|e| e.to_string())?;
+    for text in &texts {
+        if let Some((bot, _)) = addressed(conn, text)? {
+            return Ok(Some(bot));
+        }
+    }
+    own.map(|id| get(conn, &id)).transpose()
+}
+
 /// What the user types to a colleague on its page, sent as a call to it.
 pub fn addressed_to(bot: &Bot, text: &str) -> String {
     let text = text.trim();
@@ -360,6 +379,10 @@ const THINK: &str = "\n\n开口或动手之前先在心里过一遍，不写出�
     2. 用哪一步最快能确认最关键的那件事，先做那一步。\n\
     3. 说出口之前核对：答的是不是问的那件事，每个结论有没有依据。没把握的说清没把握在哪里。";
 
+/// How to begin a talk, for a colleague that is not in one.
+const REACH_OUT: &str = "\n\n你可以自己决定去找人聊，不用等谁吩咐：用 Team 工具的 chat，to 写称呼（几个人用逗号分开，找用户写「用户」），或者用 group 写已有群聊的名字。\
+    值得的是：发现了别人必须知道的事，要别人的判断才能往下走，或者结果会影响别人正在做的事。问候、汇报进度、重复说过的话都不值得。对方的回答在群聊里，不会回到这里，所以不要等；要接着用的就写进自己的结果里。";
+
 const GROUP_RULES: &str = "\n\n怎么在群里说话：\n\
     - 你写的回答就是发出去的话，原样发给大家，写完就算说完，不用调用 Finish。要查证或动手就先用工具，有了结果再说。\n\
     - 像在群里聊天：一到四句，先说结论，只说你这一行最该说的。不用标题和报告格式，不复述别人的话，不用自己的名字开头。\n\
@@ -368,24 +391,23 @@ const GROUP_RULES: &str = "\n\n怎么在群里说话：\n\
     - 想听谁说，在话里写「@称呼」加上具体问题；没有要问的就不写 @。\n\
     - 几个人可能同时在说，别人一说完你就会看到。\n\n\
     私聊：\n\
-    - 标着【私聊】的话是你和对方两个人之间的，别的 Bot 看不到，也不知道有这回事；用户能翻看所有私聊。\n\
-    - 私聊里知道的事只用来帮你自己判断：不在群里说，不告诉第三个人，不记进记忆本，也不提有过这段私聊，除非对方说可以。\n\
-    - 轮到你回私聊时，你写的回答只发给对方。\n\
-    - 想私下找人，用 Team 工具的 message，to 写对方的称呼，找用户就写「用户」。只和一个人有关、不适合当众说的才私聊，其余都在群里说。";
+    - 私聊是群里几个人临时开的小会，标着【私聊】的话只有写明的那几个人看得到，别的 Bot 看不到；用户能翻看所有私聊。\n\
+    - 私聊里知道的事只用来帮你自己判断：不在群里说，不告诉没在里面的人，不记进记忆本，也不提有过这段私聊，除非里面的人说可以。\n\
+    - 轮到你回私聊时，你写的回答只发给里面的人。里面不止两个人时，想听谁说就写「@称呼」。\n\
+    - 你可以自己发起私聊，不用等谁吩咐：用 Team 工具的 message，to 写称呼，几个人用逗号分开，找用户就写「用户」。适合先对口径、先核实一件没把握的事、单独提醒谁，或者只和这几个人有关；其余都在群里说。发完照常轮到你在群里说，没有要对大家说的就回「略过」。";
 
 /// What a colleague is told for its run, after the session's other rules.
 pub fn role_text(bot: &Bot, team: &[Bot], at: &At) -> String {
     let others = |of: &[Bot]| of.iter().filter(|b| b.id != bot.id).map(|b| format!("@{}（{}）", b.handle, b.name)).collect::<Vec<_>>().join("、");
     let together = match at {
         At::Desk => format!(
-            "\n\n自己能做完的就做完。确实要别的同事接手时，在回复最后单独一行写「@称呼 要他做的事」，写清目标、已经查明的事实、相关文件和做到什么算完；可以找：{}。不需要接手就不写这一行。",
+            "\n\n自己能做完的就做完。确实要别的同事接手时，在回复最后单独一行写「@称呼 要他做的事」，写清目标、已经查明的事实、相关文件和做到什么算完；可以找：{}。不需要接手就不写这一行。{REACH_OUT}",
             others(team)
         ),
-        At::Board => "\n\n你在做团队任务板上的一张卡：只做这张卡。结果会原样交给后面的队友和总管，他们看不到你的过程，所以要让人不问你也能接着做：做成了什么、产出在哪（文件路径或链接）、关键的事实和决定、还有什么没做或有风险。\n\
-            你改了别人会用到的东西（接口、文件、约定），或者需要队友配合时，马上用 Team 工具留言；回复最后不写「@称呼」转交。"
-            .to_string(),
+        At::Board => format!("\n\n你在做团队任务板上的一张卡：只做这张卡。结果会原样交给后面的队友和总管，他们看不到你的过程，所以要让人不问你也能接着做：做成了什么、产出在哪（文件路径或链接）、关键的事实和决定、还有什么没做或有风险。\n\
+            你改了别人会用到的东西（接口、文件、约定），或者需要队友配合时，马上用 Team 工具留言；回复最后不写「@称呼」转交。{REACH_OUT}"),
         At::Group(members) => format!("\n\n你在一个群聊里，群里有用户、{}。{GROUP_RULES}", others(members)),
-        At::Routine => String::new(),
+        At::Routine => REACH_OUT.to_string(),
     };
     format!(
         "<colleague>\n从这里起，你在这段对话里是 @{}（{}），用这个身份想事情、说话和做事。\n你的职责：{}{THINK}{together}\n</colleague>",
@@ -444,6 +466,9 @@ mod tests {
         let all = threads(&conn).unwrap();
         assert_eq!(all.len(), 1);
         assert_eq!((all[0].session_id.as_str(), all[0].last_text.as_deref()), (newer.as_str(), Some("@Lead 晚上好")));
+        assert_eq!(speaker(&conn, &newer).unwrap().map(|b| b.handle).as_deref(), Some("Lead"));
+        let plain = crate::storage::history::create_session_with_message(&conn, "c", "开发", "Glimpse Agent", "user", "user", "你好", 300).unwrap();
+        assert!(speaker(&conn, &plain).unwrap().is_none());
         assert_eq!(addressed_to(&lead, " 看下日志 "), "@Lead 看下日志");
         assert_eq!(addressed_to(&lead, "@Scout 查一下"), "@Scout 查一下");
 

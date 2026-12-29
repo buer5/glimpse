@@ -145,6 +145,7 @@ import type {
   ControlAuditEntry,
   ControlSafetyTier,
   SelectionAiDelta,
+  BotsTalkConfig,
   NotifyConfig,
   SelectionMenuConfig,
   SelectionPopupPayload,
@@ -329,12 +330,12 @@ const previewBoard: TeamBoard = {
     previewTask(5, "补齐搜索相关测试", "pending", null, { blocked_by: [2] }),
   ],
   messages: [
-    { id: "m1", team_id: "team-1", sender: "b3", recipient: "b2", content: "search 接口返回 { id, title, snippet }，snippet 里命中词用 <mark> 包好了。", created_at: previewNow - 300 },
-    { id: "m2", team_id: "team-1", sender: "b2", recipient: null, content: "搜索框放在顶栏右侧，快捷键 Ctrl+F。", created_at: previewNow - 200 },
+    { id: "m1", team_id: "team-1", sender: "b3", recipient: "b2", content: "search 接口返回 { id, title, snippet }，snippet 里命中词用 <mark> 包好了。", created_at: previewNow - 300, opens: false },
+    { id: "m2", team_id: "team-1", sender: "b2", recipient: null, content: "搜索框放在顶栏右侧，快捷键 Ctrl+F。", created_at: previewNow - 200, opens: false },
   ],
   seats: [],
 };
-const previewSaid = (id: string, sender: string, content: string, ago: number, recipient: string | null = null) => ({ id, team_id: "group-1", sender, recipient, content, created_at: previewNow - ago });
+const previewSaid = (id: string, sender: string, content: string, ago: number, recipient: string | null = null, opens = false) => ({ id, team_id: "group-1", sender, recipient, content, created_at: previewNow - ago, opens });
 let previewGroup: TeamBoard = {
   team: { ...previewBoard.team, id: "group-1", kind: "chat", goal: "周末做个什么小项目", members: ["b1", "b2", "b3"], status: "open", updated_at: previewNow - 30 },
   tasks: [],
@@ -345,13 +346,18 @@ let previewGroup: TeamBoard = {
     previewSaid("g4", "b3", "那就用现有的 SQLite，加一个 `daily_pick` 查询和一页卡片。半天出原型。", 210),
     previewSaid("g5", "user", "Lead 的主意你私下怎么看？直说就行。", 160, "b2"),
     previewSaid("g6", "b2", "方向可以，但两天有点紧：导入笔记这一步没算进去。我建议先只支持粘贴。", 130, "user"),
-    previewSaid("g7", "b3", "导入那块你查到有现成的解析库吗？有的话我就不自己写了。", 90, "b2"),
+    previewSaid("g7", "b1", "刚对了一下：导入笔记还没人管。先只做粘贴导入，@Builder 你看行吗？", 100, null, true),
+    previewSaid("g8", "b3", "导入那块你查到有现成的解析库吗？有的话我就不自己写了。", 90, "b2", true),
+    previewSaid("g9", "b2", "有，Markdown 的用 marked 就够。", 70, "b3"),
+    previewSaid("g10", "b3", "可以，粘贴导入今晚就能好。", 50),
+    previewSaid("g11", "b2", "你们俩要不要看一眼我找的三个同类产品？", 30, "b1,user", true),
   ],
   seats: [],
 };
 
 const previewDone = { way: "system", when: "away" } as const;
 const previewDue = { way: "both", when: "always" } as const;
+let previewBotsTalk: BotsTalkConfig = { on: true, every_minutes: 120, per_day: 5 };
 let previewNotify: NotifyConfig = {
   chat: previewDone,
   agent: previewDone,
@@ -941,10 +947,10 @@ export const api = {
     isTauriRuntime()
       ? invoke<string>("open_group", { text, memberIds, projectId: projectId ?? null })
       : Promise.resolve(previewGroup.team.id),
-  /** Says something in a group, or to the bot `to` there alone. */
-  sayInGroup: async (id: string, text: string, to: string | null): Promise<void> => {
+  /** Says something in a group, or to the bots `to` there alone. */
+  sayInGroup: async (id: string, text: string, to: string[]): Promise<void> => {
     if (isTauriRuntime()) return invoke<void>("say_in_group", { id, text, to });
-    previewGroup = { ...previewGroup, messages: [...previewGroup.messages, previewSaid(crypto.randomUUID(), "user", text, 0, to)] };
+    previewGroup = { ...previewGroup, messages: [...previewGroup.messages, previewSaid(crypto.randomUUID(), "user", text, 0, to.length > 0 ? to.join(",") : null)] };
   },
   changeGroup: async (id: string, name: string, memberIds: string[]): Promise<void> => {
     if (isTauriRuntime()) return invoke<void>("change_group", { id, name, memberIds });
@@ -1807,6 +1813,9 @@ export const api = {
     isTauriRuntime()
       ? invoke<SelectionMenuConfig>("save_selection_menu_config", { config })
       : Promise.resolve(config),
+  getBotsTalk: (): Promise<BotsTalkConfig> => (isTauriRuntime() ? invoke<BotsTalkConfig>("get_bots_talk") : Promise.resolve(previewBotsTalk)),
+  saveBotsTalk: (config: BotsTalkConfig): Promise<BotsTalkConfig> =>
+    isTauriRuntime() ? invoke<BotsTalkConfig>("save_bots_talk", { config }) : Promise.resolve((previewBotsTalk = config)),
   getNotifyConfig: (): Promise<NotifyConfig> =>
     isTauriRuntime() ? invoke<NotifyConfig>("get_notify_config") : Promise.resolve(previewNotify),
   saveNotifyConfig: (config: NotifyConfig): Promise<NotifyConfig> =>

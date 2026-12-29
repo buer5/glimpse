@@ -1371,10 +1371,12 @@ export interface TeamMessage {
   id: string;
   team_id: string;
   sender: string;
-  /** `null` is everyone. In a group, what has one is between those two. */
+  /** `null` is everyone. In a group it is private, and can be for several: ids with commas between them. */
   recipient: string | null;
   content: string;
   created_at: number;
+  /** A bot began to talk here by itself. */
+  opens: boolean;
 }
 
 export interface TeamBoard {
@@ -1385,7 +1387,7 @@ export interface TeamBoard {
   seats: {
     bot_id: string;
     session_id: string;
-    /** Whom alone it is answering right now. */
+    /** The private talk it is speaking in right now, by who is in it. */
     to: string | null;
   }[];
 }
@@ -1596,6 +1598,14 @@ export type NotifyConfig = Record<NotifyTopic, NotifyRule> & {
   /** Work that was through sooner is not worth a word. */
   min_secs: number;
 };
+
+/** Whether and how often the bots begin to talk by themselves while nothing goes on. */
+export interface BotsTalkConfig {
+  on: boolean;
+  every_minutes: number;
+  /** How often they may speak up in a day. */
+  per_day: number;
+}
 
 export interface SelectionPopupPayload {
   id: number;

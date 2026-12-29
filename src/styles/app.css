@@ -1532,6 +1532,48 @@
   padding-left: 36px;
 }
 
+/* What goes on beside the talk of a group: some among themselves, or one that began by itself. */
+.group-line {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  align-self: center;
+  max-width: 100%;
+  min-height: 24px;
+  padding: 0 8px;
+  border-radius: var(--r-nested);
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+button.group-line {
+  cursor: pointer;
+}
+
+button.group-line:is(:hover, [aria-pressed="true"]) {
+  color: var(--text-primary);
+}
+
+.private-talk {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  width: min(400px, 42%);
+  border-left: 1px solid var(--border-hairline);
+}
+
+@media (max-width: 1020px) {
+  .private-talk {
+    position: absolute;
+    inset: 0;
+    width: auto;
+    border-left: 0;
+    border-radius: 0 0 calc(var(--r-panel) - 1px) calc(var(--r-panel) - 1px);
+    background: var(--bg-surface);
+  }
+}
+
 .chat-foot {
   flex: none;
   width: 100%;

@@ -137,28 +137,37 @@ pub fn answered(app: &AppHandle, topic: Topic, session_id: &str, small: bool, fa
     });
 }
 
-/// The team `team_id` is through, or a round of talk in the group. `took` is known for a round.
-pub fn team_done(app: &AppHandle, team_id: &str, took: Option<Duration>) {
+/// A round of talk in the group `team_id` is over. `since` is when it began; `took` is left out when a colleague began
+/// it by itself, which is worth a word however short it was. Says nothing when nobody told the user anything.
+pub fn talked(app: &AppHandle, team_id: &str, since: i64, took: Option<Duration>) {
     let (app, id) = (app.clone(), team_id.to_string());
     std::thread::spawn(move || {
         let news = {
             let conn = app.state::<AppState>().inner().db.lock().unwrap();
             let Ok(board) = crate::storage::team::board(&conn, &id) else { return };
-            let team = board.team;
-            let group = team.kind == "chat";
-            let body = match board.messages.iter().rev().find(|m| group && m.seen_by("user")) {
-                Some(m) => {
-                    let who = crate::storage::bots::get(&conn, &m.sender).map(|b| format!("{}：", b.handle)).unwrap_or_default();
-                    format!("{who}{}", gist(&m.content))
-                }
-                None => gist(if team.status == "failed" { &team.note } else { &team.summary }),
-            };
+            let last = board.messages.iter().rev().find(|m| m.sender != "user" && m.created_at >= since && m.seen_by("user"));
+            let Some(m) = last else { return };
+            let who = crate::storage::bots::get(&conn, &m.sender).map(|b| format!("{}：", b.handle)).unwrap_or_default();
+            News { topic: Topic::Group, title: board.team.goal, body: format!("{who}{}", gist(&m.content)), place: Some(Place::Team(id)), took }
+        };
+        deliver(&app, news);
+    });
+}
+
+/// The team `team_id` is through.
+pub fn team_done(app: &AppHandle, team_id: &str) {
+    let (app, id) = (app.clone(), team_id.to_string());
+    std::thread::spawn(move || {
+        let news = {
+            let conn = app.state::<AppState>().inner().db.lock().unwrap();
+            let Ok(team) = crate::storage::team::get(&conn, &id) else { return };
+            let failed = team.status == "failed";
             News {
-                topic: if group { Topic::Group } else { Topic::Team },
-                title: if team.status == "failed" { format!("没做完 · {}", team.goal) } else { team.goal },
-                body,
+                topic: Topic::Team,
+                body: gist(if failed { &team.note } else { &team.summary }),
+                title: if failed { format!("没做完 · {}", team.goal) } else { team.goal },
                 place: Some(Place::Team(id)),
-                took,
+                took: None,
             }
         };
         deliver(&app, news);

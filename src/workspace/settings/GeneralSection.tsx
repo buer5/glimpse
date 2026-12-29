@@ -6,6 +6,7 @@ import { MarkdownView } from "../../shared/MarkdownView";
 import type { Backup, Place, PlaceInfo, ReleaseItem, UpdateCheckInfo } from "../../shared/types";
 import { Choice, ConfirmDelete, MenuButton } from "../../shared/menu";
 import { Unfold } from "../../shared/panels";
+import { TOURS, type TourId } from "../Tour";
 import { THEMES, type Theme } from "../shell/useTheme";
 import { Group, Heading, Note, NumberField, Panel, Row, Toggle, type Preset } from "./fields";
 import type { Config } from "./stored";
@@ -264,7 +265,7 @@ function Updates({ config: { cfg, update } }: { config: Config }) {
   );
 }
 
-export function GeneralSection({ config, onTour }: { config: Config; onTour: () => void }) {
+export function GeneralSection({ config, onTour }: { config: Config; onTour: (tour: TourId) => void }) {
   const { cfg, update } = config;
   const [todayFirst, setTodayFirst] = useState(false);
   useEffect(() => {
@@ -287,9 +288,9 @@ export function GeneralSection({ config, onTour }: { config: Config; onTour: () 
         />
         <Location />
         <Row title="使用引导" desc="在真实的界面上走一遍各处在哪">
-          <button type="button" onClick={onTour} className="ui-btn">
+          <MenuButton label="选一套引导" align="end" className="ui-btn" items={TOURS.map((t) => ({ label: t.label, onPick: () => onTour(t.id) }))}>
             重走引导
-          </button>
+          </MenuButton>
         </Row>
       </Panel>
       <Panel>

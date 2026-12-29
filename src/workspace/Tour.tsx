@@ -4,15 +4,27 @@ import type { SettingsSection } from "./settings/sections";
 import { useConfig, useVoice } from "./settings/stored";
 import type { PageId } from "./shell/routes";
 
-/** Raised when a version has something new to walk past; whoever has not seen this one is shown around once. */
-const EDITION = "4.0";
-const SEEN_KEY = "glimpse.tour.seen";
+/** The tours there are: one for whoever is new here, and one for what each major version brought, latest first. */
+export const TOURS = [
+  { id: "new", label: "新用户引导" },
+  { id: "4.0", label: "4.0 新功能" },
+] as const;
+export type TourId = (typeof TOURS)[number]["id"];
 
-export const tourDue = () => {
+/** The latest major version whose tour, or the one for new users, was walked or passed over. */
+const EDITION = TOURS[1].id;
+const SEEN_KEY = "glimpse.tour.seen";
+/** Left by the introduction of 3.x. */
+const BEFORE_KEY = "glimpse.onboarding.done";
+
+/** The tour to begin with: someone who comes from an earlier version is only shown what is new. */
+export const tourDue = (): TourId | null => {
   try {
-    return window.localStorage.getItem(SEEN_KEY) !== EDITION;
+    const seen = window.localStorage.getItem(SEEN_KEY);
+    if (seen === EDITION) return null;
+    return seen || window.localStorage.getItem(BEFORE_KEY) ? EDITION : "new";
   } catch {
-    return false;
+    return null;
   }
 };
 
@@ -97,7 +109,7 @@ function placeOf(box: Box | null, w: number, h: number): { left: number; top: nu
 }
 
 /** A walk past the places worth knowing, on the real pages. Arrow keys go on and back, Escape ends it. */
-export function Tour({ page, onGo, onSettings, onClose }: { page: PageId; onGo: (page: PageId) => void; onSettings: (section: SettingsSection) => void; onClose: () => void }) {
+export function Tour({ tour, page, onGo, onSettings, onClose }: { tour: TourId; page: PageId; onGo: (page: PageId) => void; onSettings: (section: SettingsSection) => void; onClose: () => void }) {
   const { cfg } = useConfig();
   const { voice } = useVoice();
   const from = useRef(page);
@@ -116,8 +128,8 @@ export function Tour({ page, onGo, onSettings, onClose }: { page: PageId; onGo: 
         { does: "按住说话", keys: voice?.config.ptt_hotkey },
       ].filter((k) => k.keys)
     : [];
-  const all: (Stop | false | null)[] = [
-    { title: "欢迎来到 Glimpse 4.0", text: "用一分钟看看各处在哪。随时可以跳过，以后在「设置 → 通用」里能重走。" },
+  const everywhere: (Stop | false | null)[] = [
+    { title: "欢迎来到 Glimpse", text: "用一分钟看看各处在哪。随时可以跳过，以后在「设置 → 通用」里能重走。" },
     connect.needed && {
       title: "先接上模型",
       text: "填一个 API Key，或者用本机的 Ollama。",
@@ -129,7 +141,7 @@ export function Tour({ page, onGo, onSettings, onClose }: { page: PageId; onGo: 
     { title: "对话", text: "「+」里可以带上图片、屏幕画面，或者用 @ 点名一个 Bot；右边选怎么回答。", go: () => onGo("chat"), at: ".composer" },
     { title: "规划", text: "日程、待办、提醒、例行任务和做好的成品。在对话里说一句，也会记到这里。", go: () => onGo("calendar"), at: ".page-tabs [role=tablist]" },
     { title: "Bots", text: "每个 Bot 有自己的对话和分工。派了活它就自己去做，你随时可以看着、插话或接手。", go: () => onGo("bots"), at: '[data-tour="bots"]' },
-    { title: "Team", text: "拉几个 Bot 群聊，大家同时想、同时说，也能跟其中一个私聊；或者给一个目标，让他们分工做完再交给你。", go: () => onGo("bots"), at: '[data-tour="team"]' },
+    { title: "Team", text: "拉几个 Bot 群聊，大家同时想、同时说，也能跟其中几个私聊；或者给一个目标，让他们分工做完再交给你。", go: () => onGo("bots"), at: '[data-tour="team"]' },
     { title: "生态", text: "给它装技能包、接上 MCP 工具，管它记住的事和知识库，也能看用量花在了哪里。", go: () => onGo("skills"), at: ".page-tabs [role=tablist]" },
     { title: "做完了叫你", text: "对话、Agent、Bots、Team 各自选怎么通知、什么时候通知。点一下通知就到对应的地方。", go: () => onSettings("notify"), at: '[role="region"] .ui-panel', now: "现在就设" },
     { title: "看屏幕由你定", text: "你停下来时它会看一眼屏幕，好在需要时帮上忙。哪些程序不看由你定，也可以整个关掉。", go: () => onSettings("privacy"), at: '[role="region"] .ui-panel', now: "现在就设" },
@@ -152,7 +164,26 @@ export function Tour({ page, onGo, onSettings, onClose }: { page: PageId; onGo: 
       go: () => onGo("home"),
     },
   ];
-  const stops = all.filter((s): s is Stop => Boolean(s));
+  const latest: Stop[] = [
+    { title: "Glimpse 4.0 新功能", text: "挑几处变化大的看看。随时可以跳过，以后在「设置 → 通用」里能重走。" },
+    {
+      title: "Skydive 替你操作电脑",
+      text: cfg?.hotkey_control ? `按 ${cfg.hotkey_control} 叫出来，说或写要做什么，它看着屏幕动手。连按两次 Esc 随时停下。` : "说或写要做什么，它看着屏幕动手。连按两次 Esc 随时停下。",
+      go: () => onSettings("agents"),
+      at: '[role="region"] .ui-panel',
+    },
+    { title: "录一遍，以后照着做", text: "在 Skydive 里录下一串操作，起个名字，下次说名字就重做一遍。", go: () => onGo("lessons"), at: ".page-tabs [role=tablist]" },
+    { title: "Bots 能一起聊", text: "拉个群，大家同时想、同时说。点右上角的「私聊」，能单独跟一个或几个 Bot 说，别的 Bot 看不到。", go: () => onGo("bots"), at: '[data-tour="team"]' },
+    {
+      title: "Bots 会自己开口",
+      text: "它们有事会来找你，也会互相商量；群里只留一行小字，点开就能看。多久看一次、一天几次由你定。",
+      go: () => onGo("bots"),
+      at: '[data-tour="bots"]',
+    },
+    { title: "主模型断了接着用", text: "存好一份备用配置，主接口限流或连不上时自动顶上。", go: () => onSettings("model"), at: '[role="region"] .ui-panel', now: "现在就设" },
+    { title: "做完了叫你", text: "对话、Agent、Bots、Team 各自选怎么通知、什么时候通知。", go: () => onSettings("notify"), at: '[role="region"] .ui-panel', now: "现在就设" },
+  ];
+  const stops = (tour === "new" ? everywhere : latest).filter((s): s is Stop => Boolean(s));
   const stop = stops[Math.min(at, stops.length - 1)];
   const last = at >= stops.length - 1;
   const box = useBox(stop.at);

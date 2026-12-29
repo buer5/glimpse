@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { PageId } from "../shell/routes";
 import { SideRow } from "../../shared/panels";
+import type { TourId } from "../Tour";
 import type { Request } from "../WorkspaceApp";
 import { AgentsSection } from "./AgentsSection";
 import { CalendarSection } from "./CalendarSection";
@@ -16,7 +17,7 @@ import { VoiceSection } from "./VoiceSection";
 
 /** Every setting there is, saved the moment it changes; only the model connection waits for its own 保存. The first
  *  panel of a part holds what is changed most, the others fold down to a line. */
-export function SettingsPage({ request, onGo, onTour }: { request: Request<{ section: SettingsSection }> | null; onGo: (page: PageId) => void; onTour: () => void }) {
+export function SettingsPage({ request, onGo, onTour }: { request: Request<{ section: SettingsSection }> | null; onGo: (page: PageId) => void; onTour: (tour: TourId) => void }) {
   const [section, setSection] = useState<SettingsSection>(request?.section ?? "model");
   const { cfg, error, load, update } = useConfig();
   const [unsaved, setUnsaved] = useState(false);

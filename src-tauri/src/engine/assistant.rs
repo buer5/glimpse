@@ -90,7 +90,9 @@ pub const TOOL_NAMES: [&str; 18] = [
 pub fn offers(surface: Surface, tool: &str) -> bool {
     match tool {
         "Agent" => surface == Surface::Chat,
-        "Team" | "Browser" => surface == Surface::Agent,
+        "Browser" => surface == Surface::Agent,
+        // A bot can talk to the others wherever it works.
+        "Team" => surface != Surface::Chat,
         // An agent has its own `ToolCall::ComputerUse`, gated like a command.
         "ComputerUse" => surface != Surface::Agent,
         // A routine runs with nobody there to answer.
@@ -110,7 +112,7 @@ fn actions(tool: &str) -> &'static [(&'static str, Effect)] {
         "Routine" => &[("list", Read), ("add", Create), ("update", Change), ("pause", Change), ("resume", Change), ("delete", Change)],
         "Memory" => &[("search", Read), ("save", Create), ("forget", Change)],
         "Project" => &[("list", Read), ("add", Create)],
-        "Team" => &[("board", Read), ("message", Read)],
+        "Team" => &[("board", Read), ("message", Read), ("chat", Read)],
         "Browser" => &[
             ("open", Read),
             ("read", Read),
@@ -340,6 +342,12 @@ fn validate(tool: &'static str, obj: &Value) -> Result<Call, String> {
                     need("to", "对方的称呼")?;
                     need("content", "留言内容")?;
                 }
+                ("Team", "chat") => {
+                    if str_arg(&args, "group").is_none() {
+                        need("to", "找谁聊，或者用 group 写群聊的名字")?;
+                    }
+                    need("content", "要说的第一句话")?;
+                }
                 ("ComputerUse", _) => need("goal", "要在桌面上做什么")?,
                 ("Project", "add") => {
                     need("name", "项目名称")?;
@@ -473,6 +481,7 @@ pub fn summary(call: &Call) -> String {
                 _ => format!("在{what}里填入「{}」", one_line(call.args["text"].as_str().unwrap_or(""), 30)),
             }
         }
+        ("Team", "chat") => format!("去找 {} 聊 · {}", call.str("group").or(call.str("to")).unwrap_or(""), one_line(&text("content"), 30)),
         ("Team", _) => format!("留言给 {} · {}", text("to"), one_line(&text("content"), 30)),
         ("ComputerUse", _) => one_line(&text("goal"), 42),
         ("Project", "add") => match call.str("folder") {
@@ -2217,10 +2226,11 @@ pub fn schema(surface: Surface) -> Vec<Value> {
         ),
         f(
             "Team",
-            "只在团队任务和群聊里用。团队任务：board 看任务板（各任务的进度和结果）和给你的留言 · message 给队友留言（to 写队友称呼或 all）。群聊：message 私聊群里的一个人，别的 Bot 看不到（to 写称呼，找用户写「用户」）· board 看群里有谁和你看得到的最近几句",
+            "只给 Bot 用。任何时候：chat 主动找人聊，会开一个群聊或接着已有的说（to 写称呼，几个人用逗号分开，找用户写「用户」；或用 group 写已有群聊的名字）。团队任务：board 看任务板（各任务的进度和结果）和给你的留言 · message 给队友留言（to 写队友称呼或 all）。群聊：message 私聊群里的一个人或几个人，别的 Bot 看不到（to 写称呼，几个人用逗号分开，找用户写「用户」）· board 看群里有谁和你看得到的最近几句",
             json!({
-                "action": e("操作", &["board", "message"]),
-                "to": s("对方的称呼，如 Builder；团队任务里可以写 all，表示所有队友"),
+                "action": e("操作", &["board", "message", "chat"]),
+                "to": s("对方的称呼，如 Builder；几个人用逗号分开，如「Builder,用户」；团队任务里可以写 all，表示所有队友"),
+                "group": s("chat 时：你所在的已有群聊的名字"),
                 "content": s("要说的话：要对方做什么、想知道什么，或你这边的变化（改了哪个接口、哪个文件）")
             }),
             &["action"],
@@ -2500,6 +2510,7 @@ mod tests {
         assert!(names(Surface::Agent).contains(&"Routine".to_string()));
         let routine = names(Surface::Routine);
         assert!(!routine.contains(&"Agent".to_string()) && !routine.contains(&"Routine".to_string()));
+        assert!(routine.contains(&"Team".to_string()));
         assert!(routine.contains(&"WebSearch".to_string()));
         assert!(names(Surface::Agent).contains(&"Ask".to_string()) && !routine.contains(&"Ask".to_string()));
         assert!(names(Surface::Chat).contains(&"ScreenScans".to_string()));

@@ -502,6 +502,7 @@ fn main() {
             engine::sync_connectors::spawn_background_sync(app_handle.clone());
             engine::connectors::spawn(app_handle.clone());
             engine::routines::spawn(app_handle.clone());
+            engine::musing::spawn(app_handle.clone());
             engine::node::spawn(app_handle.clone());
             engine::activity::spawn(app_handle.clone());
             engine::today::spawn_today_loop(app_handle.clone());
@@ -843,6 +844,8 @@ fn main() {
             commands::set_mcp_server_crud_rules,
             commands::get_selection_menu_config,
             commands::save_selection_menu_config,
+            commands::get_bots_talk,
+            commands::save_bots_talk,
             commands::get_notify_config,
             commands::save_notify_config,
             commands::notifications_blocked,

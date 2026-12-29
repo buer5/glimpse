@@ -234,7 +234,7 @@ pub fn save_as_artifact(app: &AppHandle, team_id: &str) -> Result<String, String
 
 fn failed(app: &AppHandle, team_id: &str, why: &str) {
     let _ = team::set_status(&app.state::<AppState>().inner().db.lock().unwrap(), team_id, "failed", why, now());
-    crate::engine::notify::team_done(app, team_id, None);
+    crate::engine::notify::team_done(app, team_id);
 }
 
 fn status(app: &AppHandle, team_id: &str) -> Result<String, String> {
@@ -326,7 +326,7 @@ async fn run_board(app: &AppHandle, team_id: &str) -> Result<(), String> {
 }
 
 /// Books what a call outside any conversation used.
-fn count(app: &AppHandle, usage: &StreamUsage) {
+pub(super) fn count(app: &AppHandle, usage: &StreamUsage) {
     use crate::storage::ledger::{source, Origin};
     let _ = crate::llm::quota::record_usage(&app.state::<AppState>().inner().db.lock().unwrap(), usage, false, Origin { source: source::AGENT, session_id: None });
 }
@@ -570,12 +570,30 @@ async fn summarize(
     team::set_summary(&conn, team_id, &summary, None, now())?;
     team::set_status(&conn, team_id, "done", "", now())?;
     drop(conn);
-    crate::engine::notify::team_done(app, team_id, None);
+    crate::engine::notify::team_done(app, team_id);
     Ok(())
 }
 
+/// The colleague at work in a conversation nobody called it in, such as a routine of its own.
+static SPEAKING_AS: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<String, String>>> = std::sync::LazyLock::new(Default::default);
+
+/// While this is held, what is done in the conversation is done by that colleague.
+pub struct SpeaksAs(String);
+
+pub fn speak_as(session_id: &str, bot_id: &str) -> SpeaksAs {
+    SPEAKING_AS.lock().unwrap().insert(session_id.into(), bot_id.into());
+    SpeaksAs(session_id.into())
+}
+
+impl Drop for SpeaksAs {
+    fn drop(&mut self) {
+        SPEAKING_AS.lock().unwrap().remove(&self.0);
+    }
+}
+
 /// The `Team` tool, for a colleague working on a team task: `board` shows the task board and its
-/// messages, `message` writes to a teammate (`to`: a handle, or `all`). In a group it is `group::tool`.
+/// messages, `message` writes to a teammate (`to`: a handle, or `all`). In a group it is `group::tool`; `chat` begins to
+/// talk in one.
 pub fn tool(app: &AppHandle, session_id: Option<&str>, call: &crate::engine::assistant::Call) -> Result<String, String> {
     let st = app.state::<AppState>();
     let conn = st.db.lock().unwrap();
@@ -583,11 +601,18 @@ pub fn tool(app: &AppHandle, session_id: Option<&str>, call: &crate::engine::ass
         drop(conn);
         return group::tool(app, &id, &me, call);
     }
-    let task = session_id
-        .map(|sid| team::task_of_session(&conn, sid))
-        .transpose()?
-        .flatten()
-        .ok_or("Team 只能在团队任务和群聊里用")?;
+    let task = session_id.map(|sid| team::task_of_session(&conn, sid)).transpose()?.flatten();
+    if call.action() == "chat" {
+        let own = session_id.and_then(|sid| SPEAKING_AS.lock().unwrap().get(sid).cloned()).or_else(|| task.as_ref()?.owner.clone());
+        let me = match own {
+            Some(id) => Some(bots::get(&conn, &id)?),
+            None => session_id.map(|sid| bots::speaker(&conn, sid)).transpose()?.flatten(),
+        };
+        drop(conn);
+        let me = me.ok_or("只有 Bot 能自己去找人聊")?;
+        return group::reach(app, &me, call.str("to").unwrap_or(""), call.str("group"), call.str("content").unwrap_or(""));
+    }
+    let task = task.ok_or("board 和 message 只能在团队任务和群聊里用；要找人聊用 chat")?;
     let t = team::get(&conn, &task.team_id)?;
     let all = bots::list(&conn)?;
     let me = task.owner.clone().unwrap_or_default();

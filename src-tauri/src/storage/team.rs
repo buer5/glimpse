@@ -118,22 +118,38 @@ pub struct Message {
     pub team_id: String,
     /// A colleague's id, or `user`.
     pub sender: String,
-    /// A colleague's id, or `user`; `None` is everyone. In a group, what has one is between those two.
+    /// A colleague's id, or `user`; `None` is everyone. In a group it is said in private, and can be for several: their
+    /// ids with commas between them.
     pub recipient: Option<String>,
     pub content: String,
     pub created_at: i64,
+    /// A colleague began to talk here by itself, rather than answering.
+    pub opens: bool,
+}
+
+/// What a private talk goes by: the ids of everyone in it.
+pub fn room_of<'a>(ids: impl IntoIterator<Item = &'a str>) -> String {
+    let mut ids: Vec<&str> = ids.into_iter().filter(|id| !id.is_empty()).collect();
+    ids.sort_unstable();
+    ids.dedup();
+    ids.join(",")
+}
+
+/// Who else is in the private talk `room`, the way a message there names its recipients.
+pub fn others_in(room: &str, me: &str) -> String {
+    room.split(',').filter(|id| *id != me).collect::<Vec<_>>().join(",")
 }
 
 impl Message {
     /// Whether `who` gets to see this: what everyone does, and what it wrote or was sent.
     pub fn seen_by(&self, who: &str) -> bool {
-        self.recipient.as_deref().is_none_or(|r| r == who || self.sender == who)
+        self.recipient.as_deref().is_none_or(|r| self.sender == who || r.split(',').any(|id| id == who))
     }
 
-    /// The other one of a private talk `who` is in; `None` for what everyone sees.
-    pub fn private_with(&self, who: &str) -> Option<&str> {
+    /// The private talk this belongs to; `None` for what everyone sees.
+    pub fn room(&self) -> Option<String> {
         let to = self.recipient.as_deref()?;
-        Some(if to == who { &self.sender } else { to })
+        Some(room_of(to.split(',').chain([self.sender.as_str()])))
     }
 }
 
@@ -143,7 +159,7 @@ pub struct Seat {
     pub bot_id: String,
     pub session_id: String,
     pub heard: usize,
-    /// Whom alone it is answering right now; not stored.
+    /// The private talk it is speaking in right now; not stored.
     pub to: Option<String>,
 }
 
@@ -272,7 +288,8 @@ pub fn seat_of_session(conn: &Connection, session_id: &str) -> Result<Option<(St
 pub fn knows_private(conn: &Connection, session_id: &str) -> Result<bool, String> {
     conn.query_row(
         "SELECT EXISTS(SELECT 1 FROM team_seats s JOIN team_messages m ON m.team_id = s.team_id
-                       WHERE s.session_id = ?1 AND m.recipient IS NOT NULL AND s.bot_id IN (m.sender, m.recipient))",
+                       WHERE s.session_id = ?1 AND m.recipient IS NOT NULL
+                         AND (m.sender = s.bot_id OR instr(',' || m.recipient || ',', ',' || s.bot_id || ',') > 0))",
         [session_id],
         |r| r.get(0),
     )
@@ -309,15 +326,25 @@ pub fn board(conn: &Connection, id: &str) -> Result<Board, String> {
     Ok(Board { team, tasks: tasks(conn, id)?, messages: messages(conn, id)?, seats: seats(conn, id)? })
 }
 
+fn read_message(r: &rusqlite::Row) -> rusqlite::Result<Message> {
+    Ok(Message {
+        id: r.get(0)?,
+        team_id: r.get(1)?,
+        sender: r.get(2)?,
+        recipient: r.get(3)?,
+        content: r.get(4)?,
+        created_at: r.get(5)?,
+        opens: r.get(6)?,
+    })
+}
+
 /// Everything said in a team, in order.
 pub fn messages(conn: &Connection, team_id: &str) -> Result<Vec<Message>, String> {
     let mut stmt = conn
-        .prepare("SELECT id, team_id, sender, recipient, content, created_at FROM team_messages WHERE team_id = ?1 ORDER BY created_at, rowid")
+        .prepare("SELECT id, team_id, sender, recipient, content, created_at, opens FROM team_messages WHERE team_id = ?1 ORDER BY created_at, rowid")
         .map_err(|e| e.to_string())?;
     let rows = stmt
-        .query_map([team_id], |r| {
-            Ok(Message { id: r.get(0)?, team_id: r.get(1)?, sender: r.get(2)?, recipient: r.get(3)?, content: r.get(4)?, created_at: r.get(5)? })
-        })
+        .query_map([team_id], read_message)
         .map_err(|e| e.to_string())?;
     rows.collect::<Result<_, _>>().map_err(|e| format!("读取留言失败：{e}"))
 }
@@ -488,19 +515,31 @@ pub fn post(conn: &Connection, team_id: &str, sender: &str, recipient: Option<&s
     .map_err(|e| format!("留言失败：{e}"))
 }
 
+/// Something the colleague `sender` says in a group without having been asked: to `recipient` alone, or to everyone.
+pub fn post_opening(conn: &Connection, team_id: &str, sender: &str, recipient: Option<&str>, content: &str, now: i64) -> Result<(), String> {
+    post(conn, team_id, sender, recipient, content, true, now)?;
+    conn.execute("UPDATE team_messages SET opens = 1 WHERE rowid = last_insert_rowid()", [])
+        .map(|_| ())
+        .map_err(|e| format!("留言失败：{e}"))
+}
+
+/// How often the colleague `sender` began to talk since `since`.
+pub fn openings_since(conn: &Connection, sender: &str, since: i64) -> Result<usize, String> {
+    conn.query_row("SELECT COUNT(*) FROM team_messages WHERE sender = ?1 AND opens = 1 AND created_at >= ?2", params![sender, since], |r| r.get(0))
+        .map_err(|e| e.to_string())
+}
+
 /// Messages for `bot_id` that it has not seen yet, marked as seen.
 pub fn take_inbox(conn: &Connection, team_id: &str, bot_id: &str) -> Result<Vec<Message>, String> {
     let mut stmt = conn
         .prepare(
-            "SELECT id, team_id, sender, recipient, content, created_at FROM team_messages
+            "SELECT id, team_id, sender, recipient, content, created_at, opens FROM team_messages
              WHERE team_id = ?1 AND delivered = 0 AND sender != ?2 AND (recipient = ?2 OR recipient IS NULL)
              ORDER BY created_at, rowid",
         )
         .map_err(|e| e.to_string())?;
     let list: Vec<Message> = stmt
-        .query_map(params![team_id, bot_id], |r| {
-            Ok(Message { id: r.get(0)?, team_id: r.get(1)?, sender: r.get(2)?, recipient: r.get(3)?, content: r.get(4)?, created_at: r.get(5)? })
-        })
+        .query_map(params![team_id, bot_id], read_message)
         .map_err(|e| e.to_string())?
         .collect::<Result<_, _>>()
         .map_err(|e| e.to_string())?;
@@ -565,7 +604,7 @@ mod tests {
     }
 
     #[test]
-    fn a_private_word_is_seen_by_two() {
+    fn a_private_word_is_seen_by_those_in_it() {
         let m = |sender: &str, recipient: Option<&str>| Message {
             id: String::new(),
             team_id: String::new(),
@@ -573,11 +612,16 @@ mod tests {
             recipient: recipient.map(str::to_string),
             content: String::new(),
             created_at: 0,
+            opens: false,
         };
         let private = m("user", Some("a"));
         assert!(private.seen_by("a") && private.seen_by("user") && !private.seen_by("b"));
-        assert_eq!((private.private_with("a"), private.private_with("user")), (Some("user"), Some("a")));
-        assert!(m("a", None).seen_by("b") && m("a", None).private_with("b").is_none());
+        assert_eq!((private.room(), m("a", Some("user")).room()), (Some("a,user".to_string()), Some("a,user".to_string())));
+        assert!(m("a", None).seen_by("b") && m("a", None).room().is_none());
+        // Several can be in it, and it is the same talk whoever of them speaks.
+        let three = m("user", Some("b,a"));
+        assert!(three.seen_by("a") && three.seen_by("b") && !three.seen_by("c") && !three.seen_by("a,b"));
+        assert_eq!((three.room().unwrap(), others_in("a,b,user", "b")), ("a,b,user".to_string(), "a,user".to_string()));
     }
 
     #[test]
@@ -590,8 +634,10 @@ mod tests {
         assert_eq!(seat_of_session(&conn, &sid).unwrap(), Some((group.id.clone(), "a".to_string())));
         post(&conn, &group.id, "user", Some("b"), "只跟你说", true, 2).unwrap();
         assert!(!knows_private(&conn, &sid).unwrap());
-        post(&conn, &group.id, "a", Some("user"), "悄悄话", true, 2).unwrap();
+        post_opening(&conn, &group.id, "b", Some("user,a"), "悄悄话", 2).unwrap();
         assert!(knows_private(&conn, &sid).unwrap());
+        assert_eq!(messages(&conn, &group.id).unwrap().iter().map(|m| m.opens).collect::<Vec<_>>(), [false, true]);
+        assert_eq!((openings_since(&conn, "b", 2).unwrap(), openings_since(&conn, "b", 3).unwrap(), openings_since(&conn, "a", 0).unwrap()), (1, 0, 0));
         set_seat(&conn, &group.id, &Seat { bot_id: "b".into(), session_id: "gone".into(), heard: 4, to: None }).unwrap();
         assert_eq!(seats(&conn, &group.id).unwrap().iter().map(|s| s.bot_id.as_str()).collect::<Vec<_>>(), ["a"]);
         change_group(&conn, &group.id, "旅行", &["b".into()]).unwrap();

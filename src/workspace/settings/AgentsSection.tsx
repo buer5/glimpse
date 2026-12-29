@@ -9,7 +9,7 @@ import { IconButton } from "../../shared/ui";
 import { Choice, MenuButton } from "../../shared/menu";
 import { ACTIONS } from "./actions";
 import { Group, inUnit, Note, NumberField, Panel, Row, TextField, Toggle, type Preset } from "./fields";
-import { useControl, usePermissions, type Config } from "./stored";
+import { useBotsTalk, useControl, usePermissions, type Config } from "./stored";
 
 const TIERS: readonly { id: ControlSafetyTier; label: string }[] = [
   { id: "guarded_auto", label: "直接做" },
@@ -175,6 +175,40 @@ function Permissions({ onOpenMcp }: { onOpenMcp: () => void }) {
   );
 }
 
+const EVERY: readonly Preset[] = [
+  { value: 30, label: "30 分钟" },
+  { value: 60, label: "1 小时" },
+  { value: 120, label: "2 小时" },
+  { value: 240, label: "4 小时" },
+];
+
+/** Whether the bots speak up while nothing goes on. */
+function BotsTalk() {
+  const { value: talk, error, update } = useBotsTalk();
+  if (!talk) return error ? <Note>{error}</Note> : null;
+  return (
+    <>
+      <Toggle
+        label="Bots 空闲时主动开口"
+        desc="隔一阵用轻量模型看看最近的群聊、对话和待办，有值得说的才来找你或找别的 Bot。你离开电脑时不看"
+        checked={talk.on}
+        onChange={(on) => void update((now) => ({ ...now, on }))}
+      />
+      {talk.on && (
+        <>
+          <Row title="多久看一次">
+            <NumberField label="多久看一次" min={15} max={1440} step={15} value={talk.every_minutes} onCommit={(n) => void update((now) => ({ ...now, every_minutes: Math.round(n) }))} unit="分钟" presets={EVERY} />
+          </Row>
+          <Row title="一天最多开口几次">
+            <NumberField label="一天最多开口几次" min={1} max={50} step={1} value={talk.per_day} onCommit={(n) => void update((now) => ({ ...now, per_day: Math.round(n) }))} unit="次" presets={inUnit("次", [2, 5, 10])} />
+          </Row>
+        </>
+      )}
+      {error && <Note>{error}</Note>}
+    </>
+  );
+}
+
 export function AgentsSection({ config: { cfg, update }, onOpenMcp }: { config: Config; onOpenMcp: () => void }) {
   const [tokens, dollars] = [cfg.agent_max_tokens_per_run, cfg.agent_max_cost_usd_per_run];
   const pickWorkspace = async () => {
@@ -202,6 +236,10 @@ export function AgentsSection({ config: { cfg, update }, onOpenMcp }: { config: 
           checked={cfg.auto_agent_on_repeat}
           onChange={(auto_agent_on_repeat) => void update({ auto_agent_on_repeat })}
         />
+      </Panel>
+
+      <Panel>
+        <BotsTalk />
       </Panel>
 
       <Panel>

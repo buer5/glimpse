@@ -705,6 +705,7 @@ async fn attempt(app: &AppHandle, routine: &Routine, asked: bool, files: &[PathB
             create_session_with_message(&conn, &routine.name, "杂活", "Glimpse", ORIGIN_AUTO, "user", &routine.prompt, now)?;
         (session, system, connected, request)
     };
+    let _speaks = routine.bot_id.as_deref().map(|bot| crate::engine::team::speak_as(&session, bot));
     let mut messages = vec![ChatMessageInput { role: "user".into(), content: request, image: None }];
     attach_linked_pages(&mut messages).await;
     let turn = Turn {

@@ -648,6 +648,25 @@ pub struct AppConfig {
     /// How the user is told that something is through.
     #[serde(default)]
     pub notify: NotifyConfig,
+    /// Whether the bots begin to talk by themselves while nothing goes on.
+    #[serde(default)]
+    pub bots_talk: BotsTalkConfig,
+}
+
+/// How often the bots look whether one of them has something worth saying, while nothing goes on.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BotsTalkConfig {
+    pub on: bool,
+    pub every_minutes: u32,
+    /// How often they may speak up in a day.
+    pub per_day: u32,
+}
+
+impl Default for BotsTalkConfig {
+    fn default() -> Self {
+        Self { on: true, every_minutes: 120, per_day: 5 }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -1285,6 +1304,7 @@ impl Default for AppConfig {
             default_todo_source: default_sync_source(),
             selection_menu: SelectionMenuConfig::default(),
             notify: NotifyConfig::default(),
+            bots_talk: BotsTalkConfig::default(),
         }
     }
 }

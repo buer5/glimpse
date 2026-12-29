@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { Fragment, useEffect, useRef, useState } from "react";
 import { BotAvatar } from "../../shared/BotAvatar";
 import { quoteOf } from "../../shared/agent/AnswerBar";
 import { WaitingNote } from "../../shared/agent/notes";
@@ -17,54 +17,36 @@ import { Composer, type ComposerHandle } from "../chat/Composer";
 import { useAsked, useConversation, useRunning } from "../chat/live";
 import { Part } from "../chat/Messages";
 import type { LiveTurn } from "../chat/timeline";
+import { PrivateLine, PrivateTalk, roomOf, roomOfMessage, useRead } from "./PrivateTalk";
 import { goalFromTalk } from "./status";
 
 const PAGE = 80;
 /** What a bot answers with when it has nothing to add. Matches `PASS` in engine/team_group.rs. */
 const PASS = "略过";
-const PRIVATE_KEY = "glimpse.group.private";
 
-/** What was said between `bot` and one other, you or another bot. */
-const privately = (messages: TeamMessage[], bot: string) => messages.filter((m) => m.recipient !== null && (m.sender === bot || m.recipient === bot));
+/** What the group shows in order: what was said to everyone, and a line for each stretch some spent among themselves. */
+type Entry = { kind: "said"; message: TeamMessage } | { kind: "private"; room: string; messages: TeamMessage[] };
 
-/** The last private message you have read, by group and bot. */
-function useRead(teamId: string) {
-  const [read, setRead] = useState<Record<string, string>>(() => JSON.parse(localStorage.getItem(PRIVATE_KEY) ?? "{}"));
-  const mark = (bot: string, message: string) =>
-    setRead((cur) => {
-      const next = { ...cur, [`${teamId}|${bot}`]: message };
-      localStorage.setItem(PRIVATE_KEY, JSON.stringify(next));
-      return next;
-    });
-  return { readUpTo: (bot: string) => read[`${teamId}|${bot}`], mark };
-}
-
-/** Whom you talk to here: everyone, or one of them alone. */
-function Rooms({ members, peer, news, onPick }: { members: Bot[]; peer: string | null; news: (bot: string) => boolean; onPick: (bot: string | null) => void }) {
-  return (
-    <div role="group" aria-label="跟谁说" className="chat-column pb-2 flex flex-wrap items-center gap-1.5">
-      <button type="button" aria-pressed={peer === null} data-active={peer === null} onClick={() => onPick(null)} className="ui-pick">
-        群聊
-      </button>
-      <span className="ml-2.5 mr-0.5 text-ui text-[var(--text-muted)]">私聊</span>
-      {members.map((b) => (
-        <button
-          key={b.id}
-          type="button"
-          title={`只跟 ${b.handle} 说`}
-          aria-label={`私聊 ${b.handle}${news(b.id) ? "，有新的话" : ""}`}
-          aria-pressed={peer === b.id}
-          data-active={peer === b.id}
-          onClick={() => onPick(b.id)}
-          className="ui-pick !pl-1.5"
-        >
-          <BotAvatar bot={b} state="idle" size={22} frozen />
-          {b.handle}
-          {news(b.id) && <span aria-hidden="true" className="w-1.5 h-1.5 rounded-full bg-[var(--accent)]" />}
-        </button>
-      ))}
-    </div>
-  );
+function entriesOf(messages: TeamMessage[]): Entry[] {
+  const out: Entry[] = [];
+  // The private stretches since the last thing everyone heard.
+  let open = new Map<string, TeamMessage[]>();
+  for (const m of messages) {
+    const room = roomOfMessage(m);
+    if (room === null) {
+      out.push({ kind: "said", message: m });
+      open = new Map();
+      continue;
+    }
+    const here = open.get(room);
+    if (here) here.push(m);
+    else {
+      const list = [m];
+      open.set(room, list);
+      out.push({ kind: "private", room, messages: list });
+    }
+  }
+  return out;
 }
 
 /** Its name and who is in it. */
@@ -111,16 +93,15 @@ function About({ name, members, bots, onSave }: { name: string; members: string[
 function Said({
   message: m,
   who,
-  to,
   onOpen,
   onAnswer,
+  onPrivate,
 }: {
   message: TeamMessage;
   who: Bot | undefined;
-  /** The other bot it was said to alone. */
-  to?: string;
   onOpen?: () => void;
   onAnswer?: () => void;
+  onPrivate?: () => void;
 }) {
   if (m.sender === "user") {
     return (
@@ -139,13 +120,17 @@ function Said({
           <button type="button" disabled={!onOpen} title="看它是怎么做的" onClick={onOpen} className="font-semibold text-[var(--text-primary)] enabled:cursor-pointer enabled:hover:underline">
             {who?.handle ?? "已删除的 Bot"}
           </button>
-          {to && <span>对 {to} 说</span>}
           <span>{formatWhen(m.created_at)}</span>
           <span className="flex opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity">
             <CopyButton text={m.content} size="xs" />
             {onAnswer && (
               <button type="button" onClick={onAnswer} className="ui-link px-1.5">
                 回它
+              </button>
+            )}
+            {onPrivate && (
+              <button type="button" onClick={onPrivate} className="ui-link px-1.5">
+                私聊
               </button>
             )}
           </span>
@@ -209,21 +194,30 @@ export function GroupRoom({
   const members = bots.filter((b) => team.members.includes(b.id));
   const talking = team.status === "talking";
 
-  const [picked, setPicked] = useState<string | null>(null);
-  const peer = members.find((b) => b.id === picked) ?? null;
   const { readUpTo, mark } = useRead(team.id);
-  const lastOf = (bot: string) => privately(messages, bot).filter((m) => m.sender !== "user").pop()?.id;
-  const shown = peer ? privately(messages, peer.id) : messages.filter((m) => m.recipient === null);
-  const latest = peer && lastOf(peer.id);
+  // The private talk beside the group, by who is in it.
+  const [aside, setAside] = useState<string[] | null>(null);
+  const room = aside && roomOf(aside);
+  const inRoom = (r: string) => messages.filter((m) => roomOfMessage(m) === r);
+  const asideMessages = room ? inRoom(room) : [];
+  const latest = asideMessages[asideMessages.length - 1]?.id;
   useEffect(() => {
-    if (peer && latest && readUpTo(peer.id) !== latest) mark(peer.id, latest);
+    if (room && latest && readUpTo(room) !== latest) mark(room, latest);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [peer?.id, latest]);
+  }, [room, latest]);
+  /** Whether something was said to you there that you have not looked at. */
+  const news = (r: string) => {
+    const last = inRoom(r).filter((m) => m.sender !== "user").pop();
+    if (r === room || !r.split(",").includes("user") || !last) return false;
+    const all = inRoom(r);
+    return all.findIndex((m) => m.id === last.id) > all.findIndex((m) => m.id === readUpTo(r));
+  };
+  const entries = entriesOf(messages);
 
   // Several can speak at once. Each stays until what it said is here, so nothing blinks in between.
   const [turns, setTurns] = useState<{ sid: string; bot: string; to: string | null; after: number }[]>([]);
   const live = talking ? seats.filter((s) => running.has(s.session_id)) : [];
-  const said = (bot: string, to: string | null) => messages.filter((m) => m.sender === bot && m.recipient === to).length;
+  const said = (bot: string, to: string | null) => messages.filter((m) => m.sender === bot && roomOfMessage(m) === to).length;
   const liveIds = live.map((s) => `${s.session_id}${s.to ?? ""}`).join();
   useEffect(() => {
     const on = (sid: string) => live.some((s) => s.session_id === sid);
@@ -242,9 +236,11 @@ export function GroupRoom({
     const who = bots.find((b) => b.id === t.bot);
     return talking && who && said(t.bot, t.to) === t.after ? [{ ...t, who }] : [];
   });
-  const speakingHere = speaking.filter((t) => (peer ? t.to !== null && (t.bot === peer.id || t.to === peer.id) : t.to === null));
+  const inGroup = speaking.filter((t) => t.to === null);
+  const inAside = speaking.filter((t) => t.to !== null && t.to === room);
   // Until someone begins, it is being decided whom the last words concern.
-  const unanswered = talking && speakingHere.length === 0 && shown[shown.length - 1]?.sender === "user";
+  const unanswered = (said: TeamMessage[], by: unknown[]) => talking && by.length === 0 && said[said.length - 1]?.sender === "user";
+  const open = messages.filter((m) => m.recipient === null);
   const waiting = speaking.flatMap(({ sid, who }) => (asked[sid] ? [{ card: asked[sid], who: who.handle }] : []));
 
   const attempt = (work: Promise<unknown>): Promise<boolean> => {
@@ -260,15 +256,21 @@ export function GroupRoom({
       }
     );
   };
-  const nameOf = (id: string) => (id === "user" ? "用户" : (bots.find((b) => b.id === id)?.handle ?? "已删除的 Bot"));
+  const nameOf = (id: string) => (id === "user" ? "你" : (bots.find((b) => b.id === id)?.handle ?? "已删除的 Bot"));
   const split = () => {
     const workers = members.length > 1 ? members.filter((b) => b.handle.toLowerCase() !== "lead") : members;
     void api
-      .startTeam(goalFromTalk(team, messages.filter((m) => m.recipient === null).map((m) => `${nameOf(m.sender)}：${m.content}`)), workers.map((b) => b.id), team.project_id)
+      .startTeam(goalFromTalk(team, open.map((m) => `${m.sender === "user" ? "用户" : nameOf(m.sender)}：${m.content}`)), workers.map((b) => b.id), team.project_id)
       .then(onStarted, (e) => setError(String(e)));
   };
-  const hidden = Math.max(0, shown.length - limit);
+  const hidden = Math.max(0, entries.length - limit);
   const problem = error || team.note;
+  const saidRow = (m: TeamMessage, answer?: () => void, whisper?: () => void) => {
+    const seat = seats.find((s) => s.bot_id === m.sender);
+    return (
+      <Said key={m.id} message={m} who={bots.find((b) => b.id === m.sender)} onOpen={seat && (() => openSession(seat.session_id))} onAnswer={answer} onPrivate={whisper} />
+    );
+  };
 
   return (
     <section aria-label={team.goal} className="ui-panel flex-1 flex flex-col">
@@ -287,6 +289,9 @@ export function GroupRoom({
         open={about}
         onMore={() => setAbout((v) => !v)}
       >
+        <button type="button" aria-pressed={aside !== null} onClick={() => setAside(aside ? null : ["user"])} className="ui-btn ui-btn-sm">
+          私聊
+        </button>
         <MoreButton
           size="md"
           items={[
@@ -304,82 +309,108 @@ export function GroupRoom({
           onSave={(name, ids) => void attempt(api.changeGroup(team.id, name, ids)).then((ok) => ok && setAbout(false))}
         />
       </Unfold>
-      <Rooms
-        members={members}
-        peer={peer?.id ?? null}
-        news={(bot) => bot !== peer?.id && lastOf(bot) !== undefined && lastOf(bot) !== readUpTo(bot)}
-        onPick={(bot) => {
-          setPicked(bot);
-          setLimit(PAGE);
-          toEnd();
-        }}
-      />
-
-      <div className="relative flex-1 min-h-0">
-        <div ref={box} className="h-full overflow-y-auto glass-scroll">
-          <div ref={content} className="chat-column py-5 flex flex-col gap-5">
-            {hidden > 0 && (
-              <button type="button" onClick={() => setLimit((n) => n + PAGE)} className="ui-btn ui-btn-sm mx-auto">
-                更早的 {hidden} 条
+      <div className="relative flex-1 min-h-0 flex">
+        <div className="flex-1 min-w-0 flex flex-col">
+          <div className="relative flex-1 min-h-0">
+            <div ref={box} className="h-full overflow-y-auto glass-scroll">
+              <div ref={content} className="chat-column py-5 flex flex-col gap-5">
+                {hidden > 0 && (
+                  <button type="button" onClick={() => setLimit((n) => n + PAGE)} className="ui-btn ui-btn-sm mx-auto">
+                    更早的 {hidden} 条
+                  </button>
+                )}
+                {entries.slice(hidden).map((e) => {
+                  if (e.kind === "private") {
+                    return (
+                      <PrivateLine
+                        key={e.messages[0].id}
+                        messages={e.messages}
+                        nameOf={nameOf}
+                        unread={news(e.room)}
+                        active={e.room === room}
+                        onOpen={() => setAside(e.room === room ? null : e.room.split(","))}
+                      />
+                    );
+                  }
+                  const m = e.message;
+                  const who = members.find((b) => b.id === m.sender);
+                  const row = saidRow(m, who && (() => composer.current?.fill(`@${who.handle} ${quoteOf(m.content)}`)), who && (() => setAside(["user", who.id])));
+                  return m.opens ? (
+                    <Fragment key={m.id}>
+                      <p className="group-line">{nameOf(m.sender)} 主动开了口</p>
+                      {row}
+                    </Fragment>
+                  ) : (
+                    row
+                  );
+                })}
+                {inGroup.map((t) => (
+                  <Saying key={`${t.sid}|${t.after}`} who={t.who} sessionId={t.sid} />
+                ))}
+                {unanswered(open, inGroup) && (
+                  <p className="text-ui text-[var(--text-muted)]">
+                    <Ripple text="看看谁来答" />
+                  </p>
+                )}
+                {problem && (
+                  <p role="alert" className="text-ui text-[var(--danger)]">
+                    {problem}
+                  </p>
+                )}
+              </div>
+            </div>
+            {away && (
+              <button type="button" aria-label="回到底部" title="回到底部" onClick={toEnd} className="chat-to-end">
+                <ArrowUpIcon className="w-4 h-4 rotate-180" />
               </button>
             )}
-            {shown.length === 0 && peer && (
-              <p className="py-10 text-center text-ui text-[var(--text-muted)]">这里说的话只有你和 {peer.handle} 看得到</p>
-            )}
-            {shown.slice(hidden).map((m) => {
-              const seat = seats.find((s) => s.bot_id === m.sender);
-              const who = members.find((b) => b.id === m.sender);
-              return (
-                <Said
-                  key={m.id}
-                  message={m}
-                  who={bots.find((b) => b.id === m.sender)}
-                  to={m.recipient && m.recipient !== "user" ? nameOf(m.recipient) : undefined}
-                  onOpen={seat && (() => openSession(seat.session_id))}
-                  onAnswer={who && (!peer || who.id === peer.id) ? () => composer.current?.fill(`${peer ? "" : `@${who.handle} `}${quoteOf(m.content)}`) : undefined}
-                />
-              );
-            })}
-            {speakingHere.map((t) => (
-              <Saying key={`${t.sid}|${t.to ?? ""}|${t.after}`} who={t.who} sessionId={t.sid} />
-            ))}
-            {unanswered && (
-              <p className="text-ui text-[var(--text-muted)]">
-                <Ripple text={peer ? `等 ${peer.handle} 回` : "看看谁来答"} />
-              </p>
-            )}
-            {problem && (
-              <p role="alert" className="text-ui text-[var(--danger)]">
-                {problem}
-              </p>
-            )}
+          </div>
+
+          <div className="chat-foot">
+            <Composer
+              ref={composer}
+              label="在群里说的话"
+              placeholder={talking ? "随时插话，大家接着就能看到" : "说给大家听，或者用 @ 点名"}
+              bots={members}
+              running={talking}
+              asking={waiting.length > 0}
+              note={
+                waiting.length > 0 &&
+                waiting.map(({ card, who }) => <WaitingNote key={card.id} card={card} who={who} onRespond={(ok) => void attempt(api.respondAgentTool(card.id, ok))} />)
+              }
+              onSend={({ text }) => {
+                toEnd();
+                return attempt(api.sayInGroup(team.id, text, []));
+              }}
+              onStop={() => void attempt(api.stopTeam(team.id))}
+            />
           </div>
         </div>
-        {away && (
-          <button type="button" aria-label="回到底部" title="回到底部" onClick={toEnd} className="chat-to-end">
-            <ArrowUpIcon className="w-4 h-4 rotate-180" />
-          </button>
+        {aside && (
+          <PrivateTalk
+            who={aside}
+            members={members}
+            nameOf={nameOf}
+            count={asideMessages.length + inAside.length}
+            waiting={
+              unanswered(asideMessages, inAside) && (
+                <p className="text-ui text-[var(--text-muted)]">
+                  <Ripple text="在看你说的" />
+                </p>
+              )
+            }
+            busy={talking}
+            onWho={setAside}
+            onSend={(text, to) => attempt(api.sayInGroup(team.id, text, to))}
+            onStop={() => void attempt(api.stopTeam(team.id))}
+            onClose={() => setAside(null)}
+          >
+            {asideMessages.map((m) => saidRow(m))}
+            {inAside.map((t) => (
+              <Saying key={`${t.sid}|${t.to}|${t.after}`} who={t.who} sessionId={t.sid} />
+            ))}
+          </PrivateTalk>
         )}
-      </div>
-
-      <div className="chat-foot">
-        <Composer
-          ref={composer}
-          label={peer ? `只跟 ${peer.handle} 说的话` : "在群里说的话"}
-          placeholder={peer ? `只有你和 ${peer.handle} 看得到` : talking ? "随时插话，大家接着就能看到" : "说给大家听，或者用 @ 点名"}
-          bots={peer ? undefined : members}
-          running={talking}
-          asking={waiting.length > 0}
-          note={
-            waiting.length > 0 &&
-            waiting.map(({ card, who }) => <WaitingNote key={card.id} card={card} who={who} onRespond={(ok) => void attempt(api.respondAgentTool(card.id, ok))} />)
-          }
-          onSend={({ text }) => {
-            toEnd();
-            return attempt(api.sayInGroup(team.id, text, peer?.id ?? null));
-          }}
-          onStop={() => void attempt(api.stopTeam(team.id))}
-        />
       </div>
     </section>
   );

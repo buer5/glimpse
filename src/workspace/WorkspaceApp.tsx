@@ -30,7 +30,7 @@ import { PageActionsSlot } from "./shell/Page";
 import type { MenuItems } from "../shared/menu";
 import { sectionOf, type PageId } from "./shell/routes";
 import { TopBar } from "./shell/TopBar";
-import { Tour, tourDue } from "./Tour";
+import { Tour, tourDue, TOURS } from "./Tour";
 import { useBrowserPanel } from "./shell/useBrowserPanel";
 import { THEMES, useTheme } from "./shell/useTheme";
 
@@ -167,7 +167,7 @@ export function WorkspaceApp() {
         duplexActive: duplex.active,
         openPacks: open.packs,
         openSettings: open.settings,
-        openGuide: () => setTouring(true),
+        openGuide: setTouring,
       }),
     [open, duplex.active, toggleDuplex]
   );
@@ -178,7 +178,7 @@ export function WorkspaceApp() {
   useEffect(() => {
     const show = (key: string) => {
       // It can wait: you came for something.
-      setTouring(false);
+      setTouring(null);
       const [kind, id] = key.split(":");
       if (id && kind === "team") open.team(id);
       else if (id && kind === "bot") open.bot(id);
@@ -207,7 +207,7 @@ export function WorkspaceApp() {
   // Settings another window asked for.
   useEffect(() => {
     const show = (name: string) => {
-      setTouring(false);
+      setTouring(null);
       open.settings(settingsSection(name));
     };
     api.takeWorkspaceSettings().then((name) => name && show(name)).catch(() => {});
@@ -246,7 +246,7 @@ export function WorkspaceApp() {
     { label: duplex.active ? "结束实时语音对话" : "实时语音对话", apart: true, onPick: toggleDuplex },
     { label: "打开或收起小窗", onPick: () => void api.togglePanel().catch(() => {}) },
     { label: "导入或导出", apart: true, onPick: open.packs },
-    { label: "走一遍引导", onPick: () => setTouring(true) },
+    ...TOURS.map((t, i) => ({ label: t.label, apart: i === 0, onPick: () => setTouring(t.id) })),
   ];
 
   const browserPanel = browser.open && (
@@ -285,14 +285,14 @@ export function WorkspaceApp() {
     knowledge: () => <KnowledgePage />,
     node: () => <NodePage onOpenChat={() => setPage("chat")} />,
     usage: () => <UsagePage />,
-    settings: () => <SettingsPage request={settings} onGo={setPage} onTour={() => setTouring(true)} />,
+    settings: () => <SettingsPage request={settings} onGo={setPage} onTour={setTouring} />,
   };
   const section = sectionOf(page);
 
   return (
     <HostProvider value={host}>
       <PageActionsSlot.Provider value={actions}>
-        <div className="h-full flex flex-col" inert={touring}>
+        <div className="h-full flex flex-col" inert={touring !== null}>
           <TopBar
             page={page}
             menu={menu}
@@ -321,7 +321,7 @@ export function WorkspaceApp() {
             onOpenProject={open.project}
           />
         )}
-        {touring && <Tour page={page} onGo={setPage} onSettings={open.settings} onClose={() => setTouring(false)} />}
+        {touring && <Tour key={touring} tour={touring} page={page} onGo={setPage} onSettings={open.settings} onClose={() => setTouring(null)} />}
       </PageActionsSlot.Provider>
     </HostProvider>
   );

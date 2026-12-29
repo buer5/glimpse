@@ -1,5 +1,6 @@
 import { AgentIcon, ChatIcon, ChevronRightIcon, FolderIcon, HomeIcon, MicIcon, PlugIcon, PlusIcon, SettingsIcon } from "../../shared/icons";
 import { SETTINGS_SECTIONS, type SettingsSection } from "../settings/sections";
+import { TOURS, type TourId } from "../Tour";
 import type { Command } from "../../shared/CommandList";
 import { SECTIONS, type PageId } from "./routes";
 
@@ -16,7 +17,7 @@ export function baseCommands(act: {
   duplexActive: boolean;
   openPacks: () => void;
   openSettings: (section?: SettingsSection) => void;
-  openGuide: () => void;
+  openGuide: (tour: TourId) => void;
 }): Command[] {
   const action = (id: string, label: string, keywords: string, icon: Command["icon"], run: () => void, more?: Partial<Command>): Command => ({
     id,
@@ -42,7 +43,7 @@ export function baseCommands(act: {
     action("mode-fast", "切换为快速模式", "fast 快速 对话", <ChatIcon className={ICON} />, () => act.useMode("fast")),
     action("mode-deep", "切换为深度模式（Agents）", "deep agent 深度", <AgentIcon className={ICON} />, () => act.useMode("deep")),
     action("packs", "导入或导出技能包、Bot、项目模板", "import export template pack 模板包", <PlugIcon className={ICON} />, act.openPacks),
-    action("guide", "走一遍引导", "onboarding guide tour 使用引导 新手 漫游", <HomeIcon className={ICON} />, act.openGuide),
+    ...TOURS.map((t) => action(`guide:${t.id}`, `走一遍${t.label}`, "onboarding guide tour 使用引导 新手 漫游", <HomeIcon className={ICON} />, () => act.openGuide(t.id))),
     ...SECTIONS.flatMap((s) =>
       s.pages.map((p) => ({
         id: `go:${p.id}`,

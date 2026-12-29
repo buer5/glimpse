@@ -1,12 +1,12 @@
 //! A group: the user and some colleagues talking, for as long as anyone likes. Each colleague follows it in a
-//! conversation of its own, where it can also use its tools; only what it says ends up in the group. Any two of them
-//! can also talk in private there: the others never get to read that.
+//! conversation of its own, where it can also use its tools; only what it says ends up in the group. Some of them can
+//! also talk in private there: the others never get to read that. A colleague can begin either by itself.
 
 use super::{changed, last_reply, now, running};
 use crate::llm::provider::{stream_completion_thinking, ChatMessageInput, ThinkingLevel};
 use crate::state::AppState;
 use crate::storage::bots::{self, At, Bot};
-use crate::storage::team::{self, Message, Seat};
+use crate::storage::team::{self, Message, Seat, Team};
 use std::collections::{HashMap, HashSet};
 use std::sync::{LazyLock, Mutex};
 use std::time::Duration;
@@ -25,20 +25,27 @@ const PICK_TIMEOUT: Duration = Duration::from_secs(8);
 /// What the one who decides that gets to read.
 const PICK_LINES: usize = 10;
 const PICK_CHARS: usize = 400;
+/// How often a colleague may begin to talk by itself in an hour.
+const OPENINGS: usize = 6;
 /// What a colleague replies with when it has nothing to add.
 const PASS: &str = "略过";
 
 /// The talk going on in each group. One that was ended may still be on its way out while the next has begun.
 static TALKS: LazyLock<Mutex<HashMap<String, u64>>> = LazyLock::new(Default::default);
-/// Whom alone a conversation is answering right now.
+/// The private talk a conversation is speaking in right now.
 static PRIVATE: LazyLock<Mutex<HashMap<String, String>>> = LazyLock::new(Default::default);
 
-/// Tells for each seat whether what is being said there is for one person alone.
+/// Tells for each seat whether what is being said there is private.
 pub fn tell_private(seats: &mut [Seat]) {
     let private = PRIVATE.lock().unwrap();
     for s in seats {
         s.to = private.get(&s.session_id).cloned();
     }
+}
+
+/// Whether nobody is talking in any group.
+pub fn all_quiet(conn: &rusqlite::Connection) -> Result<bool, String> {
+    Ok(!team::list(conn, 200)?.iter().any(|t| t.status == "talking"))
 }
 
 /// Whether talk `n` is still the one going on in the group.
@@ -48,17 +55,23 @@ fn goes_on(id: &str, n: u64) -> bool {
 
 /// Opens a group with the first thing said in it, and returns its id.
 pub fn open(app: &AppHandle, text: &str, member_ids: &[String], project_id: Option<&str>) -> Result<String, String> {
-    let line = text.lines().map(str::trim).find(|l| !l.is_empty()).ok_or("先说点什么")?;
-    let mut name: String = line.chars().take(NAME_CHARS).collect();
-    if name.len() < line.len() {
-        name.push('…');
-    }
+    let name = name_from(text).ok_or("先说点什么")?;
     let id = {
         let conn = app.state::<AppState>().inner().db.lock().unwrap();
         team::create_group(&conn, &name, &present(&conn, member_ids)?, project_id, now())?.id
     };
-    say(app, &id, text, None)?;
+    say(app, &id, text, &[])?;
     Ok(id)
+}
+
+/// The beginning of the first thing said.
+fn name_from(text: &str) -> Option<String> {
+    let line = text.lines().map(str::trim).find(|l| !l.is_empty())?;
+    let mut name: String = line.chars().take(NAME_CHARS).collect();
+    if name.len() < line.len() {
+        name.push('…');
+    }
+    Some(name)
 }
 
 /// Renames a group and sets who is in it.
@@ -82,22 +95,75 @@ fn present(conn: &rusqlite::Connection, ids: &[String]) -> Result<Vec<String>, S
     Ok(members)
 }
 
-/// Says `text` in the group, or to the member `to` alone. In the group those it calls with `@` answer, or else those it
-/// concerns.
-pub fn say(app: &AppHandle, id: &str, text: &str, to: Option<&str>) -> Result<(), String> {
+/// Says `text` in the group, or to the members `to` alone. Those it calls with `@` answer, or else those it concerns.
+pub fn say(app: &AppHandle, id: &str, text: &str, to: &[String]) -> Result<(), String> {
     if text.trim().is_empty() {
         return Err("先说点什么".into());
     }
     let quiet = {
         let conn = app.state::<AppState>().inner().db.lock().unwrap();
         let group = team::get(&conn, id)?;
-        if to.is_some_and(|to| !group.members.iter().any(|m| m == to)) {
-            return Err("它已经不在群里了".into());
+        if to.iter().any(|to| !group.members.contains(to)) {
+            return Err("里面有人已经不在群里了".into());
         }
-        team::post(&conn, id, "user", to, text, true, now())?;
-        team::set_status(&conn, id, "talking", "", now())?;
-        (group.status != "talking").then(|| team::messages(&conn, id).map(|m| m.len() - 1)).transpose()?
+        let to = (!to.is_empty()).then(|| team::room_of(to.iter().map(String::as_str)));
+        team::post(&conn, id, "user", to.as_deref(), text, true, now())?;
+        begins(&conn, &group)?
     };
+    keep_going(app, id, quiet, true);
+    Ok(())
+}
+
+/// The colleague `me` begins to talk by itself, in the group `name` it is in or with those named in `to`: in the group
+/// just they are in, or a new one. The user can read it wherever it is.
+pub fn reach(app: &AppHandle, me: &Bot, to: &str, name: Option<&str>, text: &str) -> Result<String, String> {
+    const HOUR: i64 = 60 * 60;
+    let text: String = text.trim().chars().take(SAID_CHARS).collect();
+    let first = name_from(&text).ok_or("先写要说什么")?;
+    let (group, quiet) = {
+        let conn = app.state::<AppState>().inner().db.lock().unwrap();
+        if team::openings_since(&conn, &me.id, now() - HOUR)? >= OPENINGS {
+            return Err("这一小时里已经主动找过好几次人了，先做手上的事".into());
+        }
+        let groups: Vec<Team> = team::list(&conn, 200)?.into_iter().filter(|t| t.kind == "chat").collect();
+        let group = match name.map(str::trim).filter(|n| !n.is_empty()) {
+            Some(name) => {
+                let mine: Vec<Team> = groups.into_iter().filter(|g| g.members.contains(&me.id)).collect();
+                let names = mine.iter().map(|g| format!("「{}」", g.goal)).collect::<Vec<_>>().join("、");
+                let known = if names.is_empty() { "你还不在任何群聊里，用 to 写要找谁".to_string() } else { format!("你在的群聊有：{names}") };
+                let found = mine.into_iter().find(|g| g.goal.eq_ignore_ascii_case(name.trim_matches(['「', '」'])));
+                found.ok_or(format!("没有叫「{name}」的群聊。{known}"))?
+            }
+            None => {
+                let all = bots::list(&conn)?;
+                let mut with = named(to, &me.id, &all)?;
+                with.retain(|id| id != "user");
+                with.push(me.id.clone());
+                let members: Vec<String> = all.iter().filter(|b| with.contains(&b.id)).map(|b| b.id.clone()).collect();
+                let same = |g: &Team| g.members.len() == members.len() && members.iter().all(|m| g.members.contains(m));
+                match groups.into_iter().find(same) {
+                    Some(g) => g,
+                    None if members.len() == 1 => team::create_group(&conn, &format!("{} 找你", me.handle), &members, None, now())?,
+                    None => team::create_group(&conn, &first, &members, None, now())?,
+                }
+            }
+        };
+        team::post_opening(&conn, &group.id, &me.id, None, &text, now())?;
+        let quiet = begins(&conn, &group)?;
+        (group, quiet)
+    };
+    keep_going(app, &group.id, quiet, false);
+    Ok(format!("已经在群聊「{}」里说了，对方会在那里回答。", group.goal))
+}
+
+/// Marks the group as talking, right after something was said there. How much was said before, when nobody was talking.
+fn begins(conn: &rusqlite::Connection, group: &Team) -> Result<Option<usize>, String> {
+    team::set_status(conn, &group.id, "talking", "", now())?;
+    (group.status != "talking").then(|| team::messages(conn, &group.id).map(|m| m.len() - 1)).transpose()
+}
+
+/// Shows what was said, and lets the others answer it unless a talk is going on that will.
+fn keep_going(app: &AppHandle, id: &str, quiet: Option<usize>, by_user: bool) {
     changed(app, id);
     if let Some(heard) = quiet {
         let (app, id) = (app.clone(), id.to_string());
@@ -108,18 +174,17 @@ pub fn say(app: &AppHandle, id: &str, text: &str, to: Option<&str>) -> Result<()
             n
         };
         tauri::async_runtime::spawn(async move {
-            let began = std::time::Instant::now();
+            let (since, began) = (now(), std::time::Instant::now());
             let ended = talk(&app, &id, n, heard).await;
             if goes_on(&id, n) {
                 if let Err(e) = ended {
                     let _ = team::set_status(&app.state::<AppState>().inner().db.lock().unwrap(), &id, "open", &e, now());
                 }
-                crate::engine::notify::team_done(&app, &id, Some(began.elapsed()));
+                crate::engine::notify::talked(&app, &id, since - 1, by_user.then(|| began.elapsed()));
             }
             changed(&app, &id);
         });
     }
-    Ok(())
 }
 
 /// Ends the round: everyone who is speaking stops.
@@ -144,12 +209,11 @@ struct Due {
     bot: String,
     /// It was asked, so it does not let this pass.
     asked: bool,
-    /// Whom alone it answers; `None` is the group.
+    /// The private talk it is for; `None` is the group.
     to: Option<String>,
 }
 
 /// Who has something to say.
-#[derive(Default)]
 struct Round {
     /// The turns to come.
     due: Vec<Due>,
@@ -157,6 +221,12 @@ struct Round {
     answers: usize,
     /// Those who already came back to what they missed while they were speaking.
     again: HashSet<String>,
+}
+
+impl Default for Round {
+    fn default() -> Self {
+        Self { due: Vec::new(), answers: ANSWERS, again: HashSet::new() }
+    }
 }
 
 impl Round {
@@ -174,14 +244,26 @@ impl Round {
             self.answers = ANSWERS;
             self.again.clear();
         }
-        if let Some(to) = &m.recipient {
-            if members.iter().any(|b| b.id == *to) && (by_user || self.answers > 0) {
-                self.answers -= usize::from(!by_user);
-                self.add(to, by_user, Some(&m.sender));
+        let called = called(&m.content, members);
+        if let Some(room) = m.room() {
+            let inside: Vec<String> = members.iter().map(|b| b.id.clone()).filter(|id| *id != m.sender && m.seen_by(id)).collect();
+            let two = room.matches(',').count() == 1;
+            let mut those: Vec<String> = called.into_iter().filter(|id| inside.contains(id)).collect();
+            let by_name = !those.is_empty();
+            // Among several, an answer is for the one it calls; otherwise everyone may take it up.
+            if !by_name && (by_user || m.opens || two) {
+                those = inside;
+            }
+            for (i, id) in those.iter().enumerate() {
+                if by_user {
+                    self.add(id, by_name || i == 0, Some(&room));
+                } else if self.answers > 0 && !self.due.iter().any(|d| d.bot == *id && d.to.as_ref() == Some(&room)) {
+                    self.answers -= 1;
+                    self.add(id, false, Some(&room));
+                }
             }
             return false;
         }
-        let called = called(&m.content, members);
         if by_user {
             self.due.retain(|d| d.to.is_some());
             for id in &called {
@@ -189,16 +271,17 @@ impl Round {
             }
             return called.is_empty();
         }
+        let open = m.opens && called.is_empty();
         for id in called {
             if id != m.sender && self.answers > 0 && !self.due.iter().any(|d| d.bot == id && d.to.is_none()) {
                 self.answers -= 1;
                 self.add(&id, false, None);
             }
         }
-        false
+        open
     }
 
-    /// `id` has spoken, to the group or to one alone. What it read meanwhile is answered with that; what it `missed` it
+    /// `id` has spoken, to the group or in a private talk. What it read meanwhile is answered with that; what it `missed` it
     /// may come back to, once.
     fn spoke(&mut self, id: &str, to: Option<&str>, missed: bool) {
         if !missed {
@@ -221,19 +304,22 @@ fn everyone(members: &[Bot]) -> Vec<Due> {
     members.iter().enumerate().map(|(i, b)| Due { bot: b.id.clone(), asked: i == 0, to: None }).collect()
 }
 
-const PICK_PROMPT: &str = "你在一个群聊里安排谁来回答用户最新的那句话。看成员各自负责什么，只挑这句话真正需要的人：\n\
+const PICK_PROMPT: &str = "你在一个群聊里安排谁来回答最后那句话。看成员各自负责什么，只挑这句话真正需要的人：\n\
     - 问大家的意见、要一起商量或出主意、跟所有人打招呼：所有人。\n\
     - 一件具体的事：最对口的一两个人，最该回答的放第一个。\n\
     - 明显在接某个人刚说的话：就是那个人，确实牵涉到别人再加上。\n\
+    - 最后那句是成员自己开口说的：挑它要找的、或者能补上关键信息的人；只是说给用户听的就给空列表。\n\
     只输出 JSON，不要别的文字：{\"speak\":[\"称呼\"]}";
 
-/// Whom the last thing in `talk` concerns, as the light model sees it. Everyone when it cannot tell.
-async fn pick(app: &AppHandle, members: Vec<Bot>, talk: String) -> Vec<Due> {
+/// Whom the last thing in `talk` concerns, as the light model sees it. When it cannot tell, everyone answers the user,
+/// and nobody a colleague.
+async fn pick(app: &AppHandle, members: Vec<Bot>, talk: String, by_user: bool) -> Vec<Due> {
+    let otherwise = || if by_user { everyone(&members) } else { Vec::new() };
     let st = app.state::<AppState>();
     let ask = async {
         let (cfg, _, key) = crate::commands::resolve_model_and_key(&st)?;
         let who: Vec<String> = members.iter().map(|b| format!("- {}（{}）：{}", b.handle, b.name, b.rules.chars().take(80).collect::<String>())).collect();
-        let content = format!("成员：\n{}\n\n群里的话，最后一句是用户刚说的：\n{talk}", who.join("\n"));
+        let content = format!("能回答的成员：\n{}\n\n群里的话：\n{talk}", who.join("\n"));
         let msg = ChatMessageInput { role: "user".into(), content, image: None };
         let low = Some(ThinkingLevel::Low);
         let (reply, usage) =
@@ -242,17 +328,17 @@ async fn pick(app: &AppHandle, members: Vec<Bot>, talk: String) -> Vec<Due> {
         Ok::<_, String>(reply)
     };
     match tokio::time::timeout(PICK_TIMEOUT, ask).await {
-        Ok(Ok(reply)) => picked(&reply, &members).unwrap_or_else(|| everyone(&members)),
+        Ok(Ok(reply)) => picked(&reply, &members, by_user).unwrap_or_else(otherwise),
         Ok(Err(e)) => {
             crate::storage::logs::agent_log("group", &format!("who is to answer: {e}"));
-            everyone(&members)
+            otherwise()
         }
-        Err(_) => everyone(&members),
+        Err(_) => otherwise(),
     }
 }
 
-/// The members named in the reply, the first of them asked.
-fn picked(reply: &str, members: &[Bot]) -> Option<Vec<Due>> {
+/// The members named in the reply, the first of them asked when it is the user who wants to know.
+fn picked(reply: &str, members: &[Bot], by_user: bool) -> Option<Vec<Due>> {
     #[derive(serde::Deserialize)]
     struct Speak {
         speak: Vec<String>,
@@ -264,7 +350,7 @@ fn picked(reply: &str, members: &[Bot]) -> Option<Vec<Due>> {
         let name = name.trim().trim_start_matches(['@', '＠']);
         let Some(b) = members.iter().find(|b| b.handle.eq_ignore_ascii_case(name)) else { continue };
         if !out.iter().any(|d| d.bot == b.id) {
-            out.push(Due { bot: b.id.clone(), asked: out.is_empty(), to: None });
+            out.push(Due { bot: b.id.clone(), asked: by_user && out.is_empty(), to: None });
         }
     }
     (!out.is_empty()).then_some(out)
@@ -298,7 +384,7 @@ fn called(text: &str, members: &[Bot]) -> Vec<String> {
 struct Speaker {
     bot: Bot,
     session: String,
-    /// Whom alone it is answering.
+    /// The private talk it is speaking in.
     to: Option<String>,
     /// How much of the group it knew when it began.
     began: usize,
@@ -351,7 +437,8 @@ async fn talk(app: &AppHandle, id: &str, n: u64, mut heard: usize) -> Result<(),
                 match reply {
                     Some(r) => {
                         if let Some(said) = worth_saying(&r, &s.bot) {
-                            team::post(&conn, id, &s.bot.id, s.to.as_deref(), said, true, now())?;
+                            let to = s.to.as_deref().map(|room| team::others_in(room, &s.bot.id));
+                            team::post(&conn, id, &s.bot.id, to.as_deref(), said, true, now())?;
                         }
                     }
                     None => team::set_status(&conn, id, "talking", &format!("{} 没说成：没有收到回答", s.bot.handle), now())?,
@@ -382,26 +469,28 @@ async fn talk(app: &AppHandle, id: &str, n: u64, mut heard: usize) -> Result<(),
             let said = team::messages(&conn, id)?;
             for (at, m) in said.iter().enumerate().skip(heard) {
                 let open = round.hear(m, &members);
-                if m.sender == "user" && m.recipient.is_none() {
+                let by_user = m.sender == "user";
+                if by_user && m.recipient.is_none() {
                     // Whoever was to be picked before, this is what counts now.
                     picking = None;
                 }
-                if open && members.len() == 1 {
-                    round.add(&members[0].id, true, None);
-                } else if open {
+                let others: Vec<Bot> = members.iter().filter(|b| b.id != m.sender).cloned().collect();
+                if open && by_user && others.len() == 1 {
+                    round.add(&others[0].id, true, None);
+                } else if open && !others.is_empty() && picking.is_none() {
                     let (tx, rx) = oneshot::channel();
-                    let (app, members, talk) = (app.clone(), members.clone(), lately(&said[..=at], &members));
+                    let (app, talk) = (app.clone(), lately(&said[..=at], &members));
                     tauri::async_runtime::spawn(async move {
-                        let _ = tx.send(pick(&app, members, talk).await);
+                        let _ = tx.send(pick(&app, others, talk, by_user).await);
                     });
                     picking = Some((at, rx));
                 }
                 for s in speaking.iter_mut().filter(|s| s.bot.id != m.sender && m.seen_by(&s.bot.id)) {
-                    if m.private_with(&s.bot.id) != s.to.as_deref() {
+                    if m.room() != s.to {
                         s.elsewhere = s.elsewhere.or(Some(at));
                         continue;
                     }
-                    match crate::engine::agent::steer_agent(app, &s.session, &aside(m, &members)) {
+                    match crate::engine::agent::steer_agent(app, &s.session, &aside(m, &s.bot.id, &members)) {
                         Ok(()) => s.told.push(at),
                         Err(_) => s.late = s.late.or(Some(at)),
                     }
@@ -503,11 +592,23 @@ fn name_of<'a>(id: &str, members: &'a [Bot]) -> &'a str {
     }
 }
 
-/// `m` the way the one it was sent to, or anyone when it was said to all, reads it.
-fn line(m: &Message, members: &[Bot]) -> String {
-    let who = name_of(&m.sender, members);
+/// Everyone in `ids` but `me`, by name.
+fn names_of(ids: &str, me: &str, members: &[Bot]) -> String {
+    ids.split(',').filter(|id| *id != me).map(|id| name_of(id, members)).collect::<Vec<_>>().join("、")
+}
+
+/// `m` the way `me`, who gets to see it, reads it.
+fn line(m: &Message, me: &str, members: &[Bot]) -> String {
+    let who = if m.sender == me { "你" } else { name_of(&m.sender, members) };
     let text = m.content.chars().take(SAID_CHARS).collect::<String>();
-    if m.recipient.is_some() { format!("【私聊】{who} 只对你说：{text}") } else { format!("{who}：{text}") }
+    let Some(to) = &m.recipient else { return format!("{who}：{text}") };
+    let others = names_of(to, me, members);
+    let whom = match (m.sender == me, others.is_empty()) {
+        (true, _) => others,
+        (false, true) => "你".to_string(),
+        (false, false) => format!("你和 {others}"),
+    };
+    format!("【私聊】{who} 只对{}{whom}说：{text}", if whom.starts_with('你') { "" } else { " " })
 }
 
 /// The last things said to everyone.
@@ -521,16 +622,16 @@ fn lately(said: &[Message], members: &[Bot]) -> String {
 }
 
 /// What someone who is speaking is told when `m` is said.
-fn aside(m: &Message, members: &[Bot]) -> String {
-    format!("（刚有人说话）{}\n\n你这次要说的还没发出去。接着做完，把刚说的也算进来，最后写一段完整的。", line(m, members))
+fn aside(m: &Message, me: &str, members: &[Bot]) -> String {
+    format!("（刚有人说话）{}\n\n你这次要说的还没发出去。接着做完，把刚说的也算进来，最后写一段完整的。", line(m, me, members))
 }
 
 /// What `bot` is told before it takes its turn; `new` is what was said since it last did.
 fn brief<'a>(name: &str, bot: &Bot, due: &Due, members: &[Bot], new: impl Iterator<Item = &'a Message>) -> String {
-    let lines: Vec<String> = new.filter(|m| m.sender != bot.id && m.seen_by(&bot.id)).map(|m| line(m, members)).collect();
+    let lines: Vec<String> = new.filter(|m| m.sender != bot.id && m.seen_by(&bot.id)).map(|m| line(m, &bot.id, members)).collect();
     let mut text = format!("@{} 【群聊】{name}\n\n{}\n\n", bot.handle, lines.join("\n\n"));
     match &due.to {
-        Some(peer) => text.push_str(&format!("现在回 {} 的私聊，你写的只发给对方，别的 Bot 看不到。", name_of(peer, members))),
+        Some(room) => text.push_str(&format!("现在轮到你在和 {} 的私聊里说，你写的只发给里面的人，别的 Bot 看不到。", names_of(room, &bot.id, members))),
         None => text.push_str("现在轮到你在群里说，大家都看得到。"),
     }
     if !due.asked {
@@ -539,49 +640,54 @@ fn brief<'a>(name: &str, bot: &Bot, due: &Due, members: &[Bot], new: impl Iterat
     text
 }
 
-/// The `Team` tool for a colleague in a group: `message` says something to one person there alone, `board` shows who is
-/// in it and what was said lately.
+/// The `Team` tool for a colleague in a group: `message` says something to some of them alone, `board` shows who is in it
+/// and what was said lately.
 pub fn tool(app: &AppHandle, id: &str, me: &str, call: &crate::engine::assistant::Call) -> Result<String, String> {
     const LATELY: usize = 12;
     let st = app.state::<AppState>();
     let conn = st.db.lock().unwrap();
     let group = team::get(&conn, id)?;
     let members: Vec<Bot> = bots::list(&conn)?.into_iter().filter(|b| group.members.contains(&b.id)).collect();
-    if call.action() != "message" {
+    if call.action() == "board" {
         let said = team::messages(&conn, id)?;
         let mine: Vec<&Message> = said.iter().filter(|m| m.seen_by(me)).collect();
         let who = members.iter().map(|b| format!("{}（{}）", b.handle, b.name)).collect::<Vec<_>>().join("、");
-        let lines = mine[mine.len().saturating_sub(LATELY)..].iter().map(|m| match &m.recipient {
-            Some(to) if m.sender == me => format!("【私聊】你只对 {} 说：{}", name_of(to, &members), m.content),
-            _ => line(m, &members),
-        });
+        let lines = mine[mine.len().saturating_sub(LATELY)..].iter().map(|m| line(m, me, &members));
         return Ok(format!("群聊「{}」，群里有用户、{who}\n\n你看得到的最近几句：\n{}", group.goal, lines.collect::<Vec<_>>().join("\n")));
     }
-    let to = call.str("to").unwrap_or("").trim().trim_start_matches(['@', '＠']);
-    let peer = private_peer(to, me, &members)?;
+    let to = named(call.str("to").unwrap_or(""), me, &members)?;
+    if members.len() > 2 && members.iter().all(|b| b.id == me || to.contains(&b.id)) {
+        return Err("要对大家说的话直接写在回答里；message 只用来私聊其中几个人".into());
+    }
     if group.status != "talking" {
         return Err("群聊已经停了，这条没有发出去".into());
     }
     let content: String = call.str("content").unwrap_or("").trim().chars().take(SAID_CHARS).collect();
-    team::post(&conn, id, me, Some(&peer), &content, true, now())?;
+    let to = team::room_of(to.iter().map(String::as_str));
+    team::post_opening(&conn, id, me, Some(&to), &content, now())?;
     drop(conn);
     changed(app, id);
-    Ok(format!("已经私下告诉 {}，别的 Bot 看不到。", name_of(&peer, &members)))
+    Ok(format!("已经私下告诉 {}，别的 Bot 看不到。", names_of(&to, me, &members)))
 }
 
-/// Whom `me` means to talk to in private.
-fn private_peer(to: &str, me: &str, members: &[Bot]) -> Result<String, String> {
-    if ["user", "用户"].iter().any(|u| to.eq_ignore_ascii_case(u)) {
-        return Ok("user".into());
+/// Whom `me` means to talk to, by the names in `to`.
+fn named(to: &str, me: &str, all: &[Bot]) -> Result<Vec<String>, String> {
+    let mut out: Vec<String> = Vec::new();
+    for name in to.split([',', '，', '、', ';', '；']).map(|n| n.trim().trim_start_matches(['@', '＠'])).filter(|n| !n.is_empty()) {
+        let id = if ["user", "用户"].iter().any(|u| name.eq_ignore_ascii_case(u)) {
+            "user".to_string()
+        } else {
+            let known = || all.iter().filter(|b| b.id != me).map(|b| b.handle.as_str()).chain(["用户"]).collect::<Vec<_>>().join("、");
+            all.iter().find(|b| b.handle.eq_ignore_ascii_case(name)).ok_or_else(|| format!("没有 {name}，能找的有：{}", known()))?.id.clone()
+        };
+        if id != me && !out.contains(&id) {
+            out.push(id);
+        }
     }
-    if ["", "all", "大家", "所有人"].iter().any(|u| to.eq_ignore_ascii_case(u)) {
-        return Err("要对大家说的话直接写在回答里；message 只用来私聊，to 写一个人的称呼".into());
+    if out.is_empty() {
+        return Err("to 要写别人的称呼，几个人用逗号分开".into());
     }
-    match members.iter().find(|b| b.handle.eq_ignore_ascii_case(to)) {
-        Some(b) if b.id == me => Err("不能私聊自己".into()),
-        Some(b) => Ok(b.id.clone()),
-        None => Err(format!("群里没有 {to}")),
-    }
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -603,7 +709,7 @@ mod tests {
     }
 
     fn message(sender: &str, content: &str) -> Message {
-        Message { id: String::new(), team_id: String::new(), sender: sender.into(), recipient: None, content: content.into(), created_at: 0 }
+        Message { id: String::new(), team_id: String::new(), sender: sender.into(), recipient: None, content: content.into(), created_at: 0, opens: false }
     }
 
     fn private(sender: &str, to: &str, content: &str) -> Message {
@@ -639,9 +745,10 @@ mod tests {
     fn the_light_model_says_whom_it_concerns() {
         let members = [bot("1", "Lead"), bot("2", "Scout"), bot("3", "Critic")];
         let reply = "```json\n{\"speak\":[\"@critic\",\"Nobody\",\"Lead\",\"Critic\"]}\n```";
-        assert_eq!(picked(reply, &members), Some(vec![due("3", true, None), due("1", false, None)]));
-        assert_eq!(picked("{\"speak\":[]}", &members), None);
-        assert_eq!(picked("} Lead {", &members), None);
+        assert_eq!(picked(reply, &members, true), Some(vec![due("3", true, None), due("1", false, None)]));
+        assert_eq!(picked(reply, &members, false).unwrap()[0], due("3", false, None));
+        assert_eq!(picked("{\"speak\":[]}", &members, true), None);
+        assert_eq!(picked("} Lead {", &members, true), None);
         assert_eq!(everyone(&members)[..2], [due("1", true, None), due("2", false, None)]);
     }
 
@@ -650,14 +757,14 @@ mod tests {
         let members = [bot("1", "Lead"), bot("2", "Scout")];
         let mut round = Round::default();
         assert!(!round.hear(&private("user", "1", "只跟你说，@Scout 不用管"), &members));
-        assert_eq!(round.due, [due("1", true, Some("user"))]);
+        assert_eq!(round.due, [due("1", true, Some("1,user"))]);
         // Something for everyone does not take away the private turn; one at a time.
         round.hear(&message("user", "@Lead 你来说"), &members);
-        assert_eq!(round.begin(HashSet::new()), [due("1", true, Some("user"))]);
+        assert_eq!(round.begin(HashSet::new()), [due("1", true, Some("1,user"))]);
         assert_eq!(round.due, [due("1", true, None)]);
         assert!(round.begin(HashSet::from(["1".to_string()])).is_empty());
         // Having answered in private, it still owes the group an answer.
-        round.spoke("1", Some("user"), false);
+        round.spoke("1", Some("1,user"), false);
         assert_eq!(round.due, [due("1", true, None)]);
         // Colleagues whispering to each other come to an end, and the user is no colleague.
         round.due.clear();
@@ -668,11 +775,46 @@ mod tests {
             round.hear(&private("1", "2", "你怎么看"), &members);
         }
         assert!(round.due.is_empty());
-        assert_eq!(private_peer("scout", "1", &members).unwrap(), "2");
-        assert_eq!(private_peer("用户", "1", &members).unwrap(), "user");
-        for to in ["Lead", "all", "", "Nobody"] {
-            assert!(private_peer(to, "1", &members).is_err(), "{to}");
+        let to = |names: &str| named(names, "1", &members);
+        assert_eq!(to("@scout、用户，Scout").unwrap(), ["2", "user"]);
+        for names in ["Lead", "", "Scout,Nobody"] {
+            assert!(to(names).is_err(), "{names}");
         }
+    }
+
+    #[test]
+    fn several_can_talk_in_private() {
+        let members = [bot("1", "Lead"), bot("2", "Scout"), bot("3", "Critic"), bot("4", "Builder")];
+        let mut round = Round::default();
+        let room = Some("1,2,3,user");
+        round.hear(&private("user", "1,2,3", "就我们几个"), &members);
+        assert_eq!(round.due, [due("1", true, room), due("2", false, room), due("3", false, room)]);
+        round.due.clear();
+        round.hear(&private("user", "1,2,3", "@Critic 你说，@Builder 不在"), &members);
+        assert_eq!(round.due, [due("3", true, room)]);
+        // An answer is taken up by the one it calls; something said by oneself, by anyone in it.
+        round.due.clear();
+        round.hear(&private("3", "1,2,user", "我看不行"), &members);
+        assert!(round.due.is_empty());
+        round.hear(&private("3", "1,2,user", "@Scout 你查过吗"), &members);
+        assert_eq!(round.due, [due("2", false, room)]);
+        round.due.clear();
+        round.hear(&Message { opens: true, ..private("3", "1,2", "先别告诉用户") }, &members);
+        assert_eq!(round.due, [due("1", false, Some("1,2,3")), due("2", false, Some("1,2,3"))]);
+        let m = private("3", "1,2,user", "我看不行");
+        assert_eq!(line(&m, "1", &members), "【私聊】Critic 只对你和 Scout、用户说：我看不行");
+        assert_eq!(line(&m, "3", &members), "【私聊】你 只对 Lead、Scout、用户说：我看不行");
+    }
+
+    #[test]
+    fn what_a_colleague_begins_is_answered_by_whom_it_concerns() {
+        let members = [bot("1", "Lead"), bot("2", "Scout")];
+        let mut round = Round::default();
+        let opens = |content: &str| Message { opens: true, ..message("1", content) };
+        assert!(round.hear(&opens("我发现一个问题"), &members) && round.due.is_empty());
+        assert!(!round.hear(&opens("@Scout 你查一下"), &members));
+        assert_eq!(round.due, [due("2", false, None)]);
+        assert!(!round.hear(&message("1", "这是回答，不是开头"), &members));
     }
 
     #[test]
@@ -688,8 +830,8 @@ mod tests {
         assert!(lead.contains("【私聊】用户 只对你说：暗号是山竹") && lead.contains("Scout：我先说") && !lead.contains("别信") && lead.contains(PASS), "{lead}");
         let critic = brief("猜词", &members[2], &due("3", true, None), &members, said.iter());
         assert!(!critic.contains("山竹") && !critic.contains("别信") && !critic.contains(PASS), "{critic}");
-        let scout = brief("猜词", &members[1], &due("2", true, Some("3")), &members, said.iter());
-        assert!(scout.contains("现在回 Critic 的私聊") && scout.contains("别信 Lead") && !scout.contains("山竹") && !scout.contains("我先说"), "{scout}");
+        let scout = brief("猜词", &members[1], &due("2", true, Some("2,3")), &members, said.iter());
+        assert!(scout.contains("现在轮到你在和 Critic 的私聊里说") && scout.contains("别信 Lead") && !scout.contains("山竹") && !scout.contains("我先说"), "{scout}");
         assert!(!lately(&said, &members).contains("山竹"));
     }
 

@@ -2,6 +2,7 @@ import { Fragment, useEffect, useRef, useState } from "react";
 import { BotAvatar } from "../../shared/BotAvatar";
 import { quoteOf } from "../../shared/agent/AnswerBar";
 import { WaitingNote } from "../../shared/agent/notes";
+import { ToolActivity } from "../../shared/agent/activity";
 import { Ripple } from "../../shared/agent/Thinking";
 import { formatWhen } from "../../shared/format";
 import { useHost } from "../../shared/host";
@@ -14,15 +15,29 @@ import type { Bot, TeamBoard, TeamMessage } from "../../shared/types";
 import { CopyButton } from "../../shared/ui";
 import { useFollow } from "../../shared/useFollow";
 import { Composer, type ComposerHandle } from "../chat/Composer";
-import { useAsked, useConversation, useRunning } from "../chat/live";
-import { Part } from "../chat/Messages";
-import type { LiveTurn } from "../chat/timeline";
+import { useAsked, useParts, useRunning, useTurn, useTurns, type Turn } from "../chat/live";
 import { PrivateLine, PrivateTalk, roomOf, roomOfMessage, useRead } from "./PrivateTalk";
 import { goalFromTalk } from "./status";
 
 const PAGE = 80;
 /** What a bot answers with when it has nothing to add. Matches `PASS` in engine/team_group.rs. */
 const PASS = "略过";
+/** A pass can have a few words of excuse. */
+const PASS_CHARS = 18;
+
+const passes = (text: string) => PASS.startsWith(text.slice(0, PASS.length)) && text.length <= PASS_CHARS;
+
+/** The words of a turn the way they stay in the group, as `worth_saying` in engine/team_group.rs puts them together. */
+function wordsOf(texts: string[]): string {
+  const said: string[] = [];
+  for (const text of texts.map((t) => t.trim().replace(/\n\s*「?略过」?。?$/, "").trim())) {
+    if (!passes(text) && !said.some((s) => s.includes(text))) said.push(text);
+  }
+  return said.join("\n\n");
+}
+
+/** Whether a turn has nothing to show yet. */
+const silent = (turn: Turn | undefined) => !turn || (turn.cards.length === 0 && wordsOf(Object.values(turn.text)) === "");
 
 /** What the group shows in order: what was said to everyone, and a line for each stretch some spent among themselves. */
 type Entry = { kind: "said"; message: TeamMessage } | { kind: "private"; room: string; messages: TeamMessage[] };
@@ -135,6 +150,11 @@ function Said({
             )}
           </span>
         </div>
+        {m.did > 0 && (
+          <button type="button" disabled={!onOpen} title="看它是怎么做的" onClick={onOpen} className="flex items-center h-5 mb-1 text-ui text-[var(--text-muted)] enabled:cursor-pointer enabled:hover:text-[var(--text-primary)]">
+            做了 {m.did} 步
+          </button>
+        )}
         <div className="text-title leading-[1.75]">
           <MarkdownView content={m.content} />
         </div>
@@ -143,29 +163,45 @@ function Said({
   );
 }
 
-/** What someone who is speaking does and says right now. */
+/** What someone who is speaking does and says right now, laid out the way it stays. Nothing until there is something. */
 function Saying({ who, sessionId }: { who: Bot; sessionId: string }) {
-  const { now: current } = useConversation(sessionId);
-  const last = useRef<LiveTurn | null>(null);
+  const current = useTurn(sessionId);
+  // Kept until the message is here.
+  const last = useRef(current);
   if (current) last.current = current;
-  const now = last.current;
-  const parts = (now?.parts ?? []).filter((p) => p.kind !== "text" || !PASS.startsWith(p.text.trim().slice(0, PASS.length)));
-  const calling = parts[parts.length - 1]?.kind === "tools";
+  const parts = useParts(last.current);
+  const cards = parts.flatMap((p) => (p.kind === "tools" ? p.cards : p.kind === "ask" ? [p.card] : []));
+  const words = wordsOf(parts.flatMap((p) => (p.kind === "text" ? [p.text] : [])));
+  if (cards.length === 0 && !words) return null;
   return (
     <div className="msg-in group-row">
-      <BotAvatar bot={who} state={calling ? "working" : "thinking"} size={32} />
-      <div className="min-w-0 space-y-3">
+      <BotAvatar bot={who} state={parts[parts.length - 1]?.kind === "tools" ? "working" : "thinking"} size={32} />
+      <div className="min-w-0">
         <div className="flex items-center h-6 text-ui font-semibold">{who.handle}</div>
-        {parts.map((p) => (
-          <Part key={p.id} part={p} />
-        ))}
-        {parts.length === 0 && (
-          <p className="text-[var(--text-muted)]">
-            <Ripple text="在想怎么说" />
-          </p>
+        {cards.length > 0 && (
+          <div className="mb-1">
+            <ToolActivity cards={cards} />
+          </div>
+        )}
+        {words && (
+          <div className="text-title leading-[1.75]">
+            <MarkdownView content={words} />
+          </div>
         )}
       </div>
     </div>
+  );
+}
+
+/** One line for everyone who has not begun to speak yet. */
+function Pondering({ by, waiting }: { by: { sid: string; who: Bot }[]; waiting: boolean }) {
+  const turns = useTurns();
+  const names = by.filter((t) => !turns[t.sid]?.done && silent(turns[t.sid])).map((t) => t.who.handle);
+  if (names.length === 0 && !waiting) return null;
+  return (
+    <p role="status" className="pl-[44px] text-ui text-[var(--text-muted)]">
+      <Ripple text={names.length > 0 ? `${names.join("、")}\u00a0在想` : "在想"} />
+    </p>
   );
 }
 
@@ -238,7 +274,7 @@ export function GroupRoom({
   });
   const inGroup = speaking.filter((t) => t.to === null);
   const inAside = speaking.filter((t) => t.to !== null && t.to === room);
-  // Until someone begins, it is being decided whom the last words concern.
+  /** You said something, and nobody has begun yet. */
   const unanswered = (said: TeamMessage[], by: unknown[]) => talking && by.length === 0 && said[said.length - 1]?.sender === "user";
   const open = messages.filter((m) => m.recipient === null);
   const waiting = speaking.flatMap(({ sid, who }) => (asked[sid] ? [{ card: asked[sid], who: who.handle }] : []));
@@ -347,11 +383,7 @@ export function GroupRoom({
                 {inGroup.map((t) => (
                   <Saying key={`${t.sid}|${t.after}`} who={t.who} sessionId={t.sid} />
                 ))}
-                {unanswered(open, inGroup) && (
-                  <p className="text-ui text-[var(--text-muted)]">
-                    <Ripple text="看看谁来答" />
-                  </p>
-                )}
+                <Pondering by={inGroup} waiting={unanswered(open, inGroup)} />
                 {problem && (
                   <p role="alert" className="text-ui text-[var(--danger)]">
                     {problem}
@@ -392,13 +424,7 @@ export function GroupRoom({
             members={members}
             nameOf={nameOf}
             count={asideMessages.length + inAside.length}
-            waiting={
-              unanswered(asideMessages, inAside) && (
-                <p className="text-ui text-[var(--text-muted)]">
-                  <Ripple text="在看你说的" />
-                </p>
-              )
-            }
+            waiting={<Pondering by={inAside} waiting={unanswered(asideMessages, inAside)} />}
             busy={talking}
             onWho={setAside}
             onSend={(text, to) => attempt(api.sayInGroup(team.id, text, to))}

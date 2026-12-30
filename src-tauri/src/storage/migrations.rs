@@ -122,6 +122,7 @@ const STEPS: &[(&str, Step)] = &[
         add_columns(c, "team_messages", &[("opens", "INTEGER NOT NULL DEFAULT 0")])?;
         c.execute_batch("CREATE TABLE IF NOT EXISTS bot_thoughts (at INTEGER NOT NULL, bot_id TEXT, said TEXT NOT NULL DEFAULT '');")
     }),
+    ("how much a bot did before it spoke", |c| add_columns(c, "team_messages", &[("did", "INTEGER NOT NULL DEFAULT 0")])),
 ];
 
 pub const LATEST: u32 = STEPS.len() as u32;

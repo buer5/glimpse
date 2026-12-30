@@ -96,6 +96,8 @@ interface Live {
 // Kept outside the pages: a turn goes on, and can wait for you, while another page is open.
 let live: Live = { turns: {}, next: {}, running: new Set(), asked: {} };
 const readers = new Set<() => void>();
+/** How many places show a conversation. */
+const shownIn = new Map<string, number>();
 
 /** The same object for as long as nothing in it changes: a turn changes with every word. */
 function askedIn({ turns, running, asked }: Live): Live["asked"] {
@@ -122,8 +124,8 @@ const subscribe = (read: () => void) => {
 
 function putTurn(sessionId: string, turn: Turn | undefined) {
   const turns = { ...live.turns, [sessionId]: turn };
-  // Finished ones that no page has open are read from the history.
-  if (turn?.done) for (const id in turns) if (id !== sessionId && turns[id]?.done) turns[id] = failure(turns[id]);
+  // Finished ones that no page has open are read from the history. An open page lets go of its own once it has read it.
+  if (turn?.done) for (const id in turns) if (id !== sessionId && turns[id]?.done && !shownIn.has(id)) turns[id] = failure(turns[id]);
   update({ turns });
 }
 
@@ -157,7 +159,11 @@ export function followTurns() {
   };
   const subs = [
     api.onState(({ agent_running_sessions: ids }) => {
-      if (ids.length !== live.running.size || !ids.every((id) => live.running.has(id))) update({ running: new Set(ids) });
+      if (ids.length === live.running.size && ids.every((id) => live.running.has(id))) return;
+      // What a run did before is not what the next one does.
+      const turns = { ...live.turns };
+      for (const id of ids) if (!live.running.has(id) && turns[id]?.done) turns[id] = undefined;
+      update({ running: new Set(ids), turns });
     }),
     api.onAgentEvent((ev) => {
       // A run that was stopped can still have a word on its way.
@@ -198,6 +204,11 @@ export async function runAtBrowser(): Promise<string | undefined> {
   return ids.find(uses) ?? (ids.length === 1 ? ids[0] : undefined);
 }
 
+/** What a run did and said so far, in order. */
+export function useParts(turn: Turn | undefined): TurnPart[] {
+  return useMemo(() => (turn ? partsOf(turn) : []), [turn]);
+}
+export const useTurn = (sessionId: string) => useSyncExternalStore(subscribe, () => live.turns[sessionId]);
 export const useTurns = () => useSyncExternalStore(subscribe, () => live.turns);
 export const useRunning = () => useSyncExternalStore(subscribe, () => live.running);
 export const useAsked = () => useSyncExternalStore(subscribe, () => live.asked);
@@ -214,6 +225,15 @@ export function useConversation(sessionId: string | null) {
   const [unread, setUnread] = useState("");
   const shown = useRef(sessionId);
   shown.current = sessionId;
+  useEffect(() => {
+    if (!sessionId) return;
+    shownIn.set(sessionId, (shownIn.get(sessionId) ?? 0) + 1);
+    return () => {
+      const left = (shownIn.get(sessionId) ?? 1) - 1;
+      if (left > 0) shownIn.set(sessionId, left);
+      else shownIn.delete(sessionId);
+    };
+  }, [sessionId]);
   const load = useCallback(async () => {
     if (!sessionId) {
       setMessages([]);

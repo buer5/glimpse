@@ -294,6 +294,8 @@ pub fn sessions_deleted(app: &AppHandle, ids: &[String]) {
 /// One agent loop and the run it belongs to; the handle arrives once the loop is spawned.
 pub struct AgentRun {
     pub run_id: String,
+    /// The words of the step under way, not stored yet.
+    pub said: std::sync::Arc<Mutex<String>>,
     pub handle: Option<JoinHandle<()>>,
 }
 

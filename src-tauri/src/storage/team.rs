@@ -125,6 +125,8 @@ pub struct Message {
     pub created_at: i64,
     /// A colleague began to talk here by itself, rather than answering.
     pub opens: bool,
+    /// How many tools it used to say this.
+    pub did: usize,
 }
 
 /// What a private talk goes by: the ids of everyone in it.
@@ -335,13 +337,14 @@ fn read_message(r: &rusqlite::Row) -> rusqlite::Result<Message> {
         content: r.get(4)?,
         created_at: r.get(5)?,
         opens: r.get(6)?,
+        did: r.get(7)?,
     })
 }
 
 /// Everything said in a team, in order.
 pub fn messages(conn: &Connection, team_id: &str) -> Result<Vec<Message>, String> {
     let mut stmt = conn
-        .prepare("SELECT id, team_id, sender, recipient, content, created_at, opens FROM team_messages WHERE team_id = ?1 ORDER BY created_at, rowid")
+        .prepare("SELECT id, team_id, sender, recipient, content, created_at, opens, did FROM team_messages WHERE team_id = ?1 ORDER BY created_at, rowid")
         .map_err(|e| e.to_string())?;
     let rows = stmt
         .query_map([team_id], read_message)
@@ -515,6 +518,12 @@ pub fn post(conn: &Connection, team_id: &str, sender: &str, recipient: Option<&s
     .map_err(|e| format!("留言失败：{e}"))
 }
 
+/// What the colleague `sender` says in a group in its turn, after using `did` tools.
+pub fn post_said(conn: &Connection, team_id: &str, sender: &str, recipient: Option<&str>, content: &str, did: usize, now: i64) -> Result<(), String> {
+    post(conn, team_id, sender, recipient, content, true, now)?;
+    conn.execute("UPDATE team_messages SET did = ?1 WHERE rowid = last_insert_rowid()", [did]).map(|_| ()).map_err(|e| e.to_string())
+}
+
 /// Something the colleague `sender` says in a group without having been asked: to `recipient` alone, or to everyone.
 pub fn post_opening(conn: &Connection, team_id: &str, sender: &str, recipient: Option<&str>, content: &str, now: i64) -> Result<(), String> {
     post(conn, team_id, sender, recipient, content, true, now)?;
@@ -533,7 +542,7 @@ pub fn openings_since(conn: &Connection, sender: &str, since: i64) -> Result<usi
 pub fn take_inbox(conn: &Connection, team_id: &str, bot_id: &str) -> Result<Vec<Message>, String> {
     let mut stmt = conn
         .prepare(
-            "SELECT id, team_id, sender, recipient, content, created_at, opens FROM team_messages
+            "SELECT id, team_id, sender, recipient, content, created_at, opens, did FROM team_messages
              WHERE team_id = ?1 AND delivered = 0 AND sender != ?2 AND (recipient = ?2 OR recipient IS NULL)
              ORDER BY created_at, rowid",
         )
@@ -613,6 +622,7 @@ mod tests {
             content: String::new(),
             created_at: 0,
             opens: false,
+            did: 0,
         };
         let private = m("user", Some("a"));
         assert!(private.seen_by("a") && private.seen_by("user") && !private.seen_by("b"));

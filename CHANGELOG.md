@@ -1,5 +1,12 @@
 # Changelog
 
+## 未发布
+
+-   **群里说过的话都留得住**（[team_group.rs](src-tauri/src/engine/team_group.rs)、[GroupRoom.tsx](src/workspace/bots/GroupRoom.tsx)）：几个 Bot 同时说时，每个人说完就进群；之后听到别人的话，再接着往下说。边查边说的几段合成一条，名字下面写着「做了几步」，点开能看过程。点停止时，说到一半的也留下。
+-   **一问就有人答**：没点名时，由刚才跟你说话的 Bot 马上接着答，同时看看还有没有人能补充，补充的人听完再说。直接写名字也算点名，不用 `@`；说「大家」「你们」或者打招呼，所有人一起回。被叫到的 Bot 没有回应时，会再问它一次。
+-   **正在想的合成一行**：还没开口的 Bot 只在最下面占一行「Lead、Scout 在想」，有话说了才出现在群里。
+-   **修复**（[agent.rs](src-tauri/src/engine/agent.rs)、[live.ts](src/workspace/chat/live.ts)）：Agent 和 Bot 写出来的话中途不见，包括没做完被提醒继续、连接断开、点了停止，以及几个对话同时结束时。任务卡中途断开时标为没完成，不再当作做完。
+
 ## 4.1.0
 
 -   **录一遍，以后照着做**（[recorder.rs](src-tauri/src/win/recorder.rs)、[lesson.rs](src-tauri/src/engine/computer_use/lesson.rs)）：在 Skydive 条上点录制，把一件事做一遍，起个名字；以后在条上打这个名字，或让 Agent、例行任务「运行 名字」，就照着做。

@@ -459,17 +459,35 @@ fn running(app: &AppHandle, session_id: &str) -> bool {
     app.state::<AppState>().inner().runtime.lock().unwrap().agent_runs.contains_key(session_id)
 }
 
-/// The reply that ended a run: the last assistant message after the last user message.
+/// What a run said from message `from` of its conversation on, step by step, and how many tools it used for that.
+fn spoken(app: &AppHandle, session_id: &str, from: usize) -> Result<(Vec<String>, usize), String> {
+    let list = get_session_messages(&app.state::<AppState>().inner().db.lock().unwrap(), session_id)?;
+    let run = &list[from.min(list.len())..];
+    let said = run.iter().filter(|m| m.role == "assistant").map(|m| crate::engine::agent_tools::parse_tool_blocks(&m.content).0.trim().to_string());
+    Ok((said.filter(|s| !s.is_empty()).collect(), run.iter().filter(|m| m.role == "tool").count()))
+}
+
+/// The reply that ended a run: what it said after its last tool call, or else the last thing it said.
 fn last_reply(app: &AppHandle, session_id: &str) -> Result<Option<String>, String> {
     let list = get_session_messages(&app.state::<AppState>().inner().db.lock().unwrap(), session_id)?;
-    let reply = list
-        .iter()
-        .rev()
-        .take_while(|m| m.role != "user")
-        .find(|m| m.role == "assistant")
-        .map(|m| crate::engine::agent_tools::parse_tool_blocks(&m.content).0.trim().to_string())
-        .filter(|r| !r.is_empty());
-    Ok(reply)
+    Ok(closing_words(&list))
+}
+
+fn closing_words(list: &[crate::storage::history::MessageItem]) -> Option<String> {
+    let mut said: Vec<String> = Vec::new();
+    for m in list.iter().rev().take_while(|m| m.role != "user") {
+        if m.role == "tool" && !said.is_empty() {
+            break;
+        }
+        if m.role == "assistant" {
+            let text = crate::engine::agent_tools::parse_tool_blocks(&m.content).0.trim().to_string();
+            // Said again in other words around it, once is enough.
+            if !text.is_empty() && !said.iter().any(|s| s.contains(&text)) {
+                said.insert(0, text);
+            }
+        }
+    }
+    (!said.is_empty()).then(|| said.join("\n\n"))
 }
 
 /// `text` in at most `most` characters, saying so when some of it is missing.
@@ -489,7 +507,9 @@ fn settle_finished(app: &AppHandle, team_id: &str, members: &[Bot]) -> Result<bo
         if running(app, sid) {
             continue;
         }
+        let broke_off = crate::engine::agent::get_checkpoint(&app.state::<AppState>().inner().db.lock().unwrap(), sid)?.is_some_and(|c| c.status == "interrupted");
         let (status, result) = match last_reply(app, sid)? {
+            Some(reply) if broke_off => ("failed", cut(&format!("中途断了，只写到这里：{reply}"), RESULT_CHARS)),
             Some(reply) => ("completed", cut(&reply, RESULT_CHARS)),
             None => ("failed", "没有交出结果就结束了".to_string()),
         };
@@ -688,6 +708,18 @@ pub fn tool(app: &AppHandle, session_id: Option<&str>, call: &crate::engine::ass
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_result_is_all_that_was_said_after_the_last_tool() {
+        let list = |rows: &[(&str, &str)]| -> Vec<crate::storage::history::MessageItem> {
+            rows.iter().map(|(role, content)| crate::storage::history::MessageItem { id: String::new(), session_id: String::new(), role: role.to_string(), content: content.to_string(), created_at: 0 }).collect()
+        };
+        let long = [("user", "做"), ("assistant", "我先看看"), ("tool", "{}"), ("assistant", "改好了三个文件：a、b、c"), ("assistant", "测试也过了")];
+        assert_eq!(closing_words(&list(&long)).unwrap(), "改好了三个文件：a、b、c\n\n测试也过了");
+        // Ended on a tool, the last thing said counts.
+        assert_eq!(closing_words(&list(&long[..3])).unwrap(), "我先看看");
+        assert_eq!(closing_words(&list(&[("assistant", "上一轮"), ("user", "再来")])), None);
+    }
 
     #[test]
     fn the_plan_is_read_from_the_leads_reply() {

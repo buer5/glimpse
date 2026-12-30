@@ -1377,6 +1377,8 @@ export interface TeamMessage {
   created_at: number;
   /** A bot began to talk here by itself. */
   opens: boolean;
+  /** How many tools a bot used to say this. */
+  did: number;
 }
 
 export interface TeamBoard {

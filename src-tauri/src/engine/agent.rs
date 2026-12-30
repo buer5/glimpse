@@ -29,6 +29,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use tauri::{AppHandle, Emitter, Manager};
 use tokio::sync::oneshot;
 use uuid::Uuid;
@@ -44,8 +45,8 @@ pub(crate) const COMPACT_AT_TOKENS: usize = 48_000;
 /// How often in a row one run may push a model that said what it would do but called no tool;
 /// past that, what it said is taken as its answer.
 const MAX_NUDGES: usize = 3;
-const NUDGE: &str = "[系统提示] 上一条回复里没有 tool 代码块，所以什么都没有执行。说要做的事，要在同一条回复里写出 tool 代码块才会执行，例如：\n```tool\n{\"tool\": \"List\", \"path\": \".\"}\n```\n现在直接输出下一步的 tool 代码块；全部做完了，就调用 Finish 结束本轮，summary 写给用户的最终汇报。";
-const TALK_NUDGE: &str = "[系统提示] 你说了要去查或去做，但没有调用工具，所以什么都没有发生。现在就调用工具，有了结果再说；不需要去做，就把要说的话完整地再写一遍。";
+const NUDGE: &str = "[系统提示] 上一条回复里没有 tool 代码块，所以什么都没有执行。说要做的事，要在同一条回复里写出 tool 代码块才会执行，例如：\n```tool\n{\"tool\": \"List\", \"path\": \".\"}\n```\n现在直接输出下一步的 tool 代码块；全部做完了，就调用 Finish 结束本轮，summary 写给用户的最终汇报，刚才已经写过的不用再写，没有要补的就留空。";
+const TALK_NUDGE: &str = "[系统提示] 你说了要去查或去做，但没有调用工具，所以什么都没有发生。现在就调用工具，有了结果再说；不需要去做，就只回「略过」，刚才说的大家已经看到了。";
 const FINISH_WITH_OTHERS: &str = "Finish 和其他工具写在了同一条回复里。上面的工具已经执行，请先看结果；确认全部完成后，再单独调用 Finish。";
 /// Files above this size mentioned with `@` are left for the agent to open in parts.
 const MENTION_MAX_BYTES: u64 = 5 * 1024 * 1024;
@@ -1033,7 +1034,7 @@ fn launch_agent(
             prev.stop();
         }
         rt.agent_steer.retain(|(sid, _)| *sid != session_id);
-        rt.agent_runs.insert(session_id.clone(), crate::state::AgentRun { run_id: run_id.clone(), handle: None });
+        rt.agent_runs.insert(session_id.clone(), crate::state::AgentRun { run_id: run_id.clone(), said: Default::default(), handle: None });
         if !background {
             // Approving a model's request to enter agent mode also switches the mode on.
             rt.agent_enabled = true;
@@ -1581,6 +1582,16 @@ pub fn steer_agent(app: &AppHandle, session_id: &str, text: &str) -> Result<(), 
     Ok(())
 }
 
+/// Keeps the words of a step that broke off: they were on the screen already.
+fn keep_said(conn: &Connection, session_id: &str, said: &Mutex<String>) {
+    let said = std::mem::take(&mut *said.lock().unwrap());
+    let (prose, _) = parse_tool_blocks(&said);
+    let prose = prose.split("```tool").next().unwrap_or_default().trim();
+    if !prose.is_empty() {
+        let _ = append_message(conn, session_id, "assistant", prose);
+    }
+}
+
 async fn run_loop(
     ctx: &RunCtx<'_>,
     history: Vec<MessageItem>,
@@ -1590,6 +1601,7 @@ async fn run_loop(
 ) -> Result<RunExit, String> {
     let (app, session_id) = (ctx.app, ctx.session_id);
     let st = app.state::<AppState>();
+    let said = st.runtime.lock().unwrap().agent_runs.get(session_id).map(|r| r.said.clone()).unwrap_or_default();
     let system = session_head(ctx, memories);
     let system_chars = system.total_chars();
     let system_tokens = {
@@ -1650,6 +1662,7 @@ async fn run_loop(
         let first_token = std::sync::atomic::AtomicU64::new(0);
         let mut attempt = 0;
         let sent = loop {
+            said.lock().unwrap().clear();
             let sent = stream_completion_native(
                 &st.http_client,
                 ctx.cfg.provider,
@@ -1664,6 +1677,7 @@ async fn run_loop(
                     if first_token.load(std::sync::atomic::Ordering::Relaxed) == 0 {
                         first_token.store(asked_at.elapsed().as_millis() as u64 + 1, std::sync::atomic::Ordering::Relaxed);
                     }
+                    said.lock().unwrap().push_str(d);
                     emit(
                         app,
                         AgentEvent::Delta { session_id: session_id.to_string(), step_id: step_id.clone(), text: d.to_string() },
@@ -1675,8 +1689,13 @@ async fn run_loop(
             let resp = match sent {
                 // Folded into a summary, the conversation fits again; once per step.
                 Err(e) if !compacting && convo.len() > 1 && crate::llm::provider::context_overflow(&e) => break None,
-                sent => sent?,
+                Err(e) => {
+                    keep_said(&st.db.lock().unwrap(), session_id, &said);
+                    return Err(e);
+                }
+                Ok(resp) => resp,
             };
+            said.lock().unwrap().clear();
             // An empty reply (no prose AND no native tool calls) is a gateway hiccup; retry.
             if !resp.text.trim().is_empty() || !resp.tool_calls.is_empty() || attempt >= EMPTY_REPLY_RETRIES {
                 break Some(resp);
@@ -1770,8 +1789,9 @@ async fn run_loop(
             if !prose.is_empty() {
                 append_message(&st.db.lock().unwrap(), session_id, "assistant", prose)?;
             }
-            if steering_pending(ctx) {
-                // Something came in while it was saying this: it is answered before the run ends.
+            // What came in while it was saying this is answered before the run ends. In a group this goes out first, and it
+            // comes back to the rest in a turn of its own.
+            if ctx.manner != Manner::Talk && steering_pending(ctx) {
                 if !prose.is_empty() {
                     convo.push(NativeMessage::plain("assistant", prose));
                 }
@@ -1784,6 +1804,11 @@ async fn run_loop(
         }
         if calls.is_empty() {
             nudges += 1;
+            // It was read already, so it stays, and the model knows it has said it.
+            if !prose.is_empty() {
+                append_message(&st.db.lock().unwrap(), session_id, "assistant", &prose)?;
+                convo.push(NativeMessage::plain("assistant", prose));
+            }
             let nudge = if ctx.manner == Manner::Talk { TALK_NUDGE } else { NUDGE };
             match convo.last_mut() {
                 Some(NativeMessage::Plain(last)) if last.role == "user" => {
@@ -2765,8 +2790,13 @@ pub fn stop_run(app: &AppHandle, session_id: &str) -> bool {
     let st = app.state::<AppState>();
     let run = st.runtime.lock().unwrap().agent_runs.remove(session_id);
     let Some(run) = run else { return false };
+    let said = run.said.clone();
     run.stop();
-    set_checkpoint_status(&st.db.lock().unwrap(), session_id, "interrupted");
+    {
+        let conn = st.db.lock().unwrap();
+        keep_said(&conn, session_id, &said);
+        set_checkpoint_status(&conn, session_id, "interrupted");
+    }
     refresh_status(app, None);
     emit(app, AgentEvent::Done { session_id: session_id.to_string(), error: None, stopped: true });
     let _ = crate::events::session_updated(app, session_id.to_string());

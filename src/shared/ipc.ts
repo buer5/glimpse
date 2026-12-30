@@ -330,19 +330,19 @@ const previewBoard: TeamBoard = {
     previewTask(5, "补齐搜索相关测试", "pending", null, { blocked_by: [2] }),
   ],
   messages: [
-    { id: "m1", team_id: "team-1", sender: "b3", recipient: "b2", content: "search 接口返回 { id, title, snippet }，snippet 里命中词用 <mark> 包好了。", created_at: previewNow - 300, opens: false },
-    { id: "m2", team_id: "team-1", sender: "b2", recipient: null, content: "搜索框放在顶栏右侧，快捷键 Ctrl+F。", created_at: previewNow - 200, opens: false },
+    { id: "m1", team_id: "team-1", sender: "b3", recipient: "b2", content: "search 接口返回 { id, title, snippet }，snippet 里命中词用 <mark> 包好了。", created_at: previewNow - 300, opens: false, did: 0 },
+    { id: "m2", team_id: "team-1", sender: "b2", recipient: null, content: "搜索框放在顶栏右侧，快捷键 Ctrl+F。", created_at: previewNow - 200, opens: false, did: 0 },
   ],
   seats: [],
 };
-const previewSaid = (id: string, sender: string, content: string, ago: number, recipient: string | null = null, opens = false) => ({ id, team_id: "group-1", sender, recipient, content, created_at: previewNow - ago, opens });
+const previewSaid = (id: string, sender: string, content: string, ago: number, recipient: string | null = null, opens = false, did = 0) => ({ id, team_id: "group-1", sender, recipient, content, created_at: previewNow - ago, opens, did });
 let previewGroup: TeamBoard = {
   team: { ...previewBoard.team, id: "group-1", kind: "chat", goal: "周末做个什么小项目", members: ["b1", "b2", "b3"], status: "open", updated_at: previewNow - 30 },
   tasks: [],
   messages: [
     previewSaid("g1", "user", "周末想做个小项目，两天能做完的，大家有什么主意？", 400),
     previewSaid("g2", "b1", "先定范围：一个页面、一份数据、能发给朋友用。我倾向做**读书笔记的随机回顾**，@Scout 你看看有没有现成的可以借鉴？", 340),
-    previewSaid("g3", "b2", "有两个思路接近的：Readwise 的每日回顾，和 Anki 的到期复习。前者只要随机抽，两天够。", 280),
+    previewSaid("g3", "b2", "有两个思路接近的：Readwise 的每日回顾，和 Anki 的到期复习。前者只要随机抽，两天够。", 280, null, false, 2),
     previewSaid("g4", "b3", "那就用现有的 SQLite，加一个 `daily_pick` 查询和一页卡片。半天出原型。", 210),
     previewSaid("g5", "user", "Lead 的主意你私下怎么看？直说就行。", 160, "b2"),
     previewSaid("g6", "b2", "方向可以，但两天有点紧：导入笔记这一步没算进去。我建议先只支持粘贴。", 130, "user"),

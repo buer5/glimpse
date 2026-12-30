@@ -204,9 +204,29 @@ pub fn open_unread_session(app: AppHandle, state: State<'_, AppState>) -> StateS
 
 #[tauri::command]
 pub fn dismiss_unread_session(app: AppHandle, state: State<'_, AppState>) -> StateSnapshot {
-    state.runtime.lock().unwrap().unread_session = None;
+    let left = {
+        let mut rt = state.runtime.lock().unwrap();
+        rt.dot_waits = false;
+        rt.unread_session.take()
+    };
+    if let Some((session, _)) = left {
+        if let Err(e) = crate::storage::tips::passed(&state.db.lock().unwrap(), &session) {
+            crate::storage::logs::append("app", &format!("tips: {e}"));
+        }
+    }
     emit_state(&app);
     state.snapshot()
+}
+
+/// The pointer came onto the phrase at the orb, or left it.
+#[tauri::command]
+pub fn hold_hook(app: AppHandle, held: bool) {
+    crate::state::hold_hook(&app, held);
+}
+
+#[tauri::command]
+pub fn wave_tip_away(app: AppHandle) {
+    crate::state::wave_tip_away(&app);
 }
 
 #[tauri::command]
@@ -1537,8 +1557,11 @@ pub fn open_session_in_panel(app: AppHandle, state: State<'_, AppState>, session
 /// The user moved to another conversation in the small window, or to a new one. It opens there again,
 /// and a question asked aloud goes on from there.
 #[tauri::command]
-pub fn set_active_session(state: State<'_, AppState>, session_id: Option<String>) {
-    state.runtime.lock().unwrap().active_session_id = session_id;
+pub fn set_active_session(app: AppHandle, state: State<'_, AppState>, session_id: Option<String>) {
+    state.runtime.lock().unwrap().active_session_id = session_id.clone();
+    if let Some(session) = session_id {
+        crate::state::note_opened(&app, &session);
+    }
 }
 
 /// Shows the big window (Glimpse Studio), building it if needed, on `session_id` when given.

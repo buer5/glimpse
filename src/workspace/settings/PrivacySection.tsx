@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
 import { formatWhen } from "../../shared/format";
 import { api } from "../../shared/ipc";
-import type { ScanDecision } from "../../shared/types";
+import type { ScanDecision, TipPace } from "../../shared/types";
+import { Segmented } from "../../shared/ui";
 import { Group, inUnit, NumberField, Panel, Row, TextField, Toggle, type Preset } from "./fields";
 import type { Config } from "./stored";
 
@@ -10,6 +11,7 @@ const RETENTION: readonly Preset[] = [...inUnit("天", [3, 7, 30, 90]), { value:
 
 const DECISION: Record<ScanDecision["decision"], string> = {
   tip: "提醒了你",
+  aside: "先收着了",
   chat: "聊了一句",
   silent: "没什么要说",
   held: "忍住没说",
@@ -17,6 +19,17 @@ const DECISION: Record<ScanDecision["decision"], string> = {
   error: "出错",
 };
 const FEW = 6;
+
+const PACES: readonly { id: TipPace; label: string }[] = [
+  { id: "few", label: "只说要紧的" },
+  { id: "balanced", label: "适中" },
+  { id: "more", label: "多说一点" },
+];
+const PACE_MEANS: Record<TipPace, string> = {
+  few: "晚了会误事的才弹出来，其余只亮小圆点",
+  balanced: "要紧的马上说，其余等你歇会儿回来再说",
+  more: "有用的都马上说",
+};
 
 /** What came of the last looks at the screen. */
 function RecentLooks() {
@@ -95,12 +108,15 @@ export function PrivacySection({ config }: { config: Config }) {
   return (
     <>
       <Panel>
+        <Row title="主动提醒" state={PACE_MEANS[cfg.tip_pace]}>
+          <Segmented label="主动提醒" value={cfg.tip_pace} options={PACES} onChange={(tip_pace) => void update({ tip_pace })} />
+        </Row>
         <Row title="停下多久后看一眼屏幕" desc="键盘和鼠标都不动的时间">
           <NumberField label="停下多久后看一眼" min={2} max={30} value={cfg.pause_trigger_secs} onCommit={(n) => void update({ pause_trigger_secs: Math.round(n) })} unit="秒" presets={inUnit("秒", [3, 6, 10, 20])} />
         </Row>
-        <Row title="两次提醒至少隔多久">
+        <Row title="两次看屏幕至少隔多久">
           <NumberField
-            label="两次提醒至少隔多久"
+            label="两次看屏幕至少隔多久"
             min={5}
             max={300}
             step={5}
@@ -110,7 +126,7 @@ export function PrivacySection({ config }: { config: Config }) {
             presets={inUnit("秒", [30, 60, 180, 300])}
           />
         </Row>
-        <Row title="每小时最多闲聊" desc="画面平静时随口聊一句">
+        <Row title="每小时最多闲聊" desc="刚好有事可说才开口，没人理就越来越少">
           <NumberField label="每小时最多闲聊" min={0} max={6} value={cfg.chat_per_hour} onCommit={(n) => void update({ chat_per_hour: Math.round(n) })} unit="次" none="不闲聊" presets={CHAT_RATES} />
         </Row>
         <Toggle

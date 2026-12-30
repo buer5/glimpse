@@ -580,6 +580,9 @@ pub struct AppConfig {
     /// On the battery, background scans space out, and stop when the charge runs low.
     #[serde(default = "default_true")]
     pub battery_saver: bool,
+    /// How readily a look at the screen turns into something said.
+    #[serde(default)]
+    pub tip_pace: TipPace,
     /// Saved model setups (`storage::profiles`).
     #[serde(default)]
     pub profiles: Vec<crate::storage::profiles::ModelProfile>,
@@ -651,6 +654,19 @@ pub struct AppConfig {
     /// Whether the bots begin to talk by themselves while nothing goes on.
     #[serde(default)]
     pub bots_talk: BotsTalkConfig,
+}
+
+/// What the user hears of right away after a look at the screen.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TipPace {
+    /// Only what cannot wait; the rest is there when they look.
+    Few,
+    /// What cannot wait, and the rest once they are back from a break.
+    #[default]
+    Balanced,
+    /// Everything useful.
+    More,
 }
 
 /// How often the bots look whether one of them has something worth saying, while nothing goes on.
@@ -1280,6 +1296,7 @@ impl Default for AppConfig {
             scan_other_desktops: true,
             scan_saver: true,
             battery_saver: true,
+            tip_pace: TipPace::default(),
             profiles: Vec::new(),
             backup_profile: String::new(),
             agent_workspace: default_agent_workspace(),
@@ -1363,6 +1380,9 @@ pub struct ConfigView {
     pub scan_saver: bool,
     #[serde(default = "default_true")]
     pub battery_saver: bool,
+    /// How readily a look at the screen turns into something said.
+    #[serde(default)]
+    pub tip_pace: TipPace,
     #[serde(default = "default_update_channel")]
     pub update_channel: String,
     /// Minutes between two looks for a newer version; 0 looks only when asked.
@@ -1424,6 +1444,9 @@ pub struct SaveConfigInput {
     pub scan_saver: bool,
     #[serde(default = "default_true")]
     pub battery_saver: bool,
+    /// How readily a look at the screen turns into something said.
+    #[serde(default)]
+    pub tip_pace: TipPace,
     #[serde(default = "default_update_channel")]
     pub update_channel: String,
     /// Minutes between two looks for a newer version; 0 looks only when asked.
@@ -1485,6 +1508,7 @@ impl AppConfig {
             scan_other_desktops: self.scan_other_desktops,
             scan_saver: self.scan_saver,
             battery_saver: self.battery_saver,
+            tip_pace: self.tip_pace,
             update_channel: normalize_update_channel(&self.update_channel).to_string(),
             update_check_minutes: self.update_check_minutes,
         }
@@ -1518,6 +1542,7 @@ impl AppConfig {
         self.scan_other_desktops = input.scan_other_desktops;
         self.scan_saver = input.scan_saver;
         self.battery_saver = input.battery_saver;
+        self.tip_pace = input.tip_pace;
         self.update_channel = normalize_update_channel(&input.update_channel).to_string();
         // Every ten minutes at most: GitHub answers only so many anonymous questions an hour.
         self.update_check_minutes = match input.update_check_minutes {
@@ -1760,6 +1785,7 @@ mod tests {
             scan_other_desktops: cfg.scan_other_desktops,
             scan_saver: cfg.scan_saver,
             battery_saver: cfg.battery_saver,
+            tip_pace: cfg.tip_pace,
             update_channel: cfg.update_channel.clone(),
             update_check_minutes: cfg.update_check_minutes,
         };

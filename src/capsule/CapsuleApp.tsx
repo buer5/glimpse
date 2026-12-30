@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react
 import { api } from "../shared/ipc";
 import {
   ChevronRightIcon,
+  CloseIcon,
   DockIcon,
   EyeIcon,
   EyeOffIcon,
@@ -702,15 +703,21 @@ export function CapsuleApp() {
             </div>
           )}
           {displayPhrase && (
-            <button
-              type="button"
-              onClick={handleOrbClick}
-              onContextMenu={handleContextMenu}
+            <div
+              onPointerEnter={() => void api.holdHook(true).catch(() => {})}
+              onPointerLeave={() => void api.holdHook(false).catch(() => {})}
               className="float-surface float-round orb-phrase orb-pop"
             >
-              <span className="truncate">{displayPhrase}</span>
-              {!dragOver && <ChevronRightIcon className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />}
-            </button>
+              <button type="button" onClick={handleOrbClick} onContextMenu={handleContextMenu} className="orb-phrase-open">
+                <span className="truncate">{displayPhrase}</span>
+                {!dragOver && <ChevronRightIcon className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />}
+              </button>
+              {snap.hook_is_tip && !dragOver && (
+                <button type="button" aria-label="少提这类" title="少提这类" onClick={() => void api.waveTipAway().catch(() => {})} className="orb-phrase-less">
+                  <CloseIcon className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
           )}
         </div>
       )}

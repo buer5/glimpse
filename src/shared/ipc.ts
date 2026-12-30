@@ -408,6 +408,10 @@ export const api = {
     isTauriRuntime()
       ? invoke<StateSnapshot>("dismiss_unread_session")
       : Promise.resolve(patchPreviewState({ unread_session_id: null, unread_session_title: null })),
+  /** The pointer came onto the phrase at the orb, or left it; it stays in the meantime. */
+  holdHook: (held: boolean) => (isTauriRuntime() ? invoke<void>("hold_hook", { held }) : Promise.resolve()),
+  /** Less of the like of the tip at the orb. */
+  waveTipAway: () => (isTauriRuntime() ? invoke<void>("wave_tip_away") : Promise.resolve(void patchPreviewState({ hook_phrase: null, hook_is_tip: false }))),
   setPanelPinned: (pinned: boolean) =>
     isTauriRuntime()
       ? invoke<StateSnapshot>("set_panel_pinned", { pinned })
@@ -1033,6 +1037,7 @@ export const api = {
       ? invoke<ScanDecision[]>("scan_decisions", { limit })
       : Promise.resolve<ScanDecision[]>([
           { ts: Math.floor(Date.now() / 1000) - 300, app: "Code.exe", title: "state_machine.rs", decision: "tip", note: "第 812 行少了一个右括号" },
+          { ts: Math.floor(Date.now() / 1000) - 600, app: "Code.exe", title: "config.rs", decision: "aside", note: "有个更短的写法" },
           { ts: Math.floor(Date.now() / 1000) - 900, app: "chrome.exe", title: "新闻", decision: "silent", note: null },
           { ts: Math.floor(Date.now() / 1000) - 1500, app: "Code.exe", title: "main.rs", decision: "held", note: "只是复述了画面：正在编辑 main.rs" },
         ]),

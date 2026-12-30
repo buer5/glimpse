@@ -118,9 +118,29 @@ pub fn pulse(conn: &Connection, from: i64, to: i64) -> Result<Pulse, String> {
     Ok(Pulse { active_secs: apps.iter().map(|a| a.secs).sum(), apps, first, last })
 }
 
+/// How long the user has been at the computer without a real break, up to `now`.
+pub fn stretch_secs(conn: &Connection, now: i64) -> Result<i64, String> {
+    const BREAK_SECS: i64 = 5 * 60;
+    let mut stmt = conn
+        .prepare("SELECT start, end FROM activity_segments ORDER BY id DESC LIMIT 2000")
+        .map_err(|e| e.to_string())?;
+    let rows = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?))).map_err(|e| e.to_string())?;
+    let mut began = now;
+    for row in rows {
+        let (start, end) = row.map_err(|e| e.to_string())?;
+        if began - end >= BREAK_SECS {
+            break;
+        }
+        began = began.min(start);
+    }
+    Ok(now - began)
+}
+
 /// What a background scan concluded.
 pub mod decision {
     pub const TIP: &str = "tip";
+    /// Put aside for when the user has a moment.
+    pub const ASIDE: &str = "aside";
     pub const CHAT: &str = "chat";
     pub const SILENT: &str = "silent";
     /// It had something, but it only restated the screen or repeated a recent tip.
@@ -297,6 +317,19 @@ mod tests {
         let conn = Connection::open_in_memory().unwrap();
         init_schema(&conn).unwrap();
         conn
+    }
+
+    #[test]
+    fn a_stretch_at_the_computer_ends_with_a_real_break() {
+        let conn = Connection::open_in_memory().unwrap();
+        init_schema(&conn).unwrap();
+        assert_eq!(stretch_secs(&conn, 5_000).unwrap(), 0);
+        for (app, at) in [("a", 1_000), ("a", 1_050), ("b", 2_000), ("b", 2_050), ("c", 2_300)] {
+            note_activity(&conn, app, at).unwrap();
+        }
+        // Fifteen minutes away before `b`, four before `c`.
+        assert_eq!(stretch_secs(&conn, 2_310).unwrap(), 310);
+        assert_eq!(stretch_secs(&conn, 2_600).unwrap(), 0);
     }
 
     #[test]

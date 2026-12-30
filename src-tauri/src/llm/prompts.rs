@@ -197,6 +197,7 @@ const SCAN_FORMAT: &str = "
 3. 可选 `ACTION:<copy|open_url|save_memory>|<2 到 6 字的按钮文字>|<内容>`：一键就能省事时才给。copy 的内容要能直接粘贴使用并写在一行；open_url 只用画面里出现过或确定存在的官方地址；save_memory 写 40 字以内的长期事实。
 4. 可选 `ISSUE:<问题名>|<交给 Agent 的任务>`：建议针对的是用户电脑上一个要查看本机文件、日志或配置才能解决的故障（某个软件启动报错、构建反复失败、配置错误）时加上。问题名 4 到 16 字，像「Antigravity 启动报错」这样稳定、可复用；任务写清目标和线索。Glimpse 会把它记进记忆本，同一个问题再出现时直接交给 Agent 处理。注意：若画面显示用户已经在用其他 AI 编程 Agent（如 Antigravity、Cursor、Windsurf、Claude Code、Codex、Cline 等）推进或修复当前项目，不要输出 `ISSUE:`。
 5. 可选 `REMIND:<时间>|<内容>`：画面里有明确时间约定或待办时顺手记一条提醒（如 `REMIND:18:30|提交周报`）。
+6. 可选 `NOW:<原因>`：晚几分钟看到就误事时才加：他正要做错难以撤回的事、马上到点、报错正卡着他而你知道怎么解、有东西停下来等他。其余建议会收着等他空下来再看，拿不准就不加。
 </output_format>
 
 <examples>
@@ -206,6 +207,7 @@ HOOK:缺少 serde 的 derive 特性
 - 把依赖改成 `serde = { version = \"1\", features = [\"derive\"] }`
 - 保存后重新 `cargo build`
 ACTION:copy|复制配置|serde = { version = \"1\", features = [\"derive\"] }
+NOW:构建被它卡住
 </example>
 <example>
 HOOK:Antigravity 启动报错
@@ -216,14 +218,29 @@ ISSUE:Antigravity 启动报错|排查 Antigravity 启动时的 Failed to load ex
 </examples>
 ";
 
-/// `chat` is `Some(recent small-talk lines)` when the small-talk budget allows one more line
+/// The hour, how long the user has been at it, and what was said to them today (`tact::said_today`).
+pub fn day_so_far(stretch_secs: i64, said: &str) -> String {
+    const WORTH_KNOWING_SECS: i64 = 90 * 60;
+    let mut day = now_line();
+    if stretch_secs >= WORTH_KNOWING_SECS {
+        day.push_str(&format!("\n用户已经连续用电脑 {} 小时 {} 分钟，中间没歇过。", stretch_secs / 3600, stretch_secs % 3600 / 60));
+    }
+    if !said.is_empty() {
+        day.push_str(&format!(
+            "\n<said_today>\n今天已经提过的，同一件事不再说；他点开看过、画面上却还没解决的，可以给下一步：\n{said}</said_today>"
+        ));
+    }
+    day
+}
+
+/// `day` is `day_so_far`. `chat` is `Some(recent small-talk lines)` when the small-talk budget allows one more line
 /// right now; `None` keeps the scan to suggestions only.
 pub fn build_proactive_eval_prompt(
     scene_tag: &str,
     memories: &[MemoryItem],
     recent_feedback: &[FeedbackItem],
     timeline: &str,
-    previous_hook: Option<&str>,
+    day: &str,
     chat: Option<&[String]>,
 ) -> String {
     let mut prompt = build_base_prompt(SCAN_PERSONA, memories, true);
@@ -254,8 +271,8 @@ pub fn build_proactive_eval_prompt(
 <small_talk>
 这次你也可以闲聊：用户在设置里打开了闲聊，希望你偶尔像朋友一样说句话。
 1. 有值得给的建议 → 按 <output_format> 输出。
-2. 否则从画面里挑一个具体的点闲聊一句：第一行 `CHAT:<20 字以内的一句话>`，口语、具体、带点温度，是一句陈述、用户看了会心一笑就好；可另起 1 到 2 句短补充。
-3. 用户正在飞快打字、开会、演示、全屏游戏或看视频 → 整条回复只写 `{SILENT_SENTINEL}`。
+2. 画面上刚好有一件值得接话的事（刚办成了什么、连着忙了很久、看到有意思的东西）→ 第一行 `CHAT:<20 字以内的一句话>`，口语、具体、带点温度，是一句陈述；可另起 1 到 2 句短补充。
+3. 平平常常的画面，或他正在飞快打字、开会、演示、全屏游戏、看视频 → 整条回复只写 `{SILENT_SENTINEL}`。
 </small_talk>
 "
             ));
@@ -266,11 +283,7 @@ pub fn build_proactive_eval_prompt(
     if !timeline.is_empty() {
         prompt.push_str(&format!("\n<window_trail>\n{timeline}\n</window_trail>\n"));
     }
-    if let Some(prev) = previous_hook {
-        prompt.push_str(&format!(
-            "\n<returned>用户离开后回到了这个画面，之前提示过「{prev}」，他还没点开。仍然值得说，就换一个更直接、更具体的角度；否则整条回复只写 `{SILENT_SENTINEL}`。</returned>\n"
-        ));
-    }
+    prompt.push_str(&format!("\n{day}\n"));
     prompt + &scene_section(scene_tag)
 }
 
@@ -322,15 +335,14 @@ fn push_recent_lines(prompt: &mut String, recent: &[String]) {
 }
 
 /// The dedicated small-talk pass: runs when a slot is open and the scan found nothing to flag.
-pub fn build_small_talk_prompt(scene_tag: &str, memories: &[MemoryItem], recent: &[String], timeline: &str) -> String {
+pub fn build_small_talk_prompt(scene_tag: &str, memories: &[MemoryItem], recent: &[String], timeline: &str, day: &str) -> String {
     let mut prompt = build_base_prompt(SCAN_PERSONA, memories, false);
     prompt.push_str(&format!(
         "
 <small_talk>
-用户在设置里打开了闲聊，想让你偶尔像坐在旁边的朋友一样说句话。这次画面上没有需要提醒的事，正适合轻松地搭一句。
-从画面或窗口轨迹里挑一个具体的点：刚完成的一步、一个有意思的细节、正在看的东西、已经连续忙了很久。
+用户在设置里打开了闲聊，想让你偶尔像坐在旁边的朋友一样说句话。朋友不会没话找话：只在刚好有事可说时开口，比如他刚办成了一件事、连着忙了很久、夜深了还没歇、画面里有件真有意思的东西。
 第一行 `CHAT:<一句话>`，20 字以内，口语、具体、带一点温度或幽默，是一句陈述，用户看了会心一笑就好；可另起一行补 1 到 2 句短话。
-用户正在飞快打字、开会、演示、全屏游戏或看视频时，整条回复只写 `{SILENT_SENTINEL}`；其余时候都说一句。
+平平常常的画面（写到一半的代码、普通网页、文件夹），或他正在飞快打字、开会、演示、全屏游戏、看视频时，整条回复只写 `{SILENT_SENTINEL}`。
 </small_talk>
 
 <examples>
@@ -345,6 +357,7 @@ pub fn build_small_talk_prompt(scene_tag: &str, memories: &[MemoryItem], recent:
     if !timeline.is_empty() {
         prompt.push_str(&format!("\n<window_trail>\n{timeline}\n</window_trail>\n"));
     }
+    prompt.push_str(&format!("\n{day}\n"));
     prompt + &scene_section(scene_tag)
 }
 
@@ -522,6 +535,13 @@ pub fn extract_issue(text: &str) -> (String, Option<(String, String)>) {
         })
         .collect();
     (kept.join("\n").trim_end().to_string(), issue)
+}
+
+/// Splits the `NOW:<why>` tag off a scan reply: whether the tip cannot wait.
+pub fn extract_now(text: &str) -> (String, bool) {
+    let is_tag = |l: &&str| l.trim().trim_matches('`').starts_with("NOW:");
+    let kept: Vec<&str> = text.lines().filter(|l| !is_tag(l)).collect();
+    (kept.join("\n").trim_end().to_string(), text.lines().any(|l| is_tag(&l)))
 }
 
 /// One Agent Skill (`<dir>/SKILL.md` with `name` / `description` front matter).
@@ -1008,6 +1028,23 @@ ISSUE:缺任务").1.is_none());
     }
 
     #[test]
+    fn a_tip_that_cannot_wait_is_told_apart() {
+        assert_eq!(extract_now("HOOK:日期填反了\n改一下\nNOW:马上要提交"), ("HOOK:日期填反了\n改一下".to_string(), true));
+        assert_eq!(extract_now("HOOK:有个快捷键\nNOWHERE"), ("HOOK:有个快捷键\nNOWHERE".to_string(), false));
+    }
+
+    #[test]
+    fn the_day_so_far_comes_after_everything_that_stays_the_same() {
+        let day = day_so_far(2 * 3600 + 600, "- 构建失败（他没点开）\n");
+        assert!(day.contains("2 小时 10 分钟") && day.contains("<said_today>") && day.contains("- 构建失败"));
+        let quiet = day_so_far(600, "");
+        assert!(!quiet.contains("小时") && !quiet.contains("<said_today>") && quiet.starts_with("<now>"));
+        let (a, b) = (build_proactive_eval_prompt("开发", &[], &[], "", "", None), build_proactive_eval_prompt("开发", &[], &[], "", &day, None));
+        let same = a.chars().zip(b.chars()).take_while(|(x, y)| x == y).count();
+        assert!(a[a.char_indices().nth(same).unwrap().0..].trim_start().starts_with("<scene>"), "{same}");
+    }
+
+    #[test]
     fn known_issues_get_their_own_section() {
         let mem = |cat: &str, content: &str| MemoryItem {
             id: "1".into(),
@@ -1019,7 +1056,7 @@ ISSUE:缺任务").1.is_none());
             updated_at: 0,
         };
         let memories = [mem(ISSUE_CATEGORY, "Antigravity 启动报错：排查修复"), mem("习惯", "用 VS Code")];
-        let p = build_proactive_eval_prompt("开发", &memories, &[], "", None, None);
+        let p = build_proactive_eval_prompt("开发", &memories, &[], "", "", None);
         assert!(p.contains("<known_issues>") && p.contains("- Antigravity 启动报错：排查修复"));
         assert!(p.contains("[习惯 / 开发] 用 VS Code") && !p.contains("[待处理问题"));
     }
@@ -1065,8 +1102,8 @@ ISSUE:缺任务").1.is_none());
     /// Scans run dozens of times a day; their prompt size is what the daily token limit pays for.
     #[test]
     fn scan_prompts_stay_lean() {
-        let scan = build_proactive_eval_prompt("开发", &[], &[], "", None, Some(&[])).chars().count();
-        let talk = build_small_talk_prompt("开发", &[], &[], "").chars().count();
+        let scan = build_proactive_eval_prompt("开发", &[], &[], "", "", Some(&[])).chars().count();
+        let talk = build_small_talk_prompt("开发", &[], &[], "", "").chars().count();
         let chat = build_chat_prompt(&[], "", "").chars().count();
         let agent = build_agent_prompt(&AgentContext {
             workspace: "D:/ws",
@@ -1091,7 +1128,7 @@ ISSUE:缺任务").1.is_none());
 
     #[test]
     fn scan_prompt_keeps_obvious_notices_to_itself() {
-        let p = build_proactive_eval_prompt("杂活", &[], &[], "", None, None);
+        let p = build_proactive_eval_prompt("杂活", &[], &[], "", "", None);
         assert!(p.contains(&format!("整条回复只写 `{SILENT_SENTINEL}`：")) && !p.contains("{SILENT_SENTINEL}"));
         assert!(p.contains("醒目显示") && p.contains("额度不足") && p.contains("他已经在处理"));
         assert!(p.contains("HOOK 写你补上的那一点"));
@@ -1108,16 +1145,16 @@ ISSUE:缺任务").1.is_none());
 
     #[test]
     fn small_talk_prompt_asks_for_a_line() {
-        let p = build_small_talk_prompt("开发", &[], &["测试通过了".to_string()], "");
+        let p = build_small_talk_prompt("开发", &[], &["测试通过了".to_string()], "", "");
         assert!(p.contains("<small_talk>") && p.contains("CHAT:") && p.contains("- 测试通过了"));
         assert!(!p.contains("HOOK:") && !p.contains("ISSUE:"));
     }
 
     #[test]
     fn scan_prompt_invites_small_talk_only_when_a_slot_is_open() {
-        let with_chat = build_proactive_eval_prompt("开发", &[], &[], "", None, Some(&[]));
+        let with_chat = build_proactive_eval_prompt("开发", &[], &[], "", "", Some(&[]));
         assert!(with_chat.contains("这次你也可以闲聊") && with_chat.contains("CHAT:"));
-        let without = build_proactive_eval_prompt("开发", &[], &[], "", None, None);
+        let without = build_proactive_eval_prompt("开发", &[], &[], "", "", None);
         assert!(!without.contains("CHAT:") && without.contains(SILENT_SENTINEL));
         assert!(with_chat.contains("ISSUE:") && with_chat.contains("<output_format>"));
     }

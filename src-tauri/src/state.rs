@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use crate::engine::agent::{AgentStatus, ToolCard};
 use std::collections::{HashMap, HashSet};
 use std::sync::{atomic::AtomicBool, Arc, Mutex};
+use std::time::Instant;
 use tauri::{async_runtime::JoinHandle, AppHandle, Emitter, Manager};
 use uuid::Uuid;
 
@@ -50,6 +51,8 @@ pub struct StateSnapshot {
     pub model_tier: ModelTier,
     pub visual_state: VisualState,
     pub hook_phrase: Option<String>,
+    /// The phrase is a tip or small talk, which can be waved away.
+    pub hook_is_tip: bool,
     pub docked: bool,
     pub stealth_hidden: bool,
     pub panel_open: bool,
@@ -111,6 +114,12 @@ pub struct RuntimeState {
     pub unread_session: Option<(String, String)>,
     /// The conversation the phrase at the orb is about; a click on the orb opens it.
     pub hook_session: Option<String>,
+    /// Set while the phrase is one of Glimpse's own after a look at the screen: when it showed, and whether it shows again.
+    pub hook_tip: Option<(Instant, bool)>,
+    /// The tip that has left the orb, until it is known whether the user was there to see it.
+    pub tip_gone: Option<TipGone>,
+    /// The dot of a result nobody opened was on when the look at the screen began.
+    pub dot_waits: bool,
     /// The chat reply or screen scan being streamed; a new one replaces it.
     pub active_stream_task: Option<JoinHandle<()>>,
     /// Chat replies asked for in the big window, one per conversation, beside the small window's.
@@ -147,12 +156,40 @@ impl RuntimeState {
         self.agent_heads.insert(key, (fingerprint, head));
     }
 
+    /// The eyes narrow while a look at the screen is under way.
+    pub fn begin_look(&mut self) {
+        if self.visual_state != VisualState::Scanning {
+            self.dot_waits = self.visual_state == VisualState::UnreadResult;
+        }
+        self.visual_state = VisualState::Scanning;
+    }
+
+    /// The look led to nothing: the orb goes back to what it showed before.
+    pub fn end_look(&mut self) {
+        self.visual_state = if self.dot_waits && self.unread_session.is_some() {
+            VisualState::UnreadResult
+        } else {
+            derive_visual_state(self.config.mode, self.temp_privacy_until)
+        };
+    }
+
     /// Nothing here leads back to conversations that were deleted.
     fn forget_sessions(&mut self, ids: &[String]) {
         self.active_session_id.take_if(|id| ids.contains(id));
         self.hook_session.take_if(|id| ids.contains(id));
         self.unread_session.take_if(|(id, _)| ids.contains(id));
+        self.tip_gone.take_if(|t| ids.contains(&t.session));
     }
+}
+
+pub struct TipGone {
+    pub session: String,
+    pub phrase: String,
+    pub shown: Instant,
+    /// It was shown a second time already.
+    pub again: bool,
+    /// Nobody was at the computer since.
+    pub away: bool,
 }
 
 pub struct AppState {
@@ -213,6 +250,9 @@ impl AppState {
                 active_session_id: None,
                 unread_session: None,
                 hook_session: None,
+                hook_tip: None,
+                tip_gone: None,
+                dot_waits: false,
                 active_stream_task: None,
                 side_streams: HashMap::new(),
                 agent_runs: HashMap::new(),
@@ -247,6 +287,7 @@ impl AppState {
             model_tier: rt.config.model_tier,
             visual_state: rt.visual_state,
             hook_phrase: rt.hook_phrase.clone(),
+            hook_is_tip: rt.hook_phrase.is_some() && rt.hook_tip.is_some(),
             docked: rt.docked,
             stealth_hidden: rt.stealth_hidden,
             panel_open: rt.panel_open,
@@ -347,7 +388,7 @@ pub fn open_unread_session(app: &AppHandle) {
         emit_state(app);
         return;
     }
-    {
+    let opened = {
         let state = app.state::<AppState>();
         let mut rt = state.runtime.lock().unwrap();
         // The phrase showing now names what the click is for; then a waiting approval, then the
@@ -356,14 +397,28 @@ pub fn open_unread_session(app: &AppHandle) {
         let target = shown
             .or_else(|| rt.agent_approvals.values().next().map(|w| w.session_id.clone()))
             .or_else(|| rt.unread_session.as_ref().map(|(id, _)| id.clone()));
-        if let Some(sid) = target {
+        if let Some(sid) = target.clone() {
             if rt.unread_session.as_ref().is_some_and(|(id, _)| *id == sid) {
                 rt.unread_session = None;
             }
             rt.active_session_id = Some(sid);
         }
+        target
+    };
+    if let Some(sid) = opened {
+        note_opened(app, &sid);
     }
     open_panel_window(app, Some("chat"));
+}
+
+/// The user went to a conversation; when it holds a tip, that one was welcome.
+pub fn note_opened(app: &AppHandle, session_id: &str) {
+    let st = app.state::<AppState>();
+    st.runtime.lock().unwrap().tip_gone.take_if(|t| t.session == session_id);
+    let noted = crate::storage::tips::opened(&st.db.lock().unwrap(), session_id);
+    if let Err(e) = noted {
+        crate::storage::logs::append("app", &format!("tips: {e}"));
+    }
 }
 
 pub fn emit_state(app: &AppHandle) {
@@ -395,19 +450,85 @@ pub fn show_hook_phrase(app: &AppHandle, phrase: String, duration_secs: u64) {
 
 /// Shows `phrase` at the orb; a click on the orb while it shows opens `session`: a conversation, `bot:…` or `team:…`.
 pub fn show_hook_for(app: &AppHandle, phrase: String, duration_secs: u64, session: Option<String>) {
+    show_hook(app, phrase, duration_secs, session, None);
+}
+
+/// Shows a tip or small talk of Glimpse's own; whether the user was there to see it is found out afterwards (`tip_gone`).
+/// Returns whether it showed.
+pub fn show_tip(app: &AppHandle, phrase: String, duration_secs: u64, session: String, again: bool) -> bool {
+    show_hook(app, phrase, duration_secs, Some(session), Some((Instant::now(), again)))
+}
+
+fn show_hook(app: &AppHandle, phrase: String, duration_secs: u64, session: Option<String>, tip: Option<(Instant, bool)>) -> bool {
     let seq = {
         let state = app.state::<AppState>();
         let mut rt = state.runtime.lock().unwrap();
         if Utc::now().timestamp() < rt.silent_startup_until || rt.stealth_hidden {
-            return;
+            return false;
         }
         rt.hook_seq += 1;
         rt.hook_phrase = Some(phrase);
         rt.hook_session = session;
+        rt.hook_tip = tip;
         rt.hook_seq
     };
     emit_state(app);
+    fade_hook(app, seq, duration_secs);
+    true
+}
 
+/// The phrase stays while the pointer is on it, and a little longer.
+pub fn hold_hook(app: &AppHandle, held: bool) {
+    const AFTER_SECS: u64 = 3;
+    // In case the pointer's leaving is never reported.
+    const LONGEST_SECS: u64 = 60;
+    let seq = {
+        let state = app.state::<AppState>();
+        let mut rt = state.runtime.lock().unwrap();
+        if rt.hook_phrase.is_none() {
+            return;
+        }
+        rt.hook_seq += 1;
+        rt.hook_seq
+    };
+    fade_hook(app, seq, if held { LONGEST_SECS } else { AFTER_SECS });
+}
+
+/// Takes the tip at the orb away for good: less of the like from now on.
+pub fn wave_tip_away(app: &AppHandle) {
+    let st = app.state::<AppState>();
+    let session = {
+        let mut rt = st.runtime.lock().unwrap();
+        if rt.hook_tip.take().is_none() {
+            return;
+        }
+        rt.hook_seq += 1;
+        rt.hook_phrase = None;
+        let session = rt.hook_session.take();
+        if rt.unread_session.as_ref().map(|(id, _)| id) == session.as_ref() {
+            rt.unread_session = None;
+        }
+        if matches!(rt.visual_state, VisualState::UnreadResult | VisualState::Chatting) {
+            rt.dot_waits = false;
+            rt.end_look();
+        }
+        session
+    };
+    if let Some(session) = session {
+        let conn = st.db.lock().unwrap();
+        let noted = crate::storage::tips::less(&conn, &session).and_then(|tips| {
+            tips.iter().try_for_each(|(scene, source_app, hook)| {
+                crate::storage::feedback::record_feedback(&conn, scene, source_app, hook).map(|_| ())
+            })
+        });
+        if let Err(e) = noted {
+            crate::storage::logs::append("app", &format!("tips: {e}"));
+        }
+    }
+    emit_state(app);
+}
+
+fn fade_hook(app: &AppHandle, seq: u64, duration_secs: u64) {
     let app_clone = app.clone();
     tauri::async_runtime::spawn(async move {
         tokio::time::sleep(std::time::Duration::from_secs(duration_secs)).await;
@@ -415,10 +536,12 @@ pub fn show_hook_for(app: &AppHandle, phrase: String, duration_secs: u64, sessio
             let state = app_clone.state::<AppState>();
             let mut rt = state.runtime.lock().unwrap();
             if rt.hook_seq == seq {
-                rt.hook_phrase = None;
-                rt.hook_session = None;
+                let (phrase, session) = (rt.hook_phrase.take(), rt.hook_session.take());
+                if let (Some((shown, again)), Some(phrase), Some(session)) = (rt.hook_tip.take(), phrase, session) {
+                    rt.tip_gone = Some(TipGone { session, phrase, shown, again, away: false });
+                }
                 if rt.visual_state == VisualState::Chatting {
-                    rt.visual_state = derive_visual_state(rt.config.mode, rt.temp_privacy_until);
+                    rt.end_look();
                 }
                 true
             } else {
@@ -439,6 +562,7 @@ pub fn open_panel_window(app: &AppHandle, active_tab: Option<&str>) {
         rt.hook_phrase = None;
         rt.hook_session = None;
         rt.unread_async_count = 0;
+        rt.dot_waits = false;
         if matches!(rt.visual_state, VisualState::UnreadResult | VisualState::Chatting) {
             rt.visual_state = derive_visual_state(rt.config.mode, rt.temp_privacy_until);
         }

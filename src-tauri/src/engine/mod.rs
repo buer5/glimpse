@@ -30,6 +30,7 @@ pub mod today;
 pub mod translate;
 pub mod updater;
 pub mod state_machine;
+pub mod tact;
 pub mod voice;
 pub mod voice_kws;
 pub mod voice_live;

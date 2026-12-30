@@ -428,11 +428,16 @@ export interface SaveUseApiInput {
   sounds?: boolean;
 }
 
+/** What is said right away after a look at the screen: what cannot wait, that and the rest after a break, or everything. */
+export type TipPace = "few" | "balanced" | "more";
+
 export interface StateSnapshot {
   mode: AppMode;
   model_tier: ModelTier;
   visual_state: VisualState;
   hook_phrase: string | null;
+  /** The phrase is a tip or small talk, which can be waved away. */
+  hook_is_tip: boolean;
   docked: boolean;
   stealth_hidden: boolean;
   panel_open: boolean;
@@ -595,6 +600,7 @@ export interface ConfigView {
   scan_saver: boolean;
   /** On the battery, background scans space out, and stop when the charge runs low. */
   battery_saver: boolean;
+  tip_pace: TipPace;
   /** OTA update channel: `"stable"` or `"beta"` (includes GitHub Pre-releases). */
   update_channel?: "stable" | "beta";
   /** Minutes between two looks for a newer version; 0 looks only when asked. */
@@ -641,6 +647,7 @@ export interface SaveConfigInput {
   scan_saver: boolean;
   /** On the battery, background scans space out, and stop when the charge runs low. */
   battery_saver: boolean;
+  tip_pace: TipPace;
   /** OTA update channel: `"stable"` or `"beta"`. */
   update_channel?: "stable" | "beta";
   update_check_minutes: number;
@@ -1271,7 +1278,7 @@ export interface ScanDecision {
   ts: number;
   app: string;
   title: string;
-  decision: "tip" | "chat" | "silent" | "held" | "privacy" | "error";
+  decision: "tip" | "aside" | "chat" | "silent" | "held" | "privacy" | "error";
   note: string | null;
 }
 

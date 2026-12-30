@@ -2,15 +2,12 @@
 //! for the same thing; these catch the tips that still only restate what the window already
 //! shows, or repeat one given a moment ago.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, HashSet};
 
 /// Share of a hook's words that, all found in the window, make it a restatement.
 const RESTATE_COVERAGE: f32 = 0.75;
 /// Jaccard similarity at which a new hook says the same as an earlier one.
 const REPEAT_SIMILARITY: f32 = 0.6;
-/// How long a shown tip holds back ones like it.
-const REPEAT_WINDOW_SECS: i64 = 45 * 60;
-const RECENT_TIPS: usize = 12;
 
 fn is_cjk(c: char) -> bool {
     matches!(c,
@@ -110,31 +107,10 @@ pub fn has_concrete_help(reply: &str, screen_text: &str) -> bool {
     action_adds || code_spans(reply).into_iter().any(novel)
 }
 
-/// Hooks of the tips shown lately, to keep the same point from coming up again and again.
-#[derive(Debug, Default)]
-pub struct RecentTips {
-    tips: VecDeque<(i64, HashSet<String>)>,
-}
-
-impl RecentTips {
-    /// A tip shown in the last 45 minutes made nearly the same point.
-    pub fn repeats(&self, hook: &str, now: i64) -> bool {
-        let new = words(hook);
-        if new.len() < 2 {
-            return false;
-        }
-        self.tips.iter().filter(|(at, _)| now - at < REPEAT_WINDOW_SECS).any(|(_, old)| {
-            let shared = new.intersection(old).count() as f32;
-            shared >= (new.union(old).count() as f32) * REPEAT_SIMILARITY
-        })
-    }
-
-    pub fn record(&mut self, hook: &str, now: i64) {
-        if self.tips.len() == RECENT_TIPS {
-            self.tips.pop_front();
-        }
-        self.tips.push_back((now, words(hook)));
-    }
+/// Two hooks make nearly the same point. A one-word hook is too short to judge.
+pub fn same_point(a: &str, b: &str) -> bool {
+    let (a, b) = (words(a), words(b));
+    a.len() >= 2 && a.intersection(&b).count() as f32 >= a.union(&b).count() as f32 * REPEAT_SIMILARITY
 }
 
 /// Windows the model had nothing to say about. They are asked about less and less often, and one that is read as text
@@ -272,21 +248,10 @@ mod tests {
     }
 
     #[test]
-    fn similar_hooks_are_held_back_for_a_while() {
-        let mut tips = RecentTips::default();
-        tips.record("Cargo 构建失败", 1_000);
-        assert!(tips.repeats("构建失败", 1_100));
-        assert!(tips.repeats("Cargo 构建失败", 1_100));
-        assert!(!tips.repeats("测试全部通过", 1_100));
+    fn hooks_that_make_the_same_point() {
+        assert!(same_point("构建失败", "Cargo 构建失败") && same_point("Cargo 构建失败", "Cargo 构建失败"));
+        assert!(!same_point("测试全部通过", "Cargo 构建失败"));
         // Sharing one word is not the same point.
-        tips.record("Rust 报错", 1_000);
-        assert!(!tips.repeats("TypeScript 报错", 1_100));
-        // After the window the point may come up again.
-        assert!(!tips.repeats("构建失败", 1_000 + REPEAT_WINDOW_SECS));
-        // Only the latest few are kept.
-        for i in 0..RECENT_TIPS {
-            tips.record(&format!("第{i}条提示 {i}{i}{i}"), 2_000);
-        }
-        assert!(!tips.repeats("Cargo 构建失败", 2_000));
+        assert!(!same_point("TypeScript 报错", "Rust 报错"));
     }
 }

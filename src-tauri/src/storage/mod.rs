@@ -21,3 +21,4 @@ pub mod skills;
 pub mod sync_accounts;
 pub mod team;
 pub mod templates;
+pub mod tips;

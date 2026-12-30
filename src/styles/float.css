@@ -11,7 +11,7 @@
 }
 
 @supports (corner-shape: superellipse(1.7)) {
-  .float-doc :is(.orb-dock, .orb-action, .float-pill, .float-pill-btn, .float-round, .ui-pill, .ui-trigger) {
+  .float-doc :is(.orb-dock, .orb-action, .float-pill, .float-pill-btn, .float-round, .orb-phrase-less, .ui-pill, .ui-trigger) {
     corner-shape: round;
   }
 }
@@ -113,15 +113,51 @@
 }
 
 .orb-phrase {
+  position: relative;
+  max-width: 100%;
+  height: 34px;
+  border-radius: 9999px;
+  font-size: var(--fs-ui);
+}
+
+.orb-phrase-open {
   display: flex;
   align-items: center;
   gap: 6px;
   max-width: 100%;
-  height: 34px;
+  height: 100%;
   padding: 0 8px 0 14px;
-  border-radius: 9999px;
-  font-size: var(--fs-ui);
+  border-radius: inherit;
   cursor: pointer;
+}
+
+/* Takes the place of the arrow while the phrase is pointed at. */
+.orb-phrase-less {
+  position: absolute;
+  inset-block: 0;
+  right: 4px;
+  width: 24px;
+  height: 24px;
+  margin-block: auto;
+  display: grid;
+  place-items: center;
+  border-radius: 9999px;
+  color: var(--text-muted);
+  cursor: pointer;
+  opacity: 0;
+}
+
+.orb-phrase:is(:hover, :focus-within) .orb-phrase-less {
+  opacity: 1;
+}
+
+.orb-phrase:is(:hover, :focus-within):has(.orb-phrase-less) .orb-phrase-open > svg {
+  visibility: hidden;
+}
+
+.orb-phrase-less:hover {
+  background: var(--bg-press);
+  color: var(--text-primary);
 }
 
 .orb-phrase:hover {

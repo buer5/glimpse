@@ -65,6 +65,7 @@ const tokens = formatM;
 
 const DECISION_LABEL: Record<ScanDecision["decision"], string> = {
   tip: "提醒",
+  aside: "先收着",
   chat: "闲聊",
   silent: "安静",
   held: "想说但忍住了",

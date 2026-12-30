@@ -45,6 +45,7 @@ let previewState: StateSnapshot = {
   model_tier: "Light",
   visual_state: "Idle",
   hook_phrase: null,
+  hook_is_tip: false,
   docked: true,
   stealth_hidden: false,
   panel_open: true,
@@ -102,6 +103,7 @@ let previewConfig: ConfigView = {
   scan_other_desktops: true,
   scan_saver: true,
   battery_saver: true,
+  tip_pace: "balanced",
   update_check_minutes: 60,
 };
 

@@ -562,6 +562,8 @@ fn main() {
             commands::set_active_session,
             commands::open_unread_session,
             commands::dismiss_unread_session,
+            commands::hold_hook,
+            commands::wave_tip_away,
             commands::set_panel_pinned,
             commands::set_temp_privacy,
             commands::clear_temp_privacy,
